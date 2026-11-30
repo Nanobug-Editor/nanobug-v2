@@ -288,19 +288,11 @@ impl Project {
         self.session_buffer_entries().into_keys().collect()
     }
 
-    /// Register a terminal with the Session and place its first view in the active pane.
-    pub(in crate::grid::workspace) fn retain_terminal(
-        &mut self,
-        terminal: Terminal,
-        now: f64,
-    ) -> u64 {
+    /// Retain a new PTY in the Session and return the buffer number used to open its views.
+    pub(in crate::grid::workspace) fn register_terminal(&mut self, terminal: Terminal) -> u64 {
         let buffer = Buffer::terminal_view(terminal);
         let number = buffer.vim.doc.buffer_number();
-        let view = buffer.preview_view();
-        let id = view.id;
         self.terminal_buffers.insert(number, buffer);
-        self.editor.retain_buffer_view(view);
-        self.editor.select_buffer(id, now);
         number
     }
 

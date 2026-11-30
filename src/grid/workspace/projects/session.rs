@@ -170,7 +170,7 @@ impl ProjectSnapshot {
                 } else {
                     page.layout
                 },
-                splits: Self::persistent_splits(project, &page.splits),
+                splits: Self::persistent_splits(project, page),
             })
             .collect();
         let editors = pages
@@ -201,20 +201,23 @@ impl ProjectSnapshot {
         }
     }
 
-    /// Exclude transient result windows while preserving the page and all source views.
-    fn persistent_splits(project: &Project, splits: &EditorSplits) -> EditorSplits {
+    /// Save the page's document windows and leave transient list and terminal panels closed.
+    fn persistent_splits(project: &Project, page: &EditorPage) -> EditorSplits {
+        let splits = &page.splits;
         let active = splits.active();
         let mut saved = splits.clone();
         let preferred = project
             .editor_by_id(active)
             .and_then(|editor| editor.buffer().list_owner().map(|(_, source)| source))
+            .or(splits.previous())
             .unwrap_or(active);
         for id in splits.ids() {
             if project.editor_by_id(id).is_some_and(|editor| {
-                editor
-                    .buffers()
-                    .iter()
-                    .all(|buffer| buffer.list_owner().is_some())
+                editor.buffers().iter().all(|buffer| {
+                    buffer.list_owner().is_some()
+                        || page.terminal_panel.is_some_and(|panel| panel.pane == id)
+                            && buffer.terminal().is_some()
+                })
             }) {
                 saved.focus(id);
                 saved.close_active();
@@ -279,6 +282,7 @@ impl ProjectSnapshot {
                 splits: page.splits,
                 editor_zoomed: false,
                 preview: None,
+                terminal_panel: None,
                 directory: Default::default(),
             })
             .collect();

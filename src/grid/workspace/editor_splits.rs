@@ -499,6 +499,14 @@ impl EditorSplits {
         self.focus(new_id)
     }
 
+    /// Largest outer pane that fits along `axis` while leaving every existing pane its minimum.
+    pub(super) fn max_edge_extent(&self, axis: SplitAxis, area: Rect) -> Option<usize> {
+        let available = axis
+            .length(area)
+            .saturating_sub(self.root.minimum_extent(axis) + axis.gap());
+        (available >= axis.minimum()).then_some(available)
+    }
+
     /// Place a new pane at an outer edge while preserving the existing split tree.
     pub(super) fn split_edge(
         &mut self,
@@ -507,8 +515,7 @@ impl EditorSplits {
         first: bool,
         area: Rect,
     ) -> bool {
-        let reserve = self.root.minimum_extent(axis) + axis.minimum() + axis.gap();
-        if axis.length(area) < reserve || self.root.contains(new_id) {
+        if self.max_edge_extent(axis, area).is_none() || self.root.contains(new_id) {
             return false;
         }
         let old = std::mem::replace(&mut self.root, Node::Pane(new_id));

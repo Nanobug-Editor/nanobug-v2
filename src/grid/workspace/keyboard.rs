@@ -1046,7 +1046,9 @@ impl Workspace {
             }
             return;
         }
-        if !self.help.is_open() && self.dispatch_window_key(event, window, cx) {
+        if self.terminal_panel_key(event, window, cx)
+            || !self.help.is_open() && self.dispatch_window_key(event, window, cx)
+        {
             cx.stop_propagation();
             return;
         }

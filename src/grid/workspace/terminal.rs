@@ -1,6 +1,7 @@
 //! Connect the retained terminal buffer to native keys, clipboard, IME and PTY events.
 
 use super::{Workspace, keyboard::PendingPrefix, layout::Focus, projects::SplitDocument};
+use crate::grid::render::Rect;
 use crate::grid::windows::{
     editor::EditorWindow,
     terminal::{KeyResult, Terminal},
@@ -9,8 +10,9 @@ use alacritty_terminal::event::Event;
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Modifiers, Window};
 use nanobug::{
     i18n,
-    vim::{Action, PendingMappingHint, SequenceHint, TerminalStroke},
+    vim::{Action, Mode, PendingMappingHint, SequenceHint, TerminalStroke},
 };
+use std::path::PathBuf;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[cfg(all(test, windows))]
@@ -38,10 +40,11 @@ impl Workspace {
         }
         let area = EditorWindow::body(self.active_editor_area());
         let directory = self.ex_current_dir().to_owned();
-        let (terminal, events) = match Terminal::start(directory, command, area.w, area.h) {
-            Ok(terminal) => terminal,
+        let number = match self.start_terminal_session(directory, command, area, window, cx) {
+            Ok(number) => number,
             Err(error) => {
-                self.set_status(i18n::format("terminal.failed", &[("error", &error)]));
+                self.set_status(error.to_string());
+                self.sync(window, cx);
                 return;
             }
         };
@@ -49,10 +52,26 @@ impl Workspace {
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         let project = self.projects.active_mut();
         project.focus_pane(Focus::Editor);
-        let number = project.retain_terminal(terminal, now);
+        project.select_session_buffer(number, now);
         project.status.clear();
         self.last_cursor_space = None;
         self.sync(window, cx);
+    }
+
+    /// Start `command` in `directory` at the given cell size and route its output even while hidden.
+    fn start_terminal_session(
+        &mut self,
+        directory: PathBuf,
+        command: Option<String>,
+        area: Rect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<u64> {
+        let (terminal, events) =
+            Terminal::start(directory, command, area.w, area.h).map_err(|error| {
+                anyhow::anyhow!(i18n::format("terminal.failed", &[("error", &error)]))
+            })?;
+        let number = self.projects.active_mut().register_terminal(terminal);
 
         // Drain batches of output without scheduling a whole repaint for each PTY packet.
         cx.spawn_in(window, async move |workspace, cx| {
@@ -71,6 +90,98 @@ impl Workspace {
             }
         })
         .detach();
+        Ok(number)
+    }
+
+    /// Handle Ctrl+/ from project navigation or a terminal after its custom mappings have run.
+    pub(super) fn terminal_panel_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        let control = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        if key.key != "/" || key.modifiers != control || self.prefix.is_some() || self.modal_open()
+        {
+            return false;
+        }
+        let Some(project) = self.projects.active_project() else {
+            return false;
+        };
+        let available = match project.focus {
+            Focus::Editor => {
+                project.editor.vim().mode == Mode::Normal && !project.editor.vim().awaiting_key()
+            }
+            Focus::Manager => !self.accepts_native_text(),
+        };
+        if !available {
+            return false;
+        }
+        if !event.is_held {
+            self.toggle_terminal_panel(window, cx);
+        }
+        true
+    }
+
+    /// Open or focus the project shell below all editor splits, hiding it when already focused.
+    fn toggle_terminal_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editor_input(window, cx);
+        let now = self.scroll_epoch.elapsed().as_secs_f64();
+        let project = self.projects.active_mut();
+        if !project.hide_focused_terminal_panel(now) {
+            let reveal_editor = project.hidden_pane == Some(Focus::Editor);
+            if reveal_editor {
+                project.hidden_pane = None;
+                self.update_layout(window);
+            }
+            if let Err(error) = self.open_terminal_panel(now, window, cx) {
+                if reveal_editor {
+                    self.projects.active_mut().hidden_pane = Some(Focus::Editor);
+                }
+                self.set_status(error.to_string());
+                self.sync(window, cx);
+                return;
+            }
+        }
+        self.projects.active_mut().status.clear();
+        self.reset_tab_view(window, cx);
+        self.sync(window, cx);
+    }
+
+    /// Measure the pane before starting a shell so its first prompt sees the actual text grid.
+    fn open_terminal_panel(
+        &mut self,
+        now: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let area = self.visible_editor_region();
+        let project = self.projects.active();
+        let bounds = project
+            .terminal_panel_bounds(area)
+            .ok_or_else(|| anyhow::anyhow!(i18n::text("editor.split_no_space")))?;
+        let retained = project.shortcut_terminal();
+        let number = match retained {
+            Some(number) => number,
+            None => self.start_terminal_session(
+                project.root.clone(),
+                None,
+                EditorWindow::body(bounds),
+                window,
+                cx,
+            )?,
+        };
+        let project = self.projects.active_mut();
+        let result = project.show_terminal_panel(number, area, bounds.h, now);
+        if !matches!(result, Ok(true)) && retained.is_none() {
+            project.remove_session_buffer(number, now);
+        }
+        anyhow::ensure!(result?, "{}", i18n::text("editor.split_no_space"));
+        Ok(())
     }
 
     /// Deliver PTY `events` to Session buffer `number`, including while every view is hidden.
@@ -311,6 +422,9 @@ impl Workspace {
             self.sync(window, cx);
             return Some(true);
         }
+        if self.terminal_panel_key(event, window, cx) {
+            return Some(true);
+        }
         if !input && self.dispatch_window_key(event, window, cx) {
             if !matches!(self.prefix, Some(PendingPrefix::Window(_))) {
                 self.finish_terminal_normal();
@@ -409,6 +523,154 @@ mod tests {
         press(workspace, ":", window, cx)?;
         workspace.replace_text_in_range(None, command, window, cx);
         press(workspace, "enter", window, cx)
+    }
+
+    /// Ctrl+/ shares the full editor width and resumes the same shell after hiding its pane.
+    #[test]
+    #[ignore = "requires Windows DirectWrite and ConPTY"]
+    fn native_ctrl_slash_terminal_below_editor_group() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("project");
+        fs::create_dir(&root)?;
+        fs::write(root.join("README.md"), "first file\n")?;
+        fs::write(root.join("notes.txt"), "second file\n")?;
+        let reported_rows = root.join("terminal-rows.txt");
+        let options = Options::take(&mut vec!["--no-plugins".into()], temporary.path())?;
+        native_test::run_async(
+            root,
+            options,
+            |workspace| workspace.projects.active_mut().focus_pane(Focus::Editor),
+            async move |handle, app| {
+                app.update_window(handle.into(), |_, window, _| {
+                    window.resize(gpui::size(gpui::px(960.), gpui::px(800.)));
+                })?;
+                app.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                let (buffer, other) = app.update(|app| {
+                    handle.update(app, |workspace, window, cx| -> Result<_> {
+                        workspace.sync(window, cx);
+                        ex(workspace, "vsplit notes.txt", window, cx)?;
+                        let original = workspace.editor_rects();
+                        ensure!(original.len() == 2);
+                        let explorer = workspace.layout.tree;
+                        let source = workspace.projects.active().active_editor_id();
+                        let editor = workspace.visible_editor_region();
+
+                        press(workspace, "ctrl-/", window, cx)?;
+                        let project = workspace.projects.active();
+                        ensure!(
+                            project.editor.terminal().is_some(),
+                            "Ctrl+/ should open a terminal"
+                        );
+                        ensure!(
+                            workspace.accepts_native_text(),
+                            "typing should reach the shell"
+                        );
+                        let buffer = project.editor.vim().doc.buffer_number();
+                        let bottom = workspace.active_editor_area();
+                        ensure!(bottom.x == editor.x && bottom.w == editor.w);
+                        ensure!(bottom.y + bottom.h == editor.y + editor.h);
+                        let rows = EditorWindow::body(bottom).h;
+                        ensure!(
+                            rows == 8,
+                            "expected 8 text rows inside the border, got {rows}"
+                        );
+                        ensure!(workspace.layout.tree == explorer && explorer.h > bottom.h);
+                        let rects = workspace.editor_rects();
+                        ensure!(rects.len() == 3);
+                        for (id, before) in &original {
+                            let (_, after) = rects
+                                .iter()
+                                .find(|(pane, _)| pane == id)
+                                .context("file pane")?;
+                            ensure!(after.x == before.x && after.w == before.w);
+                            ensure!(after.y + after.h == bottom.y);
+                        }
+
+                        let mut restored =
+                            crate::grid::workspace::projects::WorkspaceTabs::new(Vec::new());
+                        restored.restore_ex_session(&project.ex_session_snapshot()?)?;
+                        ensure!(restored.active().split_count() == 2);
+                        ensure!(restored.active().active_editor_id() == source);
+                        let other = original
+                            .iter()
+                            .find(|(id, _)| *id != source)
+                            .context("other file")?
+                            .0;
+                        let report_height = concat!(
+                            "powershell.exe -NoProfile -Command \"",
+                            "[IO.File]::WriteAllText('terminal-rows.txt',",
+                            "[Console]::WindowHeight.ToString())\"",
+                        );
+                        workspace.replace_text_in_range(None, report_height, window, cx);
+                        press(workspace, "enter", window, cx)?;
+                        workspace.replace_and_mark_text_in_range(
+                            None,
+                            "zhong",
+                            Some(5..5),
+                            window,
+                            cx,
+                        );
+                        ensure!(workspace.marked_text_range(window, cx) == Some(0..5));
+                        press(workspace, "ctrl-/", window, cx)?;
+                        ensure!(
+                            workspace.editor_rects() == original
+                                && workspace.layout.tree == explorer
+                        );
+                        let project = workspace.projects.active();
+                        ensure!(project.active_editor_id() == source);
+                        ensure!(project.terminal(buffer).is_some_and(|term| !term.exited()));
+                        ensure!(!workspace.accepts_text_input(window, cx));
+                        ensure!(workspace.marked_text_range(window, cx).is_none());
+                        Ok((buffer, other))
+                    })
+                })??;
+
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    if let Ok(text) = fs::read_to_string(&reported_rows)
+                        && let Ok(rows) = text.trim().parse::<usize>()
+                    {
+                        ensure!(rows == 8, "the Windows console reported {rows} text rows");
+                        break;
+                    }
+                    ensure!(
+                        Instant::now() < deadline,
+                        "the hidden shell did not report its height"
+                    );
+                    app.background_executor()
+                        .timer(Duration::from_millis(25))
+                        .await;
+                }
+
+                app.update(|app| {
+                    handle.update(app, |workspace, window, cx| -> Result<()> {
+                        press(workspace, "ctrl-/", window, cx)?;
+                        ensure!(
+                            workspace.projects.active().editor.vim().doc.buffer_number() == buffer
+                        );
+                        ensure!(workspace.accepts_text_input(window, cx));
+                        let panel = workspace.projects.active().active_editor_id();
+                        ensure!(workspace.focus_editor_pane(other, window, cx));
+                        press(workspace, "ctrl-/", window, cx)?;
+                        ensure!(workspace.projects.active().active_editor_id() == panel);
+                        ensure!(workspace.editor_rects().len() == 3);
+                        press(workspace, "ctrl-/", window, cx)?;
+                        ensure!(workspace.projects.active().active_editor_id() == other);
+                        workspace.projects.active_mut().focus_pane(Focus::Manager);
+                        press(workspace, "ctrl-/", window, cx)?;
+                        ensure!(
+                            workspace.projects.active().editor.vim().doc.buffer_number() == buffer
+                        );
+                        press(workspace, "ctrl-/", window, cx)?;
+                        ensure!(workspace.projects.active().focus == Focus::Manager);
+                        Ok(())
+                    })
+                })??;
+                Ok(())
+            },
+        )
     }
 
     /// Match native terminal chords and committed text using the ordinary hint and timeout state.

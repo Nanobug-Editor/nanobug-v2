@@ -2,6 +2,7 @@
 
 mod buffers;
 mod session;
+mod terminal_panel;
 
 use super::{
     Workspace,
@@ -94,6 +95,8 @@ struct EditorPage {
     editor_zoomed: bool,
     /// Optional editor split reserved for `:pedit` on this page.
     preview: Option<PaneId>,
+    /// Placement and return focus of this page's bottom terminal.
+    terminal_panel: Option<terminal_panel::TerminalPanel>,
     /// Ex directory shared by this Tabpage's editor windows.
     directory: DirectorySlot,
 }
@@ -139,6 +142,8 @@ pub(super) struct Project {
     inactive_editors: HashMap<PaneId, EditorWindow>,
     /// Retain PTYs by Ex buffer number even if their last pane is closed.
     terminal_buffers: HashMap<u64, Buffer>,
+    /// Session buffer reused by Ctrl+/ across this project's tabpages.
+    shortcut_terminal: Option<u64>,
     /// Loaded hidden text and unloaded file references keyed by stable Ex number.
     detached_buffers: HashMap<u64, buffers::DetachedBuffer>,
     /// Next available pane ID within this project's lifetime.
@@ -201,12 +206,14 @@ impl Project {
                 splits: EditorSplits::new(0),
                 editor_zoomed: false,
                 preview: None,
+                terminal_panel: None,
                 directory: DirectorySlot::default(),
             }],
             active_page: 0,
             previous_page: None,
             inactive_editors: HashMap::new(),
             terminal_buffers: HashMap::new(),
+            shortcut_terminal: None,
             detached_buffers: HashMap::new(),
             next_pane: 1,
             status,
@@ -329,6 +336,7 @@ impl Project {
             splits: EditorSplits::new(pane),
             editor_zoomed: false,
             preview: None,
+            terminal_panel: None,
             directory: self.tabpage_directory().inherited(),
         }
     }

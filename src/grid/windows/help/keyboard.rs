@@ -33,6 +33,7 @@ const WORKSPACE_EXAMPLES: &[(&str, &str, &str)] = &[
     ("F6", "keyboard.cycle_cursor", "F6"),
     ("Shift+F6", "keyboard.cycle_cursor_back", "Shift+F6"),
     ("F7", "keyboard.reload_cursor", "F7"),
+    ("Ctrl+/", "keyboard.toggle_terminal", "Ctrl+/"),
     ("Ctrl+Up", "keyboard.split_grow_height", "Ctrl+↑"),
     ("Ctrl+Down", "keyboard.split_shrink_height", "Ctrl+↓"),
     ("Ctrl+Left", "keyboard.split_shrink_width", "Ctrl+←"),
@@ -797,10 +798,8 @@ mod tests {
             layout
                 .caps
                 .iter()
-                .find_map(|(cap, bounds)| match cap {
-                    Cap::Named { name, .. } if *name == key => Some(bounds.center()),
-                    _ => None,
-                })
+                .find(|(cap, _)| cap.command(None) == key)
+                .map(|(_, bounds)| bounds.center())
                 .unwrap()
         };
         for (raw, name) in [
@@ -835,6 +834,7 @@ mod tests {
         assert_eq!(keyboard.selection.command, "Escape");
         keyboard.toggle_modifier(Modifier::Ctrl);
         for (raw, name, description, keys) in [
+            ("/", "/", "keyboard.toggle_terminal", "Ctrl+/"),
             ("up", "Up", "keyboard.split_grow_height", "Ctrl+↑"),
             ("down", "Down", "keyboard.split_shrink_height", "Ctrl+↓"),
             ("left", "Left", "keyboard.split_shrink_width", "Ctrl+←"),
