@@ -3634,7 +3634,7 @@ dependencies = [
 
 [[package]]
 name = "nanobug"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3759,6 +3759,15 @@ dependencies = [
  "nanobug-probe-wire",
  "rquickjs",
  "wasmtime",
+]
+
+[[package]]
+name = "nanobug-sql-plugin"
+version = "0.1.0"
+dependencies = [
+ "nanobug-plugin-sdk",
+ "serde_json",
+ "unicode-ident",
 ]
 
 [[package]]

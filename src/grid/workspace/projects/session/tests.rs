@@ -228,6 +228,42 @@ fn restores_project_pages_panes_and_file_views_without_drafts() -> Result<()> {
     Ok(())
 }
 
+/// Share a new buffer override across restored panes without persisting the old override.
+#[test]
+fn restored_sql_panes_share_buffer_dialect() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    let path = root.join("query.sql");
+    fs::write(&path, "SELECT 42;\n")?;
+    let mut project = Project::new(root.clone(), None);
+    project.editor.open(path.clone(), 0.)?;
+    let first = project.active_editor_id();
+    project.editor.set_sql_dialect(Some("postgresql"));
+    assert!(project.open_split(
+        SplitAxis::Columns,
+        true,
+        SplitDocument::File(path, None),
+        Rect {
+            x: 0,
+            y: 0,
+            w: 120,
+            h: 40,
+        },
+        0.,
+    )?);
+    let second = project.active_editor_id();
+    assert_ne!(second, first);
+    assert_eq!(project.editor.buffer().sql_dialect(), Some("postgresql"));
+
+    let mut restored = ProjectSnapshot::capture(&project).restore(root)?;
+    assert_eq!(restored.active_editor_id(), second);
+    assert_eq!(restored.editor.buffer().sql_dialect(), None);
+    restored.editor.set_sql_dialect(Some("sqlite"));
+    let other = restored.editor_by_id(first).unwrap().buffer();
+    assert_eq!(other.sql_dialect(), Some("sqlite"));
+    Ok(())
+}
+
 /// Keep the most recent snapshot, skip missing file labels and honor an explicit file request.
 #[test]
 fn skips_missing_files_and_rejects_an_older_write_after_close() -> Result<()> {

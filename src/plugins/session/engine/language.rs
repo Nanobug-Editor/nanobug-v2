@@ -18,6 +18,8 @@ pub(super) struct Pending {
     key: Key,
     generation: u64,
     version: Version,
+    /// SQL routing at original invocation, checked across asynchronous host services.
+    sql_generation: Option<u64>,
     deadline: Instant,
     reply: Option<Answer>,
     kind: CallKind,
@@ -42,6 +44,7 @@ impl Pending {
             key,
             generation,
             version: call.version,
+            sql_generation: call.sql_generation,
             deadline: call.deadline,
             reply: call.reply,
             kind: call.kind,
@@ -244,6 +247,7 @@ impl Engine {
             || self.installation.busy(&key.namespace)
             || !self.lifecycle.wanted.contains_key(key)
             || settings_changed
+            || pending.sql_generation != self.sql_generation(key)
             || !self
                 .lifecycle
                 .runtimes
@@ -303,6 +307,9 @@ impl Engine {
         version: Version,
         mut features: DocumentFeatures,
     ) {
+        if !self.sql_dispatch_allowed(key) {
+            return;
+        }
         let Some((doc, version)) = self.active_document(key).zip(version) else {
             return;
         };
@@ -366,10 +373,12 @@ impl Engine {
                     .wanted
                     .get(key)
                     .is_some_and(|module| module.provides.contains(&Provider::Document))
-                    && self
-                        .records
-                        .get(&key.namespace)
-                        .is_some_and(|record| record.grants.contains(&Permission::ReadDocument))
+                    && self.records.get(&key.namespace).is_some_and(|record| {
+                        record.grants.contains(&Permission::ReadDocument)
+                            && (record.release.manifest.id != nanobug_plugin_sdk::sql::PACKAGE_ID
+                                || self.lifecycle.sql_owners.get(&key.instance.project)
+                                    == Some(&key.namespace))
+                    })
                     && self
                         .lifecycle
                         .runtimes

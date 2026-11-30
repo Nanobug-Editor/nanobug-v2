@@ -382,6 +382,22 @@ impl Engine {
         (active, projects, dialects, filetypes, visible_syntax, saves): Projects,
     ) {
         let types_changed = self.document_filetypes != filetypes;
+        let sql_document_changed = self
+            .records
+            .values()
+            .any(|record| record.release.manifest.id == nanobug_plugin_sdk::sql::PACKAGE_ID)
+            && (self.projects.len() != projects.len()
+                || projects.iter().any(|project| {
+                    let old = self
+                        .projects
+                        .get(&project.id)
+                        .and_then(|old| old.document.as_deref());
+                    old.map(|doc| (doc.opening, doc.path.as_deref()))
+                        != project
+                            .document
+                            .as_deref()
+                            .map(|doc| (doc.opening, doc.path.as_deref()))
+                }));
         self.document_filetypes = filetypes;
         self.document_saves = saves;
         self.builtin_syntax.visible = visible_syntax;
@@ -412,8 +428,14 @@ impl Engine {
             self.changed = true;
         }
         self.config.projects(self.projects.values());
-        if self.sql_dialects.update(&self.projects, dialects) || types_changed {
+        if self.sql_dialects.update(&self.projects, dialects)
+            || types_changed
+            || sql_document_changed
+        {
             self.reconcile();
+            if sql_document_changed {
+                self.sync_analyzers();
+            }
         }
     }
 

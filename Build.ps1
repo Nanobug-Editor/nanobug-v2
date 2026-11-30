@@ -1,8 +1,46 @@
 ﻿# Build the Windows editor and package its portable release.
+param([ValidateSet('sql')][string]$Plugin)
+
 $ErrorActionPreference = 'Stop'
 $restartEditor = $false
 Push-Location -LiteralPath $PSScriptRoot
 try {
+    if ($Plugin -eq 'sql') {
+        cargo build --release --locked --offline -p nanobug-sql-plugin --target wasm32-unknown-unknown
+        if ($LASTEXITCODE -ne 0) { throw 'SQL plugin build failed.' }
+        $sqlOutput = Join-Path $PSScriptRoot 'dist/language-plugins'
+        New-Item -ItemType Directory -Path $sqlOutput -Force | Out-Null
+        $sqlArchive = Join-Path $sqlOutput 'nanobug-sql-plugin.zip'
+        $sqlCandidate = Join-Path $sqlOutput ('.sql-' + [Guid]::NewGuid().ToString('N') + '.zip')
+        $sqlFiles = @(
+            (Join-Path $PSScriptRoot 'plugins/languages/sql/nanobug-plugin.toml')
+            (Join-Path $PSScriptRoot 'plugins/languages/sql/detect.js')
+            (Join-Path $PSScriptRoot 'target/wasm32-unknown-unknown/release/nanobug_sql_plugin.wasm')
+        )
+        try {
+            Compress-Archive -LiteralPath $sqlFiles -DestinationPath $sqlCandidate
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $archive = [IO.Compression.ZipFile]::OpenRead($sqlCandidate)
+            try {
+                if ($archive.Entries.Count -ne $sqlFiles.Count) { throw 'Unexpected SQL ZIP entries.' }
+                foreach ($file in $sqlFiles) {
+                    $entry = $archive.GetEntry([IO.Path]::GetFileName($file))
+                    if (!$entry -or $entry.Length -ne (Get-Item -LiteralPath $file).Length) {
+                        throw "Invalid SQL ZIP entry for $file."
+                    }
+                }
+            } finally { $archive.Dispose() }
+            if ([IO.File]::Exists($sqlArchive)) {
+                [IO.File]::Replace($sqlCandidate, $sqlArchive, [NullString]::Value)
+            } else {
+                [IO.File]::Move($sqlCandidate, $sqlArchive)
+            }
+        } finally {
+            if ([IO.File]::Exists($sqlCandidate)) { [IO.File]::Delete($sqlCandidate) }
+        }
+        Write-Output $sqlArchive
+        return
+    }
     cargo build --release --locked --offline -p nanobug -p nanobug-plugin-runtime
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
     $outputPath = Join-Path $PSScriptRoot 'dist'

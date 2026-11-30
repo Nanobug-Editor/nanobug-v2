@@ -2,9 +2,22 @@
 
 use super::*;
 use crate::grid::workspace::layout::Focus;
-use nanobug::plugins::session::LanguageServerPhase;
+use nanobug::plugins::session::{ActiveSqlDialect, LanguageServerPhase};
 
 impl Workspace {
+    /// Resolve the SQL selection only while it belongs to the visible editor buffer.
+    pub(in crate::grid::workspace) fn active_sql_dialect(&self) -> Option<&ActiveSqlDialect> {
+        let project = self.projects.active_project()?;
+        if project.hidden_pane == Some(Focus::Editor) || project.focus != Focus::Editor {
+            return None;
+        }
+        let document = &project.editor.vim().doc;
+        let selection = self.plugins.view.sql_dialects.get(&project.plugin_scope)?;
+        selection
+            .matches(document.opening, document.path.as_deref())
+            .then_some(selection)
+    }
+
     /// Return the server phase for the visible document or its open project.
     pub(in crate::grid::workspace) fn active_language_server_status(
         &self,
@@ -113,10 +126,19 @@ impl Workspace {
                             .update(|window, cx| {
                                 view.update(cx, |workspace, cx| {
                                     let previous_server = workspace.active_language_server_status();
+                                    let previous_dialect = workspace.active_sql_dialect().cloned();
                                     workspace.plugins.update_view();
                                     let restored_surface = workspace.reattach_project_surface();
-                                    let server_changed =
-                                        previous_server != workspace.active_language_server_status();
+                                    let dialect_changed = previous_dialect.as_ref() != workspace.active_sql_dialect();
+                                    let footer_changed = previous_server != workspace.active_language_server_status() || dialect_changed;
+                                    if dialect_changed {
+                                        workspace.dismiss_completion(cx);
+                                        if workspace.plugins.language.as_ref().is_some_and(|results| results.is_completion()) {
+                                            workspace.plugins.language = None;
+                                            workspace.plugins.open = false;
+                                            workspace.plugin_refresh(window, cx);
+                                        }
+                                    }
                                     if let Some(session) = &workspace.plugins.session {
                                         for (&id, request) in &workspace.plugins.view.text_measurements {
                                             let value = request.lines.iter().zip(request.prepared.iter()).map(|(line, prepared)| {
@@ -144,7 +166,7 @@ impl Workspace {
                                         workspace.repaint([nanobug::animation::scroll::ScrollInput::Advance; 3], window, cx);
                                     } else {
                                         workspace.sync_plugin_projects();
-                                        if server_changed {
+                                        if footer_changed {
                                             workspace.refresh_footer(cx);
                                             cx.notify();
                                         }

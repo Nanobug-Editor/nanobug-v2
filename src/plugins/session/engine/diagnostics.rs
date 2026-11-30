@@ -20,6 +20,8 @@ pub(super) struct Check {
     path: Option<PathBuf>,
     /// The package, file type and settings used to compute this result.
     generation: u64,
+    /// Active unified SQL route that produced this result.
+    sql_generation: Option<u64>,
     filetype: Option<String>,
     settings: [u64; 3],
     phase: Phase,
@@ -99,6 +101,7 @@ impl Engine {
                 continue;
             };
             let generation = runtime.generation;
+            let sql_generation = self.sql_generation(key);
             let settings = self.config.settings_revision(project.id);
             for doc in project.document.iter().chain(&project.open_documents) {
                 let active = project
@@ -117,6 +120,7 @@ impl Engine {
                     check.revision == doc.revision
                         && check.path == doc.path
                         && check.generation == generation
+                        && check.sql_generation == sql_generation
                         && check.settings == settings
                         && check.filetype.as_deref() == filetype
                 });
@@ -131,6 +135,7 @@ impl Engine {
                     revision: doc.revision,
                     path: doc.path.clone(),
                     generation,
+                    sql_generation,
                     settings,
                     filetype: filetype.map(str::to_owned),
                     phase: Phase::Waiting(now + Duration::from_millis(200)),

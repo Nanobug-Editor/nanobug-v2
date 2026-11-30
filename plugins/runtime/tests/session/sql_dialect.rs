@@ -67,6 +67,13 @@ fn release_archives() -> PathBuf {
         .unwrap_or_else(|| root.join("dist/language-plugins"))
 }
 
+/// Find independent dialect packages retained outside the current release directory.
+fn legacy_release_archives() -> PathBuf {
+    std::env::var_os("NANOBUG_LEGACY_SQL_ARCHIVES")
+        .map(PathBuf::from)
+        .unwrap_or_else(release_archives)
+}
+
 /// Use the same installed dialect and project for a different feature module.
 fn feature_module(key: &Key, module: &str) -> Key {
     let mut feature = key.clone();
@@ -74,18 +81,607 @@ fn feature_module(key: &Key, module: &str) -> Key {
     feature
 }
 
-/// Exercise installed guests, dialect-specific diagnostics, and the shared offline formatter.
+/// Install the unified release archive through the same path as an ordinary ZIP.
+fn install_unified(editor: &Session) -> Key {
+    let namespace = install(
+        editor,
+        release_archives().join("nanobug-sql-plugin.zip"),
+        "0.1.0",
+    );
+    Key {
+        namespace,
+        instance: Instance {
+            project: 1,
+            module: "document".into(),
+        },
+    }
+}
+
+/// Set or clear the saved `dialect` for the fixture's project through the host.
+fn save_dialect(editor: &Session, dialect: Option<&str>) -> Result<(), String> {
+    let (reply, result) = async_channel::bounded(1);
+    editor
+        .send(Action::SetProjectSqlDialect {
+            project: 1,
+            dialect: dialect.map(str::to_owned),
+            reply,
+        })
+        .unwrap();
+    result.recv_blocking().unwrap()
+}
+
+/// Drive the unified guest with real saved and buffer choices and verify its offline vocabulary.
 #[test]
-#[ignore = "requires the language release ZIPs plus sqlfluff-lsp and sqlfluff on PATH"]
+#[ignore = "requires the built unified SQL release ZIP"]
+fn unified_sql_uses_all_dialects_and_restores_project_defaults() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let editor = session(&profile, false);
+    let owner = install_unified(&editor);
+    let mut project = project(temp.path(), 1);
+    project.document = Some(Arc::new(DocumentSnapshot {
+        opening: 1,
+        revision: 0,
+        path: Some(project.root.join("default.sql")),
+        text: "SHOW".into(),
+    }));
+    editor.projects(Some(1), vec![project.clone()]);
+    wait(&editor, |view| view.sql_dialects.contains_key(&1));
+    save_dialect(&editor, Some("mysql")).unwrap();
+    let default = |editor: &Session| {
+        wait(editor, |view| {
+            view.sql_dialects
+                .get(&1)
+                .is_some_and(|selection| selection.id == "mysql" && selection.opening == 1)
+                && view.modules.get(&feature_module(&owner, "mysql")) == Some(&State::Ready)
+        })
+    };
+    default(&editor);
+    assert!(save_dialect(&editor, Some("unknown")).is_err());
+    let first = project.document.as_ref().unwrap().clone();
+    for (revision, (id, prefix, term)) in [
+        ("access-sql", "TRA", "TRANSFORM"),
+        ("clickhouse", "PREWH", "PREWHERE"),
+        ("databricks-sql", "OPTIM", "OPTIMIZE"),
+        ("db2", "OPTI", "OPTIMIZE FOR"),
+        ("duckdb", "QUAL", "QUALIFY"),
+        ("googlesql", "UNN", "UNNEST"),
+        ("h2", "SCRIP", "SCRIPT TO"),
+        ("mariadb", "REPLA", "REPLACE INTO"),
+        ("mysql", "SHOW", "SHOW TABLES"),
+        ("oracle-sql", "ROWNU", "ROWNUM"),
+        ("postgresql", "RETUR", "RETURNING"),
+        ("snowflake", "QUAL", "QUALIFY"),
+        ("sqlite", "PRA", "PRAGMA"),
+        ("tsql", "G", "GO"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        project.document = Some(Arc::new(DocumentSnapshot {
+            opening: 2,
+            revision: revision as u64,
+            path: Some(project.root.join("override.sql")),
+            text: prefix.into(),
+        }));
+        editor.projects_with_sql_dialects(
+            Some(1),
+            vec![project.clone()],
+            BTreeMap::from([(1, id.to_owned())]),
+        );
+        let complete = feature_module(&owner, id);
+        wait(&editor, |view| {
+            view.sql_dialects
+                .get(&1)
+                .is_some_and(|selection| selection.id == id && selection.opening == 2)
+                && view.modules.get(&complete) == Some(&State::Ready)
+        });
+        let output = request(
+            &editor,
+            &complete,
+            PluginEvent::Complete {
+                offset: prefix.len(),
+            },
+        )
+        .unwrap()
+        .output;
+        assert!(
+            output
+                .completion_items
+                .iter()
+                .any(|item| item.label == term),
+            "{id}: {term}"
+        );
+    }
+    project.document = Some(first);
+    editor.projects(Some(1), vec![project.clone()]);
+    default(&editor);
+    drop(editor);
+    let reopened = session(&profile, false);
+    reopened.projects(Some(1), vec![project]);
+    default(&reopened);
+    save_dialect(&reopened, None).unwrap();
+    wait(&reopened, |view| {
+        view.sql_dialects
+            .get(&1)
+            .is_some_and(|selection| selection.id == "generic")
+    });
+}
+
+/// Open files in a mixed project and verify each precedence level through the session view.
+#[test]
+#[ignore = "requires the built unified SQL release ZIP"]
+fn unified_sql_routes_mixed_directories_and_renames() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let _owner = install_unified(&editor);
+    let mut project = project(temp.path(), 1);
+    let config = project.root.join(".nb/plugin-setting");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("sql.toml"),
+        r#"
+[dialectByDirectory]
+"migrations/postgres" = "postgresql"
+"migrations/postgres/fixture" = "sqlite"
+"queries/tsql" = "tsql"
+"queries/invalid" = "unknown"
+"../outside" = "tsql"
+"#,
+    )
+    .unwrap();
+    let check = |project: &mut Project, path: &str, override_id: Option<&str>, expected: &str| {
+        let full = project.root.join(path);
+        project.document = Some(Arc::new(DocumentSnapshot {
+            opening: 1,
+            revision: 0,
+            path: Some(full.clone()),
+            text: "SELECT 1;".into(),
+        }));
+        editor.projects_with_sql_dialects(
+            Some(1),
+            vec![project.clone()],
+            override_id
+                .into_iter()
+                .map(|id| (1, id.to_owned()))
+                .collect(),
+        );
+        let view = wait(&editor, |view| {
+            view.sql_dialects
+                .get(&1)
+                .is_some_and(|selection| selection.path == full)
+        });
+        assert_eq!(view.sql_dialects[&1].id, expected, "{path}");
+        assert!(view.sql_dialects[&1].directory_warning.is_some());
+    };
+    check(
+        &mut project,
+        "migrations/postgres/sample.sql",
+        None,
+        "postgresql",
+    );
+    save_dialect(&editor, Some("mysql")).unwrap();
+    check(
+        &mut project,
+        "migrations/postgres/fixture/sample.SQL",
+        None,
+        "sqlite",
+    );
+    check(
+        &mut project,
+        "migrations/postgres-copy/sample.sql",
+        None,
+        "mysql",
+    );
+    check(&mut project, "queries/tsql/sample.sql", None, "tsql");
+    check(
+        &mut project,
+        "queries/tsql/sample.pgsql",
+        None,
+        "postgresql",
+    );
+    check(
+        &mut project,
+        "queries/tsql/override.sql",
+        Some("sqlite"),
+        "sqlite",
+    );
+    check(&mut project, "queries/tsql/renamed.sql", None, "tsql");
+    check(&mut project, "queries/invalid/sample.sql", None, "mysql");
+    let moved = temp.path().join("new-root");
+    let file = moved.join("queries/tsql/sample.sql");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    project.root = moved;
+    Arc::make_mut(project.document.as_mut().unwrap()).path = Some(file.clone());
+    editor.projects(Some(1), vec![project]);
+    let view = wait(&editor, |view| {
+        view.sql_dialects
+            .get(&1)
+            .is_some_and(|selection| selection.path == file)
+    });
+    assert_eq!(view.sql_dialects[&1].id, "generic");
+    assert!(view.sql_dialects[&1].directory_warning.is_none());
+}
+
+/// Verify authorized prelaunch and diagnostic isolation in the real unified package.
+#[test]
+#[ignore = "requires the unified SQL ZIP and SQLFluff's language server and CLI on PATH"]
+fn unified_sql_reports_diagnostics_for_the_current_dialect() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let owner = install_unified(&editor);
+    let mut project = project(temp.path(), 1);
+    project.document = Some(Arc::new(DocumentSnapshot {
+        opening: 1,
+        revision: 0,
+        path: Some(project.root.join("README.md")),
+        text: "# Fixture".into(),
+    }));
+    editor.projects(Some(1), vec![project.clone()]);
+    save_dialect(&editor, Some("postgresql")).unwrap();
+    let postgres = feature_module(&owner, "postgresql");
+    let status = |view: &View| {
+        view.language_servers
+            .get(&1)
+            .map(|status| status.document.is_none())
+    };
+    let before = wait(&editor, |view| view.modules.contains_key(&postgres));
+    assert!(status(&before).is_none());
+    editor.send(Action::SetProjectExecution(1, true)).unwrap();
+    wait(&editor, |view| status(view) == Some(true));
+    let file = project.root.join("untouched.sql");
+    fs::write(&file, "SELECT 42;\n").unwrap();
+    // The same unsaved revision is interpreted under each selected dialect.
+    project.document = Some(Arc::new(DocumentSnapshot {
+        opening: 2,
+        revision: 0,
+        path: Some(file.clone()),
+        text: "SELECT [x] from [dbo].[test];\n".into(),
+    }));
+    for (id, parse_error) in [("postgresql", true), ("tsql", false), ("postgresql", true)] {
+        editor.projects_with_sql_dialects(
+            Some(1),
+            vec![project.clone()],
+            BTreeMap::from([(1, id.into())]),
+        );
+        let provider = feature_module(&owner, id);
+        let view = wait(&editor, |view| {
+            view.sql_dialects
+                .get(&1)
+                .is_some_and(|selection| selection.id == id)
+                && view
+                    .document_diagnostics
+                    .get(&(provider.clone(), 2))
+                    .is_some_and(|data| data.version == (2, 0))
+        });
+        assert!(
+            view.document_diagnostics
+                .keys()
+                .all(|(key, _)| key == &provider)
+        );
+        assert_eq!(
+            view.document_diagnostics[&(provider, 2)]
+                .diagnostics
+                .iter()
+                .any(|diag| diag.message.starts_with("PRS:")),
+            parse_error,
+            "{id}"
+        );
+    }
+    project.document = Some(Arc::new(DocumentSnapshot {
+        opening: 3,
+        revision: 0,
+        path: Some(project.root.join("sqlite.sql")),
+        text: "SELECT id from account;\n".into(),
+    }));
+    editor.projects_with_sql_dialects(
+        Some(1),
+        vec![project],
+        BTreeMap::from([(1, "sqlite".into())]),
+    );
+    let sqlite = feature_module(&owner, "sqlite");
+    let view = wait(&editor, |view| {
+        view.document_diagnostics.contains_key(&(sqlite.clone(), 3))
+    });
+    assert_eq!(view.document_diagnostics.len(), 1);
+    assert!(
+        !view.document_diagnostics[&(sqlite, 3)]
+            .diagnostics
+            .iter()
+            .any(|diag| diag.message.starts_with("PRS:"))
+    );
+    editor.send(Action::SetProjectExecution(1, false)).unwrap();
+    wait(&editor, |view| {
+        view.language_servers.is_empty() && view.document_diagnostics.is_empty()
+    });
+    assert_eq!(fs::read_to_string(file).unwrap(), "SELECT 42;\n");
+}
+
+/// Recover an existing provider when the new installation cannot open its SQL worker.
+#[test]
+fn unified_sql_keeps_the_legacy_provider_after_load_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let legacy = install(
+        &editor,
+        sql_bundle(temp.path(), "postgresql", "pgsql", "ILIKE"),
+        "1.0.0",
+    );
+    let archive = temp.path().join("sql.zip");
+    bundle_guest(
+        &archive,
+        r#"name = "SQL"
+id = "sql"
+version = "1.0.0"
+permissions = ["read_document"]
+[engines]
+nanobug = "^0.1.0"
+[[modules]]
+id = "generic"
+wasm = "main.wasm"
+provides = ["complete"]
+document_extensions = ["sql"]
+"#,
+        "return true;",
+        "{}",
+        true,
+    );
+    let unified = install(&editor, archive, "1.0.0");
+    let mut project = project(temp.path(), 1);
+    project.document = Some(Arc::new(DocumentSnapshot {
+        opening: 1,
+        revision: 0,
+        path: Some(project.root.join("queries.sql")),
+        text: "SELECT 1".into(),
+    }));
+    editor.projects(Some(1), vec![project]);
+    let broken = Key {
+        namespace: unified,
+        instance: Instance {
+            project: 1,
+            module: "generic".into(),
+        },
+    };
+    let legacy = Key {
+        namespace: legacy,
+        instance: Instance {
+            project: 1,
+            module: "language".into(),
+        },
+    };
+    wait(&editor, |view| {
+        matches!(view.modules.get(&broken), Some(State::Failed(_)))
+    });
+    let view = editor.view();
+    assert_ne!(view.modules.get(&legacy), Some(&State::Unmatched));
+    wait(&editor, |view| {
+        view.modules.get(&legacy) == Some(&State::Ready)
+    });
+    assert!(request(&editor, &legacy, PluginEvent::Complete { offset: 0 }).is_ok());
+    assert!(request(&editor, &broken, PluginEvent::Complete { offset: 0 }).is_err());
+}
+
+/// Change the active provider in an existing profile and verify the old choice on reopen.
+#[test]
+#[ignore = "requires the built unified SQL release ZIP"]
+fn unified_sql_takes_over_and_disabling_restores_legacy() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path().join("profile");
+    let editor = session(&profile, false);
+    let namespace = install(
+        &editor,
+        sql_bundle(temp.path(), "postgresql", "pgsql", "ILIKE"),
+        "1.0.0",
+    );
+    let legacy = Key {
+        namespace,
+        instance: Instance {
+            project: 1,
+            module: "language".into(),
+        },
+    };
+    let mut project = project(temp.path(), 1);
+    project.document = Some(Arc::new(DocumentSnapshot {
+        opening: 1,
+        revision: 0,
+        path: Some(project.root.join("query.sql")),
+        text: "ILI".into(),
+    }));
+    editor.projects(Some(1), vec![project.clone()]);
+    wait(&editor, |view| {
+        view.modules.get(&legacy) == Some(&State::Ready)
+    });
+    save_dialect(&editor, Some("postgresql")).unwrap();
+    let unified = feature_module(&install_unified(&editor), "postgresql");
+    wait(&editor, |view| {
+        view.modules.get(&unified) == Some(&State::Ready)
+            && view.modules.get(&legacy) == Some(&State::Unmatched)
+    });
+    assert!(request(&editor, &legacy, PluginEvent::Complete { offset: 3 }).is_err());
+    assert_eq!(
+        request(&editor, &unified, PluginEvent::Complete { offset: 3 })
+            .unwrap()
+            .output
+            .completion_items[0]
+            .label,
+        "ILIKE"
+    );
+    let identity = editor
+        .view()
+        .installed
+        .iter()
+        .find(|record| record.release.manifest.id == "sql")
+        .unwrap()
+        .release
+        .manifest
+        .identity();
+    let scope = ConfigScope::Project(1);
+    let mut rejected = nanobug::plugins::session::Config::default();
+    rejected
+        .plugin_mut(identity)
+        .rules
+        .insert("postgresql".into(), Rule::Script("return false;".into()));
+    editor.send(Action::StageConfig(scope, rejected)).unwrap();
+    editor.send(Action::ApplyConfig(scope)).unwrap();
+    wait(&editor, |view| {
+        view.modules.get(&legacy) == Some(&State::Ready)
+            && view.modules.get(&unified) == Some(&State::Unmatched)
+    });
+    assert!(request(&editor, &unified, PluginEvent::Complete { offset: 3 }).is_err());
+    editor
+        .send(Action::StageConfig(
+            scope,
+            nanobug::plugins::session::Config::default(),
+        ))
+        .unwrap();
+    editor.send(Action::ApplyConfig(scope)).unwrap();
+    wait(&editor, |view| {
+        view.modules.get(&unified) == Some(&State::Ready)
+            && view.modules.get(&legacy) == Some(&State::Unmatched)
+    });
+    editor
+        .send(Action::SetEnabled(unified.namespace.clone(), false))
+        .unwrap();
+    let ready = |editor: &Session| {
+        wait(editor, |view| {
+            view.modules.get(&legacy) == Some(&State::Ready)
+                && view.modules.get(&unified) == Some(&State::Disabled)
+        })
+    };
+    ready(&editor);
+    drop(editor);
+    let reopened = session(&profile, false);
+    reopened.projects(Some(1), vec![project]);
+    assert_eq!(ready(&reopened).installed.len(), 2);
+    assert_eq!(
+        request(&reopened, &legacy, PluginEvent::Complete { offset: 3 })
+            .unwrap()
+            .output
+            .completion_items[0]
+            .label,
+        "ILIKE"
+    );
+}
+
+/// Check highlighter, outline, folding, offline completion and formatter with one real package.
+#[test]
+#[ignore = "requires the built unified SQL release ZIP"]
+fn unified_sql_archive_presents_and_formats_ordinary_sql() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let owner = install_unified(&editor);
+    let mut project = project(temp.path(), 1);
+    let path = project.root.join("test.sql");
+    let originally =
+        "CREATE TABLE sample (\n    id INT\n);\nSELECT  id,title FROM account WHERE id = 1;";
+    fs::write(&path, originally).unwrap();
+    for (opening, (path, module, text, prefix, term)) in [
+        (path.clone(), "generic", originally, "SEL", "SELECT"),
+        (
+            project.root.join("query.PSQL"),
+            "postgresql",
+            originally,
+            "ILI",
+            "ILIKE",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let opening = opening as u64 + 1;
+        project.document = Some(Arc::new(DocumentSnapshot {
+            opening,
+            revision: 0,
+            path: Some(path),
+            text: text.into(),
+        }));
+        editor.projects(Some(1), vec![project.clone()]);
+        let complete = feature_module(&owner, module);
+        let format = feature_module(&owner, "format");
+        let view = wait(&editor, |view| {
+            view.modules.get(&complete) == Some(&State::Ready)
+                && view.modules.get(&format) == Some(&State::Ready)
+                && view
+                    .document_presentations
+                    .get(&owner)
+                    .is_some_and(|value| value.version == (opening, 0))
+        });
+        let presentation = &view.document_presentations[&owner].features;
+        assert_eq!(view.installed.len(), 1);
+        assert_eq!(view.sql_dialects[&1].id, module);
+        assert!(!presentation.highlights.is_empty() && !presentation.folds.is_empty());
+        assert!(
+            presentation
+                .symbols
+                .iter()
+                .any(|symbol| symbol.name == "sample")
+        );
+        assert!(
+            request(
+                &editor,
+                &format,
+                PluginEvent::Format {
+                    selection: None,
+                    path: None
+                }
+            )
+            .unwrap()
+            .output
+            .edits[0]
+                .text
+                .contains("account")
+        );
+
+        let doc = Arc::make_mut(project.document.as_mut().unwrap());
+        doc.revision += 1;
+        doc.text = prefix.into();
+        editor.projects(Some(1), vec![project.clone()]);
+        let result = request(
+            &editor,
+            &complete,
+            PluginEvent::Complete {
+                offset: prefix.len(),
+            },
+        )
+        .unwrap();
+        assert!(
+            result
+                .output
+                .completion_items
+                .iter()
+                .any(|item| item.label == term)
+        );
+    }
+    let doc = Arc::make_mut(project.document.as_mut().unwrap());
+    doc.revision += 1;
+    doc.text = "DELIMITER $$\nSELECT 1$$".into();
+    editor.projects(Some(1), vec![project]);
+    let output = request(
+        &editor,
+        &feature_module(&owner, "format"),
+        PluginEvent::Format {
+            selection: None,
+            path: None,
+        },
+    )
+    .unwrap()
+    .output;
+    assert!(output.edits.is_empty() && output.format_error.is_some());
+    assert_eq!(fs::read_to_string(path).unwrap(), originally);
+}
+
+/// Exercise real legacy archives, then hand their live provider over and back.
+#[test]
+#[ignore = "requires legacy and unified SQL ZIPs plus sqlfluff-lsp and sqlfluff on PATH"]
 fn sql_dialect_release_packages_route_presented_features() {
-    let archives = release_archives();
+    let archives = legacy_release_archives();
     let temp = tempfile::tempdir().unwrap();
     let editor = session(&temp.path().join("profile"), false);
     let mut project = project(temp.path(), 1);
     let install_dialect = |id| {
         let archive = archives.join(format!("nanobug-{id}-plugin.zip"));
         assert!(archive.is_file(), "missing {}", archive.display());
-        let namespace = install(&editor, archive, "0.2.2");
+        let namespace = install(&editor, archive, "0.2.4");
         Key {
             namespace,
             instance: Instance {
@@ -211,6 +807,41 @@ fn sql_dialect_release_packages_route_presented_features() {
             expects_parse_error
         );
     }
+    let unified = feature_module(&install_unified(&editor), "tsql");
+    let verify_tsql = |active: &Key, standby: &Key| {
+        let view = wait(&editor, |view| {
+            view.modules.get(active) == Some(&State::Ready)
+                && matches!(
+                    view.modules.get(standby),
+                    Some(State::Unmatched | State::Disabled)
+                )
+                && view.document_diagnostics.len() == 1
+                && view
+                    .document_diagnostics
+                    .get(&(active.clone(), 1))
+                    .is_some_and(|diagnostics| diagnostics.version == (1, 4))
+        });
+        assert!(
+            !view.document_diagnostics[&(active.clone(), 1)]
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.starts_with("PRS:"))
+        );
+        assert!(request(&editor, standby, completion("")).is_err());
+        assert!(
+            request(&editor, active, completion(""))
+                .unwrap()
+                .output
+                .completion_items
+                .iter()
+                .any(|item| item.label == "TOP")
+        );
+    };
+    verify_tsql(&unified, &tsql);
+    editor
+        .send(Action::SetEnabled(unified.namespace.clone(), false))
+        .unwrap();
+    verify_tsql(&tsql, &unified);
     assert_eq!(fs::read_to_string(path).unwrap(), on_disk);
 }
 
@@ -223,13 +854,13 @@ fn sql_project_prelaunch_uses_the_authorized_saved_dialect() {
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path().join("profile");
     let editor = session(&profile, false);
-    let archives = release_archives();
+    let archives = legacy_release_archives();
     let mut project = project(temp.path(), 1);
     let install_dialect = |id| Key {
         namespace: install(
             &editor,
             archives.join(format!("nanobug-{id}-plugin.zip")),
-            "0.2.2",
+            "0.2.4",
         ),
         instance: Instance {
             project: project.id,
@@ -359,6 +990,71 @@ fn request(
         })
         .unwrap();
     response.recv_blocking().unwrap()
+}
+
+/// Install one package and observe which completion provider follows each SQL file.
+#[test]
+fn unified_sql_selects_dedicated_suffixes_and_a_generic_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let archive = temp.path().join("sql.zip");
+    let mut manifest = String::from(
+        "name = 'SQL'\nid = 'sql'\nversion = '1.0.0'\npermissions = ['read_document']\n[engines]\nnanobug = '^0.1.0'\n",
+    );
+    for id in [
+        "generic",
+        "postgresql",
+        "tsql",
+        "oracle-sql",
+        "googlesql",
+        "db2",
+    ] {
+        manifest.push_str(&format!(
+            "[[modules]]\nid = '{id}'\nwasm = 'main.wasm'\nrule = 'detect.js'\nprovides = ['complete']\ndocument_extensions = ['sql', 'pgsql', 'psql', 'tsql', 'pls', 'plsql', 'pks', 'pkb', 'bqsql', 'db2']\n"
+        ));
+    }
+    bundle_guest(&archive, &manifest, "return true;", "{}", false);
+    let namespace = install(&editor, archive, "1.0.0");
+    let owner = |module: &str| Key {
+        namespace: namespace.clone(),
+        instance: Instance {
+            project: 1,
+            module: module.to_owned(),
+        },
+    };
+    let mut project = project(temp.path(), 1);
+    for (opening, (path, expected, other)) in [
+        ("one.PGSQL", "postgresql", "generic"),
+        ("two.SQL", "generic", "postgresql"),
+        ("query.tsql", "tsql", "generic"),
+        ("body.pkb", "oracle-sql", "generic"),
+        ("report.bqsql", "googlesql", "generic"),
+        ("data.db2", "db2", "generic"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        project.document = Some(Arc::new(DocumentSnapshot {
+            opening: opening as u64 + 1,
+            revision: 0,
+            path: Some(project.root.join(path)),
+            text: "SELECT 1".into(),
+        }));
+        editor.projects(Some(1), vec![project.clone()]);
+        let expected = owner(expected);
+        let other = owner(other);
+        let view = wait(&editor, |view| {
+            view.modules.get(&expected) == Some(&State::Ready)
+                && matches!(
+                    view.modules.get(&other),
+                    Some(State::Ready | State::Unmatched)
+                )
+        });
+        assert_eq!(view.installed.len(), 1);
+        assert_eq!(view.modules.get(&other), Some(&State::Unmatched), "{path}");
+        assert!(request(&editor, &expected, PluginEvent::Complete { offset: 0 }).is_ok());
+        assert!(request(&editor, &other, PluginEvent::Complete { offset: 0 }).is_err());
+    }
 }
 
 #[test]

@@ -1,0 +1,139 @@
+name = "SQL"
+id = "sql"
+version = "0.1.0"
+description = "SQL syntax, completion, formatting and diagnostics for 14 dialects."
+permissions = ["read_project", "read_document", "edit_document", "run_tool"]
+
+[engines]
+nanobug = "^0.1.1"
+
+[translations.zh-CN]
+description = "支持 14 种 SQL 方言的语法高亮、补全、格式化和诊断。"
+
+[[modules]]
+id = "document"
+wasm = "nanobug_sql_plugin.wasm"
+provides = ["document"]
+document_extensions = ["sql", "bqsql", "db2", "pgsql", "pkb", "pks", "pls", "plsql", "psql", "tsql"]
+
+[[modules]]
+id = "format"
+wasm = "nanobug_sql_plugin.wasm"
+provides = ["format"]
+document_extensions = ["sql", "bqsql", "db2", "pgsql", "pkb", "pks", "pls", "plsql", "psql", "tsql"]
+
+[[modules]]
+id = "generic"
+wasm = "nanobug_sql_plugin.wasm"
+provides = ["complete"]
+document_extensions = ["sql"]
+
+[[modules]]
+id = "access-sql"
+wasm = "nanobug_sql_plugin.wasm"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql"]
+
+[[modules]]
+id = "clickhouse"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-clickhouse"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql"]
+
+[[modules]]
+id = "databricks-sql"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-databricks"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql"]
+
+[[modules]]
+id = "db2"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-db2"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql", "db2"]
+
+[[modules]]
+id = "duckdb"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-duckdb"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql"]
+
+[[modules]]
+id = "googlesql"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-bigquery"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql", "bqsql"]
+
+[[modules]]
+id = "h2"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-h2"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql"]
+
+[[modules]]
+id = "mariadb"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-mariadb"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql"]
+
+[[modules]]
+id = "mysql"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-mysql"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql"]
+
+[[modules]]
+id = "oracle-sql"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-oracle"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql", "pls", "plsql", "pks", "pkb"]
+
+[[modules]]
+id = "postgresql"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-postgres"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql", "pgsql", "psql"]
+
+[[modules]]
+id = "snowflake"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-snowflake"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql"]
+
+[[modules]]
+id = "sqlite"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-sqlite"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql"]
+
+[[modules]]
+id = "tsql"
+wasm = "nanobug_sql_plugin.wasm"
+rule = "detect.js"
+language_server = "sql-tsql"
+provides = ["complete", "diagnose"]
+document_extensions = ["sql", "tsql"]

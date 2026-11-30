@@ -41,6 +41,7 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - 规则是一个异步 JS 函数体，可以返回布尔值，或返回 `{ active: true, startLanguageServer: true }`，激活模块并请求为已打开的项目提前启动该模块声明的语言服务器。布尔值沿用按文档启动的行为。宿主在执行前仍检查模块权限和项目工具执行授权。跨版本插件可用 `host.supportsLanguageServerStartup` 判断运行时是否支持对象结果。
 - 激活规则也可以通过对象中的 `excludeDirs` 提供语言服务器的自动排除目录，例如 `excludeDirs: ["coverage"]`。填写从项目根目录出发的具体目录路径。支持排除选项的服务器适配器会把它与项目手动名单一起应用。
 - SQL 方言规则可读取 `host.context.projectSqlDialect` 中显式保存的项目方言 ID。自动模式下该属性缺省，缓冲区覆盖仅用于当前 SQL 文件的路由。
+- 统一 SQL 包的 `Input.document_sql_dialect` 是宿主解析的当前文档方言 ID。未配置的普通 SQL 使用 `generic`。未附带可读 SQL 文档的事件可以省略这个字段。
 - 多个模块可以把 `rule` 指向同一个 JS 文件。该文件用扁平的 `export default { document: async host => …, complete: async host => … }` 导出规则，键与清单的 `[[modules]].id` 一一对应。宿主每次只调用当前模块的函数，同步和异步函数均可使用。原有直接写 `return` 的异步函数体也继续支持。
 - `host.documentExtension()` 返回不含点号且 ASCII 字母转为小写的当前文档扩展名，无扩展名时返回 `null`。该查询只追踪扩展名变化，所以改名或切换到同类型文件时可继续沿用原判断。
 - 声明 `document_filetypes = ["python"]` 的模块可以用 `host.documentFiletype()` 读取当前缓冲区显式指定的文件类型，未指定时得到 `null`。规则随显式类型变更重新评估。类型匹配且具备 `read_document` 权限时，WASM 回调通过 `Input.document_filetype` 得到该值。模块仍可用 `document_extensions` 处理自动匹配，并使用 `DocumentSnapshot.path` 处理真实路径。

@@ -20,7 +20,7 @@ use std::{
     cell::{Ref, RefCell},
     ops::Range,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -163,8 +163,8 @@ pub(in crate::grid) struct Buffer {
     diagnostic_buffer: Option<u64>,
     /// Changes whenever a provider replaces the diagnostics, including within one text revision.
     diagnostic_epoch: u64,
-    /// SQL dialect override retained only for this open buffer.
-    sql_dialect: Option<String>,
+    /// Ephemeral SQL dialect override shared by the views of this open buffer.
+    sql_dialect: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Buffer {
@@ -211,8 +211,14 @@ impl Buffer {
     /// Open a fresh caret and viewport onto this buffer's shared document.
     pub(in crate::grid) fn shared_view(&self) -> Self {
         let mut view = Self::new(self.vim.doc.shared_view());
-        view.vim.share_buffer_options(&self.vim);
+        view.share_buffer_options(self);
         view
+    }
+
+    /// Point this view at `source`'s live options after both share the same document.
+    pub(super) fn share_buffer_options(&mut self, source: &Self) {
+        self.vim.share_buffer_options(&source.vim);
+        self.sql_dialect = Arc::clone(&source.sql_dialect);
     }
 
     /// Create an independent preview while preserving editability and any PTY backing.
@@ -228,7 +234,7 @@ impl Buffer {
         });
         view.terminal = self.terminal.as_ref().map(Terminal::shared_view);
         if view.terminal.is_some() {
-            view.vim.share_buffer_options(&self.vim);
+            view.share_buffer_options(self);
         }
         view
     }
@@ -273,21 +279,21 @@ impl Buffer {
             diagnostics: Vec::new(),
             diagnostic_buffer: None,
             diagnostic_epoch: 0,
-            sql_dialect: None,
+            sql_dialect: Arc::default(),
         };
         buffer.refresh_markdown_folds();
         buffer
     }
 
     /// Return the explicit SQL dialect for this buffer, if one was chosen.
-    pub(in crate::grid) fn sql_dialect(&self) -> Option<&str> {
-        self.sql_dialect.as_deref()
+    pub(in crate::grid) fn sql_dialect(&self) -> Option<&'static str> {
+        *self.sql_dialect.lock().unwrap()
     }
 
     /// Replace the buffer's temporary SQL dialect and discard the prior provider's presentation.
-    pub(super) fn set_sql_dialect(&mut self, dialect: Option<String>) {
-        if self.sql_dialect != dialect {
-            self.sql_dialect = dialect;
+    pub(super) fn set_sql_dialect(&mut self, dialect: Option<&'static str>) {
+        let old = std::mem::replace(&mut *self.sql_dialect.lock().unwrap(), dialect);
+        if old != dialect {
             self.set_presentation(None);
         }
     }

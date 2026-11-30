@@ -27,7 +27,10 @@ use crate::{
 };
 use gpui::{App, AppContext, Context, Entity, px};
 use nanobug::{
-    animation::scroll::ScrollInput, i18n, plugins::session::LanguageServerPhase, vim::Mode,
+    animation::scroll::ScrollInput,
+    i18n,
+    plugins::session::{LanguageServerPhase, SqlDialectSource},
+    vim::Mode,
 };
 use std::{
     collections::HashMap,
@@ -410,10 +413,15 @@ impl Workspace {
         );
 
         let verbose = self.input_mappings.last_ex_diagnostic();
+        let sql_dialect = self.active_sql_dialect();
+        let sql_warning = sql_dialect
+            .and_then(|selection| selection.directory_warning.as_deref())
+            .unwrap_or_default();
         let feedback = [
             active.status.as_str(),
             vim.message.as_str(),
             verbose.as_str(),
+            sql_warning,
         ]
         .into_iter()
         .find(|message| !message.is_empty());
@@ -425,6 +433,34 @@ impl Workspace {
         let message = feedback.or(path.as_deref()).unwrap_or_default();
         let message_start = (tip + 1 + FOOTER_LABEL_GAP).min(slots.left.end);
         let mut message_end = slots.left.end;
+        if let Some(selection) = sql_dialect {
+            let label = nanobug_plugin_sdk::sql::dialect(selection.id).map_or_else(
+                || i18n::text("editor.sql_status_generic").into(),
+                |dialect| {
+                    i18n::format(
+                        "editor.sql_status_dialect",
+                        &[
+                            ("name", &dialect.name),
+                            (
+                                "source",
+                                &i18n::text(match selection.source {
+                                    SqlDialectSource::Buffer => "editor.sql_source_buffer",
+                                    SqlDialectSource::Extension => "editor.sql_source_extension",
+                                    SqlDialectSource::Directory => "editor.sql_source_directory",
+                                    SqlDialectSource::Project => "editor.sql_source_project",
+                                    SqlDialectSource::Generic => "editor.sql_status_generic",
+                                }),
+                            ),
+                        ],
+                    )
+                },
+            );
+            let width = self.spacing.columns(&label) + FOOTER_LABEL_GAP;
+            if width < message_end - message_start {
+                let left = footer.right_label(0, message_end, &label, TEXT, &self.spacing);
+                message_end = left.saturating_sub(FOOTER_LABEL_GAP).max(message_start);
+            }
+        }
         if let Some((server, phase)) = self.active_language_server_status() {
             let (state, color) = language_server_label(phase);
             let message = message.lines().next().unwrap_or_default();

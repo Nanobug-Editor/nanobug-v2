@@ -54,21 +54,30 @@ fn real_rust_missing_main_diagnostic() -> Result<()> {
             path: Some(path.clone()),
             text: text.into(),
         }));
-        analyzer.sync_with_languages(documents, BTreeMap::new(), BTreeMap::from([(1, saved)]));
+        analyzer.sync_with_languages(
+            documents,
+            BTreeMap::new(),
+            BTreeMap::from([(1, saved)]),
+            None,
+        );
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut last = Vec::new();
         while let Ok(event) =
             events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
             match event {
-                Event::Diagnostics { snapshot, items } if snapshot.opening != 1 => {
+                Event::Diagnostics {
+                    snapshot, items, ..
+                } if snapshot.opening != 1 => {
                     assert!(
                         !items.iter().any(|item| item["code"] == "E0601"),
                         "library or child module {:?}",
                         snapshot.path
                     );
                 }
-                Event::Diagnostics { snapshot, items } if snapshot.revision == revision => {
+                Event::Diagnostics {
+                    snapshot, items, ..
+                } if snapshot.revision == revision => {
                     if matches(&items) {
                         return Ok(items);
                     }
@@ -169,9 +178,9 @@ fn real_rust_analyzer_reports_misspelled_module_and_call() -> Result<()> {
             events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
             match event {
-                Event::Diagnostics { snapshot, items }
-                    if snapshot.opening == 1 && snapshot.revision == revision =>
-                {
+                Event::Diagnostics {
+                    snapshot, items, ..
+                } if snapshot.opening == 1 && snapshot.revision == revision => {
                     let mut labels = Vec::new();
                     for item in items.iter().filter(|item| item["severity"] == 1) {
                         let range = &item["range"];
@@ -504,7 +513,9 @@ fn run_fixture(root: &Path, fixture: &Fixture) -> Result<()> {
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .context("Timed out waiting for the unsaved diagnostic")?
             {
-                Event::Diagnostics { snapshot, items } if snapshot.revision == 1 => {
+                Event::Diagnostics {
+                    snapshot, items, ..
+                } if snapshot.revision == 1 => {
                     ensure!(
                         snapshot.opening == 42 && snapshot.text == fixture.broken,
                         "Diagnostic was bound to the wrong snapshot"

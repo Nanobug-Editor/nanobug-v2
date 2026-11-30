@@ -107,6 +107,18 @@ impl Server {
         })
     }
 
+    /// Stable Nanobug dialect ID for this SQL backend, independent of the CLI spelling.
+    pub(in crate::plugins) fn sql_dialect_id(self) -> Option<&'static str> {
+        match self {
+            Self::SqlPostgres => Some("postgresql"),
+            Self::SqlOracle => Some("oracle-sql"),
+            Self::SqlBigquery => Some("googlesql"),
+            Self::SqlDatabricks => Some("databricks-sql"),
+            Self::SqlH2 => Some("h2"),
+            _ => self.sqlfluff_dialect(),
+        }
+    }
+
     /// Resolve a supported executable and its fixed arguments for project `root`.
     pub(super) fn command(self, root: &Path) -> Result<Command> {
         use super::super::language::{executable, npm_entry};
@@ -200,12 +212,13 @@ impl Server {
     /// Select the LSP document identifier for the path `file` when supported.
     pub(in crate::plugins) fn language_id(self, file: &Path) -> Option<&'static str> {
         let extension = file.extension()?.to_str()?.to_ascii_lowercase();
+        if let Some(id) = self.sql_dialect_id() {
+            return (extension == "sql"
+                || nanobug_plugin_sdk::sql::dedicated(&extension)
+                    .is_some_and(|dialect| dialect.id == id))
+            .then_some("sql");
+        }
         Some(match (self, extension.as_str()) {
-            (server, "sql") if server.is_sql() => "sql",
-            (Self::SqlPostgres, "pgsql" | "psql") => "sql",
-            (Self::SqlTsql, "tsql") => "sql",
-            (Self::SqlBigquery, "bqsql") => "sql",
-            (Self::SqlDb2, "db2") => "sql",
             (Self::RustAnalyzer, "rs") => "rust",
             (Self::Typescript, "js" | "cjs" | "mjs") => "javascript",
             (Self::Typescript, "ts" | "cts" | "mts") => "typescript",
@@ -276,7 +289,7 @@ mod tests {
         let project = tempfile::tempdir()?;
         let root = project.path();
         let rust_options = |settings: &ProjectSettings| -> Result<Value> {
-            let exclusions = ScanExclusions::load(root, Some(settings))?;
+            let exclusions = ScanExclusions::load(root, Some(settings), None)?;
             Ok(Server::RustAnalyzer.options(root, exclusions.directories()))
         };
         let mut settings = ProjectSettings {

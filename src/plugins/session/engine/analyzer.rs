@@ -36,6 +36,8 @@ pub(super) struct Binding {
     /// Identifies this process even if the Rust module reuses its WASM worker.
     server_id: u64,
     generation: u64,
+    /// Active unified SQL attachment supplied to the native process.
+    sql_generation: Option<u64>,
     server: Option<Analyzer>,
     /// Last phase of this process generation.
     phase: LanguageServerPhase,
@@ -53,6 +55,8 @@ pub(super) struct Binding {
 struct Call {
     request: Request,
     document: Arc<DocumentSnapshot>,
+    /// Active dialect routing at the time of the query.
+    sql_generation: Option<u64>,
     offset: usize,
     answer: Answer,
     deadline: Instant,
@@ -71,6 +75,16 @@ impl Engine {
             .cloned()
             .collect();
         let mut old = std::mem::take(&mut self.analyzers);
+        // SQL uses one active dialect per project. Stop obsolete children before considering a new key.
+        let obsolete_sql = old
+            .iter()
+            .filter(|(key, binding)| binding.kind.is_sql() && !keys.contains(key))
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in obsolete_sql {
+            let binding = old.remove(&key).expect("known SQL binding");
+            self.server_controls.retire(key, binding);
+        }
         let mut visible = BTreeMap::new();
         let mut semantic = BTreeMap::new();
         let mut statuses = BTreeMap::<u64, LanguageServerStatus>::new();
@@ -78,7 +92,11 @@ impl Engine {
         for key in keys {
             let project = self.projects[&key.instance.project].clone();
             let server_kind = self.analyzer_kind(&key).expect("selected language server");
+            if server_kind.is_sql() && self.server_controls.sql_retiring(project.id) {
+                continue;
+            }
             let generation = self.lifecycle.runtimes[&key.namespace].generation;
+            let sql_generation = self.sql_generation(&key);
             let starts_early = self.rules.start_language_server(&key);
             // A different open SQL buffer may select a different dialect than the active one.
             let overlays = (!server_kind.is_sql()).then_some(&project.open_documents);
@@ -170,6 +188,7 @@ impl Engine {
                         automatic_exclusions,
                         server_id,
                         generation,
+                        sql_generation: None,
                         server,
                         phase,
                         documents: Vec::new(),
@@ -194,9 +213,20 @@ impl Engine {
             if !same_documents(&binding.documents, &documents)
                 || binding.languages != languages
                 || binding.saves != saves
+                || binding.sql_generation != sql_generation
             {
                 if let Some(server) = &binding.server {
-                    server.sync_with_languages(documents.clone(), languages.clone(), saves.clone());
+                    server.sync_with_languages(
+                        documents.clone(),
+                        languages.clone(),
+                        saves.clone(),
+                        sql_generation,
+                    );
+                }
+                if binding.sql_generation != sql_generation {
+                    binding.diagnostics.clear();
+                    binding.semantics.clear();
+                    binding.sql_generation = sql_generation;
                 }
                 binding.saves = saves;
                 binding.semantics.retain(|opening, entry| {
@@ -361,6 +391,10 @@ impl Engine {
         let Some(server) = self.analyzer_kind(key) else {
             return false;
         };
+        // SQLFluff diagnoses documents and leaves keyword completion to the guest.
+        if matches!(request, Request::Completion) && server.sqlfluff_dialect().is_some() {
+            return false;
+        }
         if !self
             .lifecycle
             .wanted
@@ -393,6 +427,7 @@ impl Engine {
             ));
         };
         let id = self.next();
+        let sql_generation = self.sql_generation(key);
         let Some(binding) = self.analyzers.get_mut(key) else {
             return fail(format!(
                 "{} is unavailable for this document.",
@@ -450,6 +485,7 @@ impl Engine {
             Call {
                 request,
                 document,
+                sql_generation,
                 offset,
                 answer: reply.clone(),
                 deadline,
@@ -464,6 +500,7 @@ impl Engine {
             return;
         }
         let current = self.active_document(key).cloned();
+        let sql_generation = self.sql_generation(key);
         let Some(binding) = self
             .analyzers
             .get_mut(key)
@@ -481,7 +518,10 @@ impl Engine {
                 let current_matches = current.as_ref().is_some_and(|doc| {
                     version(doc) == version(&call.document) && doc.path == call.document.path
                 });
-                let response = if now >= call.deadline || !current_matches {
+                let response = if now >= call.deadline
+                    || !current_matches
+                    || sql_generation != call.sql_generation
+                {
                     Err("Document changed or language server request expired".into())
                 } else {
                     let output = match call.request {
@@ -542,7 +582,14 @@ impl Engine {
                     );
                 }
             }
-            Event::Diagnostics { snapshot, items } => {
+            Event::Diagnostics {
+                snapshot,
+                items,
+                sql_generation: received,
+            } => {
+                if sql_generation != received {
+                    return;
+                }
                 if self.lifecycle.wanted[key]
                     .provides
                     .contains(&Provider::Diagnose)

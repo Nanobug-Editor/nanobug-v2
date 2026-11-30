@@ -27,8 +27,16 @@ struct Transition {
 #[derive(Default)]
 pub(in crate::plugins::session::engine) struct ServerControls {
     suspended: BTreeMap<Key, Suspension>,
-    retiring: BTreeMap<Key, Analyzer>,
+    retiring: BTreeMap<Key, Retiring>,
     pending: Vec<Transition>,
+}
+
+/// A child that still owns native resources while shutdown finishes.
+struct Retiring {
+    /// Handle used to wait for actual process exit.
+    server: Analyzer,
+    /// Whether this child blocks another SQL dialect in the same project.
+    sql: bool,
 }
 
 impl ServerControls {
@@ -36,7 +44,8 @@ impl ServerControls {
     pub(super) fn retain(&mut self, project_open: impl Fn(u64) -> bool) {
         self.suspended
             .retain(|key, _| project_open(key.instance.project));
-        self.retiring.retain(|_, server| !server.has_stopped());
+        self.retiring
+            .retain(|_, worker| !worker.server.has_stopped());
     }
 
     /// A replacement may start only after any former worker has finished.
@@ -44,12 +53,25 @@ impl ServerControls {
         !self.suspended.contains_key(key) && !self.retiring.contains_key(key)
     }
 
+    /// Keep a new SQL backend from overlapping another dialect still stopping in `project`.
+    pub(super) fn sql_retiring(&self, project: u64) -> bool {
+        self.retiring
+            .iter()
+            .any(|(key, worker)| key.instance.project == project && worker.sql)
+    }
+
     /// Retire a superseded `binding`, releasing its promises before starting the next instance.
     pub(super) fn retire(&mut self, key: Key, mut binding: Binding) {
         if let Some(server) = binding.server.take() {
             server.request_stop();
             if !server.has_stopped() {
-                self.retiring.insert(key, server);
+                self.retiring.insert(
+                    key,
+                    Retiring {
+                        server,
+                        sql: binding.kind.is_sql(),
+                    },
+                );
             }
         }
     }
@@ -420,6 +442,7 @@ mod tests {
             automatic_exclusions: Arc::default(),
             server_id: 1,
             generation: 1,
+            sql_generation: None,
             server: Some(Analyzer::with_test_worker(stop.clone(), worker)),
             phase: LanguageServerPhase::Ready,
             documents: Vec::new(),

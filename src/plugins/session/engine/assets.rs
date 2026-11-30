@@ -12,6 +12,7 @@ impl Engine {
         let id = self.next();
         let input = self.input(&key, PluginEvent::Open, false);
         let document = self.active_document(&key).cloned();
+        let sql_generation = self.sql_generation(&key);
         let settings_revision = self.config.settings_revision(key.instance.project);
         let busy = self.installation.busy(&key.namespace);
         let Some(runtime) = self
@@ -68,6 +69,7 @@ impl Engine {
                 Call {
                     instance: key.instance,
                     version: version.0,
+                    sql_generation,
                     documents: Vec::new(),
                     format_path: None,
                     deadline: Instant::now() + PREPARE_TIMEOUT,

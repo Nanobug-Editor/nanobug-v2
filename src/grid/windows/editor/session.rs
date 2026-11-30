@@ -165,7 +165,7 @@ impl EditorWindow {
     }
 
     /// Override the SQL dialect for the selected buffer without touching its text.
-    pub(in crate::grid) fn set_sql_dialect(&mut self, dialect: Option<String>) {
+    pub(in crate::grid) fn set_sql_dialect(&mut self, dialect: Option<&'static str>) {
         self.buffers[self.active].set_sql_dialect(dialect);
     }
 

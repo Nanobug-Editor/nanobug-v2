@@ -14,7 +14,7 @@ pub use engine::config::{
     Config, ConfigEdit, ConfigScope, ConfigView, Formatting, PluginValues, Rule,
 };
 pub use engine::developer::DeveloperSettings;
-pub use engine::sql_dialect::{is_generic_sql, is_sql_dialect};
+pub use engine::sql_dialect::{ActiveSqlDialect, SqlDialectSource, is_generic_sql, is_sql_dialect};
 pub use trace::Trace;
 
 use super::{
@@ -341,6 +341,8 @@ pub struct View {
     pub guest_diagnostics: BTreeMap<(Key, u64), Arc<DocumentDiagnostics>>,
     /// Language server for each selected document, or a server started for the project.
     pub language_servers: BTreeMap<u64, LanguageServerStatus>,
+    /// Effective dialect of each active unified SQL document, indexed by project opening.
+    pub sql_dialects: BTreeMap<u64, ActiveSqlDialect>,
     /// Latest language-server startup or transport failure for each interested module.
     pub analyzer_errors: BTreeMap<Key, String>,
     pub workers: BTreeMap<String, u32>,

@@ -2,10 +2,8 @@
 
 use super::{Action, Workspace};
 use gpui::{Context, Window};
-use nanobug::{
-    i18n,
-    plugins::session::{is_generic_sql, is_sql_dialect},
-};
+use nanobug::{i18n, plugins::session::is_generic_sql};
+use nanobug_plugin_sdk::sql;
 
 impl Workspace {
     /// Parse the dialect choice, retain buffer overrides locally, and persist project choices.
@@ -16,14 +14,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dialect = match name.as_str() {
-            "auto" => None,
-            id if is_sql_dialect(id) => Some(name.clone()),
-            _ => {
-                self.set_status(i18n::text("editor.sql_dialect_usage").into());
-                return;
-            }
-        };
+        let dialect = sql::dialect(&name).map(|dialect| dialect.id);
+        if name != "auto" && dialect.is_none() {
+            self.set_status(i18n::text("editor.sql_dialect_usage").into());
+            return;
+        }
         let Some(project) = self.projects.active_project() else {
             return;
         };
@@ -53,7 +48,7 @@ impl Workspace {
         let (reply, result) = async_channel::bounded(1);
         if !self.plugins.send(Action::SetProjectSqlDialect {
             project: scope,
-            dialect,
+            dialect: dialect.map(str::to_owned),
             reply,
         }) {
             let message = self.plugins.manager.feedback.clone().unwrap_or_default();

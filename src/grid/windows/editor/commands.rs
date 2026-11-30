@@ -113,9 +113,9 @@ impl EditorWindow {
             };
             match owners.entry(path) {
                 Entry::Occupied(owner) => {
-                    let source = &owner.get().vim;
-                    buffer.vim.doc.join_buffer(&source.doc);
-                    buffer.vim.share_buffer_options(source);
+                    let source = owner.get();
+                    buffer.vim.doc.join_buffer(&source.vim.doc);
+                    buffer.share_buffer_options(source);
                 }
                 Entry::Vacant(entry) => {
                     entry.insert(buffer.shared_view());

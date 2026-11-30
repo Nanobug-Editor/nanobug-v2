@@ -398,6 +398,7 @@ fn exercise(
     let mut input = Input {
         document: Some(document.clone()),
         document_filetype: None,
+        document_sql_dialect: None,
         event: PluginEvent::Open,
         settings: Default::default(),
         draft: Default::default(),
@@ -614,6 +615,7 @@ fn release_python_explicit_filetype_with_no_extension() {
     let mut input = Input {
         document: Some(doc.clone()),
         document_filetype: Some("python".into()),
+        document_sql_dialect: None,
         event: PluginEvent::Open,
         settings: Default::default(),
         draft: String::new(),
@@ -703,7 +705,7 @@ fn release_python_explicit_filetype_with_no_extension() {
     );
 }
 
-/// Verify the actual distribution packages, including each separate SQL dialect.
+/// Verify the independent language ZIPs and any explicitly supplied legacy SQL archives.
 #[test]
 #[ignore = "requires built plugin ZIPs under NANOBUG_LANGUAGE_ARCHIVES or dist/language-plugins"]
 fn release_language_zips_install_and_produce_document_features() {
@@ -728,15 +730,27 @@ fn release_language_zips_install_and_produce_document_features() {
     let mut wasm = Worker::start("wasm", Some(&store.root().join("wasmtime-cache.toml")));
     let mut syntax = Worker::start("syntax", None);
     let mut rules = Worker::start("rules", None);
-    let sql = SQL_COMPLETIONS.iter().map(|(id, ..)| Fixture {
-        id,
-        path: "item.sql",
-        text: "CREATE TABLE item (\n    title VARCHAR(64) DEFAULT '中文'\n);",
+    let legacy = std::env::var_os("NANOBUG_LEGACY_SQL_ARCHIVES").map(PathBuf::from);
+    let sql = legacy.as_deref().into_iter().flat_map(|directory| {
+        SQL_COMPLETIONS.iter().map(move |(id, ..)| {
+            (
+                directory,
+                Fixture {
+                    id,
+                    path: "item.sql",
+                    text: "CREATE TABLE item (\n    title VARCHAR(64) DEFAULT '中文'\n);",
+                },
+            )
+        })
     });
-    for (index, fixture) in SOURCE_FIXTURES.iter().cloned().chain(sql).enumerate() {
+    let independent = SOURCE_FIXTURES
+        .iter()
+        .cloned()
+        .map(|fixture| (archives.as_path(), fixture));
+    for (index, (directory, fixture)) in independent.chain(sql).enumerate() {
         exercise(
             &store,
-            &archives,
+            directory,
             &mut wasm,
             &mut syntax,
             &mut rules,

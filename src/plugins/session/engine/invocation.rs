@@ -53,6 +53,17 @@ impl Engine {
                     .is_some_and(|module| module.document_filetypes.contains(*filetype))
             })
             .map(str::to_owned);
+        let document_sql_dialect = filetype_document
+            .filter(|_| {
+                record.release.manifest.id == nanobug_plugin_sdk::sql::PACKAGE_ID
+                    && record.grants.contains(&Permission::ReadDocument)
+                    && self.sql_dispatch_allowed(key)
+            })
+            .zip(self.view.sql_dialects.get(&project.id))
+            .filter(|(snapshot, selection)| {
+                selection.matches(snapshot.opening, snapshot.path.as_deref())
+            })
+            .map(|(_, selection)| selection.id.to_owned());
         let document = document.map(|snapshot| snapshot.as_ref().clone());
         let settings = self
             .config
@@ -84,6 +95,7 @@ impl Engine {
             event,
             document,
             document_filetype,
+            document_sql_dialect,
             settings,
             draft,
             viewport: self.layouts.get(key).copied(),
@@ -121,6 +133,7 @@ impl Engine {
     ) -> bool {
         let id = self.next();
         let allowed = !self.installation.busy(&key.namespace)
+            && self.sql_dispatch_allowed(&key)
             && self.lifecycle.wanted.contains_key(&key)
             && (matches!(kind, CallKind::Service | CallKind::Continued)
                 || !self.installation.ready_candidates.contains(&key.namespace));
@@ -154,6 +167,7 @@ impl Engine {
             ))
             && self.is_draining(key.instance.project);
         let input = self.input(&key, event, kind == CallKind::User);
+        let sql_generation = self.sql_generation(&key);
         let send = || -> anyhow::Result<()> {
             anyhow::ensure!(
                 !closing,
@@ -233,6 +247,7 @@ impl Engine {
                 Call {
                     instance: key.instance.clone(),
                     version,
+                    sql_generation,
                     documents,
                     format_path,
                     deadline: Instant::now() + timeout,
@@ -466,6 +481,7 @@ impl Engine {
                 let valid = self.lifecycle.wanted.contains_key(&key)
                     && self.projects.contains_key(&call.instance.project)
                     && (call.version.is_none() || call.version == current)
+                    && call.sql_generation == self.sql_generation(&key)
                     && Instant::now() <= call.deadline;
                 if !valid || settings_reply && !settings_current {
                     if let Some(reply) = call.reply {

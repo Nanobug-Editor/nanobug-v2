@@ -80,6 +80,8 @@ pub(in crate::plugins) enum Event {
     Diagnostics {
         snapshot: Arc<DocumentSnapshot>,
         items: Vec<Value>,
+        /// Unified SQL attachment that received this result.
+        sql_generation: Option<u64>,
     },
     /// A full, revision-matched semantic layer decoded in UTF-8 byte coordinates.
     Semantic {
@@ -113,6 +115,8 @@ struct Documents {
     snapshots: Vec<Arc<DocumentSnapshot>>,
     languages: BTreeMap<u64, &'static str>,
     saves: BTreeMap<u64, u64>,
+    /// Dispatch generation of the active unified SQL overlay, when present.
+    sql_generation: Option<u64>,
 }
 
 type Snapshots = Arc<Mutex<Option<Documents>>>;
@@ -200,7 +204,7 @@ impl Analyzer {
     /// Replace the set of open snapshots for this project. Superseded edits can be coalesced.
     #[cfg(test)]
     pub(in crate::plugins) fn sync(&self, documents: Vec<Arc<DocumentSnapshot>>) {
-        self.sync_with_languages(documents, BTreeMap::new(), BTreeMap::new());
+        self.sync_with_languages(documents, BTreeMap::new(), BTreeMap::new(), None);
     }
 
     /// Publish `documents` with explicit `languages` keyed by their stable opening IDs.
@@ -209,11 +213,13 @@ impl Analyzer {
         documents: Vec<Arc<DocumentSnapshot>>,
         languages: BTreeMap<u64, &'static str>,
         saves: BTreeMap<u64, u64>,
+        sql_generation: Option<u64>,
     ) {
         *self.snapshots.lock().unwrap() = Some(Documents {
             snapshots: documents,
             languages,
             saves,
+            sql_generation,
         });
     }
 
@@ -284,6 +290,8 @@ struct Open {
     /// LSP language ID sent when this URI was opened.
     language: &'static str,
     version: i32,
+    /// Route that sent the open overlay to the SQL backend.
+    sql_generation: Option<u64>,
     /// Most recent editor write observed by this server for the opening.
     save_generation: u64,
     /// Next pull request for this document version, if the server supports pull diagnostics.
@@ -410,7 +418,11 @@ fn run(
         return Ok(());
     }
     let workspace = json!([{"uri": root_uri, "name": root.file_name().and_then(|n| n.to_str()).unwrap_or("Project")}]);
-    let exclusions = Arc::new(ScanExclusions::load(root, settings)?);
+    let exclusions = Arc::new(ScanExclusions::load(
+        root,
+        settings,
+        server.sql_dialect_id(),
+    )?);
     let mut vue = (server == Server::Vue)
         .then(|| vue::Bridge::start(root, &root_uri, &workspace, exclusions.clone()))
         .transpose()?;
@@ -515,6 +527,7 @@ fn run(
                         changed.snapshots,
                         &changed.languages,
                         &changed.saves,
+                        changed.sql_generation,
                     )?;
                 }
             }
@@ -527,6 +540,7 @@ fn run(
                     documents.snapshots,
                     &documents.languages,
                     &documents.saves,
+                    documents.sql_generation,
                 )?;
             }
             // Rust can answer completion and navigation before it can diagnose the loaded project.
@@ -702,7 +716,7 @@ impl Client {
 
     /// Close missing URIs and send whole-document updates only for new revisions.
     fn sync(&mut self, root: &Path, documents: Vec<Arc<DocumentSnapshot>>) -> Result<()> {
-        self.sync_with_languages(root, documents, &BTreeMap::new(), &BTreeMap::new())
+        self.sync_with_languages(root, documents, &BTreeMap::new(), &BTreeMap::new(), None)
     }
 
     /// Reopen a URI when its `languages` ID changes and keep its real path.
@@ -712,6 +726,7 @@ impl Client {
         documents: Vec<Arc<DocumentSnapshot>>,
         languages: &BTreeMap<u64, &'static str>,
         saves: &BTreeMap<u64, u64>,
+        sql_generation: Option<u64>,
     ) -> Result<()> {
         let sqlfluff = self.server.sqlfluff_dialect().is_some();
         let documents: BTreeMap<_, _> = documents
@@ -723,7 +738,7 @@ impl Client {
                     return None;
                 }
                 let uri = if sqlfluff {
-                    sql::snapshot_uri(root, path, &doc)?
+                    sql::snapshot_uri(root, path, &doc, sql_generation)?
                 } else {
                     file_uri(path)?
                 };
@@ -736,7 +751,9 @@ impl Client {
             .collect();
         for (uri, open) in &self.documents {
             if documents.get(uri).is_none_or(|(language, doc)| {
-                *language != open.language || doc.opening != open.snapshot.opening
+                *language != open.language
+                    || doc.opening != open.snapshot.opening
+                    || open.sql_generation != sql_generation
             }) {
                 self.notify(
                     "textDocument/didClose",
@@ -750,7 +767,9 @@ impl Client {
         }
         self.documents.retain(|uri, open| {
             documents.get(uri).is_some_and(|(language, doc)| {
-                *language == open.language && doc.opening == open.snapshot.opening
+                *language == open.language
+                    && doc.opening == open.snapshot.opening
+                    && open.sql_generation == sql_generation
             })
         });
         for (uri, (language, snapshot)) in documents {
@@ -813,6 +832,7 @@ impl Client {
                     snapshot,
                     language,
                     version,
+                    sql_generation,
                     save_generation,
                     semantic_at: Some(Instant::now() + DIAGNOSTIC_IDLE),
                     rust_diagnostics,
@@ -1376,6 +1396,53 @@ fn write_message(writer: &mut impl Write, message: &Value) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Reject a delayed SQLFluff push after the same revision re-enters the dialect.
+    #[test]
+    fn sqlfluff_reopen_discards_diagnostics_for_the_previous_route() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path().canonicalize()?;
+        let document = Arc::new(DocumentSnapshot {
+            opening: 1,
+            revision: 0,
+            path: Some(root.join("query.sql")),
+            text: "SELECT 1;".into(),
+        });
+        let (outbound, messages) = mpsc::sync_channel(8);
+        let mut client = Client::new(Server::SqlPostgres, outbound, Value::Null, Value::Null);
+        let sync = |client: &mut Client, generation| {
+            client.sync_with_languages(
+                &root,
+                vec![Arc::clone(&document)],
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                Some(generation),
+            )
+        };
+        sync(&mut client, 7)?;
+        let first = messages.try_recv()?["params"]["textDocument"]["uri"].clone();
+        sync(&mut client, 9)?;
+        assert_eq!(messages.try_recv()?["method"], "textDocument/didClose");
+        let latest = messages.try_recv()?["params"]["textDocument"]["uri"].clone();
+        assert_ne!(latest, first);
+        let (send, events) = mpsc::channel();
+        let report = |uri| {
+            json!({"method": "textDocument/publishDiagnostics",
+            "params": {"uri": uri, "diagnostics": []}})
+        };
+        let event = |event| send.send(event).unwrap();
+        client.on_message(report(first), &event)?;
+        assert!(events.try_recv().is_err());
+        client.on_message(report(latest), &event)?;
+        assert!(matches!(
+            events.try_recv()?,
+            Event::Diagnostics {
+                sql_generation: Some(9),
+                ..
+            }
+        ));
+        Ok(())
+    }
+
     /// Keep the true URI and reopen it when the host changes its explicit language ID.
     #[test]
     fn filetype_override_reopens_the_real_uri() -> Result<()> {
@@ -1400,6 +1467,7 @@ mod tests {
                 vec![doc.clone()],
                 &BTreeMap::from([(1, id)]),
                 &BTreeMap::new(),
+                None,
             )
         };
         sync(&mut client, "typescript")?;
@@ -1564,7 +1632,11 @@ mod tests {
             };
             let (sender, receiver) = mpsc::sync_channel(8);
             let mut client = Client::new(server, sender, Value::Null, Value::Null);
-            client.exclusions = Arc::new(ScanExclusions::load(&root, Some(&settings))?);
+            client.exclusions = Arc::new(ScanExclusions::load(
+                &root,
+                Some(&settings),
+                server.sql_dialect_id(),
+            )?);
             client.definition = true;
             let snapshot = |directory: &str, opening| {
                 Arc::new(DocumentSnapshot {

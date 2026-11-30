@@ -5,6 +5,7 @@ pub mod canvas;
 pub mod document_wire;
 /// Data supplied by document language providers.
 pub mod language;
+pub mod sql;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -245,6 +246,9 @@ pub struct Input {
     /// Explicit filetype for the active buffer when this module supports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_filetype: Option<String>,
+    /// Canonical dialect ID selected for SQL input, including `generic` for unconfigured SQL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_sql_dialect: Option<String>,
     pub settings: BTreeMap<String, Value>,
     pub draft: String,
     #[serde(default)]

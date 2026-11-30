@@ -1,6 +1,6 @@
 [package]
 name = "nanobug"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 publish = false
 description = "Native character-grid editor with Vim-style modal editing"
@@ -122,7 +122,7 @@ debug = 0
 strip = true
 
 [workspace]
-members = ["experiments/plugin-probe", "experiments/plugin-probe/wire", "plugins/runtime", "plugins/sdk"]
+members = ["experiments/plugin-probe", "experiments/plugin-probe/wire", "plugins/languages/sql", "plugins/runtime", "plugins/sdk"]
 default-members = ["."]
 exclude = ["vendor/gpui-pre-apple", "vendor/gpui-pre-linux", "vendor/gpui-pre-windows"]
 

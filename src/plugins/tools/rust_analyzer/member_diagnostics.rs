@@ -69,6 +69,7 @@ impl Open {
             event(Event::Diagnostics {
                 snapshot: self.snapshot.clone(),
                 items,
+                sql_generation: self.sql_generation,
             });
         }
     }
@@ -183,6 +184,7 @@ impl RustDiagnostics {
             );
         }
         event(Event::Diagnostics {
+            sql_generation: None,
             snapshot: snapshot.clone(),
             items,
         });
@@ -226,6 +228,7 @@ mod tests {
                 snapshot: snapshot.clone(),
                 language: "rust",
                 version: 1,
+                sql_generation: None,
                 save_generation: 0,
                 diagnose_at: None,
                 semantic_at: None,

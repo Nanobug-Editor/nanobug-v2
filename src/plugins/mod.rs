@@ -7,6 +7,7 @@ pub mod edits;
 pub mod file_operations;
 pub mod package;
 mod pipe;
+mod project_settings;
 mod query;
 mod safe_path;
 pub use query::project_path;

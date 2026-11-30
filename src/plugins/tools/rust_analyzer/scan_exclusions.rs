@@ -1,13 +1,12 @@
 //! Resolve per-plugin project scan exclusions for native servers and document synchronization.
 
 use super::{file_uri, uri_path};
-use crate::plugins::package::{read_json, read_limited};
+use crate::plugins::{package::read_json, project_settings};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
-    io,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -31,8 +30,8 @@ impl ScanOverride {
 
     /// Read the native TOML override, preserving inheritance information for Cancel.
     pub fn read(root: &Path, plugin_id: &str) -> Result<Self> {
-        let path = scan_path(root, plugin_id)?;
-        match read_scan_document(&path)? {
+        let path = project_settings::path(root, plugin_id)?;
+        match project_settings::read(&path)? {
             Some(doc) => override_in(&doc),
             None => Ok(Self::Missing(legacy_directories(root, plugin_id)?)),
         }
@@ -48,9 +47,9 @@ impl ScanOverride {
         for path in next.directories() {
             validate_directory(path, plugin_id)?;
         }
-        let path = scan_path(root, plugin_id)?;
+        let path = project_settings::path(root, plugin_id)?;
         let _lock = crate::app_data::lock_data_file(&path)?;
-        let document = read_scan_document(&path)?;
+        let document = project_settings::read(&path)?;
         let current = match document.as_ref() {
             Some(doc) => override_in(doc)?,
             None => Self::Missing(legacy_directories(root, plugin_id)?),
@@ -88,31 +87,6 @@ impl ScanOverride {
             crate::plugins::package::write_bytes(&path, contents.as_bytes())?;
         }
         Ok(())
-    }
-}
-
-fn scan_path(root: &Path, plugin_id: &str) -> Result<PathBuf> {
-    ensure!(
-        crate::plugins::package::valid_id(plugin_id),
-        "Invalid plugin ID"
-    );
-    crate::plugins::project_path(root, &format!(".nb/plugin-setting/{plugin_id}.toml"))
-}
-
-fn read_scan_document(path: &Path) -> Result<Option<toml_edit::DocumentMut>> {
-    match read_limited(path, 64 * 1024) {
-        Ok(bytes) => std::str::from_utf8(&bytes)?
-            .parse()
-            .map(Some)
-            .with_context(|| format!("Invalid TOML in {}", path.display())),
-        Err(error)
-            if error
-                .downcast_ref::<io::Error>()
-                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
     }
 }
 
@@ -172,18 +146,30 @@ pub(super) struct ScanExclusions {
 }
 
 impl ScanExclusions {
-    /// Load the owning plugin's project `settings` under `root` and retain each directory once.
-    pub(super) fn load(root: &Path, settings: Option<&ProjectSettings>) -> Result<Self> {
+    /// Load project `settings` under `root`, including the active SQL `dialect`'s legacy paths.
+    pub(super) fn load(
+        root: &Path,
+        settings: Option<&ProjectSettings>,
+        dialect: Option<&str>,
+    ) -> Result<Self> {
         let mut exclusions = Self::default();
         let Some(settings) = settings else {
             return Ok(exclusions);
         };
         let manual = ScanOverride::read(root, &settings.plugin_id)?;
+        let legacy = if settings.plugin_id == nanobug_plugin_sdk::sql::PACKAGE_ID
+            && let Some(dialect) = dialect
+        {
+            ScanOverride::read(root, dialect)?
+        } else {
+            ScanOverride::Unset
+        };
         let mut seen = BTreeSet::new();
         for directory in settings
             .automatic_exclusions
             .iter()
             .chain(manual.directories())
+            .chain(legacy.directories())
         {
             let path = Path::new(directory);
             validate_directory(directory, &settings.plugin_id)?;
@@ -243,6 +229,48 @@ impl ScanExclusions {
     }
 }
 
+#[cfg(test)]
+mod sql_tests {
+    use super::*;
+
+    /// Combine shared and dbt exclusions with only the selected dialect's old settings.
+    #[test]
+    fn unified_sql_keeps_dialect_specific_exclusions() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path();
+        let settings = root.join(".nb/plugin-setting");
+        std::fs::create_dir_all(&settings)?;
+        for (name, path) in [
+            ("sql", "shared"),
+            ("postgresql", "postgres"),
+            ("tsql", "reports"),
+        ] {
+            std::fs::write(
+                settings.join(format!("{name}.toml")),
+                format!("excludeDirs = [{path:?}]"),
+            )?;
+        }
+        let settings = ProjectSettings {
+            plugin_id: "sql".into(),
+            automatic_exclusions: Arc::from(["target/compiled".into(), "target/run".into()]),
+        };
+        for (id, local, other) in [
+            ("postgresql", "postgres", "reports"),
+            ("tsql", "reports", "postgres"),
+        ] {
+            let rules = ScanExclusions::load(root, Some(&settings), Some(id))?;
+            for directory in ["shared", "target/compiled", "target/run", local] {
+                assert!(
+                    rules.contains(&root.join(directory).join("query.sql")),
+                    "{id}: {directory}"
+                );
+            }
+            assert!(!rules.contains(&root.join(other).join("query.sql")));
+        }
+        Ok(())
+    }
+}
+
 /// Only Rust inherits an earlier JSON list when the per-plugin TOML file is missing.
 fn legacy_directories(root: &Path, plugin_id: &str) -> Result<Vec<String>> {
     if plugin_id != "rust" {
@@ -279,7 +307,7 @@ mod dialog_tests {
         assert!(opening.replace(root, "rust", &next).is_err());
         next.replace(root, "rust", &opening)?;
         assert_eq!(ScanOverride::read(root, "rust")?, opening);
-        let path = scan_path(root, "rust")?;
+        let path = project_settings::path(root, "rust")?;
         fs::write(&path, "# Preserve these fields\nworkers = 3\n")?;
         ScanOverride::Unset.replace(root, "rust", &next)?;
         let bad = ScanOverride::Direct(vec!["../elsewhere".into()]);

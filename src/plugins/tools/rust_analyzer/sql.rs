@@ -43,6 +43,7 @@ pub(super) fn snapshot_uri(
     root: &Path,
     path: &Path,
     snapshot: &DocumentSnapshot,
+    route: Option<u64>,
 ) -> Option<String> {
     let relative = path.strip_prefix(root).ok()?;
     let name = relative.to_str()?.replace('\\', "/");
@@ -65,8 +66,10 @@ pub(super) fn snapshot_uri(
     }
     // An opaque URI avoids /C:/... being passed as a native Windows path.
     Some(format!(
-        "nanobug:{lint_path}?snapshot={}-{}",
-        snapshot.opening, snapshot.revision,
+        "nanobug:{lint_path}?snapshot={}-{}-{}",
+        snapshot.opening,
+        snapshot.revision,
+        route.unwrap_or_default(),
     ))
 }
 
@@ -150,7 +153,9 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 match incoming.recv_timeout(deadline.saturating_duration_since(Instant::now()))? {
-                    Event::Diagnostics { snapshot, items } if snapshot.revision == revision => {
+                    Event::Diagnostics {
+                        snapshot, items, ..
+                    } if snapshot.revision == revision => {
                         assert_eq!(snapshot.text, text);
                         assert_eq!(snapshot.path.as_deref(), Some(path.as_path()));
                         return Ok(items);
@@ -234,12 +239,13 @@ mod tests {
             loop {
                 let timeout = quiet_until.unwrap_or(deadline);
                 match incoming.recv_timeout(timeout.saturating_duration_since(Instant::now())) {
-                    Ok(Event::Diagnostics { snapshot, items })
-                        if items.iter().any(|item| {
-                            item["message"]
-                                .as_str()
-                                .is_some_and(|message| message.starts_with("CP01"))
-                        }) =>
+                    Ok(Event::Diagnostics {
+                        snapshot, items, ..
+                    }) if items.iter().any(|item| {
+                        item["message"]
+                            .as_str()
+                            .is_some_and(|message| message.starts_with("CP01"))
+                    }) =>
                     {
                         linted.insert(snapshot.opening);
                         if treatment && snapshot.opening == 3 && quiet_until.is_none() {

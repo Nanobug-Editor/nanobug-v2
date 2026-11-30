@@ -13,7 +13,7 @@ use nanobug::{
         session::{Action, CallResult, ConfigScope, Formatting, Key, State},
     },
 };
-use nanobug_plugin_sdk::{Instance, Permission, PluginEvent};
+use nanobug_plugin_sdk::{Instance, Permission, PluginEvent, sql};
 use std::{
     collections::BTreeMap,
     ops::Range,
@@ -23,6 +23,12 @@ use std::{
 
 const SAVE_WAIT: Duration = Duration::from_secs(1);
 const MANUAL_WAIT: Duration = Duration::from_secs(10);
+
+/// Let an existing SQL preference follow the live provider across migration or rollback.
+fn sql_formatter_alias(a: &str, b: &str) -> bool {
+    a == sql::PACKAGE_ID && sql::dialect(b).is_some()
+        || b == sql::PACKAGE_ID && sql::dialect(a).is_some()
+}
 
 type Result = std::result::Result<CallResult, String>;
 
@@ -140,10 +146,10 @@ impl Workspace {
             if !installed.enabled
                 || !installed.grants.contains(&Permission::ReadDocument)
                 || !installed.grants.contains(&Permission::EditDocument)
-                || options
-                    .provider
-                    .as_ref()
-                    .is_some_and(|provider| *provider != manifest.identity())
+                || options.provider.as_ref().is_some_and(|provider| {
+                    *provider != manifest.identity()
+                        && !sql_formatter_alias(&provider.id, &manifest.id)
+                })
             {
                 continue;
             }
@@ -170,6 +176,27 @@ impl Workspace {
             }
         }
         providers
+    }
+
+    /// Match a cached chooser key to `candidate`, following known SQL package migrations.
+    fn same_formatter(&self, selected: &Key, candidate: &Key) -> bool {
+        if selected == candidate {
+            return true;
+        }
+        let id = |key: &Key| {
+            self.plugins
+                .view
+                .installed
+                .iter()
+                .find(|installed| {
+                    installed.release.manifest.identity().namespace() == key.namespace
+                })
+                .map(|installed| installed.release.manifest.id.as_str())
+        };
+        selected.instance.project == candidate.instance.project
+            && id(selected)
+                .zip(id(candidate))
+                .is_some_and(|(a, b)| sql_formatter_alias(a, b))
     }
 
     pub(in crate::grid::workspace) fn manual_format(
@@ -244,7 +271,7 @@ impl Workspace {
         let filetype = self.projects.active().editor.vim().filetype_override();
         let mut providers = self.formatters(scope, path, filetype.as_deref(), &options);
         if let Some(selected) = &selected {
-            providers.retain(|(key, _)| key == selected);
+            providers.retain(|(key, _)| self.same_formatter(selected, key));
         } else if let Some(previous) = self
             .plugins
             .formatting
@@ -255,7 +282,7 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|identity| identity.namespace() == previous.namespace)
         {
-            providers.retain(|(key, _)| key == previous);
+            providers.retain(|(key, _)| self.same_formatter(previous, key));
         }
         let provider = match providers.as_slice() {
             [(key, _)] => key.clone(),
