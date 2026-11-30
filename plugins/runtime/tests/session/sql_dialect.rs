@@ -2,7 +2,7 @@
 
 use super::*;
 use nanobug::vim::{Action as VimAction, Register, Vim};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 /// Build a SQL plugin fixture with a distinctive completion and formatting result.
 fn sql_bundle(root: &Path, dialect: &str, extension: &str, keyword: &str) -> PathBuf {
@@ -86,7 +86,7 @@ fn install_unified(editor: &Session) -> Key {
     let namespace = install(
         editor,
         release_archives().join("nanobug-sql-plugin.zip"),
-        "0.1.0",
+        "0.1.1",
     );
     Key {
         namespace,
@@ -95,6 +95,230 @@ fn install_unified(editor: &Session) -> Key {
             module: "document".into(),
         },
     }
+}
+
+/// Request completion at the marker in a SQL fixture and return its edit candidates.
+fn sql_completion(
+    editor: &Session,
+    owner: &Key,
+    project: &mut Project,
+    opening: u64,
+    fixture: (&str, &str, &str),
+) -> Vec<nanobug_plugin_sdk::language::Completion> {
+    let (dialect, file, marked) = fixture;
+    let (before, after) = marked.split_once('¦').expect("SQL cursor marker");
+    project.document = Some(Arc::new(DocumentSnapshot {
+        opening,
+        revision: 0,
+        path: Some(project.root.join(file)),
+        text: format!("{before}{after}"),
+    }));
+    let overrides = if file.ends_with(".sql") && dialect != "generic" {
+        BTreeMap::from([(project.id, dialect.to_owned())])
+    } else {
+        BTreeMap::new()
+    };
+    editor.projects_with_sql_dialects(Some(project.id), vec![project.clone()], overrides);
+    let provider = feature_module(owner, dialect);
+    wait(editor, |view| {
+        view.sql_dialects
+            .get(&project.id)
+            .is_some_and(|selection| selection.opening == opening && selection.id == dialect)
+            && view.modules.get(&provider) == Some(&State::Ready)
+    });
+    request(
+        editor,
+        &provider,
+        PluginEvent::Complete {
+            offset: before.len(),
+        },
+    )
+    .unwrap()
+    .output
+    .completion_items
+}
+
+/// Upgrade an installed unified SQL provider and complete through its existing namespace.
+#[test]
+#[ignore = "requires the previous and updated unified SQL release ZIPs"]
+fn unified_sql_upgrades_completion_from_the_previous_release() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let previous = PathBuf::from(
+        std::env::var_os("NANOBUG_SQL_PREVIOUS_ARCHIVE").expect("previous unified SQL release ZIP"),
+    );
+    let namespace = install(&editor, previous, "0.1.0");
+    let mut project = project(temp.path(), 1);
+    let owner = Key {
+        namespace,
+        instance: Instance {
+            project: project.id,
+            module: "document".into(),
+        },
+    };
+    let fixture = ("generic", "upgrade.sql", "SELECT coale¦");
+    assert!(sql_completion(&editor, &owner, &mut project, 1, fixture).is_empty());
+
+    assert_eq!(install_unified(&editor), owner);
+    wait(&editor, |view| {
+        view.installed.len() == 1 && !view.installed[0].pending_takeover
+    });
+    let candidates = sql_completion(&editor, &owner, &mut project, 1, fixture);
+    assert!(candidates.iter().any(|item| item.label == "COALESCE"));
+}
+
+/// Check the missing function names identified in real-package completion queries.
+#[test]
+#[ignore = "requires the built unified SQL release ZIP"]
+fn unified_sql_completes_common_and_dialect_functions() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let owner = install_unified(&editor);
+    let mut project = project(temp.path(), 1);
+    for (index, (dialect, path, sql, expected)) in [
+        ("generic", "common.sql", "SELECT coale¦", "COALESCE"),
+        (
+            "postgresql",
+            "report.pgsql",
+            "SELECT date_tr¦",
+            "DATE_TRUNC",
+        ),
+        (
+            "postgresql",
+            "report.pgsql",
+            "SELECT jsonb_b¦",
+            "JSONB_BUILD_OBJECT",
+        ),
+        ("sqlite", "cache.sql", "SELECT strft¦", "STRFTIME"),
+        ("tsql", "report.tsql", "SELECT try_ca¦", "TRY_CAST"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let candidates = sql_completion(
+            &editor,
+            &owner,
+            &mut project,
+            index as u64 + 1,
+            (dialect, path, sql),
+        );
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| candidate.label == expected),
+            "{dialect}: {expected}"
+        );
+    }
+}
+
+/// Keep SQL completion out of literal and comment text, including incomplete input.
+#[test]
+#[ignore = "requires the built unified SQL release ZIP"]
+fn unified_sql_respects_lexical_context() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let owner = install_unified(&editor);
+    let mut project = project(temp.path(), 1);
+    for (index, fixture) in [
+        ("generic", "common.sql", "-- sel¦\nSELECT 1;"),
+        (
+            "postgresql",
+            "report.pgsql",
+            "/* outer /* nested */ sel¦ */",
+        ),
+        ("postgresql", "report.pgsql", "SELECT 'it''s sel¦';"),
+        ("postgresql", "report.pgsql", "SELECT $tag$sel¦$tag$;"),
+        ("postgresql", "report.pgsql", r"SELECT E'escaped\' sel¦';"),
+        ("sqlite", "cache.sql", "SELECT 'sel¦"),
+        ("tsql", "report.tsql", "SELECT N'sel¦';"),
+        ("mysql", "common.sql", "# comment sel¦"),
+        ("mysql", "common.sql", "SELECT \"sel¦\";"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let candidates = sql_completion(&editor, &owner, &mut project, index as u64 + 1, fixture);
+        assert!(candidates.is_empty(), "{fixture:?}");
+    }
+    let candidates = sql_completion(
+        &editor,
+        &owner,
+        &mut project,
+        20,
+        ("postgresql", "report.pgsql", "-- 中文\n  sel¦ect_extra 1;"),
+    );
+    let selection = candidates
+        .iter()
+        .find(|candidate| candidate.label == "SELECT")
+        .unwrap();
+    let mut text = "-- 中文\n  select_extra 1;".to_owned();
+    text.replace_range(
+        selection.edit.start..selection.edit.end,
+        &selection.edit.text,
+    );
+    assert_eq!(text, "-- 中文\n  SELECT 1;");
+}
+
+/// Complete tables and columns from unsaved SQL, with statement-local CTEs and aliases.
+#[test]
+#[ignore = "requires the built unified SQL release ZIP"]
+fn unified_sql_completes_local_objects_in_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let owner = install_unified(&editor);
+    let mut project = project(temp.path(), 1);
+    for (index, (dialect, path, sql, expected)) in [
+        ("postgresql", "report.pgsql", "CREATE TABLE demo_orders (order_id bigint, total numeric(9, 2));\nSELECT * FROM demo_o¦", Some("demo_orders")),
+        ("postgresql", "report.pgsql", "CREATE TABLE demo_orders (order_id bigint, total integer);\nSELECT o.tot¦ FROM demo_orders AS o;", Some("total")),
+        ("postgresql", "report.pgsql", "WITH recent_orders AS (SELECT 8 AS total) SELECT * FROM recent_o¦", Some("recent_orders")),
+        ("sqlite", "report.sql", "WITH recent (amount, city) AS (VALUES (8, 'a')) SELECT r.am¦ FROM recent r;", Some("amount")),
+        ("postgresql", "report.pgsql", "SELECT o.tot¦ FROM (SELECT 8 AS total, 1 AS other) AS o;", Some("total")),
+        ("postgresql", "report.pgsql", "CREATE TABLE public.demo_orders (total integer);\nCREATE TABLE archive.demo_old (total integer);\nSELECT * FROM public.demo_o¦", Some("demo_orders")),
+        ("tsql", "report.tsql", "CREATE TABLE [Sales Ledger] ([Order Total] int); SELECT s.[Order T¦] FROM [Sales Ledger] AS s;", Some("[Order Total]")),
+        ("postgresql", "report.pgsql", "CREATE TABLE demo_orders (total integer); SELECT tot¦ FROM demo_orders;", Some("total")),
+        ("postgresql", "report.pgsql", "WITH recent_orders AS (SELECT 8 AS total) SELECT 1; SELECT * FROM recent_o¦", None),
+        ("postgresql", "report.pgsql", "SELECT o.sel¦ FROM unknown_orders AS o;", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let candidates = sql_completion(&editor, &owner, &mut project, index as u64 + 1, (dialect, path, sql));
+        let labels: Vec<_> = candidates.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, expected.into_iter().collect::<Vec<_>>(), "{dialect}: {sql}");
+        if let Some(candidate) = candidates.first().filter(|_| dialect == "tsql") {
+            let mut updated = sql.replace('¦', "");
+            updated.replace_range(candidate.edit.start..candidate.edit.end, &candidate.edit.text);
+            assert!(updated.contains("SELECT s.[Order Total] FROM"), "{updated}");
+        }
+    }
+}
+
+/// Exercise the packaged guest on a large migration under the document transfer limit.
+#[test]
+#[ignore = "requires the built unified SQL release ZIP"]
+fn unified_sql_completes_near_the_document_size_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let owner = install_unified(&editor);
+    let mut project = project(temp.path(), 1);
+    let mut sql = String::new();
+    for id in 0..1450 {
+        writeln!(
+            sql,
+            "CREATE TABLE example_order_{id} (customer_id bigint, total numeric(9, 2));"
+        )
+        .unwrap();
+    }
+    sql.push_str("SELECT o.tot¦ FROM example_order_0 o;");
+    assert!((100 * 1024..120 * 1024).contains(&sql.len()));
+    let candidates = sql_completion(
+        &editor,
+        &owner,
+        &mut project,
+        1,
+        ("postgresql", "migration.pgsql", &sql),
+    );
+    assert_eq!(candidates[0].label, "total");
 }
 
 /// Set or clear the saved `dialect` for the fixture's project through the host.
@@ -376,7 +600,7 @@ fn unified_sql_reports_diagnostics_for_the_current_dialect() {
     }));
     editor.projects_with_sql_dialects(
         Some(1),
-        vec![project],
+        vec![project.clone()],
         BTreeMap::from([(1, "sqlite".into())]),
     );
     let sqlite = feature_module(&owner, "sqlite");
@@ -390,6 +614,36 @@ fn unified_sql_reports_diagnostics_for_the_current_dialect() {
             .iter()
             .any(|diag| diag.message.starts_with("PRS:"))
     );
+
+    let fixture = (
+        "postgresql",
+        "completion.pgsql",
+        "SELECT o.tot¦ FROM (SELECT 8 AS total) AS o;",
+    );
+    assert_eq!(
+        sql_completion(&editor, &owner, &mut project, 4, fixture)[0].label,
+        "total"
+    );
+    wait(&editor, |view| {
+        view.language_servers.get(&1).is_some_and(|status| {
+            status.name == "sqlfluff-lsp"
+                && status.phase == nanobug::plugins::session::LanguageServerPhase::Ready
+                && status
+                    .document
+                    .as_ref()
+                    .is_some_and(|(opening, _)| *opening == 4)
+        })
+    });
+    let completion = request(
+        &editor,
+        &postgres,
+        PluginEvent::Complete {
+            offset: fixture.2.find('¦').unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(completion.output.completion_items[0].label, "total");
+
     editor.send(Action::SetProjectExecution(1, false)).unwrap();
     wait(&editor, |view| {
         view.language_servers.is_empty() && view.document_diagnostics.is_empty()

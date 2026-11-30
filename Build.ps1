@@ -6,16 +6,22 @@ $restartEditor = $false
 Push-Location -LiteralPath $PSScriptRoot
 try {
     if ($Plugin -eq 'sql') {
-        cargo build --release --locked --offline -p nanobug-sql-plugin --target wasm32-unknown-unknown
+        $sqlSource = Join-Path (Split-Path -Parent $PSScriptRoot) 'nanobug-sql-plugin'
+        $sqlManifest = Join-Path $sqlSource 'Cargo.toml'
+        if (!(Test-Path -LiteralPath $sqlManifest -PathType Leaf)) {
+            throw "Missing SQL plugin source at '$sqlSource'."
+        }
+        $targetDir = Join-Path $PSScriptRoot 'target'
+        cargo build --release --locked --offline --manifest-path $sqlManifest --target-dir $targetDir --target wasm32-unknown-unknown
         if ($LASTEXITCODE -ne 0) { throw 'SQL plugin build failed.' }
         $sqlOutput = Join-Path $PSScriptRoot 'dist/language-plugins'
         New-Item -ItemType Directory -Path $sqlOutput -Force | Out-Null
         $sqlArchive = Join-Path $sqlOutput 'nanobug-sql-plugin.zip'
         $sqlCandidate = Join-Path $sqlOutput ('.sql-' + [Guid]::NewGuid().ToString('N') + '.zip')
         $sqlFiles = @(
-            (Join-Path $PSScriptRoot 'plugins/languages/sql/nanobug-plugin.toml')
-            (Join-Path $PSScriptRoot 'plugins/languages/sql/detect.js')
-            (Join-Path $PSScriptRoot 'target/wasm32-unknown-unknown/release/nanobug_sql_plugin.wasm')
+            (Join-Path $sqlSource 'nanobug-plugin.toml')
+            (Join-Path $sqlSource 'detect.js')
+            (Join-Path $targetDir 'wasm32-unknown-unknown/release/nanobug_sql_plugin.wasm')
         )
         try {
             Compress-Archive -LiteralPath $sqlFiles -DestinationPath $sqlCandidate

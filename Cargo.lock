@@ -3762,15 +3762,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nanobug-sql-plugin"
-version = "0.1.0"
-dependencies = [
- "nanobug-plugin-sdk",
- "serde_json",
- "unicode-ident",
-]
-
-[[package]]
 name = "ndk-sys"
 version = "0.6.0+11769913"
 source = "registry+https://github.com/rust-lang/crates.io-index"

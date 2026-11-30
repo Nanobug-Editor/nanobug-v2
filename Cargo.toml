@@ -122,7 +122,7 @@ debug = 0
 strip = true
 
 [workspace]
-members = ["experiments/plugin-probe", "experiments/plugin-probe/wire", "plugins/languages/sql", "plugins/runtime", "plugins/sdk"]
+members = ["experiments/plugin-probe", "experiments/plugin-probe/wire", "plugins/runtime", "plugins/sdk"]
 default-members = ["."]
 exclude = ["vendor/gpui-pre-apple", "vendor/gpui-pre-linux", "vendor/gpui-pre-windows"]
 
