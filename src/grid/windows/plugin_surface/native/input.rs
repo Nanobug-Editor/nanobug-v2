@@ -466,7 +466,8 @@ impl NativePanel {
             }
             return effects;
         }
-        if area.h <= 1 && !self.inline.contains(&id) {
+        // A collapsed bordered pane can gain focus, but has no text hit target yet.
+        if area.h <= 2 && !self.inline.contains(&id) {
             return effects;
         }
         let state = self.panes.get_mut(&id).unwrap();

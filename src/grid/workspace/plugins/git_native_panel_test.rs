@@ -134,6 +134,24 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 Ok(())
             })?;
             until(app, window, "native Git reference tree", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| pane.id == "local" && matches!(&pane.content, Content::List { rows, selected, .. } if selected.as_deref() == Some("refs/heads/main") && rows.iter().any(|row| row.id == "refs/heads/main" && row.current) && rows.iter().any(|row| row.id == "refs/heads/feat/xiaoming/v1.0.8" && row.depth == 2)))))).await?;
+            step(app, window, |workspace, _, _| {
+                verify_sidebar_windows(workspace, "local")
+            })?;
+            for (section, bottom_border) in [("tags", false), ("remote", true), ("local", false)] {
+                step(app, window, |workspace, native, cx| {
+                    click_collapsed_section(workspace, section, bottom_border, native, cx)
+                })?;
+                until(app, window, "clicked sidebar expands", |workspace| {
+                    Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+                        panel.focus() == section
+                            && panel.pane_area(section).is_some_and(|area| area.h > 2)
+                    }))
+                })
+                .await?;
+                step(app, window, |workspace, _, _| {
+                    verify_sidebar_windows(workspace, section)
+                })?;
+            }
             step(app, window, |workspace: &mut Workspace, native, cx| {
                 let covered = workspace.plugin_surface_area().context("native cover")?;
                 ensure!(covered.x == 0 && covered.y == 1 && covered.w == workspace.layout.cols);
@@ -385,17 +403,20 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             })
             .await?;
             step(app, window, |workspace, native, cx| {
-                native_key(workspace, "4", native, cx)
+                click_collapsed_section(workspace, "commit", true, native, cx)
             })?;
             until(app, window, "native commit message", |workspace| {
-                Ok(workspace
-                    .plugins
-                    .surface
-                    .native()
-                    .is_some_and(|panel| panel.focus() == "commit" && panel.editor().is_some()))
+                Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+                    panel.focus() == "commit"
+                        && panel.editor().is_some()
+                        && panel.pane_area("commit").is_some_and(|area| area.h > 2)
+                }))
             })
             .await?;
-            step(app, window, |workspace, native, cx| {
+            step(app, window, |workspace, _, _| {
+                verify_sidebar_windows(workspace, "commit")
+            })?;
+            let draft_cursor = step(app, window, |workspace, native, cx| {
                 native_key(workspace, "i", native, cx)?;
                 ensure!(workspace.accepts_native_text());
                 workspace.replace_and_mark_text_in_range(None, "第一行", Some(0..3), native, cx);
@@ -415,8 +436,34 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     .unwrap();
                 ensure!(editor.vim().doc.text == "第一行\nsecond line + pasted");
                 ensure!(editor.vim().doc.location(editor.vim().doc.cursor).0 == 0);
-                Ok(())
+                Ok(editor.vim().doc.cursor)
             })?;
+            for section in ["local", "commit"] {
+                step(app, window, |workspace, native, cx| {
+                    click_collapsed_section(workspace, section, false, native, cx)?;
+                    if section == "commit" {
+                        let editor = workspace
+                            .plugins
+                            .surface
+                            .native()
+                            .unwrap()
+                            .editor()
+                            .unwrap();
+                        ensure!(
+                            editor.vim().doc.cursor == draft_cursor,
+                            "clicking a collapsed draft title must preserve its text cursor"
+                        );
+                    }
+                    Ok(())
+                })?;
+                until(app, window, "draft sidebar restored", |workspace| {
+                    Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+                        panel.focus() == section
+                            && panel.pane_area(section).is_some_and(|area| area.h > 2)
+                    }))
+                })
+                .await?;
+            }
             step(app, window, |workspace, native, cx| {
                 workspace.key_down(
                     &KeyDownEvent {
@@ -961,6 +1008,77 @@ async fn observe_history_header(
             .timer(std::time::Duration::from_millis(5))
             .await;
     }
+}
+
+/// Collapsed sections retain both window borders while contributing no content rows.
+fn verify_sidebar_windows(workspace: &Workspace, expanded: &str) -> Result<()> {
+    let panel = workspace
+        .plugins
+        .surface
+        .native()
+        .context("native sidebar")?;
+    for id in ["tags", "local", "remote", "commit"] {
+        let area = panel
+            .pane_area(id)
+            .with_context(|| format!("sidebar {id}"))?;
+        let body = crate::grid::windows::editor::EditorWindow::body(area);
+        if id == expanded {
+            ensure!(body.h > 0, "expanded {id} must expose its content");
+        } else {
+            ensure!(
+                area.h == 2 && body.h == 0,
+                "collapsed {id} must retain top/bottom borders with zero body rows: {area:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Use the visible title or bottom border to focus a collapsed window through native hit testing.
+fn click_collapsed_section(
+    workspace: &mut Workspace,
+    id: &str,
+    bottom_border: bool,
+    native: &mut gpui::Window,
+    cx: &mut gpui::Context<Workspace>,
+) -> Result<()> {
+    let area = workspace
+        .plugins
+        .surface
+        .native()
+        .context("native sidebar")?
+        .pane_area(id)
+        .context("collapsed sidebar bounds")?;
+    ensure!(area.h == 2, "{id} must be collapsed before clicking");
+    let row = area.y + usize::from(bottom_border);
+    let position = workspace.metrics.at(area.x as f32 + 2.5, row as f32 + 0.5);
+    workspace.mouse_down(
+        &MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..Default::default()
+        },
+        native,
+        cx,
+    );
+    let panel = workspace
+        .plugins
+        .surface
+        .native()
+        .context("focused sidebar")?;
+    ensure!(panel.focus() == id, "border click must focus {id}");
+    if let Some(editor) = panel.editor() {
+        ensure!(
+            editor.text_area(area).h == 0,
+            "collapsed editor must clip all text and gutter rows"
+        );
+        ensure!(
+            !editor.body_caret(area, &workspace.spacing).4,
+            "collapsed editor must hide its caret"
+        );
+    }
+    Ok(())
 }
 
 /// Compare actual allocated rectangles with the approved nesting and proportions after Enter.
