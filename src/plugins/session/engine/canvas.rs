@@ -188,6 +188,29 @@ impl Engine {
 
     /// Admit a complete frame without hiding the last valid frame while it is prepared.
     pub(super) fn set_surface(&mut self, key: &Key, generation: u64, frame: GridSurface) {
+        if let Some(panel) = &frame.panel {
+            let opted_in = self.records.get(&key.namespace).is_some_and(|record| {
+                record
+                    .release
+                    .manifest
+                    .experiments
+                    .get("native_panel")
+                    .map(String::as_str)
+                    == Some(nanobug_plugin_sdk::panel::CONTRACT)
+            });
+            if !opted_in
+                || frame.canvas.is_some()
+                || frame.input.is_some()
+                || !frame.lines.is_empty()
+                || panel.validate().is_err()
+            {
+                self.log(
+                    &key.namespace,
+                    "Native panel requires its declared contract and a valid exclusive layout",
+                );
+                return;
+            }
+        }
         if !valid_grid(&frame) {
             self.log(
                 &key.namespace,

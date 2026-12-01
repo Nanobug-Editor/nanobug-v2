@@ -3,6 +3,7 @@
 use super::*;
 use crate::grid::{render::GridLayer, workspace::view::layer_element};
 use crate::ui::components::grid_list::GridList;
+use nanobug::vim::Mode;
 
 impl Workspace {
     /// The plugin manager and grid surface share one retained panel.
@@ -34,6 +35,31 @@ impl Workspace {
     pub(in crate::grid::workspace) fn plugin_cursor_panel(
         &self,
     ) -> Option<(Entity<Panel>, Rect, Option<gpui::Bounds<gpui::Pixels>>)> {
+        if !self.plugins.open
+            && let Some(native) = self.plugins.surface.native()
+        {
+            if native
+                .editor()
+                .is_some_and(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search))
+            {
+                let bounds = self.footer_bounds();
+                let row = (f32::from(bounds.top() - self.metrics.origin.y) / self.metrics.lh)
+                    .floor()
+                    .max(0.) as usize;
+                return Some((
+                    self.footer_panel.clone(),
+                    Rect {
+                        x: 0,
+                        y: row,
+                        w: self.layout.visible_cols,
+                        h: 1,
+                    },
+                    Some(bounds),
+                ));
+            }
+            let (panel, area) = native.cursor_panel()?;
+            return Some((panel, area, Some(area.pixels(self.metrics))));
+        }
         let area = if self.plugins.open {
             self.plugin_manager_area()
         } else {
@@ -61,6 +87,33 @@ impl Workspace {
 
     /// Resolve the focused plugin caret in grid cells with its width, insert mode and visibility.
     pub(in crate::grid::workspace) fn plugin_caret(&self) -> Option<(f32, f32, f32, bool, bool)> {
+        if !self.plugins.open
+            && let Some(panel) = self.plugins.surface.native()
+        {
+            if let Some(editor) = panel
+                .editor()
+                .filter(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search))
+            {
+                let units = self
+                    .spacing
+                    .fitting_cells(
+                        &editor.command_caret_text(),
+                        self.layout.visible_cols.saturating_sub(2) * UNITS_PER_COLUMN,
+                    )
+                    .last()
+                    .map_or(0, |cell| cell.end);
+                return Some((
+                    1. + units as f32 / UNITS_PER_COLUMN as f32,
+                    f32::from(self.footer_bounds().top() - self.metrics.origin.y) / self.metrics.lh,
+                    1.,
+                    true,
+                    true,
+                ));
+            }
+            return panel
+                .caret(&self.spacing)
+                .or(Some((0., 0., 1., false, false)));
+        }
         if self.plugins.surface.focused && !self.plugins.open {
             let area = self.plugin_surface_area()?;
             if let Some(native) = self.canvas_input_caret_bounds() {
@@ -107,6 +160,9 @@ impl Workspace {
     ) -> Option<AnyElement> {
         if self.plugins.open {
             return Some(self.plugin_manager_element(self.plugin_manager_area(), window, cx));
+        }
+        if self.plugins.surface.native().is_some() {
+            return self.native_plugin_element(window, cx);
         }
         let area = self.plugin_surface_area()?;
         if self.update_plugin_viewport(area, window, cx) {

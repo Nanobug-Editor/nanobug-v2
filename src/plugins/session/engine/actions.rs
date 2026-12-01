@@ -10,12 +10,7 @@ impl Engine {
                 let _ = reply.try_send(result.map_err(|error| format!("{error:#}")));
             }
             Action::WriteSettings(request, reply) => {
-                let result = self.write_settings_page(&request);
-                let _ = reply.try_send(
-                    result
-                        .map(|()| request)
-                        .map_err(|error| format!("{error:#}")),
-                );
+                self.request_settings_write(request, reply);
             }
             Action::ControlLanguageServer {
                 operation,
@@ -344,6 +339,46 @@ impl Engine {
                     && viewport.scale > 0.
                 {
                     self.resize_canvas(key, viewport);
+                }
+            }
+            Action::PanelAction {
+                key,
+                generation,
+                surface_revision,
+                panel_id,
+                panel_revision,
+                pane,
+                action,
+                mut argument,
+            } => {
+                let latest = self
+                    .view
+                    .surfaces
+                    .get(&key)
+                    .and_then(|surface| self.current_surface_revision(&key, surface.revision));
+                let available = latest.filter(|surface| surface.generation == generation).is_some_and(|surface| {
+                    let Some(panel) = &surface.frame.panel else { return false; };
+                    if panel.id != panel_id { return false; }
+                    // Full-text edit reports may outlive a paint revision, but never their document or worker.
+                    let same_document_edit = panel.panes.iter().find(|candidate| candidate.id == pane).is_some_and(|pane| {
+                        matches!(&pane.content, nanobug_plugin_sdk::panel::Content::Text { document }
+                            if !document.read_only && document.on_change.as_deref() == Some(&action)
+                                && argument.get("document_id").and_then(serde_json::Value::as_str) == Some(document.id.as_str()))
+                    });
+                    same_document_edit || surface.revision == surface_revision && panel.revision == panel_revision && panel.validated_action(&pane, &action)
+                });
+                if available {
+                    // These identities come from the displayed host pane, not guest-controlled arguments.
+                    if let Some(fields) = argument.as_object_mut() {
+                        fields.insert("pane".into(), serde_json::Value::String(pane));
+                        fields.insert("panel_revision".into(), panel_revision.into());
+                    }
+                    self.invoke(
+                        key,
+                        PluginEvent::Ui { action, argument },
+                        None,
+                        Duration::from_secs(2),
+                    );
                 }
             }
             Action::SurfaceAction {

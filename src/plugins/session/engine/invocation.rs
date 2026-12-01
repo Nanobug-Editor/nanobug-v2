@@ -590,6 +590,15 @@ impl Engine {
                 {
                     self.publish_presentation(&key, runtime.generation, call.version, features);
                 }
+                if call.kind != CallKind::User {
+                    if let Some(panel) = output
+                        .surface
+                        .as_mut()
+                        .and_then(|surface| surface.panel.as_mut())
+                    {
+                        panel.open_file = None;
+                    }
+                }
                 let surface = output.surface.take();
                 let delta = output.canvas_delta.take();
                 if live.module.interactive && (!rejected_settings || live.module.settings_ui) {
@@ -617,6 +626,20 @@ impl Engine {
                             call.kind == CallKind::User,
                             request,
                         );
+                    }
+                }
+                if let Some(edit) = output.draft_edit.take() {
+                    let opted_in = self.records.get(&key.namespace).is_some_and(|record| {
+                        record
+                            .release
+                            .manifest
+                            .experiments
+                            .contains_key("native_panel")
+                    });
+                    if opted_in
+                        && self.draft_for(&key).map(String::as_str).unwrap_or("") == edit.expected
+                    {
+                        self.set_draft(key.clone(), edit.text);
                     }
                 }
                 if !output.message.is_empty()

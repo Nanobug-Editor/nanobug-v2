@@ -26,6 +26,14 @@ impl Workspace {
                 history.editor.composition_mut().clear();
             }
             self.plugins.composition.clear();
+            if let Some(editor) = self
+                .plugins
+                .surface
+                .native_mut()
+                .and_then(|panel| panel.editor_mut())
+            {
+                editor.composition_mut().clear();
+            }
             if let Some(project) = self.projects.active_project_mut() {
                 project.editor.composition_mut().clear();
             }
@@ -73,6 +81,14 @@ impl Workspace {
                 .then_some(history.editor.composition());
         }
         if self.plugins.owns_input() {
+            if !self.plugins.open
+                && let Some(panel) = self.plugins.surface.native()
+            {
+                return panel
+                    .editor()
+                    .filter(|editor| editor.vim().accepts_text())
+                    .map(|editor| editor.composition());
+            }
             return self
                 .plugins
                 .accepts_text()
@@ -133,6 +149,15 @@ impl Workspace {
                 .then(|| editor.composition_mut());
         }
         if self.plugins.owns_input() {
+            if !self.plugins.open && self.plugins.surface.native().is_some() {
+                return self
+                    .plugins
+                    .surface
+                    .native_mut()?
+                    .editor_mut()
+                    .filter(|editor| editor.vim().accepts_text())
+                    .map(|editor| editor.composition_mut());
+            }
             return self
                 .plugins
                 .accepts_text()

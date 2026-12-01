@@ -329,6 +329,32 @@ impl Workspace {
 
     /// Draw the footer with inward-pointing status badges and dim the mode when `modal_open`.
     fn footer_frame(&self, modal_open: bool) -> Frame {
+        if !modal_open && let Some(panel) = self.plugins.surface.native() {
+            let mut footer = Frame::new(self.layout.cols, FOOTER_ROWS);
+            footer.set_theme_component(ThemeComponent::Footer);
+            if let Some(editor) = panel
+                .editor()
+                .filter(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search))
+            {
+                footer.label(
+                    0,
+                    1..self.layout.cols.saturating_sub(1),
+                    &editor.command_text(),
+                    ACCENT,
+                    &self.spacing,
+                );
+                return footer;
+            }
+            footer.styled_label(
+                0,
+                1..self.layout.cols.saturating_sub(1),
+                panel.hints(),
+                TEXT,
+                &self.spacing,
+                crate::grid::render::LabelStyle::Dimmed,
+            );
+            return footer;
+        }
         let active = self.projects.active();
         let vim = active.editor.vim();
         let cols = self.layout.visible_cols;

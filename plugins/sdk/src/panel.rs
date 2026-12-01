@@ -1,0 +1,523 @@
+//! Opt-in native panels: guests describe content; the host owns navigation and text editing.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Explicit package experiment required before publishing a native panel.
+pub const CONTRACT: &str = "native-panel-2026-12-01-1";
+
+/// A full workspace panel, leaving project tabs and the host footer visible.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Panel {
+    /// Stable identity for this panel's retained host state.
+    pub id: String,
+    /// Guest content revision; actions include this value and the host surface revision.
+    pub revision: u64,
+    /// Close the overlay without discarding retained native navigation or text.
+    pub closed: bool,
+    /// Native split allocation. A fixed one-row pane is rendered as a compact label.
+    pub layout: Layout,
+    /// Content referenced by layout leaves.
+    pub panes: Vec<Pane>,
+    /// Requested focused pane. Change `focus_revision` to explicitly move focus again.
+    pub focus: Option<String>,
+    /// Monotonic token for guest-requested focus changes.
+    pub focus_revision: u64,
+    /// Contextual shortcuts drawn by the host using its dimmed footer style.
+    pub hints: String,
+    /// Optional native action menu, layered over this panel.
+    pub menu: Option<Menu>,
+    /// Action to invoke when Escape is not consumed by a local editor mode or menu.
+    pub on_escape: Option<String>,
+    /// One explicit request to open a real file through the ordinary project editor.
+    pub open_file: Option<OpenFileRequest>,
+    /// Freeze named editable panes in the same native event that sends one of these actions.
+    pub action_locks: BTreeMap<String, Vec<String>>,
+    /// Continue freezes while guest asynchronous writes are outstanding; omitted panes unlock.
+    pub locked_panes: Vec<String>,
+}
+
+/// Host file opening is project-bound, permission-checked and deduplicated by request ID.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenFileRequest {
+    pub id: u64,
+    pub path: String,
+}
+
+/// Recursive arrangement using the same grid rectangles as ordinary windows.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Layout {
+    /// Native pane identified in `Panel::panes`.
+    Pane { id: String },
+    /// Ordered children allocated along an axis.
+    Split {
+        axis: Axis,
+        children: Vec<LayoutItem>,
+    },
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self::Pane { id: String::new() }
+    }
+}
+
+/// Direction in which a split distributes available cells.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+/// One sized child of a split.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutItem {
+    /// Fixed cells or a relative share of remaining space.
+    pub size: Size,
+    /// Child layout.
+    pub node: Layout,
+}
+
+/// Allocation policy, interpreted after fixed siblings have received their space.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Size {
+    Fixed(usize),
+    Flex(usize),
+}
+
+/// One host-drawn native window.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pane {
+    /// Stable identity used for focus, retained scroll and callbacks.
+    pub id: String,
+    /// Border title or compact single-row label.
+    pub title: String,
+    /// Native component content.
+    pub content: Content,
+    /// Notify the guest after this pane gains focus, including compact accordion headers.
+    #[serde(default)]
+    pub on_focus: Option<String>,
+    /// Commands available in this pane's command/visual modes.
+    #[serde(default)]
+    pub bindings: Vec<KeyBinding>,
+}
+
+/// Content supported by the first native-panel contract.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Content {
+    /// A single-selection list or flattened tree with stable row identities.
+    List {
+        rows: Vec<Row>,
+        #[serde(default)]
+        selected: Option<String>,
+        #[serde(default)]
+        on_select: Option<String>,
+        #[serde(default)]
+        on_activate: Option<String>,
+    },
+    /// A real host-owned Vim document, editable or read-only.
+    Text { document: TextDocument },
+    /// Read-only explanatory text without a caret.
+    Label { text: String },
+    /// Native character buttons with the same action objects as menu entries.
+    Buttons { items: Vec<MenuItem> },
+}
+
+/// One selectable tree/list row. Depth is visual hierarchy, never a filesystem path.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Row {
+    pub id: String,
+    pub text: String,
+    /// Empty keeps `text` as the whole row; otherwise each column receives an independent clip.
+    pub columns: Vec<ListColumn>,
+    pub depth: usize,
+    /// `Some` draws a disclosure marker; guests own the expanded rows.
+    pub expanded: Option<bool>,
+    /// `Some` draws a persistent checkbox, independent from cursor selection.
+    pub checked: Option<bool>,
+    /// Highlight the actual current item independently from selected browsing.
+    pub current: bool,
+    pub disabled: bool,
+}
+
+/// A weighted native list column whose text cannot displace its neighboring columns.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListColumn {
+    pub text: String,
+    /// Relative share of row width after small per-column minima and separators are reserved.
+    pub weight: usize,
+}
+
+/// Host-owned native text and its optional view-only presentation.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TextDocument {
+    /// Stable identity distinct from the pane and any backing file.
+    pub id: String,
+    /// Revision of guest-provided text. Editable replacements require acknowledgement.
+    pub revision: u64,
+    /// Editable replacement applies only if this native document revision is still current.
+    pub expected_revision: Option<u64>,
+    /// Physical line to reveal when `reveal_revision` changes, independent of text refresh.
+    pub reveal_line: Option<usize>,
+    pub reveal_revision: u64,
+    pub text: String,
+    pub read_only: bool,
+    /// Bind this text to the existing project-scoped durable module draft.
+    pub draft: bool,
+    /// Optional language filename for syntax and actual-file actions; never implies write access.
+    pub path: Option<String>,
+    pub presentation: TextPresentation,
+    /// Receive edits with document identity, native revision and complete text.
+    pub on_change: Option<String>,
+}
+
+/// Pure view metadata: alignment rows never become document text.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TextPresentation {
+    pub gutter: GutterSide,
+    /// Display row to physical zero-based source line; `None` is a blank spacer.
+    pub rows: Vec<Option<usize>>,
+    /// Per-source-line diff decorations.
+    pub marks: Vec<LineMark>,
+    /// Panes in one group share vertical display-row scroll, with independent columns.
+    pub scroll_group: Option<String>,
+}
+
+/// Side carrying native line numbers.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GutterSide {
+    #[default]
+    Left,
+    Right,
+}
+
+/// A half-open physical line range with one diff color role.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LineMark {
+    pub start: usize,
+    pub end: usize,
+    pub kind: ChangeKind,
+}
+
+/// Low-opacity difference colors supplied by the host theme.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Added,
+    Deleted,
+    Modified,
+}
+
+/// A pane action enabled only outside text insertion and command/search prompts.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyBinding {
+    /// Vim-like single-key name, for example `m`, `s`, `Space` or `Ctrl+j`.
+    pub key: String,
+    pub action: String,
+    #[serde(default)]
+    pub argument: Value,
+}
+
+/// Native popup action list. Escape closes it before leaving the underlying pane.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Menu {
+    pub title: String,
+    pub items: Vec<MenuItem>,
+    #[serde(default)]
+    pub on_close: Option<String>,
+}
+
+/// Menu item shared by pointer activation and keyboard Enter.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MenuItem {
+    pub label: String,
+    pub action: String,
+    #[serde(default)]
+    pub argument: Value,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+impl Panel {
+    /// Reject malformed or unbounded native layouts before they reach host state.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.is_empty()
+            || self.id.len() > 256
+            || self.panes.is_empty()
+            || self.panes.len() > 64
+        {
+            return Err("Native panel needs a bounded identity and 1–64 panes".into());
+        }
+        let mut ids = BTreeSet::new();
+        let mut bytes = 0usize;
+        for pane in &self.panes {
+            if pane.id.is_empty() || !ids.insert(pane.id.as_str()) || pane.bindings.len() > 64 {
+                return Err("Native panel pane identities must be unique".into());
+            }
+            bytes += pane.title.len();
+            match &pane.content {
+                Content::List { rows, selected, .. } => {
+                    let mut row_ids = BTreeSet::new();
+                    if rows.len() > 100_000
+                        || rows.iter().any(|r| {
+                            r.id.is_empty() || r.depth > 128 || !row_ids.insert(r.id.as_str())
+                        })
+                    {
+                        return Err("Native list rows exceed bounds or repeat identities".into());
+                    }
+                    if selected
+                        .as_ref()
+                        .is_some_and(|id| !row_ids.contains(id.as_str()))
+                    {
+                        return Err("Native list selection is not a row".into());
+                    }
+                    bytes += rows
+                        .iter()
+                        .map(|r| {
+                            r.id.len()
+                                + r.text.len()
+                                + r.columns
+                                    .iter()
+                                    .map(|column| column.text.len())
+                                    .sum::<usize>()
+                        })
+                        .sum::<usize>();
+                    if rows.iter().any(|row| {
+                        row.columns.len() > 16
+                            || row
+                                .columns
+                                .iter()
+                                .any(|column| !(1..=1000).contains(&column.weight))
+                    }) {
+                        return Err(
+                            "Native list columns need at most 16 columns with weights 1–1000"
+                                .into(),
+                        );
+                    }
+                }
+                Content::Text { document } => {
+                    if document.id.is_empty() || document.draft && document.read_only {
+                        return Err("Native text needs an identity; drafts must be editable".into());
+                    }
+                    let lines = document.text.bytes().filter(|b| *b == b'\n').count() + 1;
+                    if document.presentation.rows.len() > 1_000_000
+                        || document
+                            .presentation
+                            .rows
+                            .iter()
+                            .flatten()
+                            .any(|line| *line >= lines)
+                    {
+                        return Err("Native text row mapping is outside the document".into());
+                    }
+                    if document
+                        .presentation
+                        .marks
+                        .iter()
+                        .any(|mark| mark.start > mark.end || mark.end > lines)
+                    {
+                        return Err("Native text decoration is outside the document".into());
+                    }
+                    bytes += document.text.len();
+                }
+                Content::Label { text } => bytes += text.len(),
+                Content::Buttons { items } => {
+                    if items.len() > 64 {
+                        return Err("Native button row exceeds 64 items".into());
+                    }
+                    bytes += items.iter().map(|item| item.label.len()).sum::<usize>();
+                }
+            }
+        }
+        if bytes > 16 * 1024 * 1024
+            || self
+                .focus
+                .as_ref()
+                .is_some_and(|id| !ids.contains(id.as_str()))
+        {
+            return Err("Native panel content or focus is invalid".into());
+        }
+        if self.action_locks.len() > 64 || self.locked_panes.len() > 64
+            || self.action_locks.values().any(|panes| panes.len() > 64)
+            || self.locked_panes.iter().chain(self.action_locks.values().flatten()).any(|id| !self.panes.iter().any(|pane| pane.id == *id && matches!(&pane.content, Content::Text { document } if !document.read_only)))
+        {
+            return Err("Native action locks must name bounded editable panes".into());
+        }
+        let mut leaves = BTreeSet::new();
+        fn walk<'a>(
+            node: &'a Layout,
+            depth: usize,
+            ids: &BTreeSet<&str>,
+            leaves: &mut BTreeSet<&'a str>,
+        ) -> Result<(), String> {
+            if depth > 16 {
+                return Err("Native layout nesting exceeds 16".into());
+            }
+            match node {
+                Layout::Pane { id } => {
+                    if !ids.contains(id.as_str()) || !leaves.insert(id.as_str()) {
+                        return Err("Native layout has an unknown or repeated pane".into());
+                    }
+                }
+                Layout::Split { children, .. } => {
+                    if children.is_empty() || children.len() > 64 {
+                        return Err("Native split needs 1–64 children".into());
+                    }
+                    for child in children {
+                        if matches!(child.size, Size::Fixed(0) | Size::Flex(0)) {
+                            return Err("Native split size must be positive".into());
+                        }
+                        walk(&child.node, depth + 1, ids, leaves)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        walk(&self.layout, 0, &ids, &mut leaves)?;
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.items.len() > 128)
+        {
+            return Err("Native menu exceeds 128 items".into());
+        }
+        Ok(())
+    }
+
+    /// Check the action against the currently published pane/menu declaration.
+    pub fn validated_action(&self, pane: &str, action: &str) -> bool {
+        if pane == "@panel" {
+            return self.on_escape.as_deref() == Some(action);
+        }
+        if pane == "@menu" {
+            return self.menu.as_ref().is_some_and(|menu| {
+                menu.on_close.as_deref() == Some(action)
+                    || menu
+                        .items
+                        .iter()
+                        .any(|item| !item.disabled && item.action == action)
+            });
+        }
+        self.panes
+            .iter()
+            .find(|p| p.id == pane)
+            .is_some_and(|pane| {
+                pane.on_focus.as_deref() == Some(action)
+                    || pane.bindings.iter().any(|binding| binding.action == action)
+                    || match &pane.content {
+                        Content::List {
+                            on_select,
+                            on_activate,
+                            ..
+                        } => {
+                            on_select.as_deref() == Some(action)
+                                || on_activate.as_deref() == Some(action)
+                        }
+                        Content::Text { document } => document.on_change.as_deref() == Some(action),
+                        Content::Label { .. } => false,
+                        Content::Buttons { items } => items
+                            .iter()
+                            .any(|item| !item.disabled && item.action == action),
+                    }
+            })
+    }
+}
+
+#[cfg(test)]
+mod column_tests {
+    use super::*;
+
+    fn panel(columns: Vec<ListColumn>) -> Panel {
+        Panel {
+            id: "columns".into(),
+            layout: Layout::Pane { id: "list".into() },
+            panes: vec![Pane {
+                id: "list".into(),
+                title: String::new(),
+                on_focus: None,
+                bindings: vec![],
+                content: Content::List {
+                    rows: vec![Row {
+                        id: "row".into(),
+                        columns,
+                        ..Default::default()
+                    }],
+                    selected: None,
+                    on_select: None,
+                    on_activate: None,
+                },
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn native_list_columns_validate_shape_and_total_text_budget() {
+        assert!(
+            panel(vec![ListColumn {
+                text: "visible".into(),
+                weight: 5
+            }])
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            panel(
+                (0..17)
+                    .map(|_| ListColumn {
+                        text: String::new(),
+                        weight: 1
+                    })
+                    .collect()
+            )
+            .validate()
+            .is_err()
+        );
+        for weight in [0, 1001, usize::MAX] {
+            assert!(
+                panel(vec![ListColumn {
+                    text: String::new(),
+                    weight
+                }])
+                .validate()
+                .is_err()
+            );
+        }
+        assert!(
+            panel(vec![ListColumn {
+                text: "x".repeat(16 * 1024 * 1024 + 1),
+                weight: 1
+            }])
+            .validate()
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ListColumn>(r#"{"text":"x","weight":1,"unknown":true}"#)
+                .is_err()
+        );
+        assert!(
+            serde_json::from_str::<Row>(r#"{"id":"old","text":"legacy"}"#)
+                .unwrap()
+                .columns
+                .is_empty()
+        );
+    }
+}

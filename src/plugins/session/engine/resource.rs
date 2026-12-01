@@ -153,6 +153,7 @@ pub(super) fn surface_bytes(surface: &GridSurface) -> usize {
         + vec_bytes(&surface.lines)
         + surface.lines.iter().map(String::capacity).sum::<usize>()
         + string_bytes(&surface.input)
+        + surface.panel.as_ref().map_or(0, native_panel_bytes)
         + surface.canvas.as_ref().map_or(0, |canvas| {
             let interaction = &canvas.interaction;
             draw_bytes(&canvas.draw)
@@ -184,6 +185,117 @@ pub(super) fn surface_bytes(surface: &GridSurface) -> usize {
                     string_bytes(&field.font) + font_bytes(&field.font_options)
                 })
         })
+}
+
+/// Account retained native descriptions without serializing them on every sampling tick.
+fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
+    use nanobug_plugin_sdk::panel::{Content, Layout, MenuItem};
+    fn layout(node: &Layout) -> usize {
+        match node {
+            Layout::Pane { id } => id.capacity(),
+            Layout::Split { children, .. } => {
+                vec_bytes(children)
+                    + children
+                        .iter()
+                        .map(|child| layout(&child.node))
+                        .sum::<usize>()
+            }
+        }
+    }
+    fn items(items: &Vec<MenuItem>) -> usize {
+        vec_bytes(items)
+            + items
+                .iter()
+                .map(|item| {
+                    item.label.capacity() + item.action.capacity() + json_heap_bytes(&item.argument)
+                })
+                .sum::<usize>()
+    }
+    size_of::<nanobug_plugin_sdk::panel::Panel>()
+        + panel.id.capacity()
+        + panel.hints.capacity()
+        + string_bytes(&panel.focus)
+        + string_bytes(&panel.on_escape)
+        + layout(&panel.layout)
+        + panel
+            .open_file
+            .as_ref()
+            .map_or(0, |request| request.path.capacity())
+        + vec_bytes(&panel.locked_panes)
+        + panel
+            .locked_panes
+            .iter()
+            .map(String::capacity)
+            .sum::<usize>()
+        + panel
+            .action_locks
+            .iter()
+            .map(|(action, panes)| {
+                action.capacity()
+                    + vec_bytes(panes)
+                    + panes.iter().map(String::capacity).sum::<usize>()
+            })
+            .sum::<usize>()
+        + panel.menu.as_ref().map_or(0, |menu| {
+            menu.title.capacity() + string_bytes(&menu.on_close) + items(&menu.items)
+        })
+        + vec_bytes(&panel.panes)
+        + panel
+            .panes
+            .iter()
+            .map(|pane| {
+                pane.id.capacity()
+                    + pane.title.capacity()
+                    + string_bytes(&pane.on_focus)
+                    + vec_bytes(&pane.bindings)
+                    + pane
+                        .bindings
+                        .iter()
+                        .map(|binding| {
+                            binding.key.capacity()
+                                + binding.action.capacity()
+                                + json_heap_bytes(&binding.argument)
+                        })
+                        .sum::<usize>()
+                    + match &pane.content {
+                        Content::Label { text } => text.capacity(),
+                        Content::Buttons { items: buttons } => items(buttons),
+                        Content::List {
+                            rows,
+                            selected,
+                            on_select,
+                            on_activate,
+                        } => {
+                            vec_bytes(rows)
+                                + string_bytes(selected)
+                                + string_bytes(on_select)
+                                + string_bytes(on_activate)
+                                + rows
+                                    .iter()
+                                    .map(|row| {
+                                        row.id.capacity()
+                                            + row.text.capacity()
+                                            + vec_bytes(&row.columns)
+                                            + row
+                                                .columns
+                                                .iter()
+                                                .map(|column| column.text.capacity())
+                                                .sum::<usize>()
+                                    })
+                                    .sum::<usize>()
+                        }
+                        Content::Text { document } => {
+                            document.id.capacity()
+                                + document.text.capacity()
+                                + string_bytes(&document.path)
+                                + string_bytes(&document.on_change)
+                                + vec_bytes(&document.presentation.rows)
+                                + vec_bytes(&document.presentation.marks)
+                                + string_bytes(&document.presentation.scroll_group)
+                        }
+                    }
+            })
+            .sum::<usize>()
 }
 
 fn draw_bytes(draw: &Vec<Draw>) -> usize {
@@ -283,5 +395,39 @@ fn json_heap_bytes(value: &Value) -> usize {
             })
             .sum(),
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod native_column_tests {
+    use super::*;
+    use nanobug_plugin_sdk::panel::{Content, ListColumn, Pane, Panel, Row};
+
+    #[test]
+    fn native_list_column_heap_is_included_in_resource_estimates() {
+        let mut panel = Panel {
+            panes: vec![Pane {
+                id: "list".into(),
+                title: String::new(),
+                on_focus: None,
+                bindings: vec![],
+                content: Content::List {
+                    rows: vec![Row::default()],
+                    selected: None,
+                    on_select: None,
+                    on_activate: None,
+                },
+            }],
+            ..Default::default()
+        };
+        let before = native_panel_bytes(&panel);
+        let Content::List { rows, .. } = &mut panel.panes[0].content else {
+            unreachable!()
+        };
+        rows[0].columns.push(ListColumn {
+            text: String::with_capacity(4096),
+            weight: 1,
+        });
+        assert!(native_panel_bytes(&panel) >= before + 4096 + size_of::<ListColumn>());
     }
 }

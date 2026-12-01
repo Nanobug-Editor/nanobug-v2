@@ -99,6 +99,16 @@ pub(super) fn input_width(width: usize) -> usize {
     width.saturating_sub(value_column(width) + 3).max(1)
 }
 
+/// 路径操作放在字段下一行，窄窗口也保留完整路径输入宽度。
+pub(super) fn executable_slots(width: usize, spacing: &TextSpacing) -> Vec<ButtonSlot<Action>> {
+    executable_buttons().slots(
+        2..width,
+        crate::ui::components::grid_button_row::ButtonAlign::Start,
+        2,
+        spacing,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +164,7 @@ mod tests {
 pub(super) enum BodyRow {
     Notice(usize, usize),
     Field(usize),
+    ExecutableActions(usize),
     Invalid,
     Space,
     PreviewTitle,
@@ -187,6 +198,9 @@ impl Settings {
                 continue;
             }
             rows.push(BodyRow::Field(row));
+            if matches!(form.page.fields[row].kind, Kind::Executable(_)) {
+                rows.push(BodyRow::ExecutableActions(row));
+            }
             if self.row == row && self.accepts_text() && !self.error.is_empty() {
                 rows.push(BodyRow::Invalid);
             }
@@ -327,9 +341,18 @@ impl Settings {
             }
             Some(Editor::List { .. }) => "settings.hint_select",
             Some(Editor::Input { .. }) => "settings.hint_text",
+            None if self.executable_field().is_some() => "settings.hint_executable",
             None => "settings.hint",
         };
-        if self.error.is_empty() || self.accepts_text() {
+        if self.error.is_empty() && !self.notice.is_empty() {
+            chrome.label(
+                area.h.saturating_sub(2),
+                2..right,
+                &self.notice,
+                ACCENT,
+                spacing,
+            );
+        } else if self.error.is_empty() || self.accepts_text() {
             chrome.styled_label(
                 area.h.saturating_sub(2),
                 2..right,
@@ -425,6 +448,11 @@ impl Settings {
             .enumerate()
         {
             match *row {
+                BodyRow::ExecutableActions(_) => {
+                    for button in executable_slots(bounds.w, spacing) {
+                        frame.button(y, &button, TEXT, spacing);
+                    }
+                }
                 BodyRow::Notice(index, line) => {
                     if let Some(message) = form.page.fields[index]
                         .value

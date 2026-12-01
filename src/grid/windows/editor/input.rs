@@ -462,13 +462,14 @@ impl EditorWindow {
             let rows = self.visual_rows(width, spacing);
             let buffer = self.buffer();
             let top = buffer.scroll.target();
-            let physical_top = if rows.is_wrapped() {
-                let row = rows.row(top.min(rows.len().saturating_sub(1)));
+            let physical_top = if rows.is_wrapped() || self.native_presentation.is_some() {
+                let row = rows.nearest_row(top.min(rows.len().saturating_sub(1)));
                 row.map_or(0, |row| buffer.vim.doc.display_row(row.line))
             } else {
                 top
             };
-            let has_continuations = rows.is_wrapped() && rows.len() > buffer.vim.doc.display_rows();
+            let has_continuations = (rows.is_wrapped() || self.native_presentation.is_some())
+                && rows.len() > buffer.vim.doc.display_rows();
             (rows.is_wrapped(), has_continuations, physical_top)
         };
         // Recorded keys replay in Vim's physical viewport, so use that same path while recording.
@@ -521,7 +522,7 @@ impl EditorWindow {
                 }
             });
         let view_top = buffer.vim.take_view_top();
-        let view_top = if wrapped {
+        let view_top = if wrapped || self.native_presentation.is_some() {
             view_top.map(|top| {
                 let rows = self.visual_rows(width, spacing);
                 rows.first_row(self.vim().doc.document_row(top))
@@ -537,8 +538,7 @@ impl EditorWindow {
         })
     }
 
-    /// Page in the wrapped `body` using Vim's `key`, moving the caret with measured `spacing`.
-    /// Leave pending commands and input methods to the regular key handler.
+    /// 在软折行或原生对齐投影的显示行上分页；未完成命令与输入法交给普通按键路径。
     fn page_wrapped(
         &mut self,
         key: &str,
@@ -546,6 +546,10 @@ impl EditorWindow {
         spacing: &TextSpacing,
     ) -> Option<NativeKeyResult> {
         let page_key = matches!(key, "PageUp" | "PageDown");
+        let projection = self
+            .native_presentation
+            .as_ref()
+            .map(|view| view.rows.clone());
         let buffer = &mut self.buffers[self.active];
         let count = if buffer.vim.mode.is_insert() {
             if !page_key || buffer.vim.awaiting_key() || !self.composition.is_empty() {
@@ -556,7 +560,10 @@ impl EditorWindow {
             buffer.vim.take_window_count()?.unwrap_or(1)
         };
         let (top, offset) = {
-            let rows = buffer.measure_visual_rows(body.w, spacing, &self.composition.text);
+            let rows = match projection {
+                Some(rows) => wrap::VisualRows::projected(&buffer.vim.doc, rows),
+                None => buffer.measure_visual_rows(body.w, spacing, &self.composition.text),
+            };
             let last = rows.len().saturating_sub(1);
             let (row, span) = buffer.visual_caret(&rows, spacing, &self.composition.text);
             let (top, next) = Vim::page_scroll(
@@ -567,7 +574,7 @@ impl EditorWindow {
                 count,
                 matches!(key, "Ctrl+f" | "PageDown"),
             );
-            let offset = rows.row(next).filter(|_| next != row).map(|row| {
+            let offset = rows.nearest_row(next).filter(|_| next != row).map(|row| {
                 let x = span.start as f64 / UNITS_PER_COLUMN as f64;
                 buffer.offset_in_visual_row(row, x, spacing, &self.composition.text)
             });

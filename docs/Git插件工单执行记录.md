@@ -1,0 +1,75 @@
+# Git 插件工单执行记录
+
+执行日期：2026-12-01 至 2026-12-02。用户授权执行全部 18 张本地工单。源码分别位于 Nanobug 宿主与相邻独立 Rust 项目 `../nanobug-git-plugin`。未创建或关闭远端议题。
+
+主仓库开始时已有大量未提交改动，实施期间还有其他任务更新 Image 功能。本次以开始时快照为基线，在独立 HEAD 副本只重放 Git 增量，并验证该提交组合；工作区其余改动保留。
+
+## 验收索引
+
+下面将各工单 AC 对应到实际证据。自动测试、源码复审和可视抽验分别记录，不把单元测试等同于原生验收。
+
+| 工单 | AC | 实现与证据 |
+| --- | --- | --- |
+| T01 | 1–4 | 实际 ZIP 原生设置浏览/识别/Apply/Cancel；Session 可执行设置校验；旧设置 3 项回归；工具退出码/stderr/Unicode stdin 3 项测试。 |
+| T02 | 1–5 | 原生 leader、当前分支/三层树、选择不签出、单区展开、退出恢复；owner/代次校验与关闭缓存回归；小窗及最大化可视检查。 |
+| T03 | 1–4 | 真实 ZIP 引用到历史、HEAD 不变、原生焦点/Esc；源码复审历史分页及请求代次。 |
+| T04 | 1–4 | 原生中文多行输入、普通模式首键、跨 Session 草稿恢复、系统剪贴板粘贴；项目草稿机制与成功 CAS 清空。 |
+| T05 | 1–6 | 原生历史到文件双栏、真实文档/只读、向内行号/补齐映射；编辑器 91 项回归；搜索/复制/块跳转及横纵滚动接入；小窗/大窗可视抽验。 |
+| T06 | 1–3 | 真实父对象内核测试；guest 父切换回归：菜单关闭、当前文件继续读取、基准标识及不存在文件清空。 |
+| T07 | 1–4 | 原生同路径未暂存/已暂存文档替换；真实 stage/unstage 与版本过期测试；Refresh/Refreshed 和实际文件根路径回归。 |
+| T08 | 1–6 | 真实 ZIP 选中文件提交、未选暂存保留、成功草稿清空；helper 依赖阻止、版本校验、index 锁/引用比较发布；刷新超限后保留提交身份。 |
+| T09 | 1–5 | 原生 V→m→提交；真实 ZIP 两文件多范围部分提交；helper 保留未选内容/暂存、依赖拒绝与二进制整文件提交。 |
+| T10 | 1–4 | 分支内核 4 项测试：签出/创建/改名/安全删除/名称失败；真实菜单制造合并场景；复审确认仅显式菜单写入。 |
+| T11 | 1–4 | 真实裸远端 fetch、跟踪签出复用/同名冲突；真实 ZIP 远端到本地；共享工具错误与非阻塞边界。 |
+| T12 | 1–4 | 裸远端 upstream 选择/push；实际检出分支写上下文；真实推送失败与重试未增加提交数。 |
+| T13 | 1–4 | 真实 ZIP 先选目的地、只提交所选内容一次、失败后独立重推；草稿 CAS/Completed 回归。 |
+| T14 | 1–3 | 内核快进/分叉及真实 ZIP 分叉拒绝；HEAD/工作区无隐式 merge/rebase。 |
+| T15 | 1–5 | 真实 merge/common-dir 写锁/HEAD 与检出分支核验；同 OID 外部换分支回归；中止/合并所有权核验。 |
+| T16 | 1–5 | 原生三栏、中文编辑、Apply/Finish；真实 ZIP 两文件保存/下一文件/双父提交；迟到保存保护与同步输入冻结。 |
+| T17 | 1–4 | 5 项真实合并测试：简单/同一行 Unicode 非重叠/竞争保持人工；相邻手改覆盖先红后绿修复；真实 ZIP 自动后继续手改。 |
+| T18 | 1–6 | 全量测试、旧原始 ZIP、最终 ZIP 原生重验、Windows 构建重启、隔离提交组合检查；发布版正常配置启动与真实按键验收已通过；提交结果以 Git 历史为准。 |
+
+## 实际命令与结果
+
+- 主仓库 `cargo test --workspace --locked`：成功退出，**793 通过、179 默认忽略、0 失败**。日志 `.scratch/git-plugin/workspace-tests.log`。忽略项不等于通过；本任务需要的 Git 原生/ZIP 测试另行明确运行，其他环境或外部服务测试没有普遍执行。
+- 独立插件 `./Build.ps1`：成功退出，**24 项通过**（guest 5、分支 4、合并 5、仓库/提交 10），构建 WASM、静态 CRT Windows helper 和 ZIP。
+- `cargo test -p nanobug-plugin-runtime --test session git_plugin:: -- --ignored --nocapture`：实际 ZIP 的引用/历史/差异、选中文件提交两项通过。
+- `cargo test -p nanobug-plugin-runtime --test session git_flows:: -- --ignored --nocapture`：实际 ZIP 两条跨切片流程通过：多文件多行提交及失败重推；远端签出/分叉拒绝/自动与手动合并/独立推送。
+- `cargo test --bin nanobug native_executable_settings_browse_detect_apply_cancel -- --ignored --nocapture --test-threads=1`：实际 ZIP 设置窗口验收通过。
+- `cargo test --bin nanobug native_git_panel_opens_from_leader_without_changing_head -- --ignored --nocapture --test-threads=1`：最终 ZIP **1 项通过，270.94 秒含 4 次可视停留**。实际 Windows GPUI、真实临时仓库、三个 Session，包含 leader、历史/差异、中文 IME、持久草稿、系统粘贴/搜索输入、V/m 选择提交、同路径基准替换和三栏手动合并。
+- 原编辑器回归 91 项通过；native 局部回归覆盖冻结后保留编辑状态、关闭缓存、隐藏滚动不持续调度及连续差异行按块跳转。
+- 旧原始 Canvas ZIP `test-output/plugin-panel-first-frame-20261114/release/canvas/workspace-panel.zip`：`preserved_workspace_panel_runs_without_recompiling_the_guest --ignored --exact` 通过。原 ZIP 94,667 字节，SHA256 `47473C86F2D03D5F1F484A9C805A2BEE929A9FFAFE3E540A99F309208B3EDF80`；没有重编旧插件来替代兼容验证。
+- 主仓库 `./Build.ps1`：成功退出，运行中的便携版正常关闭、替换并重启；`dist/Nanobug.exe`、`dist/nanobug-plugin-runtime.exe`、`dist/Nanobug-Windows-Preview.zip` 均生成。原生窗口清单确认新进程窗口存在。
+
+依赖 ZIP 的命令使用 `NANOBUG_GIT_PLUGIN_ZIP=C:/Projects/RustProjects/nanobug-git-plugin/dist/nanobug-git-plugin.zip`。最终 ZIP 839,681 字节，SHA256 `A47AA6DEEE5D1C3493B065E210C2AC794E7EF0AE682E73609E5C38A97E8EBDA7`。
+
+## 审查与失败处理
+
+分别进行 Standards 与 Spec 复审。已修复差异身份缺少来源、父比较切换、迟到合并保存覆盖、写入完成但刷新失败的结果表达、实际文件路径/刷新、同 OID 换分支保护、自动动作覆盖手改、隐藏滚动残留、底部裁切、紧凑状态行不可见、原生系统粘贴和搜索/命令输入显示。对内容丢失问题先用真实 helper 复现失败，修复后运行全部合并测试；模糊映射明确拒绝并保留手改。
+
+最终验证曾因原生测试持有 `target/debug/nanobug-plugin-runtime.exe`，另一 cargo 调用无法替换而失败。没有终止用户进程；待该测试结束后顺序重试。编译产物占用与产品逻辑失败分别记录。
+
+可视抽验覆盖小窗口、最大化历史差异、向内行号、低不透明度差异色、完整底部提示、搜索输入、工作区文件树/消息草稿、三栏合并及字符按钮。系统剪贴板测试保存并恢复原内容。没有进行公网认证服务测试；网络失败使用真实本地裸远端拒绝和不可达场景。
+
+## 使用边界
+
+精确选择提交不执行 Git commit hooks；普通合并完成执行 Git commit。文本差异对二进制、非 UTF-8 及超限内容明确报错，整文件提交不依赖文本渲染。详见独立插件 `README.md`、`docs/verification.md` 与[使用指南](Git插件使用指南.md)。
+
+最终 ZIP 的四项 Session 用例顺序重跑全部通过：`cargo test -p nanobug-plugin-runtime --test session git_ -- --ignored --nocapture --test-threads=1`，4/4，83.66 秒，日志 `.scratch/git-plugin/final-session-tests.log`。隔离 HEAD 与主工作区曾共享 Cargo target，导致旧 SDK 缓存被另一副本复用；清理该 SDK 构建缓存后重跑通过，此后隔离副本改用独立 target。
+
+原生局部最终回归 `cargo test --bin nanobug grid::windows::plugin_surface -- --nocapture`：5 通过、2 个既有 Canvas 视觉用例忽略。正式发布版的额外抽验识别出首次异步打开/关闭时 footer 缓存未刷新，已在生产 Session 发布链修复并补验；fixture 的授权路径已改为与原生启动一致的 canonical 路径，并通过第二 Session/不同项目 ID 的持久化验证。
+
+发布版真实按键补验：重新运行根目录 `./Build.ps1` 成功（日志 `.scratch/git-plugin/windows-build-final.log`）。通过 `examples/git_plugin_setup.rs` 准备隔离 profile 与两个真实项目，使用正常 `dist/Nanobug.exe --plugin-profile ...` 启动。规范路径授权持久化后，实际 `<leader>gg` 首开显示当前三级分支与底部快捷键；Enter 打开历史/详情，点击文件只选择、Enter 才加载；180 行中文长差异中已观察浅黄修改、红色删除、左侧无虚构行号的补齐、纵向同步及仅左侧横移。Esc 立即返回历史；覆盖面板中 Alt+F4 正常关闭隔离窗口。用户普通配置未被验收工具改写。
+
+生产订阅路径原生回归最终通过（26.41 秒），包括不借助下一按键刷新时的首开快捷键栏、关闭恢复普通状态栏以及 Alt+F4 不被插件吞掉。新增历史四列独立裁剪已通过原生及发布版验证，避免长引用挤掉作者与时间。
+
+
+## 最终交付验证
+
+18 张工单已完成实施与对应验证，80 项本地 AC 已更新。最终历史四列实际发布版截图确认长引用不会挤掉提交者或时间，更多历史在可继续分页时显示 L 提示；最终原生完整流程通过 29.07 秒，四个独立 label 的绘制断言通过。SDK 列预算/权重边界、资源计数及 8–160 格列宽回归通过。
+
+仅本次 Git 增量构成的隔离 HEAD 候选：独立 target 的完整 workspace suite **727 通过、165 忽略、0 失败**；数量不同是因为没有引入原工作区的其他功能改动。可执行设置 1 项及真实 ZIP Session 4 项另外通过。最后列扩展补跑 SDK 6 项、宿主库 306 项及原生局部 5 项；最终 ZIP 跨切片结果随候选验证记录归档。候选检查不依赖未提交的 Image、Markdown、终端、安装器或 Rules 改动。
+
+最终根目录 Build.ps1 成功，正常关闭、替换并重启本 checkout 的原运行实例。产物大小：Nanobug.exe 86,097,408 字节，nanobug-plugin-runtime.exe 53,740,544 字节，Nanobug-Windows-Preview.zip 47,577,454 字节。Git ZIP 839,681 字节，SHA256 `A47AA6DEEE5D1C3493B065E210C2AC794E7EF0AE682E73609E5C38A97E8EBDA7`。正式发布版、最终插件、隔离配置及真实仓库一起验证；验收结束后关闭隔离窗口，普通窗口保留。
+
+最终归档仅清理源码与打包文本的末尾空行后重新打包；与功能验收包逐项比较，WASM 与 Windows helper 的字节及 SHA256 完全一致，仅 detect.js 与 nanobug-plugin.toml 各删除一个末尾换行。上述运行结果对应同一份功能二进制。

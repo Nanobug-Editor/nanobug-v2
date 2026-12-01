@@ -1,6 +1,6 @@
 //! Commit native settings through the supervisor that owns package and runtime state.
 
-use super::Engine;
+use super::{Engine, ResultEvent};
 use crate::plugins::session::{
     ConfigScope, ScanOverride, SettingsCatalog, SettingsWrite, declared_server,
 };
@@ -32,6 +32,108 @@ impl Engine {
             scopes: self.config.committed_settings(),
             scans,
         })
+    }
+
+    /// Validate executable fields away from the supervisor, then commit the exact settings request.
+    pub(super) fn request_settings_write(
+        &mut self,
+        request: SettingsWrite,
+        reply: async_channel::Sender<Result<SettingsWrite, String>>,
+    ) {
+        let probes = match self.executable_setting_checks(&request) {
+            Ok(probes) => probes,
+            Err(error) => {
+                let _ = reply.try_send(Err(format!("{error:#}")));
+                return;
+            }
+        };
+        if probes.is_empty() {
+            self.finish_settings_write(request, reply, Ok(()));
+            return;
+        }
+        let finish = self.finish.clone();
+        let answer = reply.clone();
+        if !self.install.submit(move || {
+            let checked = probes
+                .into_iter()
+                .try_for_each(|(declaration, path)| declaration.validate(&path).map(|_| ()));
+            let _ = finish.send(ResultEvent::SettingsChecked(request, answer, checked));
+        }) {
+            let _ = reply.try_send(Err("Plugin manager is busy. Retry Apply.".into()));
+        }
+    }
+
+    /// 在设置提交前捕获当前包的探测声明；取消及事务回滚保留原始存储快照。
+    fn executable_setting_checks(
+        &self,
+        request: &SettingsWrite,
+    ) -> Result<
+        Vec<(
+            crate::plugins::executable_setting::ExecutableSetting,
+            std::path::PathBuf,
+        )>,
+    > {
+        let SettingsWrite::Manifest {
+            namespace,
+            digest,
+            fields,
+            ..
+        } = request
+        else {
+            return Ok(Vec::new());
+        };
+        let installed = self
+            .records
+            .get(namespace)
+            .context("Plugin is no longer installed")?;
+        ensure!(
+            &installed.release.digest == digest,
+            "Plugin has been updated. Reopen settings."
+        );
+        let mut probes = Vec::new();
+        for field in fields.iter().filter(|field| !field.restore_snapshot) {
+            let Some(setting) = installed.release.manifest.settings.get(&field.id) else {
+                continue;
+            };
+            let Some(declaration) = &setting.executable else {
+                continue;
+            };
+            let value = field.after.get(&field.id).or_else(|| {
+                setting
+                    .renamed_from
+                    .iter()
+                    .find_map(|key| field.after.get(key))
+            });
+            let Some(path) = value
+                .and_then(serde_json::Value::as_str)
+                .filter(|path| !path.is_empty())
+            else {
+                continue;
+            };
+            ensure!(
+                installed
+                    .grants
+                    .contains(&nanobug_plugin_sdk::Permission::RunTool),
+                "Executable validation requires run_tool permission"
+            );
+            probes.push((declaration.clone(), std::path::PathBuf::from(path)));
+        }
+        Ok(probes)
+    }
+
+    /// Commit a validated page against current package and config state, then acknowledge it.
+    pub(super) fn finish_settings_write(
+        &mut self,
+        request: SettingsWrite,
+        reply: async_channel::Sender<Result<SettingsWrite, String>>,
+        checked: Result<()>,
+    ) {
+        let result = checked.and_then(|()| self.write_settings_page(&request));
+        let _ = reply.try_send(
+            result
+                .map(|()| request)
+                .map_err(|error| format!("{error:#}")),
+        );
     }
 
     pub(super) fn write_settings_page(&mut self, write: &SettingsWrite) -> Result<()> {

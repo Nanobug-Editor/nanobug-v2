@@ -115,11 +115,27 @@ pub(super) fn check_args(args: &[String]) -> Result<()> {
 }
 
 pub(super) fn execute(run: Run) -> Result<Value> {
+    execute_input(run, None)
+}
+
+/// Execute one declared operation with a bounded UTF-8 request over stdin.
+pub(super) fn execute_input(run: Run, input: Option<String>) -> Result<Value> {
     check_run(&run)?;
+    ensure!(
+        input.as_ref().is_none_or(|text| text.len() <= 256 * 1024),
+        "Native tool input exceeds 256 KiB"
+    );
     let operation = receipt::Operation::start(&run.profile, &run.namespace, &run.tool)?;
     let mut command = command(&run.executable, &run.project);
-    command.args(&run.args).stdin(Stdio::null());
-    let child = if run.closed.load(Ordering::Acquire) {
+    command
+        .args(&run.args)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::piped());
+    let mut child = if run.closed.load(Ordering::Acquire) {
         operation.not_started()?;
         anyhow::bail!("Project closed before tool start");
     } else {
@@ -131,21 +147,62 @@ pub(super) fn execute(run: Run) -> Result<Value> {
             }
         }
     };
+    // Drain stderr concurrently: an error-heavy child must never wait on a full pipe.
+    let errors = read_format_pipe(
+        child
+            .stderr
+            .take()
+            .context("Native tool stderr is unavailable")?,
+        OUTPUT_LIMIT,
+    );
+    let limit = if input.is_some() {
+        256 * 1024
+    } else {
+        OUTPUT_LIMIT
+    };
+    let written = if let Some(text) = input {
+        let mut stdin = child
+            .stdin
+            .take()
+            .context("Native tool stdin is unavailable")?;
+        let (send, receive) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let result = stdin.write_all(text.as_bytes());
+            drop(stdin);
+            let _ = send.send(result);
+        });
+        Some(receive)
+    } else {
+        None
+    };
     let pending = || format!("Tool operation {}; result pending", operation.id());
     let (status, output) = collect(
         Process::own(child).with_context(pending)?,
         &run,
-        |stdout| Ok(capture(stdout)?),
+        move |stdout| Ok(capture(stdout, limit)?),
         |status| {
             // Publish the exit before output collection or delivery to the requesting runtime.
             operation.exited(status.code())
         },
     )
     .with_context(pending)?;
+    if status.success()
+        && let Some(written) = written
+    {
+        written
+            .recv_timeout(Duration::from_secs(1))
+            .context("Native tool did not consume its input")??;
+    }
+    let errors = errors
+        .recv_timeout(Duration::from_secs(1))
+        .ok()
+        .and_then(Result::ok);
+    let errors_truncated = errors.as_ref().is_none_or(|data| data.len() > OUTPUT_LIMIT);
     Ok(json!({
         "operation": operation.id(), "state": "exited", "code": status.code(),
         "stdout": output.as_ref().map(|data| String::from_utf8_lossy(&data.bytes)).unwrap_or_default(),
-        "truncated": output.as_ref().is_none_or(|data| data.truncated),
+        "stderr": errors.as_ref().map(|data| String::from_utf8_lossy(&data[..data.len().min(OUTPUT_LIMIT)])).unwrap_or_default(),
+        "truncated": output.as_ref().is_none_or(|data| data.truncated) || errors_truncated,
     }))
 }
 
@@ -301,7 +358,7 @@ struct Captured {
     truncated: bool,
 }
 
-fn capture(mut source: impl Read) -> std::io::Result<Captured> {
+fn capture(mut source: impl Read, limit: usize) -> std::io::Result<Captured> {
     let mut bytes = Vec::new();
     let mut truncated = false;
     let mut block = [0; 8192];
@@ -310,7 +367,7 @@ fn capture(mut source: impl Read) -> std::io::Result<Captured> {
         if count == 0 {
             return Ok(Captured { bytes, truncated });
         }
-        let kept = count.min(OUTPUT_LIMIT - bytes.len());
+        let kept = count.min(limit - bytes.len());
         bytes.extend_from_slice(&block[..kept]);
         truncated |= kept != count;
     }
@@ -473,6 +530,62 @@ pub(super) fn existing(root: &Path, path: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// Input is passed verbatim through a pipe, never interpolated into a shell command.
+    #[test]
+    fn git_tool_accepts_multiline_unicode_stdin() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let executable = std::env::split_paths(&std::env::var_os("PATH").context("PATH")?)
+            .map(|directory| directory.join("git.exe"))
+            .find(|path| path.is_file())
+            .context("Install Git to run the Git plugin tests")?;
+        let result = execute_input(
+            Run {
+                profile: folder.path().join("profile"),
+                namespace: "3".repeat(64),
+                tool: "git".into(),
+                project: folder.path().to_path_buf(),
+                executable,
+                args: vec!["hash-object".into(), "--stdin".into()],
+                closed: Arc::new(AtomicBool::new(false)),
+                timeout: Duration::from_secs(3),
+            },
+            Some("提交说明\n第二行\n".into()),
+        )?;
+        assert_eq!(result["code"], 0);
+        assert_eq!(result["stdout"].as_str().unwrap().trim().len(), 40);
+        assert_eq!(result["truncated"], false);
+        assert_eq!(result["stderr"], "");
+        Ok(())
+    }
+
+    /// Real Git failures keep the diagnostic stream beside their nonzero exit code.
+    #[test]
+    fn git_failure_keeps_stderr_and_exit_status() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let executable = std::env::split_paths(&std::env::var_os("PATH").context("PATH")?)
+            .map(|directory| directory.join("git.exe"))
+            .find(|path| path.is_file())
+            .context("Install Git to run the Git plugin tests")?;
+        let result = execute(Run {
+            profile: folder.path().join("profile"),
+            namespace: "2".repeat(64),
+            tool: "git".into(),
+            project: folder.path().to_path_buf(),
+            executable,
+            args: vec!["not-a-git-command".into()],
+            closed: Arc::new(AtomicBool::new(false)),
+            timeout: Duration::from_secs(3),
+        })?;
+        assert_ne!(result["code"], 0);
+        assert!(
+            result["stderr"]
+                .as_str()
+                .is_some_and(|text| text.contains("not-a-git-command"))
+        );
+        assert_eq!(result["truncated"], false);
+        Ok(())
+    }
 
     #[test]
     fn existing_tool_runs_in_the_project_and_records_one_outcome() -> Result<()> {

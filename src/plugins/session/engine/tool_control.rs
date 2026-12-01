@@ -264,6 +264,7 @@ impl Engine {
         user_event: bool,
         tool: String,
         args: Vec<String>,
+        stdin: Option<String>,
     ) {
         if self.config_apply_waits_for(&key) {
             self.tool_reply(
@@ -300,7 +301,7 @@ impl Engine {
             let value = source
                 .executable()
                 .and_then(|executable| {
-                    let result = tools::execute(Run {
+                    let run = Run {
                         profile: source.store.state_root().to_path_buf(),
                         namespace: owner.namespace.clone(),
                         tool,
@@ -309,7 +310,12 @@ impl Engine {
                         args,
                         closed: source.closed,
                         timeout: Duration::from_secs(30),
-                    });
+                    };
+                    let result = if stdin.is_some() {
+                        tools::execute_input(run, stdin)
+                    } else {
+                        tools::execute(run)
+                    };
                     drop(executable);
                     result
                 })

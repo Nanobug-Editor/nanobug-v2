@@ -504,6 +504,9 @@ fn manifest_fields(
 }
 
 fn control(decl: &SettingDecl, current: &Value) -> (Kind, bool) {
+    if let Some(executable) = &decl.executable {
+        return (Kind::Executable(executable.clone()), false);
+    }
     match &decl.default {
         Value::Bool(_) => (Kind::Toggle, false),
         Value::String(_) => (Kind::Text, false),

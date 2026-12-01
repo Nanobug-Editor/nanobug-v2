@@ -5,6 +5,8 @@ pub mod canvas;
 pub mod document_wire;
 /// Data supplied by document language providers.
 pub mod language;
+/// Native composed windows negotiated by the native_panel experimental contract.
+pub mod panel;
 pub mod sql;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -265,6 +267,9 @@ pub struct Input {
 #[serde(default, deny_unknown_fields)]
 pub struct Output {
     pub message: String,
+    /// Compare-and-set the module's durable draft after a confirmed operation succeeds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_edit: Option<DraftEdit>,
     /// Explain why this module cannot use the settings in Open or SettingsChanged.
     /// The host retains the saved values and lets the user retry or correct them.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -304,6 +309,16 @@ pub struct Output {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub await_service: bool,
     pub service_value: Option<Value>,
+}
+
+/// A draft replacement cannot erase text entered while a native operation was running.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftEdit {
+    /// Exact draft text used by the completed operation.
+    pub expected: String,
+    /// Replacement, commonly empty after a successful local commit.
+    pub text: String,
 }
 
 /// Ask the host for a permission-checked asynchronous operation.
@@ -361,6 +376,13 @@ pub enum Service {
         tool: String,
         args: Vec<String>,
     },
+    /// Run one declared tool with a UTF-8 request on stdin (maximum 256 KiB).
+    /// The reply includes exit code, stdout, stderr and an explicit truncation flag.
+    RunToolInput {
+        tool: String,
+        args: Vec<String>,
+        stdin: String,
+    },
     /// Start a declared rebuildable tool after an explicit user action.
     StartBackgroundTool {
         tool: String,
@@ -392,6 +414,7 @@ impl std::fmt::Debug for Service {
             Self::MeasureText { .. } => "MeasureText",
             Self::StageSettings { .. } => "StageSettings",
             Self::RunTool { .. } => "RunTool",
+            Self::RunToolInput { .. } => "RunToolInput",
             Self::StartBackgroundTool { .. } => "StartBackgroundTool",
             Self::BackgroundToolStatus { .. } => "BackgroundToolStatus",
             Self::CallPlugin { .. } => "CallPlugin",
@@ -484,6 +507,9 @@ pub struct GridSurface {
     pub lines: Vec<String>,
     pub input: Option<String>,
     pub canvas: Option<canvas::Canvas>,
+    /// Opt-in native window composition, mutually exclusive with legacy surface content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel: Option<panel::Panel>,
 }
 
 /// Host requests accepted by the private worker protocol.

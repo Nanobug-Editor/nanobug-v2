@@ -12,6 +12,7 @@ mod hover;
 mod input;
 mod jumplist;
 mod markdown;
+mod native_presentation;
 mod pointer;
 mod presentation;
 mod project_session;
@@ -69,6 +70,8 @@ pub(in crate::grid) struct EditorWindow {
     dragging: Option<(usize, Point<Pixels>)>,
     /// Fractional horizontal wheel steps.
     horizontal_wheel: f32,
+    /// 原生插件提供的行对齐、行号槽和差异标记，独立于可编辑文档。
+    native_presentation: Option<native_presentation::NativePresentation>,
 }
 
 impl EditorWindow {
@@ -108,6 +111,7 @@ impl EditorWindow {
             composition: Composition::default(),
             dragging: None,
             horizontal_wheel: 0.,
+            native_presentation: None,
         }
     }
 

@@ -48,6 +48,19 @@ pub(super) fn parse(value: &str) -> Option<Keystroke> {
     (stroke.key_char.is_none() && (function || modifier_chord) && !reserved).then_some(stroke)
 }
 
+/// A bounded ASCII suffix for plugin-owned Leader continuations.
+fn leader_sequence(value: &str) -> Option<String> {
+    let value = value.trim();
+    let suffix = value
+        .strip_prefix("<leader>")
+        .or_else(|| value.strip_prefix("leader "))?;
+    let suffix: String = suffix.chars().filter(|ch| !ch.is_whitespace()).collect();
+    (suffix.len() >= 2
+        && suffix.len() <= 8
+        && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    .then_some(suffix)
+}
+
 pub(super) fn declaration<'a>(
     view: &'a View,
     namespace: &str,
@@ -111,7 +124,7 @@ pub(super) fn bindings(
             };
             let issue = if shortcut.is_empty() {
                 Some("Unassigned")
-            } else if stroke.is_none() {
+            } else if stroke.is_none() && leader_sequence(&shortcut).is_none() {
                 Some("Reserved or invalid key")
             } else if !record.enabled {
                 Some("Plugin disabled")
@@ -169,6 +182,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.plugin_leader_key(event, window, cx) {
+            return true;
+        }
         if self.modal_open() || self.accepts_native_text() || event.is_held || self.prefix.is_some()
         {
             return false;
@@ -192,6 +208,62 @@ impl Workspace {
             return false;
         };
         self.plugin_command(binding.key, binding.command, window, cx);
+        true
+    }
+
+    /// Continue plugin declarations from the shared Leader root without claiming built-in groups.
+    fn plugin_leader_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::grid::workspace::keyboard::PendingPrefix;
+        if self.modal_open() || self.accepts_native_text() {
+            self.plugins.plugin_leader = None;
+            return false;
+        }
+        let own = self.plugins.plugin_leader.clone();
+        let root = matches!(self.prefix, Some(PendingPrefix::Leader(prefix)) if prefix.suffix().is_empty());
+        if own.is_none() && !root {
+            return false;
+        }
+        if event.is_held {
+            return own.is_some();
+        }
+        if event.keystroke.key == "escape" {
+            return self.plugins.plugin_leader.take().is_some();
+        }
+        let Some(character) = crate::ui::keys::normal_character(&event.keystroke) else {
+            return own.is_some();
+        };
+        let prefix = format!("{}{character}", own.as_deref().unwrap_or(""));
+        let candidates = bindings(
+            &self.plugins.view,
+            self.plugins.active,
+            self.plugin_command_context(),
+        )
+        .into_iter()
+        .filter_map(|binding| {
+            let sequence = leader_sequence(&binding.shortcut)?;
+            (binding.issue.is_none() && sequence.starts_with(&prefix))
+                .then_some((sequence, binding))
+        })
+        .collect::<Vec<_>>();
+        if candidates.is_empty() {
+            self.plugins.plugin_leader = None;
+            return own.is_some();
+        }
+        self.dismiss_leader_hint(cx);
+        if let Some((_, binding)) = candidates
+            .into_iter()
+            .find(|(sequence, _)| sequence == &prefix)
+        {
+            self.plugins.plugin_leader = None;
+            self.plugin_command(binding.key, binding.command, window, cx);
+        } else {
+            self.plugins.plugin_leader = Some(prefix);
+        }
         true
     }
 }

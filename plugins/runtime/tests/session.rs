@@ -5,6 +5,12 @@
 mod acceptance;
 #[path = "session/canvas_cases.rs"]
 mod canvas_cases;
+#[path = "session/executable_settings.rs"]
+mod executable_settings;
+#[path = "session/git_flows.rs"]
+mod git_flows;
+#[path = "session/git_plugin.rs"]
+mod git_plugin;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[path = "session/resource_lifecycle.rs"]
 mod resource_lifecycle;

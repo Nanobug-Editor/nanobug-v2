@@ -53,6 +53,8 @@ pub(in crate::grid) enum Kind {
         max: i64,
     },
     Text,
+    /// 本机可执行文件字符串，带显式浏览与单次识别操作。
+    Executable(nanobug::plugins::executable_setting::ExecutableSetting),
     /// Optional RGB foreground with a live preview of the inherited theme color.
     Color {
         inherited: Option<u32>,
@@ -83,6 +85,30 @@ pub(in crate::grid) enum Action {
     Cancel,
     Apply,
     Confirm,
+    BrowseExecutable,
+    DetectExecutable,
+}
+
+/// 程序路径后台操作捕获的字段身份，避免异步结果落到另一行。
+pub(in crate::grid) struct ExecutableField {
+    pub page: String,
+    pub id: String,
+    pub declaration: nanobug::plugins::executable_setting::ExecutableSetting,
+    pub path: String,
+}
+
+/// 与普通设置按钮使用不同的助记键；渲染和输入共用该定义。
+fn executable_buttons() -> GridButtonRow<Action> {
+    GridButtonRow::new([
+        (
+            Action::BrowseExecutable,
+            Mnemonic::parse(i18n::text("settings.executable_browse")),
+        ),
+        (
+            Action::DetectExecutable,
+            Mnemonic::parse(i18n::text("settings.executable_detect")),
+        ),
+    ])
 }
 
 /// Values required by one backend write, in the same order as the form.
@@ -229,6 +255,8 @@ pub(in crate::grid) struct Settings {
     pane: Pane,
     editor: Option<Editor>,
     error: String,
+    /// 最近一次成功的显式检查结果，与错误颜色分开呈现。
+    notice: String,
     pub(in crate::grid) composition: Composition,
     tree_scroll: GridScroll,
     form_scroll: GridScroll,
@@ -278,6 +306,7 @@ impl Settings {
             pane: Pane::Tree,
             editor: None,
             error: String::new(),
+            notice: String::new(),
             composition: Composition::default(),
             tree_scroll: GridScroll::default(),
             form_scroll: GridScroll::default(),
@@ -445,6 +474,55 @@ impl Settings {
 
     pub(in crate::grid) fn set_error(&mut self, error: String) {
         self.error = error;
+        self.notice.clear();
+    }
+
+    /// 捕获当前程序字段；只有表单命令模式可以发起原生操作。
+    pub(in crate::grid) fn executable_field(&self) -> Option<ExecutableField> {
+        if self.pane != Pane::Form || self.editor.is_some() {
+            return None;
+        }
+        let field = self.field()?;
+        let Kind::Executable(declaration) = &field.kind else {
+            return None;
+        };
+        Some(ExecutableField {
+            page: self.forms[self.page].page.id.clone(),
+            id: field.id.clone(),
+            declaration: declaration.clone(),
+            path: self.forms[self.page].draft[self.row]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        })
+    }
+
+    /// 验证成功只更新原字段的草稿；持久化仍由 Apply/Confirm 所有。
+    pub(in crate::grid) fn set_executable_draft(
+        &mut self,
+        field: &ExecutableField,
+        path: String,
+        version: String,
+    ) {
+        let Some(form) = self
+            .forms
+            .iter_mut()
+            .find(|form| form.page.id == field.page)
+        else {
+            return;
+        };
+        let Some(index) = form
+            .page
+            .fields
+            .iter()
+            .position(|item| item.id == field.id && matches!(item.kind, Kind::Executable(_)))
+        else {
+            return;
+        };
+        form.draft[index] = Value::String(path);
+        self.error.clear();
+        self.notice = version;
+        self.reveal = true;
     }
 
     #[cfg(test)]
@@ -485,5 +563,6 @@ impl Settings {
         self.wheel_remainder[2] = 0.;
         self.composition.clear();
         self.error.clear();
+        self.notice.clear();
     }
 }

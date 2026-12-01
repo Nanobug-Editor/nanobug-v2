@@ -1104,6 +1104,11 @@ hint_multi = "移动: j/k | 勾选: Space | 完成: Enter | 返回: Esc"
 hint_text = "完成: Enter | 撤销输入: Esc"
 enlarge = "放大窗口以编辑设置。"
 
+executable_browse = "浏览(&B)"
+executable_detect = "识别安装位置(&F)"
+executable_checking = "正在检查选定程序…"
+hint_executable = "浏览: B | 识别安装位置: F | 编辑路径: Enter | 应用: A | 取消: Esc"
+
 [settings_core]
 invalid_fg = "请输入 #RRGGBB 格式的颜色，或留空继承"
 root = "功能配置"

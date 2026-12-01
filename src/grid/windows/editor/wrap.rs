@@ -76,11 +76,16 @@ pub(in crate::grid) struct VisualRows<'a> {
     doc: &'a Document,
     /// The measured Markdown rows when this pane has a text width.
     wrapped: Option<Arc<[VisualRow]>>,
+    /// 原生差异的显示行映射；None 元素表示不对应文档字符的对齐空行。
+    projected: Option<Arc<[Option<usize>]>>,
 }
 
 impl EditorWindow {
     /// Whether soft wrapping applies to the editable view of the active buffer.
     pub(super) fn wraps_source(&self) -> bool {
+        if self.native_presentation.is_some() {
+            return false;
+        }
         let markdown = self.markdown_view_mode();
         markdown != Some(MarkdownViewMode::Preview)
             && self.window_options().wrap.unwrap_or(markdown.is_some())
@@ -93,6 +98,15 @@ impl EditorWindow {
         spacing: &TextSpacing,
     ) -> VisualRows<'_> {
         let buffer = &self.buffers[self.active];
+        if let Some(presentation) = &self.native_presentation
+            && !presentation.rows.is_empty()
+        {
+            return VisualRows {
+                doc: &buffer.vim.doc,
+                wrapped: None,
+                projected: Some(presentation.rows.clone()),
+            };
+        }
         if self.wraps_source() && columns > 0 {
             buffer.measure_visual_rows(columns, spacing, &self.composition.text)
         } else {
@@ -133,7 +147,11 @@ impl Buffer {
                     && cache.key.markdown == uses_markdown_breaks(&self.vim)
             })
             .map(|cache| cache.rows.clone());
-        VisualRows { doc, wrapped }
+        VisualRows {
+            doc,
+            wrapped,
+            projected: None,
+        }
     }
 
     /// Retain the previous geometry while refreshing the map in a new viewport.
@@ -141,6 +159,7 @@ impl Buffer {
         VisualRows {
             doc: &self.vim.doc,
             wrapped: self.wraps.borrow().as_ref().map(|cache| cache.rows.clone()),
+            projected: None,
         }
     }
 }
@@ -223,6 +242,7 @@ fn measured_rows<'a>(
     VisualRows {
         doc,
         wrapped: cache.as_ref().map(|cache| cache.rows.clone()),
+        projected: None,
     }
 }
 
@@ -343,7 +363,20 @@ pub(super) fn motion_resolver<'a>(
 impl<'a> VisualRows<'a> {
     /// Use the fold-aware physical rows of `doc` without additional wrapping.
     pub(super) fn physical(doc: &'a Document) -> Self {
-        Self { doc, wrapped: None }
+        Self {
+            doc,
+            wrapped: None,
+            projected: None,
+        }
+    }
+
+    /// 构造由源行或空占位组成的显示视图；空映射沿用普通物理行。
+    pub(super) fn projected(doc: &'a Document, rows: Arc<[Option<usize>]>) -> Self {
+        Self {
+            doc,
+            wrapped: None,
+            projected: (!rows.is_empty()).then_some(rows),
+        }
     }
 
     /// Whether Markdown wrapping determines this view's rows and columns.
@@ -353,6 +386,9 @@ impl<'a> VisualRows<'a> {
 
     /// Number of displayed rows including soft continuations.
     pub(in crate::grid) fn len(&self) -> usize {
+        if let Some(rows) = &self.projected {
+            return rows.len();
+        }
         self.wrapped
             .as_ref()
             .map_or_else(|| self.doc.display_rows(), |rows| rows.len())
@@ -360,6 +396,17 @@ impl<'a> VisualRows<'a> {
 
     /// Source line and fragment at visual index `index`, if it exists.
     pub(super) fn row(&self, index: usize) -> Option<VisualRow> {
+        if let Some(rows) = &self.projected {
+            return rows
+                .get(index)
+                .copied()
+                .flatten()
+                .filter(|line| *line < self.doc.starts.len())
+                .map(|line| VisualRow {
+                    line,
+                    segment: None,
+                });
+        }
         match &self.wrapped {
             Some(rows) => rows.get(index).cloned(),
             None => (index < self.len()).then(|| VisualRow {
@@ -371,6 +418,12 @@ impl<'a> VisualRows<'a> {
 
     /// First visual row of physical `line` or of the header hiding it.
     pub(in crate::grid) fn first_row(&self, line: usize) -> usize {
+        if let Some(rows) = &self.projected {
+            return rows
+                .iter()
+                .position(|value| *value == Some(line))
+                .unwrap_or(rows.len());
+        }
         let Some(rows) = &self.wrapped else {
             return self.doc.display_row(line);
         };
@@ -442,11 +495,31 @@ impl<'a> VisualRows<'a> {
 
     /// Whether remeasuring this view changed any visual row or source byte boundary.
     pub(super) fn same_geometry(&self, other: &Self) -> bool {
+        if self.projected.is_some() || other.projected.is_some() {
+            return self.projected == other.projected;
+        }
         match (&self.wrapped, &other.wrapped) {
             (Some(lhs), Some(rhs)) => Arc::ptr_eq(lhs, rhs) || lhs == rhs,
             (None, None) => true,
             _ => false,
         }
+    }
+
+    /// 占位行上的指针和滚轮落到最近实际源行，不产生虚构的文档位置。
+    pub(super) fn nearest_row(&self, index: usize) -> Option<VisualRow> {
+        let index = index.min(self.len().saturating_sub(1));
+        if let Some(row) = self.row(index) {
+            return Some(row);
+        }
+        for distance in 1..self.len() {
+            if let Some(row) = index.checked_sub(distance).and_then(|row| self.row(row)) {
+                return Some(row);
+            }
+            if let Some(row) = self.row(index.saturating_add(distance)) {
+                return Some(row);
+            }
+        }
+        None
     }
 }
 

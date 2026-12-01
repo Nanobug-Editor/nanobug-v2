@@ -646,7 +646,7 @@ impl Workspace {
             self.set_controls_hover(self.corner_controls_at(event.position), cx);
             return;
         }
-        if self.drag_plugin_field(event, window, cx) {
+        if self.drag_native_plugin(event, window, cx) || self.drag_plugin_field(event, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -706,7 +706,13 @@ impl Workspace {
             return;
         }
         let resize = self.pane_resize.take();
-        let mut native_drag = self.end_plugin_field_drag() || resize.is_some();
+        let mut native_drag = self
+            .plugins
+            .surface
+            .native_mut()
+            .is_some_and(|panel| panel.stop_drag())
+            || self.end_plugin_field_drag()
+            || resize.is_some();
         if let Some(PaneResize::Editor(divider, row_correction)) = resize {
             let (x, y) = self.metrics.cell(event.position);
             if self.move_editor_divider(divider, x, y.saturating_add(row_correction)) {
@@ -784,7 +790,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.plugin_canvas_scroll(event) {
+        if self.native_plugin_scroll(event, window, cx) || self.plugin_canvas_scroll(event) {
             cx.stop_propagation();
             return;
         }

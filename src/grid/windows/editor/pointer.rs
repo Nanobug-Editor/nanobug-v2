@@ -87,6 +87,9 @@ impl EditorWindow {
         metrics: Metrics,
         spacing: &TextSpacing,
     ) -> bool {
+        if self.native_presentation.is_some() {
+            return false;
+        }
         let text = self.text_area(area);
         let body = self.source_body(area);
         let gutter = text.x - body.x;
@@ -152,7 +155,7 @@ impl EditorWindow {
         let display_row = ((y + scroll).floor().max(0.) as usize)
             .min(last_visible.saturating_sub(1))
             .min(rows.len().saturating_sub(1));
-        let Some(visual) = rows.row(display_row) else {
+        let Some(visual) = rows.nearest_row(display_row) else {
             return buffer.vim.doc.cursor;
         };
         let x = (f32::from(position.x - metrics.at(body.x as f32, 0.).x) / metrics.cw).max(0.);

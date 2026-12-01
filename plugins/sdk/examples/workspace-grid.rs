@@ -20,6 +20,7 @@ fn handle(input: Input) -> Output {
             lines: vec![message.into()],
             input: Some(String::new()),
             canvas: None,
+            panel: None,
         }),
         ..Output::default()
     }

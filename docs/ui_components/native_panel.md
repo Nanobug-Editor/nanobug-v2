@@ -1,0 +1,27 @@
+# 原生插件组合面板
+
+原生插件组合面板复用 `EditorWindow`、`GridList`、网格窗口边框、`GridButtonRow` 和宿主滚动动画。插件提供 SDK `panel::Panel`，宿主负责布局、焦点、Vim 文档、输入法、命中测试和光标。Git 业务状态与操作仍在独立插件中。
+
+插件在 manifest 的 `[experiments]` 声明 `native_panel = "native-panel-2026-12-01-1"`，通过 `GridSurface.panel` 发布内容。这个能力与旧文本、Canvas、输入字段互斥，原有插件不需要迁移。
+
+布局使用 `Layout::Split` 与 `Layout::Pane`。`Size::Fixed(1)` 形成单行折叠标题；`Size::Flex` 分配剩余空间。宿主覆盖 `Layout::pane_area()`，保留项目 Tab，底部用 `LabelStyle::Dimmed` 绘制 `Panel.hints`。关闭覆盖不会改动原来的项目布局或焦点。
+
+各 pane 通过稳定 `id` 保留选择、滚动与编辑状态。插件主动改变焦点时，更新 `focus` 并递增 `focus_revision`；目标 pane 尚未发布时，宿主等待内容到达后才消费该请求。普通数据刷新保留用户的本地导航。`on_focus` 可通知插件展开侧边栏区域，右侧没有该动作时不会改变侧栏展开状态。列表光标与 `Row.checked` 是不同的状态；单击只选择，需单击激活的列表显式声明 `Click` 按键绑定。
+
+表格式列表可在 `Row.columns` 提供最多 16 个 `ListColumn { text, weight }`，权重限定为 1–1000。各列先分配固定裁剪区再绘制；长文本只在本列裁剪，不能挤掉后续列。空 `columns` 继续按整行绘制 `text`。列宽随窗格调整，空间足够时各列至少保留两格并留一格间隔；列文本计入 SDK 内容限额和宿主资源估计。
+
+`Content::Text` 持有真实的宿主 Vim 文档。普通差异设置 `read_only = true`，保持导航、搜索、可视选择和复制。`draft = true` 绑定既有按项目持久化的模块草稿；插件成功清空草稿时必须通过 Session 的条件更新并递增文档 `revision`。其他可编辑文档的替换需要递增 `revision` 并提供匹配当前原生文档的 `expected_revision`，避免迟到结果覆盖手动编辑。`reveal_line` 与 `reveal_revision` 单独控制定位，不随普通内容刷新移动光标。
+
+`TextPresentation.rows` 是显示行到真实物理行的映射，`None` 表示视图占位，绝不写入文档。`gutter` 可将左侧编辑器的行号槽放在右侧；`marks` 提供删除、新增、修改的低透明底色。相同 `scroll_group` 按显示行同步纵向滚动，各自保留横向位置。插件应发布两侧一致的显示行数和有效的物理行索引。
+
+插入模式的 `Ctrl+Shift+V` 与搜索/命令模式的 `Ctrl+V` 复用系统剪贴板及 Vim 粘贴语义；普通插入模式的 `Ctrl+V` 仍可输入字面按键。搜索与 Ex 输入临时使用底部提示栏显示命令和预编辑，光标及输入法候选锚点同步移到底栏，退出后恢复快捷键提示。
+
+`Content::Buttons` 与 `Panel.menu` 都使用 `MenuItem`，文案的 `&` 标记助记字母。宿主按同一布局完成绘制和点击匹配，只给字母加下划线，禁用项不发送动作。菜单的 Escape 先关闭菜单；Vim 插入、搜索、命令或可视模式的 Escape 先交给原生编辑器；剩余 Escape 发送 `Panel.on_escape`。
+
+每个动作都携带拥有者、宿主 surface revision、panel id/revision 和 pane id，Session 只接受当前声明的动作。参数包含 `focus`、列表 `id`/`selected`、文本 `document_id`/`document_revision`；存在可视选区时，`lines` 为物理行的零基半开区间。插件负责将临时选区转换成业务中的持久勾选，不应把光标或视觉高亮当作提交授权。
+
+异步保存使用 `action_locks` 声明动作对应的编辑 pane：宿主发送动作的同一原生事件内冻结文字输入。插件用 `locked_panes` 在保存期间延续冻结，完成或拒绝后发布空列表恢复原文档及撤销历史。完整文本的 `on_change` 回执还携带 worker generation，Session 可接收同一代、同一文档的较早绘制版本，插件按实际文档修订拒绝乱序文本。
+
+`Panel.open_file` 是显式用户动作后的单次请求，按 `id` 去重。宿主检查项目读取权限、真实路径的项目归属以及文件存在，再走普通编辑器打开流程。此请求可以与 `closed = true` 一起发布，宿主先处理打开请求再结束覆盖。
+
+实现入口为 `src/grid/windows/plugin_surface/native/mod.rs`，输入、布局、绘制和滚动分别在同目录模块中；协调、Session 回调和原生事件接入位于 `src/grid/workspace/plugins/native_panel.rs`。关闭覆盖保留活跃 owner 的状态，项目关闭、模块失效或卸载后按发布的 `View.surfaces` 释放缓存。隐藏 pane 和关闭菜单不再请求动画帧。窗口不依赖整个 Workspace。

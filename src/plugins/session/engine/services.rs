@@ -93,7 +93,11 @@ impl Engine {
                 return;
             }
             Service::RunTool { tool, args } => {
-                self.run_tool(key, generation, token, user_event, tool, args);
+                self.run_tool(key, generation, token, user_event, tool, args, None);
+                return;
+            }
+            Service::RunToolInput { tool, args, stdin } => {
+                self.run_tool(key, generation, token, user_event, tool, args, Some(stdin));
                 return;
             }
             Service::StartBackgroundTool { tool } => {
@@ -131,6 +135,7 @@ impl Engine {
             | Service::MeasureText { .. }
             | Service::StageSettings { .. }
             | Service::RunTool { .. }
+            | Service::RunToolInput { .. }
             | Service::StartBackgroundTool { .. }
             | Service::BackgroundToolStatus { .. }
             | Service::CallPlugin { .. } => {

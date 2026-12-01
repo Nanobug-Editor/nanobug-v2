@@ -345,6 +345,10 @@ impl LeaderBinding {
 }
 
 impl LeaderPrefix {
+    /// Current shared prefix for opt-in plugin command continuations.
+    pub(super) fn suffix(self) -> &'static str {
+        self.0
+    }
     /// The menu opened by the leader key alone.
     pub(super) const ROOT: Self = Self("");
 

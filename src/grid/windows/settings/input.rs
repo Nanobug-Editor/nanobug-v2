@@ -156,6 +156,11 @@ impl Settings {
         if let Some(button) = buttons().key(raw) {
             return self.press(button);
         }
+        if self.executable_field().is_some()
+            && let Some(action) = executable_buttons().key(raw)
+        {
+            return Some(action);
+        }
         self.reveal = true;
         match raw {
             "escape" => return Some(Action::Cancel),
@@ -258,6 +263,7 @@ impl Settings {
                 })
             }
             Kind::Text
+            | Kind::Executable(_)
             | Kind::Color { .. }
             | Kind::Number { .. }
             | Kind::OptionalNumber { .. }
@@ -434,6 +440,14 @@ impl Settings {
         let rows = self.body_rows();
         let value_start = layout.body.x + view::value_column(layout.body.w);
         match rows.get(index) {
+            Some(view::BodyRow::ExecutableActions(field)) => {
+                if self.finish_editor() {
+                    self.pane = Pane::Form;
+                    self.row = *field;
+                    let buttons = view::executable_slots(layout.body.w, spacing);
+                    return GridButtonRow::hit(&buttons, col - layout.body.x);
+                }
+            }
             Some(view::BodyRow::Field(field)) => {
                 if self.row == *field && self.accepts_text() {
                     if col > value_start

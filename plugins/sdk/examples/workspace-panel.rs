@@ -56,6 +56,7 @@ fn handle(input: Input) -> Output {
         surface: Some(GridSurface {
             title: "Workspace panel".into(),
             lines: Vec::new(),
+            panel: None,
             input: Some(String::new()),
             canvas: Some(Canvas {
                 viewport: input.viewport.map(|viewport| viewport.id),

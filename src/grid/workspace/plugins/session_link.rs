@@ -126,8 +126,10 @@ impl Workspace {
                             .update(|window, cx| {
                                 view.update(cx, |workspace, cx| {
                                     let previous_server = workspace.active_language_server_status();
+                                    let previous_native_panel = workspace.plugins.surface.native().is_some();
                                     let previous_dialect = workspace.active_sql_dialect().cloned();
                                     workspace.plugins.update_view();
+                                    workspace.sync_native_plugin_panel();
                                     let restored_surface = workspace.reattach_project_surface();
                                     let dialect_changed = previous_dialect.as_ref() != workspace.active_sql_dialect();
                                     let footer_changed = previous_server != workspace.active_language_server_status() || dialect_changed;
@@ -171,8 +173,15 @@ impl Workspace {
                                             cx.notify();
                                         }
                                     }
+                                    let native_panel = workspace.plugins.surface.native().is_some();
+                                    if previous_native_panel || native_panel {
+                                        // Native open/close and hints arrive asynchronously; do not wait for a key to repaint retained chrome.
+                                        workspace.refresh_footer(cx);
+                                        workspace.sync_text_input(window, cx);
+                                    }
                                     if workspace.plugins.open || workspace.plugins.surface.key.is_some()
                                         || !workspace.plugins.retired_images.is_empty()
+                                        || previous_native_panel
                                     {
                                         if restored_surface {
                                             workspace.sync_text_input(window, cx);
@@ -408,6 +417,7 @@ impl Workspace {
                 );
         }
         self.reattach_project_surface();
+        self.sync_native_plugin_panel();
     }
 
     /// Observe native composition length without recording text or credential metadata.

@@ -204,6 +204,9 @@ pub struct SettingDecl {
     pub project: bool,
     #[serde(default)]
     pub secret: bool,
+    /// 显式声明的本机程序路径，可在原生设置中浏览、识别并检查版本。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<super::executable_setting::ExecutableSetting>,
 }
 
 impl SettingDecl {
@@ -517,6 +520,19 @@ impl Manifest {
         }
         for (key, setting) in &self.settings {
             ensure!(valid_id(key), "Invalid setting ID: {key}");
+            if let Some(executable) = &setting.executable {
+                ensure!(
+                    !setting.secret
+                        && setting.default.is_string()
+                        && self.permissions.contains(&Permission::RunTool)
+                        && self
+                            .tools
+                            .values()
+                            .any(|tool| tool.path_setting.as_ref() == Some(key)),
+                    "Executable settings require a declared native tool and run_tool permission"
+                );
+                executable.check_declaration()?;
+            }
             ensure!(
                 !setting.secret || (!setting.project && setting.default.is_null()),
                 "Secret settings must have a null default and local scope"
@@ -548,10 +564,15 @@ impl HostCompatibility {
         Self {
             version: Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version"),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
-            experiments: if development {
-                BTreeMap::from([("ui".into(), UI_CONTRACT.into())])
-            } else {
-                BTreeMap::new()
+            experiments: {
+                let mut contracts = BTreeMap::from([(
+                    "native_panel".into(),
+                    nanobug_plugin_sdk::panel::CONTRACT.into(),
+                )]);
+                if development {
+                    contracts.insert("ui".into(), UI_CONTRACT.into());
+                }
+                contracts
             },
         }
     }
@@ -624,7 +645,8 @@ impl HostCompatibility {
         }
         ensure!(
             !manifest.modules.iter().any(|module| module.interactive)
-                || manifest.experiments.contains_key("ui"),
+                || manifest.experiments.contains_key("ui")
+                || manifest.experiments.contains_key("native_panel"),
             "Interactive modules must declare the UI experiment"
         );
         Ok(())

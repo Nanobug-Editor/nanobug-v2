@@ -9,7 +9,6 @@ use crate::ui::{
 };
 use crate::ui::{
     components::{
-        grid_button_row::ButtonSlot,
         grid_file_row::{FileRowLabel, GridFileRow},
         grid_toast::GridToast,
         grid_tree::TreeRow,
@@ -123,7 +122,7 @@ impl Frame {
     pub(in crate::grid) fn button<A>(
         &mut self,
         row: usize,
-        button: &ButtonSlot<A>,
+        button: &crate::ui::components::grid_button_row::BorrowedButtonSlot<'_, A>,
         ink: u32,
         spacing: &TextSpacing,
     ) {

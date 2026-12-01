@@ -55,6 +55,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(action, Action::BrowseExecutable | Action::DetectExecutable) {
+            self.executable_setting_action(action, window, cx);
+            return;
+        }
         let Some(form) = &mut self.settings else {
             return;
         };

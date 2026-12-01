@@ -215,6 +215,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.native_plugin_key(event, window, cx) {
+            return true;
+        }
         if self.plugins.file_busy
             || self.plugins.credential_waiting
             || self
@@ -396,6 +399,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.native_plugin_text(text, window, cx) {
+            return true;
+        }
         if !self.plugins.accepts_text() {
             return false;
         }
@@ -452,6 +458,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.native_plugin_click(event, window, cx) {
+            return true;
+        }
         let (x, y) = self.metrics.cell(event.position);
         if self.plugins.open {
             if self.plugins.file_busy

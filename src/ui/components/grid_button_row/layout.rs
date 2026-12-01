@@ -1,18 +1,21 @@
-use crate::ui::{mnemonic::Mnemonic, text::TextSpacing};
+use crate::ui::{
+    mnemonic::{BorrowedMnemonic, Mnemonic},
+    text::TextSpacing,
+};
 use std::ops::Range;
 
 /// A row of visible choices. Keyboard matching, drawing and pointer input share their order.
-pub(crate) struct GridButtonRow<A> {
+pub(crate) struct BorrowedButtonRow<'a, A> {
     /// Localized captions paired with the action they activate, in display order.
-    choices: Vec<(A, Mnemonic)>,
+    choices: Vec<(A, BorrowedMnemonic<'a>)>,
 }
 
 /// An action's painted caption and its half-open local hit target.
-pub(crate) struct ButtonSlot<A> {
+pub(crate) struct BorrowedButtonSlot<'a, A> {
     /// Returned by both pointer and keyboard activation.
     pub(crate) action: A,
     /// Visible label, including the keyboard shortcut.
-    pub(crate) caption: Mnemonic,
+    pub(crate) caption: BorrowedMnemonic<'a>,
     /// Columns occupied by the visible part of this button.
     pub(crate) columns: Range<usize>,
     /// Vertical position relative to the enclosing frame.
@@ -28,9 +31,14 @@ pub(crate) enum ButtonAlign {
     Center,
 }
 
-impl<A: Copy> GridButtonRow<A> {
+/// Existing static UI callers retain their original type spelling.
+pub(crate) type GridButtonRow<A> = BorrowedButtonRow<'static, A>;
+/// Existing static button layouts remain directly compatible with frame rendering.
+pub(crate) type ButtonSlot<A> = BorrowedButtonSlot<'static, A>;
+
+impl<'a, A: Copy> BorrowedButtonRow<'a, A> {
     /// Build the active row from `choices`, each pairing an action with a localized caption.
-    pub(crate) fn new(choices: impl IntoIterator<Item = (A, Mnemonic)>) -> Self {
+    pub(crate) fn new(choices: impl IntoIterator<Item = (A, BorrowedMnemonic<'a>)>) -> Self {
         Self {
             choices: choices.into_iter().collect(),
         }
@@ -50,11 +58,11 @@ impl<A: Copy> GridButtonRow<A> {
         align: ButtonAlign,
         gap: usize,
         spacing: &TextSpacing,
-    ) -> Vec<ButtonSlot<A>> {
+    ) -> Vec<BorrowedButtonSlot<'a, A>> {
         let mut slots: Vec<_> = self
             .choices
             .iter()
-            .map(|&(action, caption)| ButtonSlot {
+            .map(|&(action, caption)| BorrowedButtonSlot {
                 action,
                 caption,
                 columns: 0..caption.columns(spacing),
@@ -86,7 +94,7 @@ impl<A: Copy> GridButtonRow<A> {
         rows: Range<usize>,
         gap: usize,
         spacing: &TextSpacing,
-    ) -> Vec<ButtonSlot<A>> {
+    ) -> Vec<BorrowedButtonSlot<'a, A>> {
         if rows.is_empty() {
             return Vec::new();
         }
@@ -103,7 +111,7 @@ impl<A: Copy> GridButtonRow<A> {
                 available = columns.end;
             }
             let left = available.saturating_sub(width).max(columns.start);
-            slots.push(ButtonSlot {
+            slots.push(BorrowedButtonSlot {
                 action,
                 caption,
                 columns: left..available.max(left),
@@ -116,7 +124,7 @@ impl<A: Copy> GridButtonRow<A> {
     }
 
     /// Resolve a pointer in a multi-row footer to a displayed action.
-    pub(crate) fn hit_at(slots: &[ButtonSlot<A>], col: usize, row: usize) -> Option<A> {
+    pub(crate) fn hit_at(slots: &[BorrowedButtonSlot<'a, A>], col: usize, row: usize) -> Option<A> {
         slots
             .iter()
             .find(|button| button.row == row && button.columns.contains(&col))
@@ -124,7 +132,7 @@ impl<A: Copy> GridButtonRow<A> {
     }
 
     /// Return the displayed action hit at local `column` in the measured `slots`.
-    pub(crate) fn hit(slots: &[ButtonSlot<A>], column: usize) -> Option<A> {
+    pub(crate) fn hit(slots: &[BorrowedButtonSlot<'a, A>], column: usize) -> Option<A> {
         slots
             .iter()
             .find(|button| button.columns.contains(&column))

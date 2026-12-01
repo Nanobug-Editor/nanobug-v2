@@ -534,6 +534,7 @@ fn install_surface(workspace: &mut Workspace, canvas: bool) -> Result<()> {
         lines: vec!["Static grid label".into()],
         input: Some(String::new()),
         canvas,
+        panel: None,
     });
     let draft = "A中文👩‍💻".repeat(80);
     workspace.plugins.view = Arc::new(session::View {

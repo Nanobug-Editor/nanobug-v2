@@ -21,6 +21,12 @@ pub(super) enum ResultEvent {
         anyhow::Result<Vec<Option<serde_json::Value>>>,
     ),
     Config(config::ConfigScope, u64, anyhow::Result<()>),
+    /// Executable-validated settings awaiting the supervisor-owned commit.
+    SettingsChecked(
+        super::super::SettingsWrite,
+        async_channel::Sender<Result<super::super::SettingsWrite, String>>,
+        anyhow::Result<()>,
+    ),
     Credential(
         String,
         Option<String>,
@@ -168,6 +174,9 @@ impl Engine {
                         Err(error) => self.reply_text_measurement(request, Err(error.to_string())),
                     }
                 }
+            }
+            ResultEvent::SettingsChecked(request, reply, checked) => {
+                self.finish_settings_write(request, reply, checked);
             }
             ResultEvent::Config(scope, revision, result) => match result {
                 Ok(()) => {

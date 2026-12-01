@@ -87,6 +87,9 @@ impl EditorWindow {
         if text.w > 0 && self.wraps_source() {
             return self.track_wrapped_view(text, area, spacing, rows, now);
         }
+        if self.native_presentation.is_some() {
+            return self.track_native_view(text, focused, spacing, [rows, columns], now);
+        }
         let source_request = match rows {
             ScrollInput::Wheel(delta) if self.source_follows_markdown_preview(area) => {
                 let top = self.buffer().scroll.target();
@@ -308,11 +311,7 @@ impl EditorWindow {
         let buffer = &self.buffers[self.active];
         let body = self.text_area(area);
         let source = self.source_body(area);
-        let gutter = Rect {
-            w: body.x - source.x,
-            h: body.h,
-            ..source
-        };
+        let gutter = self.gutter_area(area);
         if let Some(terminal) = &buffer.terminal {
             return [
                 GridLayer::scrolled(numbers, gutter, 0., metrics),
@@ -324,7 +323,11 @@ impl EditorWindow {
         if body.w > 0 {
             // Leave half the divider-side gap clear beside the tint, including the rule itself.
             if let Some(clip) = &mut text.clip {
-                let divider_padding = source.x + source.w - (body.x + body.w);
+                let divider_padding = if self.right_gutter() {
+                    0
+                } else {
+                    source.x + source.w - (body.x + body.w)
+                };
                 clip.size.width += px(divider_padding as f32 * metrics.cw * 0.5);
             }
             let wrapped = self
@@ -372,7 +375,8 @@ impl EditorWindow {
             y,
             width,
             buffer.vim.mode.is_insert(),
-            y >= body.y as f32
+            rows.row(row).is_some()
+                && y >= body.y as f32
                 && y + 1. <= (body.y + body.h) as f32 + 0.001
                 && body.w > 0
                 && x >= -0.001

@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Send normal native key events rather than changing the dialog's selection or draft directly.
-fn keys(
+pub(super) fn keys(
     ws: &mut Workspace,
     sequence: &[&'static str],
     win: &mut Window,
@@ -157,7 +157,7 @@ fn click_button(
 }
 
 /// Find a capability through its localized tree using only normal navigation and disclosure keys.
-fn browse_to(
+pub(super) fn browse_to(
     ws: &mut Workspace,
     page: &str,
     win: &mut Window,

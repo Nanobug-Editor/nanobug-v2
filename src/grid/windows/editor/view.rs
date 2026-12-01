@@ -83,7 +83,7 @@ impl EditorWindow {
             0
         };
         Rect {
-            x: body.x + gutter,
+            x: body.x + if self.right_gutter() { 0 } else { gutter },
             w: width - padding,
             h: self.vim().view_height(body.h),
             ..body
@@ -93,16 +93,34 @@ impl EditorWindow {
     /// Resolve the current buffer's line-number and sign columns inside the source viewport.
     fn gutter(&self, available: usize) -> EditorGutter {
         let options = self.window_options();
-        let number_width = if options.number || options.relativenumber {
-            self.vim()
-                .line_count()
-                .to_string()
-                .len()
-                .max(MIN_LINE_NUMBER_COLUMNS)
-        } else {
-            1 // Retain the fold and diagnostic gutter without reserving digits.
-        };
+        let number_width =
+            if self.native_presentation.is_some() || options.number || options.relativenumber {
+                self.vim()
+                    .line_count()
+                    .to_string()
+                    .len()
+                    .max(MIN_LINE_NUMBER_COLUMNS)
+            } else {
+                1 // Retain the fold and diagnostic gutter without reserving digits.
+            };
         EditorGutter::new(number_width, available, self.vim().doc.has_signs())
+    }
+
+    /// 行号和命中测试共用左右槽的位置，文字横向滚动不会移动此槽。
+    pub(super) fn gutter_area(&self, area: Rect) -> Rect {
+        let source = self.source_body(area);
+        let text = self.text_area(area);
+        let width = self.gutter(source.w).width;
+        Rect {
+            x: if self.right_gutter() {
+                source.x + source.w - width
+            } else {
+                source.x
+            },
+            y: text.y,
+            w: width,
+            h: text.h,
+        }
     }
 
     /// Index of the clickable fold marker within a `gutter`-cell row, leaving one cell before the text.
@@ -188,17 +206,17 @@ impl EditorWindow {
         let source = self.source_body(context.area);
         let gutter = self.gutter(source.w);
         let number_width = gutter.number.len();
-        let divider_padding = source.x + source.w - (body.x + body.w);
+        let divider_padding = if self.right_gutter() {
+            0
+        } else {
+            source.x + source.w - (body.x + body.w)
+        };
         if body.h == 0 {
             return (Frame::new(0, 0), Frame::new(0, 0));
         }
         let composition = self.composition.text.as_str();
         let rows = self.visual_rows(body.w, context.spacing);
-        let caret_display_row = if rows.is_wrapped() {
-            buffer.visual_caret(&rows, context.spacing, composition).0
-        } else {
-            caret_logical_row
-        };
+        let caret_display_row = buffer.visual_caret(&rows, context.spacing, composition).0;
         let first = buffer.scroll.first_cell();
         let mut numbers = Frame::viewport(gutter.width, body.h + 1, first);
         numbers.set_theme_component(ThemeComponent::Gutter);
@@ -331,6 +349,9 @@ impl EditorWindow {
         for visible in 0..=body.h {
             let display_row = first + visible;
             let Some(visual_row) = rows.row(display_row).filter(|row| row.line <= last_line) else {
+                if self.native_presentation.is_some() {
+                    continue;
+                }
                 gutter.paint_sign(&mut numbers, visible, None, sign_column);
                 numbers.text(
                     gutter.number.end.saturating_sub(1),
@@ -347,12 +368,14 @@ impl EditorWindow {
             let line = visual_row.line;
             let current = display_row == caret_display_row && active;
             let folded = doc.folded_at(line);
-            let row_tint = match (folded, current) {
-                (true, true) => FOLDED_CURRENT,
-                (true, false) => FOLDED,
-                (false, true) => CURRENT,
-                (false, false) => 0,
-            };
+            let row_tint = self
+                .native_line_tint(line)
+                .unwrap_or(match (folded, current) {
+                    (true, true) => FOLDED_CURRENT,
+                    (true, false) => FOLDED,
+                    (false, true) => CURRENT,
+                    (false, false) => 0,
+                });
             if row_tint != 0 {
                 numbers.tint(visible, 0, gutter.width, row_tint);
             }
@@ -387,8 +410,11 @@ impl EditorWindow {
             );
             if first_segment {
                 let distance = vim.doc.display_row(line).abs_diff(caret_logical_row);
-                if options.number || options.relativenumber {
-                    let number = if options.relativenumber && (!options.number || distance != 0) {
+                if self.native_presentation.is_some() || options.number || options.relativenumber {
+                    let number = if self.native_presentation.is_none()
+                        && options.relativenumber
+                        && (!options.number || distance != 0)
+                    {
                         distance
                     } else {
                         line + 1

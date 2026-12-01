@@ -2,6 +2,9 @@
 
 mod core;
 mod cursor;
+mod executable;
+#[cfg(all(test, windows))]
+mod executable_native_tests;
 #[cfg(all(test, windows))]
 mod native_tests;
 mod plugins;
@@ -101,7 +104,7 @@ impl Workspace {
             return;
         }
         if let Some(action) = settings.key(event, area) {
-            if action != Action::Apply {
+            if matches!(action, Action::Cancel | Action::Confirm) {
                 self.held_close_key = Some(key.key.clone());
             }
             self.settings_action(action, window, cx);

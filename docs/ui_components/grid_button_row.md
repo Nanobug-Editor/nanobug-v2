@@ -22,4 +22,8 @@ let keyed = actions.key(&keystroke.key);
 
 调用方决定动作顺序、可用区域以及重复按键的处理方式。译文通过 `&` 指定助记字母，英文如 `&Yes`，中文如 `是(&Y)`。绘制下划线与匹配按键使用同一份解析结果。
 
+动态插件文案使用 `BorrowedMnemonic::parse(&label)` 和 `BorrowedButtonRow<'_, A>`。它们与静态 `Mnemonic`、`GridButtonRow<A>` 共用同一实现，借用发布帧中的字符串，不需要泄漏动态文本来伪造静态生命周期。调用方负责在键盘与点击入口检查业务禁用状态，并在绘制时区分禁用项。原生插件面板的按钮和菜单均使用此入口。
+
+设置窗口的程序路径字段也复用单行 `slots`：路径下一行放置“浏览 B / 识别安装位置 F”，与设置底部的 C、D、R、A、O 助记键互不冲突。设置窗口负责将行内坐标换成按钮的局部列，工作区负责暂停设置绘制、打开内置文件浏览器、恢复同一份草稿，并把后台验证结果送回原字段。按钮组件不拥有程序执行或设置持久化。
+
 [组件入口](../../src/ui/components/grid_button_row/mod.rs) · [设置页](../../src/grid/windows/settings/view.rs) · [搜索输入的按钮](../../src/grid/render/prompt.rs) · [GridConfirm](grid_confirm.md)

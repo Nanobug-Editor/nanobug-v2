@@ -1102,6 +1102,10 @@ hint = "Move: j/k | Pane: Tab | Edit: Enter | Cancel: Esc"
 hint_select = "Move: j/k | Choose: Enter | Back: Esc"
 hint_multi = "Move: j/k | Toggle: Space | Done: Enter | Back: Esc"
 hint_text = "Finish: Enter | Discard entry: Esc"
+executable_browse = "&Browse"
+executable_detect = "&Find installation"
+executable_checking = "Checking the selected program…"
+hint_executable = "Browse: B | Find installation: F | Edit path: Enter | Apply: A | Cancel: Esc"
 enlarge = "Enlarge the window to edit settings."
 
 [settings_core]

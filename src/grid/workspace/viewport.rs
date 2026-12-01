@@ -819,7 +819,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.advance_definition_hover_scroll();
-        if self.settings.is_some() {
+        if self.plugins.surface.native().is_some() && !self.modal_open() {
+            self.advance_native_plugin(ScrollInput::Advance, ScrollInput::Advance);
+        } else if self.settings.is_some() {
             self.advance_settings(cx);
             self.refresh_settings(cx);
         } else if self.vim_menu.is_some() {
@@ -862,6 +864,11 @@ impl Workspace {
                 let buffer = editor.buffer();
                 buffer.scroll.is_active() || buffer.columns.is_active()
             })
+        } else if !self.plugins.open && self.plugins.surface.native().is_some() {
+            self.plugins
+                .surface
+                .native()
+                .is_some_and(|panel| panel.scrolling())
         } else if self.plugins.open {
             self.plugin_list_scrolling()
         } else if let Some(picker) = self.projects.start().and_then(|page| page.picker.as_ref()) {

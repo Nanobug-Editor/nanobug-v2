@@ -479,6 +479,17 @@ pub enum Action {
         action: String,
         argument: serde_json::Value,
     },
+    /// A declared native-pane callback bound to its current surface and content revisions.
+    PanelAction {
+        key: Key,
+        generation: u64,
+        surface_revision: u64,
+        panel_id: String,
+        panel_revision: u64,
+        pane: String,
+        action: String,
+        argument: serde_json::Value,
+    },
     /// A registered callback from a particular displayed Canvas and viewport.
     CanvasAction {
         key: Key,
