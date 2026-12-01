@@ -25,6 +25,7 @@ impl NativePanel {
             let Some(area) = self.areas.get(&pane.id).copied() else {
                 continue;
             };
+            let body = self.body_area(&pane.id).unwrap_or_default();
             let Some(state) = self.panes.get_mut(&pane.id) else {
                 continue;
             };
@@ -57,7 +58,7 @@ impl NativePanel {
                     .position(|row| state.selected.as_ref() == Some(&row.id));
                 state
                     .scroll
-                    .track_rows(input, selected, area.h.saturating_sub(2), rows.len(), now);
+                    .track_rows(input, selected, body.h, rows.len(), now);
             }
         }
         self.synchronize_scroll(spacing, now);
@@ -184,7 +185,14 @@ impl NativePanel {
             .filter_map(|pane| {
                 self.areas
                     .get(&pane.id)
-                    .filter(|area| area.w > 0 && area.h > 1)
+                    .filter(|area| {
+                        area.w > 0
+                            && if self.inline.contains(&pane.id) {
+                                self.body_area(&pane.id).is_some_and(|body| body.h > 0)
+                            } else {
+                                area.h > 1
+                            }
+                    })
                     .and_then(|_| self.panes.get(&pane.id))
             })
             .any(|pane| {

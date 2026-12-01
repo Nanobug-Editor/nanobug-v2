@@ -58,6 +58,14 @@ struct PaneState {
     reveal_pending: bool,
 }
 
+/// One nested native border, retained separately from the interactive child panes.
+struct FrameArea {
+    /// Title from the corresponding declarative frame.
+    title: String,
+    /// Complete border allocation in workspace grid cells.
+    area: Rect,
+}
+
 impl Default for PaneState {
     fn default() -> Self {
         Self {
@@ -82,6 +90,12 @@ pub(in crate::grid) struct NativePanel {
     /// A requested focus token is consumed only once its pane is actually published.
     applied_focus_revision: Option<u64>,
     areas: BTreeMap<String, Rect>,
+    /// Leaves that use their entire allocation without an additional pane border.
+    inline: BTreeSet<String>,
+    /// Containers in preorder, painted before their children.
+    frames: Vec<FrameArea>,
+    /// Reusable chrome layers keyed by the current container's preorder slot.
+    frame_layers: Vec<Entity<RenderPanel>>,
     menu_selected: usize,
     menu_dismissed: bool,
     menu_panel: Option<Entity<RenderPanel>>,
@@ -118,6 +132,9 @@ impl NativePanel {
             focus: String::new(),
             applied_focus_revision: None,
             areas: BTreeMap::new(),
+            inline: BTreeSet::new(),
+            frames: Vec::new(),
+            frame_layers: Vec::new(),
             menu_selected: 0,
             menu_dismissed: false,
             menu_panel: None,
@@ -353,5 +370,28 @@ impl NativePanel {
     /// Last published native allocation, shared with pointer and editor geometry consumers.
     pub(in crate::grid) fn pane_area(&self, id: &str) -> Option<Rect> {
         self.areas.get(id).copied()
+    }
+
+    /// Published list navigation for native regressions, including off-screen retained lists.
+    #[cfg(test)]
+    pub(in crate::grid) fn list_navigation(
+        &self,
+        id: &str,
+    ) -> Option<(Option<String>, f32, usize)> {
+        let state = self.panes.get(id)?;
+        Some((
+            state.selected.clone(),
+            state.scroll.position(),
+            state.scroll.target(),
+        ))
+    }
+
+    /// Actual nested border allocations in layout preorder for native integration checks.
+    #[cfg(test)]
+    pub(in crate::grid) fn frame_areas(&self) -> Vec<(String, Rect)> {
+        self.frames
+            .iter()
+            .map(|frame| (frame.title.clone(), frame.area))
+            .collect()
     }
 }

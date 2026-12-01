@@ -6,7 +6,7 @@ use super::{
 };
 use crate::grid::workspace::native_test;
 use anyhow::{Context, Result, ensure};
-use gpui::{EntityInputHandler, KeyDownEvent, Keystroke};
+use gpui::{EntityInputHandler, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent};
 use nanobug::plugins::{
     package::InstallStore,
     session::{Action, ConfigScope, Session, SettingPatch, SettingsWrite, State},
@@ -48,6 +48,16 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
     fs::write(project.join("test.txt"), "first\n")?;
     git(&["add", "."])?;
     git(&["commit", "-m", "first"])?;
+    let first_commit = git(&["rev-parse", "HEAD"])?;
+    // The initial file addition remains below the viewport so expanding it exercises scroll restoration.
+    for index in 1..49 {
+        git(&[
+            "commit",
+            "--allow-empty",
+            "-m",
+            &format!("history row {index}"),
+        ])?;
+    }
     git(&["branch", "feat/xiaoming/v1.0.8"])?;
     git(&[
         "branch",
@@ -165,8 +175,75 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 );
                 Ok(())
             })?;
-            until(app, window, "Git history focus", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "history" && panel.frame().panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content, Content::List { rows, .. } if rows.len() == 1))))).await?;
+            until(app, window, "Git history focus", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "history" && panel.frame().panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content, Content::List { rows, .. } if rows.len() == 49))))).await?;
             observe_history_columns(app, window).await?;
+            observe_history_header(app, window, "history").await?;
+            step(app, window, |workspace, native, cx| {
+                native_key(workspace, "shift-g", native, cx)
+            })?;
+            until(app, window, "scrolled history selection", |workspace| {
+                Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+                    panel
+                        .list_navigation("history")
+                        .is_some_and(|(selected, position, target)| {
+                            selected.as_deref() == Some(first_commit.as_str())
+                                && target > 0
+                                && (position - target as f32).abs() < 0.01
+                        })
+                }))
+            })
+            .await?;
+            let history_before = step(app, window, |workspace, _, _| {
+                let panel = workspace
+                    .plugins
+                    .surface
+                    .native()
+                    .context("history panel")?;
+                Ok((
+                    panel
+                        .list_navigation("history")
+                        .context("history navigation")?,
+                    panel
+                        .frame_areas()
+                        .into_iter()
+                        .find(|(title, _)| title == "提交历史")
+                        .context("outer history window")?
+                        .1,
+                ))
+            })?;
+            step(app, window, |workspace, native, cx| {
+                let area = workspace
+                    .plugins
+                    .surface
+                    .native()
+                    .unwrap()
+                    .pane_area("history")
+                    .context("history header hit area")?;
+                let position = workspace
+                    .metrics
+                    .at(area.x as f32 + 0.5, area.y as f32 + 0.5);
+                workspace.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    native,
+                    cx,
+                );
+                ensure!(
+                    workspace
+                        .plugins
+                        .surface
+                        .native()
+                        .unwrap()
+                        .list_navigation("history")
+                        .is_some_and(|navigation| navigation.0 == history_before.0.0),
+                    "clicking the fixed heading must not select the first visible commit"
+                );
+                Ok(())
+            })?;
             step(app, window, |workspace, native, cx| {
                 native_key(workspace, "enter", native, cx)
             })?;
@@ -178,6 +255,21 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     .is_some_and(|panel| panel.focus() == "files"))
             })
             .await?;
+            observe_history_header(app, window, "history-summary").await?;
+            step(app, window, |workspace, _, _| {
+                let panel = workspace
+                    .plugins
+                    .surface
+                    .native()
+                    .context("expanded history")?;
+                ensure!(
+                    panel.frame().panes.iter().any(|pane| pane.id == "history-summary"
+                        && matches!(&pane.content, Content::List { rows, .. }
+                            if rows.len() == 1 && rows[0].id == first_commit && rows[0].columns.len() == 4)),
+                    "expanded history must retain the selected commit's four-field row"
+                );
+                verify_nested_history(workspace, history_before.1)
+            })?;
             step(app, window, |workspace, native, cx| {
                 native_key(workspace, "enter", native, cx)
             })?;
@@ -243,6 +335,35 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     .is_some_and(|panel| panel.focus() == "history"))
             })
             .await?;
+            until(app, window, "restored history position", |workspace| {
+                Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+                    panel.list_navigation("history").is_some_and(|restored| {
+                        restored.0 == history_before.0.0
+                            && (restored.1 - history_before.0.1).abs() < 0.01
+                            && restored.2 == history_before.0.2
+                    })
+                }))
+            })
+            .await?;
+            step(app, window, |workspace, _, _| {
+                let panel = workspace
+                    .plugins
+                    .surface
+                    .native()
+                    .context("restored history")?;
+                ensure!(
+                    panel.pane_area("history-summary").is_none(),
+                    "Esc must remove the inline detail summary"
+                );
+                ensure!(
+                    panel
+                        .frame_areas()
+                        .iter()
+                        .all(|(title, _)| title != "提交详情"),
+                    "Esc must remove the nested detail window"
+                );
+                Ok(())
+            })?;
             step(app, window, |workspace, native, cx| {
                 workspace.key_down(
                     &KeyDownEvent {
@@ -806,6 +927,110 @@ async fn observe_history_columns(
             .timer(std::time::Duration::from_millis(5))
             .await;
     }
+}
+
+/// Observe fixed four-column headings in the actual retained native paint for the named list.
+async fn observe_history_header(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+    pane: &str,
+) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let labels = app.update(|app| {
+            window.update(app, |workspace, _, cx| {
+                workspace
+                    .plugins
+                    .surface
+                    .native()
+                    .and_then(|panel| panel.rendered_header_labels(pane, cx))
+            })
+        })?;
+        if let Some(labels) = labels.as_ref().filter(|labels| labels.len() == 4) {
+            ensure!(
+                labels == &["提交描述", "标签", "提交者", "提交时间"],
+                "the historical list heading must survive expansion: {labels:?}"
+            );
+            return Ok(());
+        }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "No painted four-column heading for {pane}: {labels:?}"
+        );
+        app.background_executor()
+            .timer(std::time::Duration::from_millis(5))
+            .await;
+    }
+}
+
+/// Compare actual allocated rectangles with the approved nesting and proportions after Enter.
+fn verify_nested_history(
+    workspace: &Workspace,
+    previous_outer: crate::grid::render::Rect,
+) -> Result<()> {
+    let panel = workspace
+        .plugins
+        .surface
+        .native()
+        .context("native detail panel")?;
+    let frames = panel.frame_areas();
+    let outer = frames
+        .iter()
+        .find(|(title, _)| title == "提交历史")
+        .context("history window frame")?
+        .1;
+    let inner = frames
+        .iter()
+        .find(|(title, _)| title == "提交详情")
+        .context("nested detail frame")?
+        .1;
+    ensure!(
+        outer == previous_outer,
+        "Enter must preserve the original history window bounds"
+    );
+    ensure!(
+        inner.x >= outer.x + 2
+            && inner.y >= outer.y + 4
+            && inner.x + inner.w <= outer.x + outer.w - 2
+            && inner.y + inner.h <= outer.y + outer.h - 2,
+        "detail must sit under the selected row inside the padded history frame: {outer:?} / {inner:?}"
+    );
+    let summary = panel
+        .pane_area("history-summary")
+        .context("current commit row")?;
+    ensure!(summary.h == 2 && summary.y >= outer.y + 2 && summary.y + summary.h <= inner.y);
+    let area = |id| {
+        panel
+            .pane_area(id)
+            .with_context(|| format!("detail pane {id}"))
+    };
+    let files = area("files")?;
+    let message = area("message")?;
+    let new = area("new")?;
+    let old = area("old")?;
+    for part in [files, message, new, old] {
+        ensure!(
+            part.w > 0
+                && part.h > 0
+                && part.x >= inner.x + 2
+                && part.y >= inner.y + 2
+                && part.x + part.w <= inner.x + inner.w - 2
+                && part.y + part.h <= inner.y + inner.h - 2,
+            "detail content must stay inside its own padded subwindow: {inner:?} / {part:?}"
+        );
+    }
+    ensure!(files.x == message.x && files.w == message.w && files.y + files.h == message.y);
+    ensure!(
+        files.y == new.y && files.x + files.w == new.x && message.y + message.h == new.y + new.h
+    );
+    ensure!(
+        new.y == old.y && new.h == old.h && new.x + new.w == old.x && new.w.abs_diff(old.w) <= 1
+    );
+    ensure!(
+        files.w < new.w,
+        "the file/message column must be narrower than either comparison editor"
+    );
+    Ok(())
 }
 
 /// Navigate visible native panes with their normal key sequence without mutating focus state.

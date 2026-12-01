@@ -190,13 +190,15 @@ impl Engine {
     pub(super) fn set_surface(&mut self, key: &Key, generation: u64, frame: GridSurface) {
         if let Some(panel) = &frame.panel {
             let opted_in = self.records.get(&key.namespace).is_some_and(|record| {
-                record
-                    .release
-                    .manifest
-                    .experiments
-                    .get("native_panel")
-                    .map(String::as_str)
-                    == Some(nanobug_plugin_sdk::panel::CONTRACT)
+                matches!(
+                    record
+                        .release
+                        .manifest
+                        .experiments
+                        .get("native_panel")
+                        .map(String::as_str),
+                    Some(nanobug_plugin_sdk::panel::CONTRACT | nanobug_plugin_sdk::panel::LEGACY_CONTRACT)
+                )
             });
             if !opted_in
                 || frame.canvas.is_some()

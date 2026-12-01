@@ -3,6 +3,63 @@ use super::input::difference_starts;
 use super::*;
 use nanobug_plugin_sdk::panel::{ChangeKind, LineMark};
 
+/// The published shape keeps a header/summary above a nested detail window.
+fn nested_history_frame() -> Panel {
+    serde_json::from_value(json!({
+        "id":"nested-history", "focus":"history", "layout":{
+            "type":"frame", "title":"History", "child":{"type":"split", "axis":"vertical", "children":[
+                {"size":{"type":"fixed","value":2}, "node":{"type":"inline","id":"history"}},
+                {"size":{"type":"flex","value":1}, "node":{"type":"frame","title":"Details","child":{"type":"split","axis":"horizontal","children":[
+                    {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"new"}},
+                    {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"old"}}
+                ]}}}
+            ]}
+        },
+        "panes":[
+            {"id":"history","title":"","content":{"type":"list","header":[{"text":"Subject","weight":1}],"rows":[{"id":"commit","text":"Selected"}],"on_select":"select","on_activate":"open"}},
+            {"id":"new","title":"New","content":{"type":"label","text":"new"}},
+            {"id":"old","title":"Old","content":{"type":"label","text":"old"}}
+        ]
+    })).unwrap()
+}
+
+#[test]
+fn nested_windows_keep_summary_and_equal_diff_panes_inside_both_borders() {
+    let frame = nested_history_frame();
+    frame.validate().unwrap();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect {
+        x: 5,
+        y: 3,
+        w: 100,
+        h: 40,
+    });
+    let summary = panel.pane_area("history").unwrap();
+    let new = panel.pane_area("new").unwrap();
+    let old = panel.pane_area("old").unwrap();
+    assert_eq!((summary.x, summary.y, summary.w, summary.h), (7, 5, 96, 2));
+    assert_eq!((new.x, new.y, new.w, new.h), (9, 9, 46, 30));
+    assert_eq!((old.x, old.y, old.w, old.h), (55, 9, 46, 30));
+    assert_eq!(
+        panel.body_area("history").map(|area| (area.y, area.h)),
+        Some((6, 1))
+    );
+    for width in 0..9 {
+        for height in 0..9 {
+            panel.layout(Rect {
+                x: 5,
+                y: 3,
+                w: width,
+                h: height,
+            });
+            assert!(panel.areas.values().all(|area| area.x >= 5
+                && area.y >= 3
+                && area.x + area.w <= 5 + width
+                && area.y + area.h <= 3 + height));
+        }
+    }
+}
+
 #[test]
 fn native_list_columns_keep_author_and_time_slots_under_long_references() {
     use nanobug_plugin_sdk::panel::ListColumn;

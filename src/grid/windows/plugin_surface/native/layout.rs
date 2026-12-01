@@ -35,6 +35,30 @@ pub(super) fn column_slots(
 }
 
 impl NativePanel {
+    /// Content rectangle for a declared pane; inline leaves do not reserve a second border.
+    pub(super) fn content_area(&self, id: &str) -> Option<Rect> {
+        let area = self.areas.get(id).copied()?;
+        Some(if self.inline.contains(id) {
+            area
+        } else {
+            inset(area, 1)
+        })
+    }
+
+    /// Scrollable body excludes the fixed table heading shared by painting and hit testing.
+    pub(super) fn body_area(&self, id: &str) -> Option<Rect> {
+        let mut area = self.content_area(id)?;
+        if self.frame.panes.iter().any(|pane| {
+            pane.id == id
+                && matches!(&pane.content, Content::List { header, .. } if !header.is_empty())
+        }) {
+            let heading = usize::from(area.h > 0);
+            area.y += heading;
+            area.h -= heading;
+        }
+        Some(area)
+    }
+
     /// Center a bounded native action popup in the current complete panel allocation.
     pub(super) fn menu_area(&self) -> Rect {
         let left = self.areas.values().map(|area| area.x).min().unwrap_or(0);
@@ -68,10 +92,29 @@ impl NativePanel {
     /// Recompute native split rectangles, clipping fixed children at tiny viewport sizes.
     pub(in crate::grid) fn layout(&mut self, area: Rect) {
         self.areas.clear();
-        fn visit(layout: &Layout, area: Rect, output: &mut BTreeMap<String, Rect>) {
+        self.inline.clear();
+        self.frames.clear();
+        fn visit(
+            layout: &Layout,
+            area: Rect,
+            output: &mut BTreeMap<String, Rect>,
+            inline: &mut BTreeSet<String>,
+            frames: &mut Vec<FrameArea>,
+        ) {
             match layout {
                 Layout::Pane { id } => {
                     output.insert(id.clone(), area);
+                }
+                Layout::Inline { id } => {
+                    inline.insert(id.clone());
+                    output.insert(id.clone(), area);
+                }
+                Layout::Frame { title, child } => {
+                    frames.push(FrameArea {
+                        title: title.clone(),
+                        area,
+                    });
+                    visit(child, inset(area, 2), output, inline, frames);
                 }
                 Layout::Split { axis, children } => {
                     let total = match axis {
@@ -118,12 +161,28 @@ impl NativePanel {
                                 ..area
                             },
                         };
-                        visit(&child.node, bounds, output);
+                        visit(&child.node, bounds, output, inline, frames);
                         used += amount;
                     }
                 }
             }
         }
-        visit(&self.frame.layout, area, &mut self.areas);
+        visit(
+            &self.frame.layout,
+            area,
+            &mut self.areas,
+            &mut self.inline,
+            &mut self.frames,
+        );
+    }
+}
+
+/// Saturating padding keeps tiny nested windows within their parent's allocation.
+fn inset(area: Rect, padding: usize) -> Rect {
+    Rect {
+        x: area.x + padding.min(area.w),
+        y: area.y + padding.min(area.h),
+        w: area.w.saturating_sub(padding * 2),
+        h: area.h.saturating_sub(padding * 2),
     }
 }

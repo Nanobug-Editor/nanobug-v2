@@ -241,6 +241,7 @@ impl NativePanel {
             }
         }
         let area = self.areas.get(&self.focus).copied().unwrap_or_default();
+        let body = self.body_area(&self.focus).unwrap_or_default();
         if locked && token != "Escape" {
             return Vec::new();
         }
@@ -289,23 +290,15 @@ impl NativePanel {
                 "k" | "Up" => Some(selected.saturating_sub(1)),
                 "Home" | "g" => Some(0),
                 "End" | "G" => Some(rows.len().saturating_sub(1)),
-                "Ctrl+d" | "PageDown" => Some(
-                    (selected + area.h.saturating_sub(2).max(1)).min(rows.len().saturating_sub(1)),
-                ),
-                "Ctrl+u" | "PageUp" => {
-                    Some(selected.saturating_sub(area.h.saturating_sub(2).max(1)))
+                "Ctrl+d" | "PageDown" => {
+                    Some((selected + body.h.max(1)).min(rows.len().saturating_sub(1)))
                 }
+                "Ctrl+u" | "PageUp" => Some(selected.saturating_sub(body.h.max(1))),
                 _ => None,
             };
             if let Some(next) = next {
                 state.selected = rows.get(next).map(|row| row.id.clone());
-                GridList::follow(
-                    &mut state.scroll,
-                    rows.len(),
-                    area.h.saturating_sub(2),
-                    next,
-                    now,
-                );
+                GridList::follow(&mut state.scroll, rows.len(), body.h, next, now);
                 return on_select
                     .as_ref()
                     .map(|action| {
@@ -458,6 +451,7 @@ impl NativePanel {
             return Vec::new();
         };
         let mut effects = self.focus_pane(id.clone());
+        let body = self.body_area(&id).unwrap_or_default();
         let pane = self.frame.panes.iter().find(|pane| pane.id == id).unwrap();
         if let Content::Buttons { items } = &pane.content {
             let slots = buttons(items).trailing(0..area.w, 0..area.h, 1, spacing);
@@ -472,7 +466,7 @@ impl NativePanel {
             }
             return effects;
         }
-        if area.h <= 1 {
+        if area.h <= 1 && !self.inline.contains(&id) {
             return effects;
         }
         let state = self.panes.get_mut(&id).unwrap();
@@ -483,22 +477,15 @@ impl NativePanel {
             rows, on_select, ..
         } = &pane.content
         {
-            let list = GridList::scrolled(
-                rows.len(),
-                area.h.saturating_sub(2),
-                state.scroll.position(),
-            );
-            let row = (f32::from(position.y) - f32::from(metrics.at(0., (area.y + 1) as f32).y))
-                / metrics.lh;
+            if !body.contains(x, y) {
+                return effects;
+            }
+            let list = GridList::scrolled(rows.len(), body.h, state.scroll.position());
+            let row =
+                (f32::from(position.y) - f32::from(metrics.at(0., body.y as f32).y)) / metrics.lh;
             if let Some(index) = list.hit(row) {
                 state.selected = Some(rows[index].id.clone());
-                GridList::follow(
-                    &mut state.scroll,
-                    rows.len(),
-                    area.h.saturating_sub(2),
-                    index,
-                    now,
-                );
+                GridList::follow(&mut state.scroll, rows.len(), body.h, index, now);
                 let binding = pane.bindings.iter().find(|binding| binding.key == "Click");
                 if !rows[index].disabled
                     && let Some(action) = binding

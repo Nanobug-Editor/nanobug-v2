@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Explicit package experiment required before publishing a native panel.
-pub const CONTRACT: &str = "native-panel-2026-12-01-1";
+/// Native panels with nested frames, inline content and fixed table headers.
+pub const CONTRACT: &str = "native-panel-2026-12-01-2";
+/// Earlier flat panels remain readable by hosts advertising the current contract.
+pub const LEGACY_CONTRACT: &str = "native-panel-2026-12-01-1";
 
 /// A full workspace panel, leaving project tabs and the host footer visible.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -53,6 +55,15 @@ pub struct OpenFileRequest {
 pub enum Layout {
     /// Native pane identified in `Panel::panes`.
     Pane { id: String },
+    /// List, label or buttons drawn directly inside a surrounding native window.
+    Inline { id: String },
+    /// A native window border enclosing a child layout with an inset content area.
+    Frame {
+        /// Container title, independent from its child pane titles.
+        title: String,
+        /// Nested content, clipped to the interior of this frame.
+        child: Box<Layout>,
+    },
     /// Ordered children allocated along an axis.
     Split {
         axis: Axis,
@@ -117,6 +128,9 @@ pub enum Content {
     /// A single-selection list or flattened tree with stable row identities.
     List {
         rows: Vec<Row>,
+        /// Fixed column headings aligned with weighted row columns; empty keeps the legacy list.
+        #[serde(default)]
+        header: Vec<ListColumn>,
         #[serde(default)]
         selected: Option<String>,
         #[serde(default)]
@@ -274,7 +288,12 @@ impl Panel {
             }
             bytes += pane.title.len();
             match &pane.content {
-                Content::List { rows, selected, .. } => {
+                Content::List {
+                    rows,
+                    selected,
+                    header,
+                    ..
+                } => {
                     let mut row_ids = BTreeSet::new();
                     if rows.len() > 100_000
                         || rows.iter().any(|r| {
@@ -300,13 +319,19 @@ impl Panel {
                                     .sum::<usize>()
                         })
                         .sum::<usize>();
-                    if rows.iter().any(|row| {
-                        row.columns.len() > 16
-                            || row
-                                .columns
-                                .iter()
-                                .any(|column| !(1..=1000).contains(&column.weight))
-                    }) {
+                    bytes += header.iter().map(|column| column.text.len()).sum::<usize>();
+                    if header.len() > 16
+                        || header
+                            .iter()
+                            .any(|column| !(1..=1000).contains(&column.weight))
+                        || rows.iter().any(|row| {
+                            row.columns.len() > 16
+                                || row
+                                    .columns
+                                    .iter()
+                                    .any(|column| !(1..=1000).contains(&column.weight))
+                        })
+                    {
                         return Err(
                             "Native list columns need at most 16 columns with weights 1–1000"
                                 .into(),
@@ -367,15 +392,28 @@ impl Panel {
             depth: usize,
             ids: &BTreeSet<&str>,
             leaves: &mut BTreeSet<&'a str>,
+            panes: &[Pane],
+            bytes: &mut usize,
         ) -> Result<(), String> {
             if depth > 16 {
                 return Err("Native layout nesting exceeds 16".into());
             }
             match node {
-                Layout::Pane { id } => {
+                Layout::Pane { id } | Layout::Inline { id } => {
                     if !ids.contains(id.as_str()) || !leaves.insert(id.as_str()) {
                         return Err("Native layout has an unknown or repeated pane".into());
                     }
+                    if matches!(node, Layout::Inline { .. })
+                        && panes.iter().any(|pane| {
+                            pane.id == *id && matches!(pane.content, Content::Text { .. })
+                        })
+                    {
+                        return Err("Native text editors require their ordinary pane frame".into());
+                    }
+                }
+                Layout::Frame { title, child } => {
+                    *bytes += title.len();
+                    walk(child, depth + 1, ids, leaves, panes, bytes)?;
                 }
                 Layout::Split { children, .. } => {
                     if children.is_empty() || children.len() > 64 {
@@ -385,13 +423,16 @@ impl Panel {
                         if matches!(child.size, Size::Fixed(0) | Size::Flex(0)) {
                             return Err("Native split size must be positive".into());
                         }
-                        walk(&child.node, depth + 1, ids, leaves)?;
+                        walk(&child.node, depth + 1, ids, leaves, panes, bytes)?;
                     }
                 }
             }
             Ok(())
         }
-        walk(&self.layout, 0, &ids, &mut leaves)?;
+        walk(&self.layout, 0, &ids, &mut leaves, &self.panes, &mut bytes)?;
+        if bytes > 16 * 1024 * 1024 {
+            return Err("Native panel content exceeds its text budget".into());
+        }
         if self
             .menu
             .as_ref()
@@ -445,6 +486,63 @@ impl Panel {
 mod column_tests {
     use super::*;
 
+    #[test]
+    fn nested_native_windows_accept_inline_table_headers_without_changing_legacy_lists() {
+        let value = serde_json::json!({
+            "id": "history",
+            "layout": {"type":"frame", "title":"History", "child":{
+                "type":"frame", "title":"Details", "child":{"type":"inline", "id":"list"}
+            }},
+            "panes":[{"id":"list", "title":"", "content":{
+                "type":"list", "header":[{"text":"Subject", "weight":5}],
+                "rows":[{"id":"commit", "text":"Selected commit"}]
+            }}]
+        });
+        let parsed = serde_json::from_value::<Panel>(value)
+            .expect("nested windows and inline table headers are a supported native composition");
+        parsed.validate().unwrap();
+        let legacy = serde_json::from_str::<Content>(r#"{"type":"list","rows":[]}"#).unwrap();
+        assert!(matches!(legacy, Content::List { header, .. } if header.is_empty()));
+    }
+
+    #[test]
+    fn native_nested_window_titles_and_headers_obey_content_limits() {
+        let mut panel = panel(vec![]);
+        panel.layout = Layout::Frame {
+            title: "History".into(),
+            child: Box::new(Layout::Inline { id: "list".into() }),
+        };
+        let Content::List { header, .. } = &mut panel.panes[0].content else {
+            unreachable!()
+        };
+        header.push(ListColumn {
+            text: "Subject".into(),
+            weight: 0,
+        });
+        assert!(panel.validate().is_err());
+        let Content::List { header, .. } = &mut panel.panes[0].content else {
+            unreachable!()
+        };
+        header[0].weight = 1;
+        assert!(panel.validate().is_ok());
+        let Layout::Frame { title, .. } = &mut panel.layout else {
+            unreachable!()
+        };
+        *title = "x".repeat(16 * 1024 * 1024 + 1);
+        assert!(panel.validate().is_err());
+        panel.layout = Layout::Inline { id: "list".into() };
+        panel.panes[0].content = Content::Text {
+            document: TextDocument {
+                id: "editor".into(),
+                ..Default::default()
+            },
+        };
+        assert!(
+            panel.validate().is_err(),
+            "inline strips must not bypass editor window geometry"
+        );
+    }
+
     fn panel(columns: Vec<ListColumn>) -> Panel {
         Panel {
             id: "columns".into(),
@@ -455,6 +553,7 @@ mod column_tests {
                 on_focus: None,
                 bindings: vec![],
                 content: Content::List {
+                    header: vec![],
                     rows: vec![Row {
                         id: "row".into(),
                         columns,

@@ -192,7 +192,10 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
     use nanobug_plugin_sdk::panel::{Content, Layout, MenuItem};
     fn layout(node: &Layout) -> usize {
         match node {
-            Layout::Pane { id } => id.capacity(),
+            Layout::Pane { id } | Layout::Inline { id } => id.capacity(),
+            Layout::Frame { title, child } => {
+                title.capacity() + size_of::<Layout>() + layout(child)
+            }
             Layout::Split { children, .. } => {
                 vec_bytes(children)
                     + children
@@ -262,11 +265,17 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
                         Content::Buttons { items: buttons } => items(buttons),
                         Content::List {
                             rows,
+                            header,
                             selected,
                             on_select,
                             on_activate,
                         } => {
                             vec_bytes(rows)
+                                + vec_bytes(header)
+                                + header
+                                    .iter()
+                                    .map(|column| column.text.capacity())
+                                    .sum::<usize>()
                                 + string_bytes(selected)
                                 + string_bytes(on_select)
                                 + string_bytes(on_activate)
@@ -413,6 +422,7 @@ mod native_column_tests {
                 bindings: vec![],
                 content: Content::List {
                     rows: vec![Row::default()],
+                    header: vec![],
                     selected: None,
                     on_select: None,
                     on_activate: None,
@@ -429,5 +439,45 @@ mod native_column_tests {
             weight: 1,
         });
         assert!(native_panel_bytes(&panel) >= before + 4096 + size_of::<ListColumn>());
+    }
+
+    #[test]
+    fn nested_frame_titles_and_fixed_headers_are_counted() {
+        let mut panel = Panel {
+            panes: vec![Pane {
+                id: "list".into(),
+                title: String::new(),
+                on_focus: None,
+                bindings: vec![],
+                content: Content::List {
+                    rows: vec![],
+                    header: vec![],
+                    selected: None,
+                    on_select: None,
+                    on_activate: None,
+                },
+            }],
+            ..Default::default()
+        };
+        let before = native_panel_bytes(&panel);
+        let Content::List { header, .. } = &mut panel.panes[0].content else {
+            unreachable!()
+        };
+        header.push(ListColumn {
+            text: String::with_capacity(4096),
+            weight: 1,
+        });
+        panel.layout = nanobug_plugin_sdk::panel::Layout::Frame {
+            title: String::with_capacity(8192),
+            child: Box::new(nanobug_plugin_sdk::panel::Layout::Inline { id: "list".into() }),
+        };
+        assert!(
+            native_panel_bytes(&panel)
+                >= before
+                    + 4096
+                    + 8192
+                    + size_of::<ListColumn>()
+                    + size_of::<nanobug_plugin_sdk::panel::Layout>()
+        );
     }
 }

@@ -1,6 +1,26 @@
 //! Retained native grid/editor drawing and pointer geometry.
 use super::*;
 impl NativePanel {
+    /// Fixed headings from the actual retained chrome layer, excluding scrolling row labels.
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn rendered_header_labels(
+        &self,
+        pane: &str,
+        cx: &App,
+    ) -> Option<Vec<String>> {
+        let area = self.areas.get(pane)?;
+        let content = self.content_area(pane)?;
+        Some(
+            self.panes
+                .get(pane)?
+                .layers
+                .as_ref()?
+                .chrome
+                .read(cx)
+                .row_labels(content.y - area.y),
+        )
+    }
+
     /// Observe the actual retained list labels in native rendering regressions without changing state.
     #[cfg(all(test, windows))]
     pub(in crate::grid) fn rendered_row_labels(
@@ -50,6 +70,31 @@ impl NativePanel {
     ) -> Vec<GridLayer> {
         let mut result = Vec::new();
         let modal = self.menu_open();
+        self.frame_layers.truncate(self.frames.len());
+        for (index, container) in self.frames.iter().enumerate() {
+            if self.frame_layers.len() == index {
+                self.frame_layers
+                    .push(cx.new(|_| RenderPanel::new(metrics)));
+            }
+            let area = container.area;
+            if area.w == 0 || area.h == 0 {
+                continue;
+            }
+            let selected = !modal
+                && self
+                    .areas
+                    .get(&self.focus)
+                    .is_some_and(|child| area.contains(child.x, child.y));
+            let mut chrome = Frame::new(area.w, area.h);
+            chrome.border(&container.title, selected, false, spacing);
+            let layer = &self.frame_layers[index];
+            layer.update(cx, |panel, cx| panel.set(chrome, cx));
+            result.push(GridLayer {
+                panel: layer.clone(),
+                bounds: area.pixels(metrics),
+                clip: None,
+            });
+        }
         for pane in &self.frame.panes {
             let Some(area) = self
                 .areas
@@ -59,6 +104,9 @@ impl NativePanel {
             else {
                 continue;
             };
+            let inline = self.inline.contains(&pane.id);
+            let content = self.content_area(&pane.id).unwrap_or_default();
+            let body = self.body_area(&pane.id).unwrap_or_default();
             let state = self.panes.get_mut(&pane.id).unwrap();
             let layers = state.layers.get_or_insert_with(|| EditorLayers {
                 chrome: cx.new(|_| RenderPanel::new(metrics)),
@@ -123,13 +171,14 @@ impl NativePanel {
                 continue;
             }
             let mut chrome = Frame::new(area.w, area.h);
-            if area.h <= 2
+            if !inline
+                && area.h <= 2
                 && let Content::Label { text } = &pane.content
             {
                 for (row, line) in text.lines().take(area.h).enumerate() {
                     chrome.label(row, 1..area.w.saturating_sub(1), line, TEXT, spacing);
                 }
-            } else if area.h == 1 {
+            } else if !inline && area.h == 1 {
                 chrome.styled_label(
                     0,
                     0..area.w,
@@ -138,8 +187,26 @@ impl NativePanel {
                     spacing,
                     LabelStyle::Text,
                 );
-            } else {
+            } else if !inline {
                 chrome.border(&pane.title, selected, false, spacing);
+            }
+            if (inline || area.h > 2)
+                && content.h > 0
+                && let Content::List { header, .. } = &pane.content
+            {
+                for (column, slot) in header
+                    .iter()
+                    .zip(super::layout::column_slots(header, content.w))
+                {
+                    let left = content.x - area.x;
+                    chrome.label(
+                        content.y - area.y,
+                        left + slot.start..left + slot.end,
+                        &column.text,
+                        TEXT,
+                        spacing,
+                    );
+                }
             }
             layers.chrome.update(cx, |panel, cx| panel.set(chrome, cx));
             result.push(GridLayer {
@@ -147,15 +214,9 @@ impl NativePanel {
                 bounds: area.pixels(metrics),
                 clip: None,
             });
-            if area.h <= 2 {
+            if !inline && area.h <= 2 || body.w == 0 || body.h == 0 {
                 continue;
             }
-            let body = Rect {
-                x: area.x + 1,
-                y: area.y + 1,
-                w: area.w.saturating_sub(2),
-                h: area.h - 2,
-            };
             let first = state.scroll.first_cell();
             let mut frame = Frame::viewport(body.w, body.h + 1, first);
             match &pane.content {
