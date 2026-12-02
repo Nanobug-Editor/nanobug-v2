@@ -284,6 +284,9 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
                                     .map(|row| {
                                         row.id.capacity()
                                             + row.text.capacity()
+                                            + row.file.as_ref().map_or(0, |file| {
+                                                file.path.capacity() + file.decoration.capacity()
+                                            })
                                             + vec_bytes(&row.columns)
                                             + row
                                                 .columns
@@ -410,7 +413,7 @@ fn json_heap_bytes(value: &Value) -> usize {
 #[cfg(test)]
 mod native_column_tests {
     use super::*;
-    use nanobug_plugin_sdk::panel::{Content, ListColumn, Pane, Panel, Row};
+    use nanobug_plugin_sdk::panel::{Content, FileRow, ListColumn, Pane, Panel, Row};
 
     #[test]
     fn native_list_column_heap_is_included_in_resource_estimates() {
@@ -439,6 +442,37 @@ mod native_column_tests {
             weight: 1,
         });
         assert!(native_panel_bytes(&panel) >= before + 4096 + size_of::<ListColumn>());
+    }
+
+    #[test]
+    fn native_file_metadata_heap_is_included_in_resource_estimates() {
+        let mut panel = Panel {
+            panes: vec![Pane {
+                id: "files".into(),
+                title: String::new(),
+                on_focus: None,
+                bindings: vec![],
+                content: Content::List {
+                    rows: vec![Row::default()],
+                    header: vec![],
+                    selected: None,
+                    on_select: None,
+                    on_activate: None,
+                },
+            }],
+            ..Default::default()
+        };
+        let before = native_panel_bytes(&panel);
+        let Content::List { rows, .. } = &mut panel.panes[0].content else {
+            unreachable!()
+        };
+        let file = FileRow {
+            path: String::with_capacity(8192),
+            decoration: String::with_capacity(256),
+        };
+        let metadata_heap = file.path.capacity() + file.decoration.capacity();
+        rows[0].file = Some(file);
+        assert_eq!(native_panel_bytes(&panel), before + metadata_heap);
     }
 
     #[test]

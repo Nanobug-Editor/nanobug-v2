@@ -221,7 +221,27 @@ impl NativePanel {
             let mut frame = Frame::viewport(body.w, body.h + 1, first);
             match &pane.content {
                 Content::List { rows, .. } => {
+                    if state.file_tree.is_some() {
+                        frame.set_theme_component(crate::ui::theme::ThemeComponent::ExplorerTree);
+                    }
+                    let mut tree_rows = state
+                        .file_tree
+                        .as_ref()
+                        .map(|tree| tree.visible_rows(first, body.h));
                     for (offset, row) in rows.iter().skip(first).take(body.h + 1).enumerate() {
+                        if let Some((_, tree_row)) = tree_rows.as_mut().and_then(Iterator::next)
+                            && file_tree::paint_row(
+                                &mut frame,
+                                offset,
+                                body.w,
+                                row,
+                                &tree_row,
+                                (state.selected.as_ref() == Some(&row.id)).then_some(!modal),
+                                spacing,
+                            )
+                        {
+                            continue;
+                        }
                         if state.selected.as_ref() == Some(&row.id) {
                             frame.tint(offset, 0, body.w, CURRENT);
                         }

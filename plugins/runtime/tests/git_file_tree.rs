@@ -1,0 +1,295 @@
+//! Real Git WASM file-tree interaction under the runtime's ordinary interactive fuel limit.
+
+use anyhow::{Context, Result, bail, ensure};
+use nanobug_plugin_sdk::{
+    Input, Instance, Output, PluginEvent, Reply, Request, ServiceResult, WIRE,
+    panel::{Content, Panel},
+    receive, send,
+};
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{BufReader, copy},
+    path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    time::Duration,
+};
+
+/// Own the worker and bound pipe waits so a failed guest cannot leave the test hanging.
+struct Worker {
+    /// Runtime process isolated from the user's editor and plugin profile.
+    child: Child,
+    /// JSON-line protocol sender.
+    input: ChildStdin,
+    /// Replies decoded independently of the request thread.
+    replies: Receiver<Result<Reply, String>>,
+}
+
+impl Worker {
+    /// Start the built WASM runtime and consume its version handshake.
+    fn start() -> Result<Self> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_nanobug-plugin-runtime"));
+        command
+            .arg("wasm")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command.spawn().context("start WASM runtime")?;
+        let input = child.stdin.take().context("runtime stdin")?;
+        let output = child.stdout.take().context("runtime stdout")?;
+        let (sender, replies) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut output = BufReader::new(output);
+            loop {
+                let reply = match receive::<Reply>(&mut output) {
+                    Ok(Some(reply)) => Ok(reply),
+                    Ok(None) => break,
+                    Err(error) => Err(error.to_string()),
+                };
+                let failed = reply.is_err();
+                if sender.send(reply).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let worker = Self {
+            child,
+            input,
+            replies,
+        };
+        ensure!(
+            matches!(worker.next()?, Reply::Hello { wire: WIRE }),
+            "runtime handshake"
+        );
+        Ok(worker)
+    }
+
+    /// Read the next complete reply, with a bounded compilation/execution deadline.
+    fn next(&self) -> Result<Reply> {
+        self.replies
+            .recv_timeout(Duration::from_secs(30))
+            .context("runtime reply deadline")?
+            .map_err(anyhow::Error::msg)
+    }
+
+    /// Execute `request` and require a successful response carrying the same `id`.
+    fn result(&mut self, id: u64, request: Request) -> Result<Output> {
+        send(&mut self.input, &request)?;
+        match self.next()? {
+            Reply::Result {
+                id: actual, output, ..
+            } if actual == id => Ok(*output),
+            reply => bail!("interactive request {id} failed: {reply:?}"),
+        }
+    }
+
+    /// Keep every event on the real UI lane; the larger business fuel allowance is never used.
+    fn call(&mut self, id: u64, event: PluginEvent) -> Result<Output> {
+        self.result(
+            id,
+            Request::Call {
+                id,
+                instance: instance(),
+                input: Box::new(input(event)),
+                interactive: true,
+            },
+        )
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A synthetic project is enough: Git/helper execution is replaced only at the service boundary.
+fn instance() -> Instance {
+    Instance {
+        project: 1,
+        module: "git".into(),
+    }
+}
+
+/// Common settings make the guest request a snapshot without running any local Git command.
+fn input(event: PluginEvent) -> Input {
+    Input {
+        event,
+        document: None,
+        document_filetype: None,
+        document_sql_dialect: None,
+        settings: BTreeMap::from([("git-path".into(), json!("C:/Git/git.exe"))]),
+        draft: String::new(),
+        viewport: None,
+        canvas_sync: None,
+        open_documents: Vec::new(),
+    }
+}
+
+/// Extract only the real guest module from the user-selected built ZIP into this test's temp directory.
+fn extract_guest(archive: &Path, destination: &Path) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
+    copy(
+        &mut zip.by_name("nanobug_git_plugin.wasm")?,
+        &mut File::create(destination)?,
+    )?;
+    Ok(())
+}
+
+/// Require a valid native declaration rather than counting arbitrary JSON fragments in stdout.
+fn panel(output: &Output) -> Result<&Panel> {
+    let panel = output
+        .surface
+        .as_ref()
+        .and_then(|surface| surface.panel.as_ref())
+        .context("real Git WASM did not publish a native panel")?;
+    panel.validate().map_err(anyhow::Error::msg)?;
+    Ok(panel)
+}
+
+/// More than 238 visible file/directory rows must remain complete and respond to subsequent UI keys.
+#[test]
+#[ignore = "requires a built Git package selected by NANOBUG_GIT_PLUGIN_ZIP"]
+fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()> {
+    let archive = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP")
+        .context("set NANOBUG_GIT_PLUGIN_ZIP to the real built package")?;
+    let temp = tempfile::tempdir()?;
+    let wasm = temp.path().join("git.wasm");
+    extract_guest(Path::new(&archive), &wasm)?;
+    let paths: Vec<_> = (0..200)
+        .map(|index| {
+            format!(
+                "src/grid/windows/feature-{:02}/components/module-{index:03}.rs",
+                index % 20
+            )
+        })
+        .collect();
+    let files: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            json!({
+                "path":path, "status":"M", "source":{"kind":"unstaged"}, "version":"a".repeat(64),
+            })
+        })
+        .collect();
+    let snapshot_reply = json!({"result":{"Ok":{"kind":"snapshot","snapshot":{
+        "root":"C:/fixture", "head":"a".repeat(40), "branch":"main", "references":[],
+        "files":files, "remotes":[], "upstream":null, "merge":null,
+    }}}});
+    let mut worker = Worker::start()?;
+    let opened = worker.result(
+        1,
+        Request::Open {
+            id: 1,
+            instance: instance(),
+            wasm,
+            interactive: true,
+            input: Box::new(input(PluginEvent::Command {
+                id: "open".into(),
+                argument: json!(null),
+            })),
+        },
+    )?;
+    let token = opened
+        .services
+        .first()
+        .context("Git snapshot service request")?
+        .token;
+    let snapshot = worker.call(
+        2,
+        PluginEvent::ServiceResult {
+            result: ServiceResult {
+                token,
+                value: Ok(json!({
+                    "code":0, "truncated":false, "stdout":snapshot_reply.to_string(), "stderr":"",
+                })),
+            },
+        },
+    )?;
+    ensure!(
+        !panel(&snapshot)?.closed,
+        "snapshot must keep the panel open"
+    );
+
+    let work = worker.call(
+        3,
+        PluginEvent::Ui {
+            action: "section".into(),
+            argument: json!({"pane":"commit"}),
+        },
+    )?;
+    let work = panel(&work)?;
+    ensure!(
+        !work.closed,
+        "entering the working tree must not close the panel"
+    );
+    let pane = work
+        .panes
+        .iter()
+        .find(|pane| pane.id == "work-files")
+        .context("working file tree")?;
+    let Content::List { rows, .. } = &pane.content else {
+        bail!("working files must be a list");
+    };
+    ensure!(
+        rows.len() >= 238,
+        "large fixture unexpectedly omitted directories: {} rows",
+        rows.len()
+    );
+    let leaves: Vec<_> = rows.iter().filter(|row| row.expanded.is_none()).collect();
+    ensure!(
+        leaves.len() == paths.len(),
+        "interactive rendering dropped file rows"
+    );
+    let mut published = BTreeSet::new();
+    for row in leaves {
+        let file = row
+            .file
+            .as_ref()
+            .context("file row lost native Explorer metadata")?;
+        ensure!(
+            file.decoration == "M" && row.checked == Some(false),
+            "status and persistent selection must remain independent of filenames"
+        );
+        published.insert(file.path.as_str());
+    }
+    ensure!(
+        published == paths.iter().map(String::as_str).collect(),
+        "file identities changed"
+    );
+    let selected = worker.call(
+        4,
+        PluginEvent::Ui {
+            action: "select".into(),
+            argument: json!({"pane":"work-files", "id":format!("unstaged:{}", paths[0])}),
+        },
+    )?;
+    ensure!(
+        panel(&selected)?
+            .panes
+            .iter()
+            .any(|pane| pane.id == "work-files"
+                && matches!(&pane.content, Content::List { selected, .. }
+            if selected.as_deref() == Some(format!("unstaged:{}", paths[0]).as_str()))),
+        "file selection must still work after the large tree renders"
+    );
+    let escaped = worker.call(
+        5,
+        PluginEvent::Ui {
+            action: "escape".into(),
+            argument: json!({}),
+        },
+    )?;
+    ensure!(
+        panel(&escaped)?.closed,
+        "Escape must remain responsive after the large tree"
+    );
+    Ok(())
+}

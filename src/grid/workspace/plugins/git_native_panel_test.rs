@@ -152,6 +152,69 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     verify_sidebar_windows(workspace, section)
                 })?;
             }
+            step(app, window, |workspace, native, cx| {
+                let local = workspace
+                    .plugins
+                    .surface
+                    .native()
+                    .context("native sidebar")?
+                    .pane_area("local")
+                    .context("local branch bounds")?;
+                // The project tab row is deliberately outside the full-screen plugin's cover.
+                workspace.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: workspace.metrics.at(2.5, 0.5),
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    native,
+                    cx,
+                );
+                ensure!(
+                    !workspace.plugins.surface.focused,
+                    "clicking outside the native panel must release its input ownership"
+                );
+                workspace.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: workspace
+                            .metrics
+                            .at(local.x as f32 + 2.5, local.y as f32 + 0.5),
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    native,
+                    cx,
+                );
+                ensure!(
+                    workspace.plugins.surface.focused,
+                    "clicking back into a native pane must restore keyboard input ownership"
+                );
+                ensure!(
+                    workspace.focus_handle.is_focused(native),
+                    "the native pane must restore the workspace's GPUI focus"
+                );
+                native_key(workspace, "tab", native, cx)?;
+                ensure!(
+                    workspace
+                        .plugins
+                        .surface
+                        .native()
+                        .is_some_and(|panel| panel.focus() != "local"),
+                    "Tab must reach the native panel after its focus is restored"
+                );
+                native_key(workspace, "shift-tab", native, cx)?;
+                ensure!(
+                    workspace
+                        .plugins
+                        .surface
+                        .native()
+                        .is_some_and(|panel| panel.focus() == "local"),
+                    "Shift-Tab must return to the local branch list"
+                );
+                Ok(())
+            })?;
             step(app, window, |workspace: &mut Workspace, native, cx| {
                 let covered = workspace.plugin_surface_area().context("native cover")?;
                 ensure!(covered.x == 0 && covered.y == 1 && covered.w == workspace.layout.cols);
@@ -274,6 +337,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             })
             .await?;
             observe_history_header(app, window, "history-summary").await?;
+            observe_file_row(app, window, "files", "test.txt").await?;
             step(app, window, |workspace, _, _| {
                 let panel = workspace
                     .plugins
@@ -568,6 +632,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             })
             .await?;
             until(app, window, "working file rows", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if pane.id == "work-files" && rows.iter().any(|row| row.id == "unstaged:test.txt")))))).await?;
+            observe_file_row(app, window, "work-files", "unstaged:test.txt").await?;
             step(app, window, |workspace, native, cx| {
                 focus_with_tabs(workspace, "work-files", "tab", native, cx)?;
                 native_key(workspace, "j", native, cx)?;
@@ -602,6 +667,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 activate_menu(workspace, "add-lines", native, cx)
             })?;
             until(app, window, "partial selection enables commit", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && !item.disabled))) && panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "unstaged:test.txt" && row.checked == Some(true))))))).await?;
+            observe_file_row(app, window, "work-files", "unstaged:test.txt").await?;
             step(app, window, |workspace, native, cx| {
                 native_key(workspace, "escape", native, cx)?;
                 focus_with_tabs(workspace, "commit-buttons", "shift-tab", native, cx)?;
@@ -616,6 +682,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 native_key(workspace, "r", native, cx)
             })?;
             until(app, window, "independent staged row", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if pane.id == "work-files" && rows.iter().any(|row| row.id == "staged:test.txt")))))).await?;
+            observe_file_row(app, window, "work-files", "staged:test.txt").await?;
             step(app, window, |workspace, native, cx| {
                 for key in ["home", "j", "enter"] {
                     native_key(workspace, key, native, cx)?;
@@ -936,6 +1003,90 @@ async fn observe_publication(
         ensure!(
             std::time::Instant::now() < deadline,
             "Timed out observing {what}"
+        );
+        app.background_executor()
+            .timer(std::time::Duration::from_millis(5))
+            .await;
+    }
+}
+
+/// Verify the installed ZIP supplies real paths and paints file names, decorations and checkboxes separately.
+async fn observe_file_row(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+    pane_id: &str,
+    row_id: &str,
+) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let observed = app.update(|app| {
+            window.update(app, |workspace, _, cx| -> Result<_> {
+                let panel = workspace
+                    .plugins
+                    .surface
+                    .native()
+                    .context("native file tree")?;
+                let pane = panel
+                    .frame()
+                    .panes
+                    .iter()
+                    .find(|pane| pane.id == pane_id)
+                    .context("file pane")?;
+                let Content::List { rows, .. } = &pane.content else {
+                    anyhow::bail!("file pane must remain a native list");
+                };
+                let (index, row) = rows
+                    .iter()
+                    .enumerate()
+                    .find(|(_, row)| row.id == row_id)
+                    .with_context(|| format!("file row {row_id}"))?;
+                let metadata = row
+                    .file
+                    .as_ref()
+                    .context("installed Git ZIP omitted semantic file metadata")?;
+                ensure!(
+                    metadata.path == "test.txt",
+                    "unexpected semantic path: {}",
+                    metadata.path
+                );
+                ensure!(
+                    !metadata.decoration.is_empty(),
+                    "Git status belongs in its own decoration slot"
+                );
+                let first = panel
+                    .list_navigation(pane_id)
+                    .context("file navigation")?
+                    .1
+                    .floor() as usize;
+                Ok(index
+                    .checked_sub(first)
+                    .and_then(|offset| panel.rendered_row_labels(pane_id, offset, cx))
+                    .map(|labels| (labels, metadata.decoration.clone(), row.checked)))
+            })
+        })??;
+        if let Some((labels, decoration, checked)) = observed.as_ref() {
+            let expected_count = 2 + usize::from(checked.is_some());
+            if labels.len() == expected_count {
+                let name = &labels[0];
+                let file_name = name == "test.txt"
+                    || name
+                        .strip_suffix('…')
+                        .is_some_and(|prefix| "test.txt".starts_with(prefix));
+                let status = &labels[1] == decoration
+                    || labels[1]
+                        .strip_suffix('…')
+                        .is_some_and(|prefix| decoration.starts_with(prefix));
+                let checkbox =
+                    checked.is_none_or(|checked| labels[2] == if checked { "[x]" } else { "[ ]" });
+                // A guest response can arrive before its new check state reaches the retained layer.
+                if file_name && status && checkbox {
+                    return Ok(());
+                }
+            }
+        }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "file row {pane_id}/{row_id} did not paint separate semantic labels: {observed:?}"
         );
         app.background_executor()
             .timer(std::time::Duration::from_millis(5))

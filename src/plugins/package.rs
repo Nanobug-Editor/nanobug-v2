@@ -637,10 +637,11 @@ impl HostCompatibility {
         for (name, contract) in &manifest.experiments {
             match self.experiments.get(name) {
                 Some(supported) => ensure!(
-                    supported == contract
-                        || name == "native_panel"
-                            && supported == nanobug_plugin_sdk::panel::CONTRACT
-                            && contract == nanobug_plugin_sdk::panel::LEGACY_CONTRACT,
+                    if name == "native_panel" {
+                        nanobug_plugin_sdk::panel::accepts_contract(supported, contract)
+                    } else {
+                        supported == contract
+                    },
                     "Experimental interface {name} does not match this build"
                 ),
                 None => bail!("Experimental interface {name} is unavailable in this profile"),
@@ -1717,17 +1718,21 @@ mod tests {
     #[test]
     fn native_panel_contract_upgrade_is_only_backward_compatible() -> Result<()> {
         let current = HostCompatibility::current(false);
+        let mut previous = current.clone();
+        previous.experiments.insert("native_panel".into(), "native-panel-2026-12-01-2".into());
         let mut legacy = current.clone();
         legacy.experiments.insert("native_panel".into(), "native-panel-2026-12-01-1".into());
-        for (contract, current_accepts, legacy_accepts) in [
-            ("native-panel-2026-12-01-1", true, true),
-            ("native-panel-2026-12-01-2", true, false),
-            ("native-panel-unknown", false, false),
+        for (contract, current_accepts, previous_accepts, legacy_accepts) in [
+            ("native-panel-2026-12-01-1", true, true, true),
+            ("native-panel-2026-12-01-2", true, true, false),
+            ("native-panel-2026-12-01-3", true, false, false),
+            ("native-panel-unknown", false, false, false),
         ] {
             let manifest: Manifest = toml::from_str(&format!(
                 "name='Fixture'\nid='fixture'\nversion='1.0.0'\n[engines]\nnanobug='*'\n[experiments]\nnative_panel={contract:?}\n[[modules]]\nid='panel'\ninteractive=true\n"
             ))?;
             assert_eq!(current.check(&manifest).is_ok(), current_accepts, "current host: {contract}");
+            assert_eq!(previous.check(&manifest).is_ok(), previous_accepts, "previous host: {contract}");
             assert_eq!(legacy.check(&manifest).is_ok(), legacy_accepts, "legacy host: {contract}");
         }
         Ok(())

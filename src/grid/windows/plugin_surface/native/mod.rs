@@ -14,7 +14,7 @@ use crate::{
         },
     },
     ui::{
-        components::grid_list::GridList,
+        components::{grid_list::GridList, grid_tree::GridTree},
         keys::normal_character,
         text::TextSpacing,
         theme::{CURRENT, GOLD, TEXT},
@@ -50,6 +50,8 @@ pub(in crate::grid) enum Effect {
 struct PaneState {
     selected: Option<String>,
     published_selection: Option<String>,
+    /// Explorer geometry rebuilt with the guest's visible file-row preorder.
+    file_tree: Option<GridTree>,
     scroll: GridScroll,
     editor: Option<EditorWindow>,
     document: Option<(String, u64)>,
@@ -71,6 +73,7 @@ impl Default for PaneState {
         Self {
             selected: None,
             published_selection: None,
+            file_tree: None,
             scroll: GridScroll::default(),
             editor: None,
             document: None,
@@ -115,6 +118,7 @@ pub(in crate::grid) struct NativePanel {
     locked_panes: BTreeSet<String>,
 }
 
+mod file_tree;
 mod input;
 mod layout;
 #[cfg(test)]
@@ -191,6 +195,7 @@ impl NativePanel {
             let state = self.panes.entry(pane.id.clone()).or_default();
             match &pane.content {
                 Content::List { rows, selected, .. } => {
+                    state.file_tree = file_tree::tree(rows);
                     if state.published_selection != *selected
                         || state
                             .selected

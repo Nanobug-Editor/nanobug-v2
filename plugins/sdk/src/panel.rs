@@ -4,10 +4,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Native panels with file-tree metadata drawn using the host explorer components.
+pub const CONTRACT: &str = "native-panel-2026-12-01-3";
 /// Native panels with nested frames, inline content and fixed table headers.
-pub const CONTRACT: &str = "native-panel-2026-12-01-2";
+pub const PREVIOUS_CONTRACT: &str = "native-panel-2026-12-01-2";
 /// Earlier flat panels remain readable by hosts advertising the current contract.
 pub const LEGACY_CONTRACT: &str = "native-panel-2026-12-01-1";
+
+/// Accept only known panel generations no newer than the advertised host contract.
+pub fn accepts_contract(host: &str, requested: &str) -> bool {
+    match host {
+        CONTRACT => matches!(requested, CONTRACT | PREVIOUS_CONTRACT | LEGACY_CONTRACT),
+        PREVIOUS_CONTRACT => matches!(requested, PREVIOUS_CONTRACT | LEGACY_CONTRACT),
+        LEGACY_CONTRACT => requested == LEGACY_CONTRACT,
+        _ => false,
+    }
+}
 
 /// A full workspace panel, leaving project tabs and the host footer visible.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -151,9 +163,13 @@ pub enum Content {
 #[serde(default, deny_unknown_fields)]
 pub struct Row {
     pub id: String,
+    /// Plain-list label; file metadata supplies its own filename when present.
     pub text: String,
     /// Empty keeps `text` as the whole row; otherwise each column receives an independent clip.
     pub columns: Vec<ListColumn>,
+    /// Explorer presentation metadata; never reads a path or grants filesystem access.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<FileRow>,
     pub depth: usize,
     /// `Some` draws a disclosure marker; guests own the expanded rows.
     pub expanded: Option<bool>,
@@ -162,6 +178,16 @@ pub struct Row {
     /// Highlight the actual current item independently from selected browsing.
     pub current: bool,
     pub disabled: bool,
+}
+
+/// Display-only file identity and trailing annotation for native explorer-style rows.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FileRow {
+    /// Nonempty, NUL-free path of at most 8192 bytes; supplies the filename and icon instead of `Row.text`.
+    pub path: String,
+    /// Optional trailing annotation, at most 256 bytes with no control characters.
+    pub decoration: String,
 }
 
 /// A weighted native list column whose text cannot displace its neighboring columns.
@@ -308,11 +334,17 @@ impl Panel {
                     {
                         return Err("Native list selection is not a row".into());
                     }
+                    if rows.iter().any(|row| row.file.is_some()) {
+                        validate_file_rows(rows, header)?;
+                    }
                     bytes += rows
                         .iter()
                         .map(|r| {
                             r.id.len()
                                 + r.text.len()
+                                + r.file.as_ref().map_or(0, |file| {
+                                    file.path.len() + file.decoration.len()
+                                })
                                 + r.columns
                                     .iter()
                                     .map(|column| column.text.len())
@@ -482,9 +514,102 @@ impl Panel {
     }
 }
 
+/// File trees share one explorer layout, so every row must form a valid visible preorder.
+fn validate_file_rows(rows: &[Row], header: &[ListColumn]) -> Result<(), String> {
+    if !header.is_empty() || rows.iter().any(|row| !row.columns.is_empty()) {
+        return Err("Native file rows cannot use list columns or fixed headers".into());
+    }
+    let mut ancestors = Vec::new();
+    for row in rows {
+        if row.depth > ancestors.len() {
+            return Err("Native file trees must start at depth zero and cannot skip levels".into());
+        }
+        ancestors.truncate(row.depth);
+        if row.depth > 0 && ancestors.last() != Some(&true) {
+            return Err("Native file tree children need an expanded parent row".into());
+        }
+        ancestors.push(row.expanded == Some(true));
+        if let Some(file) = &row.file {
+            if file.path.is_empty() || file.path.len() > 8192 || file.path.contains('\0') {
+                return Err("Native file paths need 1–8192 bytes without NUL".into());
+            }
+            if file.decoration.len() > 256 || file.decoration.chars().any(char::is_control) {
+                return Err("Native file annotations need at most 256 bytes without controls".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod column_tests {
     use super::*;
+
+    #[test]
+    fn native_file_rows_validate_metadata_and_visible_preorder() {
+        let value = serde_json::json!({
+            "id":"files", "layout":{"type":"pane", "id":"list"},
+            "panes":[{"id":"list", "title":"Files", "content":{
+                "type":"list", "rows":[
+                    {"id":"dir", "text":"src", "expanded":true,
+                        "file":{"path":"src", "decoration":""}},
+                    {"id":"file", "text":"main.rs", "depth":1,
+                        "file":{"path":"src/main.rs", "decoration":"M [2]"}}
+                ]
+            }}]
+        });
+        let parsed: Panel = serde_json::from_value(value.clone())
+            .expect("native file metadata is supported on visible tree rows");
+        parsed.validate().unwrap();
+        let mut grouped = value.clone();
+        grouped["panes"][0]["content"]["rows"][0]["file"] = serde_json::Value::Null;
+        serde_json::from_value::<Panel>(grouped.clone()).unwrap().validate().unwrap();
+        grouped["panes"][0]["content"]["rows"][0]["expanded"] = serde_json::json!(false);
+        assert!(serde_json::from_value::<Panel>(grouped).unwrap().validate().is_err());
+        let mut plain = value.clone();
+        for row in plain["panes"][0]["content"]["rows"].as_array_mut().unwrap() {
+            row["file"] = serde_json::Value::Null;
+            row["depth"] = serde_json::json!(4);
+            row["expanded"] = serde_json::Value::Null;
+        }
+        // Legacy lists use depth only for indentation, without requiring real tree ancestors.
+        serde_json::from_value::<Panel>(plain).unwrap().validate().unwrap();
+        for (pointer, invalid) in [
+            ("/panes/0/content/rows/0/depth", serde_json::json!(1)),
+            ("/panes/0/content/rows/1/depth", serde_json::json!(2)),
+            ("/panes/0/content/rows/0/expanded", serde_json::Value::Null),
+            ("/panes/0/content/rows/0/expanded", serde_json::json!(false)),
+            ("/panes/0/content/rows/1/file/path", serde_json::json!("")),
+            ("/panes/0/content/rows/1/file/path", serde_json::json!("bad\0name")),
+            ("/panes/0/content/rows/1/file/path", serde_json::json!("x".repeat(8193))),
+            ("/panes/0/content/rows/1/file/decoration", serde_json::json!("x".repeat(257))),
+            ("/panes/0/content/rows/1/file/decoration", serde_json::json!("M\nA")),
+        ] {
+            let mut invalid_value = value.clone();
+            // The first row defaults to depth zero in legacy payloads.
+            if pointer.ends_with("/0/depth") {
+                invalid_value["panes"][0]["content"]["rows"][0]["depth"] = invalid;
+            } else {
+                *invalid_value.pointer_mut(pointer).unwrap() = invalid;
+            }
+            let invalid_panel: Panel = serde_json::from_value(invalid_value).unwrap();
+            assert!(invalid_panel.validate().is_err(), "invalid metadata accepted: {pointer}");
+        }
+        let mut columns = value.clone();
+        columns["panes"][0]["content"]["rows"][1]["columns"] =
+            serde_json::json!([{"text":"conflicting column", "weight":1}]);
+        assert!(serde_json::from_value::<Panel>(columns).unwrap().validate().is_err());
+        let mut heading = value.clone();
+        heading["panes"][0]["content"]["header"] =
+            serde_json::json!([{"text":"conflicting header", "weight":1}]);
+        assert!(serde_json::from_value::<Panel>(heading).unwrap().validate().is_err());
+        let mut oversized = value.clone();
+        oversized["panes"][0]["title"] = serde_json::json!("x".repeat(16 * 1024 * 1024 - 20));
+        assert!(serde_json::from_value::<Panel>(oversized).unwrap().validate().is_err());
+        let legacy: Row = serde_json::from_str(r#"{"id":"legacy","text":"ordinary list"}"#).unwrap();
+        assert!(legacy.file.is_none());
+        assert!(serde_json::to_value(legacy).unwrap().get("file").is_none());
+    }
 
     #[test]
     fn nested_native_windows_accept_inline_table_headers_without_changing_legacy_lists() {

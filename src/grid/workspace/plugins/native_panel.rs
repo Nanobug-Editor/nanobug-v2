@@ -198,6 +198,9 @@ impl Workspace {
         if !area.contains(x, y) {
             return false;
         }
+        // Native clicks bypass the legacy field handler, so reclaim both input ownership layers here.
+        self.plugins.surface.focused = true;
+        window.focus(&self.focus_handle, cx);
         let panel = self.plugins.surface.native_mut().unwrap();
         panel.layout(area);
         let effects = panel.press(
