@@ -89,6 +89,11 @@ impl NativePanel {
             h: height,
         }
     }
+    /// Menu rows share one inner clip for painting, scrolling and the animated cursor.
+    pub(super) fn menu_body_area(&self) -> Rect {
+        inset(self.menu_area(), 1)
+    }
+
     /// Recompute native split rectangles, clipping fixed children at tiny viewport sizes.
     pub(in crate::grid) fn layout(&mut self, area: Rect) {
         self.areas.clear();

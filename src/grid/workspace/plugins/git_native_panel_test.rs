@@ -6,7 +6,7 @@ use super::{
 };
 use crate::grid::workspace::native_test;
 use anyhow::{Context, Result, ensure};
-use gpui::{EntityInputHandler, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent};
+use gpui::{AppContext, EntityInputHandler, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent};
 use nanobug::plugins::{
     package::InstallStore,
     session::{Action, ConfigScope, Session, SettingPatch, SettingsWrite, State},
@@ -137,6 +137,8 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             step(app, window, |workspace, _, _| {
                 verify_sidebar_windows(workspace, "local")
             })?;
+            let branch_cursor = observe_native_cursor(app, window, "local", false).await?;
+            step(app, window, verify_native_cursor_effect_keys)?;
             for (section, bottom_border) in [("tags", false), ("remote", true), ("local", false)] {
                 step(app, window, |workspace, native, cx| {
                     click_collapsed_section(workspace, section, bottom_border, native, cx)
@@ -174,6 +176,10 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 ensure!(
                     !workspace.plugins.surface.focused,
                     "clicking outside the native panel must release its input ownership"
+                );
+                ensure!(
+                    workspace.plugin_caret().is_some_and(|caret| !caret.4),
+                    "inactive native panel must hide its logical caret"
                 );
                 workspace.mouse_down(
                     &MouseDownEvent {
@@ -259,6 +265,11 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             until(app, window, "Git history focus", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "history" && panel.frame().panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content, Content::List { rows, .. } if rows.len() == 49))))).await?;
             observe_history_columns(app, window).await?;
             observe_history_header(app, window, "history").await?;
+            let history_cursor = observe_native_cursor(app, window, "history", false).await?;
+            ensure!(
+                branch_cursor != history_cursor,
+                "history must own an independent cursor viewport"
+            );
             step(app, window, |workspace, native, cx| {
                 native_key(workspace, "shift-g", native, cx)
             })?;
@@ -274,6 +285,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 }))
             })
             .await?;
+            observe_native_cursor(app, window, "history", false).await?;
             let history_before = step(app, window, |workspace, _, _| {
                 let panel = workspace
                     .plugins
@@ -338,6 +350,11 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             .await?;
             observe_history_header(app, window, "history-summary").await?;
             observe_file_row(app, window, "files", "test.txt").await?;
+            let files_cursor = observe_native_cursor(app, window, "files", false).await?;
+            ensure!(
+                files_cursor != history_cursor,
+                "file tree must detach history cursor effects"
+            );
             step(app, window, |workspace, _, _| {
                 let panel = workspace
                     .plugins
@@ -365,6 +382,36 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             })
             .await?;
             inspect_native(app, "history-diff").await?;
+            let diff_cursor = observe_native_cursor(app, window, "new", false).await?;
+            ensure!(
+                diff_cursor != files_cursor,
+                "diff text must own the cursor and its glyph effects"
+            );
+            step(app, window, verify_native_cursor_effect_keys)?;
+            step(app, window, |workspace, native, cx| {
+                native_key(workspace, "tab", native, cx)
+            })?;
+            step(app, window, |workspace, _, _| {
+                let panel = workspace
+                    .plugins
+                    .surface
+                    .native()
+                    .context("empty parent side")?;
+                ensure!(
+                    panel.focus() == "old"
+                        && panel
+                            .editor()
+                            .is_some_and(|editor| editor.vim().doc.text.is_empty())
+                );
+                ensure!(
+                    workspace.plugin_caret().is_some_and(|caret| !caret.4),
+                    "the absent parent of a root commit contains alignment placeholders, not a logical caret row"
+                );
+                Ok(())
+            })?;
+            step(app, window, |workspace, native, cx| {
+                native_key(workspace, "shift-tab", native, cx)
+            })?;
             step(app, window, |workspace, native, cx| {
                 let panel = workspace.plugins.surface.native().unwrap();
                 let area = panel.pane_area("new").context("diff bounds")?;
@@ -480,10 +527,26 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             step(app, window, |workspace, _, _| {
                 verify_sidebar_windows(workspace, "commit")
             })?;
-            let draft_cursor = step(app, window, |workspace, native, cx| {
+            step(app, window, |workspace, native, cx| {
                 native_key(workspace, "i", native, cx)?;
+                ensure!(
+                    workspace
+                        .plugin_caret()
+                        .is_some_and(|caret| caret.3 && caret.4),
+                    "commit input must expose the shared visible insertion caret"
+                );
+                Ok(())
+            })?;
+            observe_native_cursor(app, window, "commit", false).await?;
+            let draft_cursor = step(app, window, |workspace, native, cx| {
                 ensure!(workspace.accepts_native_text());
                 workspace.replace_and_mark_text_in_range(None, "第一行", Some(0..3), native, cx);
+                let effect = workspace.cursor.read(cx).effect();
+                native_key(workspace, "f6", native, cx)?;
+                ensure!(
+                    workspace.cursor.read(cx).effect() == effect,
+                    "native IME composition must retain its function keys"
+                );
                 workspace.replace_text_in_range(None, "第一行", native, cx);
                 native_key(workspace, "enter", native, cx)?;
                 workspace.replace_text_in_range(None, "second line", native, cx);
@@ -648,6 +711,18 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             })
             .await?;
             inspect_native(app, "working-diff").await?;
+            let work_cursor = observe_native_cursor(app, window, "new", false).await?;
+            step(app, window, |workspace, native, cx| {
+                native_key(workspace, "tab", native, cx)
+            })?;
+            let old_cursor = observe_native_cursor(app, window, "old", false).await?;
+            ensure!(
+                old_cursor != work_cursor,
+                "comparison sides must not share cursor effects"
+            );
+            step(app, window, |workspace, native, cx| {
+                native_key(workspace, "shift-tab", native, cx)
+            })?;
             step(app, window, |workspace, native, cx| {
                 native_key(workspace, "j", native, cx)?;
                 native_key(workspace, "shift-v", native, cx)?;
@@ -663,6 +738,11 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 }))
             })
             .await?;
+            let menu_cursor = observe_native_cursor(app, window, "new", true).await?;
+            ensure!(
+                menu_cursor != work_cursor,
+                "menu must take cursor ownership from its underlying diff"
+            );
             step(app, window, |workspace, native, cx| {
                 activate_menu(workspace, "add-lines", native, cx)
             })?;
@@ -986,6 +1066,142 @@ async fn inspect_native(app: &gpui::AsyncApp, stage: &str) -> Result<()> {
             .await;
     }
     Ok(())
+}
+
+/// Cursor shortcuts must retain native focus, selected rows and editor contents.
+fn verify_native_cursor_effect_keys(
+    workspace: &mut Workspace,
+    native: &mut gpui::Window,
+    cx: &mut gpui::Context<Workspace>,
+) -> Result<()> {
+    let before = workspace.cursor.read(cx).effect();
+    let snapshot = |workspace: &Workspace| -> Result<_> {
+        let panel = workspace
+            .plugins
+            .surface
+            .native()
+            .context("native effect owner")?;
+        Ok((
+            panel.focus().to_owned(),
+            panel.list_navigation(panel.focus()).map(|state| state.0),
+            panel
+                .editor()
+                .map(|editor| (editor.vim().doc.text.clone(), editor.vim().doc.cursor)),
+        ))
+    };
+    let state = snapshot(workspace)?;
+    native_key(workspace, "f6", native, cx)?;
+    ensure!(
+        workspace.cursor.read(cx).effect() == before.next(false),
+        "native plugin swallowed the shared F6 cursor shortcut"
+    );
+    workspace.key_down(
+        &KeyDownEvent {
+            keystroke: Keystroke::parse("f6")?,
+            is_held: true,
+            prefer_character_input: false,
+        },
+        native,
+        cx,
+    );
+    ensure!(
+        workspace.cursor.read(cx).effect() == before.next(false),
+        "holding F6 must not repeatedly cycle native cursor effects"
+    );
+    native_key(workspace, "shift-f6", native, cx)?;
+    ensure!(
+        workspace.cursor.read(cx).effect() == before,
+        "Shift-F6 must restore the previous shared cursor effect"
+    );
+    ensure!(
+        snapshot(workspace)? == state,
+        "cursor effects must not navigate or edit native panes"
+    );
+    Ok(())
+}
+
+/// Observe the installed plugin's ordinary paint path, without calling cursor synchronization in the test.
+async fn observe_native_cursor(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+    focus: &str,
+    menu: bool,
+) -> Result<crate::grid::workspace::viewport::CursorSpace> {
+    use crate::grid::workspace::viewport::CursorSpace;
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let space = loop {
+        let ready = app.update(|app| {
+            window.update(app, |workspace, native, cx| -> Result<_> {
+                let panel = workspace.plugins.surface.native().context("native cursor panel")?;
+                ensure!(panel.focus() == focus && panel.frame().menu.is_some() == menu);
+                let Some(viewport) = panel.cursor_viewport() else { return Ok(None); };
+                let Some((x, y, _, _, visible)) = workspace.plugin_caret() else { return Ok(None); };
+                let Some(space) = workspace.last_cursor_space else { return Ok(None); };
+                ensure!(space != CursorSpace::PluginInput,
+                    "native {focus} cursor still uses the legacy one-line plugin input coordinate space");
+                if !visible { return Ok(None); }
+                let (body, clip, _) = workspace.plugin_cursor_panel().context("native cursor owner")?;
+                ensure!(body.entity_id() == viewport.panel.entity_id() && clip == viewport.area,
+                    "native caret effects must use its actually painted layer and viewport");
+                let point = workspace.metrics.at(x, y);
+                ensure!(viewport.area.pixels(workspace.metrics).contains(&point),
+                    "native {focus} cursor escaped its visible viewport");
+                // Avoid the idle blink hiding a valid cursor during a pixel assertion.
+                workspace.cursor.update(cx, |cursor, cx| cursor.activity(native, cx));
+                Ok(Some(space))
+            })
+        })??;
+        if let Some(space) = ready {
+            break space;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "native {focus} cursor did not become visible"
+        );
+        app.background_executor()
+            .timer(Duration::from_millis(5))
+            .await;
+    };
+
+    // Settle the same shared animation used by the editor, then inspect its narrow leading cell.
+    app.background_executor()
+        .timer(Duration::from_millis(350))
+        .await;
+    let (point, metrics, scale) = app.update(|app| {
+        window.update(app, |workspace, native, _| -> Result<_> {
+            let (x, y, _, _, visible) = workspace.plugin_caret().context("painted native caret")?;
+            ensure!(visible);
+            Ok((
+                workspace.metrics.at(x, y),
+                workspace.metrics,
+                native.scale_factor(),
+            ))
+        })
+    })??;
+    app.update(|app| {
+        app.update_window(window.into(), |_, native, app| -> Result<()> {
+            native.draw(app).clear(app);
+            let image = native.render_to_image()?;
+            let left = (f32::from(point.x) * scale).floor().max(0.) as u32;
+            let top = ((f32::from(point.y) + metrics.lh * 0.25) * scale)
+                .floor()
+                .max(0.) as u32;
+            let right = (left + (metrics.cw * scale * 0.6).ceil() as u32).min(image.width());
+            let bottom = (top + (metrics.lh * scale * 0.5).ceil() as u32).min(image.height());
+            ensure!(
+                (left..right).any(|x| (top..bottom).any(|y| {
+                    let pixel = image.get_pixel(x, y);
+                    i16::from(pixel[1]) - i16::from(pixel[0]) > 25
+                        && i16::from(pixel[1]) - i16::from(pixel[2]) > 10
+                })),
+                "shared cursor did not paint at the native {focus} anchor (menu={menu})"
+            );
+            Ok(())
+        })
+    })??;
+    Ok(space)
 }
 
 /// Observe production subscriptions without helping them reconcile Session or repaint the UI.

@@ -3,6 +3,146 @@ use super::input::difference_starts;
 use super::*;
 use nanobug_plugin_sdk::panel::{ChangeKind, LineMark};
 
+/// Lists and file trees expose the same visible row caret through the public navigation path.
+#[test]
+fn native_cursor_follows_list_rows_and_hides_outside_the_scrolled_body() {
+    for file_tree in [false, true] {
+        let rows: Vec<_> = (0..40)
+            .map(|index| {
+                let mut row = json!({"id":format!("row-{index}"), "text":format!("Row {index}")});
+                if file_tree {
+                    row["file"] = json!({"path":format!("file-{index}.rs")});
+                }
+                row
+            })
+            .collect();
+        let header = if file_tree {
+            json!([])
+        } else {
+            json!([{"text":"Subject", "weight":1}])
+        };
+        let frame: Panel = serde_json::from_value(json!({
+            "id":"cursor-list", "focus":"list", "layout":{"type":"pane","id":"list"},
+            "panes":[{"id":"list", "title":"Changes", "content":{"type":"list", "rows":rows, "header":header}}]
+        })).unwrap();
+        frame.validate().unwrap();
+        let spacing = TextSpacing::new(
+            std::sync::Arc::new(gpui::NoopTextSystem::new()),
+            gpui::FontId(0),
+            16.,
+            9.,
+        );
+        let mut panel = NativePanel::new(&frame, 1, "");
+        panel.layout(Rect {
+            x: 5,
+            y: 3,
+            w: 40,
+            h: 10,
+        });
+        panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 0.);
+        let first_y = if file_tree { 4. } else { 5. };
+        assert_eq!(panel.caret(&spacing), Some((6., first_y, 1., false, true)));
+        panel.key(
+            &Keystroke::parse("j").unwrap(),
+            &spacing,
+            Path::new("."),
+            0.1,
+        );
+        assert_eq!(
+            panel.caret(&spacing),
+            Some((6., first_y + 1., 1., false, true))
+        );
+        panel.advance(&spacing, ScrollInput::Wheel(20), ScrollInput::Advance, 1.);
+        panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 5.);
+        assert!(
+            !panel.caret(&spacing).unwrap().4,
+            "an offscreen selected row has no visible cursor"
+        );
+        panel.key(
+            &Keystroke::parse("j").unwrap(),
+            &spacing,
+            Path::new("."),
+            5.1,
+        );
+        panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 10.);
+        assert!(
+            panel.caret(&spacing).unwrap().4,
+            "keyboard navigation reveals its cursor again"
+        );
+    }
+}
+
+/// Opening a menu transfers the caret from text to its scrolled selected row and Esc restores it.
+#[test]
+fn native_cursor_menu_owns_navigation_and_restores_the_editor() {
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
+    let mut frame = frame();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect {
+        x: 5,
+        y: 3,
+        w: 40,
+        h: 10,
+    });
+    panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 0.);
+    let editor_caret = panel.caret(&spacing);
+    assert!(editor_caret.unwrap().4);
+    frame.revision += 1;
+    frame.menu = Some(serde_json::from_value(json!({"title":"Operations", "items":(0..20).map(|index| json!({"label":format!("Action {index}"), "action":"pick"})).collect::<Vec<_>>()})).unwrap());
+    panel.sync(&frame, 1, "");
+    assert_eq!(panel.caret(&spacing), Some((6., 4., 1., false, true)));
+    panel.key(
+        &Keystroke::parse("j").unwrap(),
+        &spacing,
+        Path::new("."),
+        0.1,
+    );
+    assert_eq!(panel.caret(&spacing), Some((6., 5., 1., false, true)));
+    panel.advance(&spacing, ScrollInput::Wheel(10), ScrollInput::Advance, 1.);
+    panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 5.);
+    assert!(!panel.caret(&spacing).unwrap().4);
+    panel.key(
+        &Keystroke::parse("escape").unwrap(),
+        &spacing,
+        Path::new("."),
+        5.1,
+    );
+    assert_eq!(panel.caret(&spacing), editor_caret);
+}
+
+/// A collapsed editor keeps a navigable title caret without exposing its hidden text caret.
+#[test]
+fn native_cursor_collapsed_title_does_not_point_into_hidden_text() {
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
+    let mut frame = frame();
+    frame.panes[0].title = "Commit".into();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect {
+        x: 5,
+        y: 3,
+        w: 40,
+        h: 2,
+    });
+    assert_eq!(panel.caret(&spacing), Some((8., 3., 1., false, true)));
+    panel.layout(Rect {
+        x: 5,
+        y: 3,
+        w: 0,
+        h: 0,
+    });
+    assert!(panel.caret(&spacing).is_none_or(|caret| !caret.4));
+}
+
 /// The published shape keeps a header/summary above a nested detail window.
 fn nested_history_frame() -> Panel {
     serde_json::from_value(json!({

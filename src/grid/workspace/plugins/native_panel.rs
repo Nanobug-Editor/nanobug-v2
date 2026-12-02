@@ -2,10 +2,70 @@
 
 use super::*;
 use crate::grid::windows::plugin_surface::native::Effect;
+use crate::grid::workspace::viewport::CursorSpace;
 use gpui::{ClipboardItem, ScrollEvent};
 use nanobug::animation::scroll::ScrollInput;
 
+/// Scroll origin captured before a native pane processes an input or advances an animation frame.
+struct NativeCursorScroll {
+    /// The retained drawing layer also identifies the independent cursor coordinate space.
+    panel: gpui::EntityId,
+    /// Vertical scroll position in display rows.
+    row: f32,
+    /// Horizontal scroll position in visual grid columns.
+    column: f32,
+}
+
 impl Workspace {
+    /// Capture the focused native viewport without exposing its retained state to other windows.
+    fn native_cursor_scroll(&self) -> Option<NativeCursorScroll> {
+        if !self.plugins.surface.focused || self.plugins.open {
+            return None;
+        }
+        let viewport = self.plugins.surface.native()?.cursor_viewport()?;
+        Some(NativeCursorScroll {
+            panel: viewport.panel.entity_id(),
+            row: viewport.scroll?.position(),
+            column: viewport.columns.map_or(0., |columns| columns.position()),
+        })
+    }
+
+    /// Rebase the shared animation by the same viewport displacement that moved native text.
+    fn follow_native_cursor_scroll(
+        &self,
+        previous: Option<NativeCursorScroll>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(previous) = previous else {
+            return;
+        };
+        if self.last_cursor_space != Some(CursorSpace::NativePlugin(previous.panel)) {
+            return;
+        }
+        let Some(viewport) = self
+            .plugins
+            .surface
+            .native()
+            .and_then(|panel| panel.cursor_viewport())
+        else {
+            return;
+        };
+        let Some(rows) = viewport
+            .scroll
+            .filter(|_| viewport.panel.entity_id() == previous.panel)
+        else {
+            return;
+        };
+        self.follow_cursor_scroll(
+            rows,
+            rows.position() - previous.row,
+            viewport
+                .columns
+                .map(|columns| (columns, columns.position() - previous.column)),
+            cx,
+        );
+    }
+
     /// Attach only an explicitly invoked native panel; background publications cannot steal focus.
     pub(in crate::grid::workspace) fn sync_native_plugin_panel(&mut self) {
         self.plugins.surface.retain_native(|key| {
@@ -117,7 +177,20 @@ impl Workspace {
             return false;
         }
         self.sync_native_plugin_panel();
+        let scroll = self.native_cursor_scroll();
         let key = &event.keystroke;
+        if key.key == "f6" {
+            let composing = self
+                .plugins
+                .surface
+                .native()
+                .and_then(|panel| panel.editor())
+                .is_some_and(|editor| !editor.composition().is_empty());
+            if !event.is_held && !composing {
+                self.cycle_cursor_effect(key.modifiers.shift, window, cx);
+            }
+            return true;
+        }
         let clipboard = (key.modifiers.control || key.modifiers.platform)
             && key.key == "v"
             && self.plugins.surface.native().is_some_and(|panel| {
@@ -132,7 +205,7 @@ impl Workspace {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                 let effects = self.plugins.surface.native_mut().unwrap().paste(&text);
                 self.native_plugin_effects(effects);
-                self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal);
+                self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
             }
             self.plugin_refresh(window, cx);
             self.refresh_footer(cx);
@@ -158,6 +231,9 @@ impl Workspace {
             }
         }
         self.native_plugin_effects(effects);
+        self.follow_native_cursor_scroll(scroll, cx);
+        self.cursor
+            .update(cx, |cursor, cx| cursor.activity(window, cx));
         self.plugin_refresh(window, cx);
         self.refresh_footer(cx);
         true
@@ -175,7 +251,7 @@ impl Workspace {
         }
         let effects = self.plugins.surface.native_mut().unwrap().text(text);
         self.native_plugin_effects(effects);
-        self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal);
+        self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
         self.plugin_refresh(window, cx);
         self.refresh_footer(cx);
         true
@@ -201,6 +277,7 @@ impl Workspace {
         // Native clicks bypass the legacy field handler, so reclaim both input ownership layers here.
         self.plugins.surface.focused = true;
         window.focus(&self.focus_handle, cx);
+        let scroll = self.native_cursor_scroll();
         let panel = self.plugins.surface.native_mut().unwrap();
         panel.layout(area);
         let effects = panel.press(
@@ -210,6 +287,9 @@ impl Workspace {
             self.scroll_epoch.elapsed().as_secs_f64(),
         );
         self.native_plugin_effects(effects);
+        self.follow_native_cursor_scroll(scroll, cx);
+        self.cursor
+            .update(cx, |cursor, cx| cursor.activity(window, cx));
         self.plugin_refresh(window, cx);
         true
     }
@@ -252,6 +332,7 @@ impl Workspace {
                 ScrollInput::Advance,
             )
         };
+        let scroll = self.native_cursor_scroll();
         if let Some(panel) = self.plugins.surface.native_mut() {
             panel.scroll_at(
                 event.position,
@@ -262,6 +343,7 @@ impl Workspace {
                 self.scroll_epoch.elapsed().as_secs_f64(),
             );
         }
+        self.follow_native_cursor_scroll(scroll, cx);
         self.plugin_refresh(window, cx);
         true
     }
@@ -271,10 +353,12 @@ impl Workspace {
         &mut self,
         rows: ScrollInput,
         columns: ScrollInput,
+        cx: &mut Context<Self>,
     ) -> bool {
         let Some(area) = self.plugin_surface_area() else {
             return false;
         };
+        let scroll = self.native_cursor_scroll();
         let Some(panel) = self.plugins.surface.native_mut() else {
             return false;
         };
@@ -285,6 +369,7 @@ impl Workspace {
             columns,
             self.scroll_epoch.elapsed().as_secs_f64(),
         );
+        self.follow_native_cursor_scroll(scroll, cx);
         true
     }
 
@@ -304,7 +389,7 @@ impl Workspace {
             .native_mut()
             .is_some_and(|panel| panel.drag(event.position, self.metrics, &self.spacing));
         if changed {
-            self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal);
+            self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
             self.plugin_refresh(window, cx);
         }
         changed
@@ -357,6 +442,7 @@ impl Workspace {
         let area = self.plugin_surface_area()?;
         let mut clip = area.pixels(self.metrics);
         clip.size.height = (self.footer_bounds().top() - clip.top()).max(gpui::px(0.));
+        let scroll = self.native_cursor_scroll();
         let panel = self.plugins.surface.native_mut()?;
         panel.layout(area);
         panel.advance(
@@ -366,6 +452,9 @@ impl Workspace {
             self.scroll_epoch.elapsed().as_secs_f64(),
         );
         let layers = panel.layers(self.metrics, &self.spacing, &self.input_mappings, cx);
+        self.follow_native_cursor_scroll(scroll, cx);
+        // New native layers must exist before the cursor selects its drawing/effect owner.
+        self.update_cursor(window, cx);
         let bounds = clip;
         self.schedule_scroll(window, cx);
         Some(

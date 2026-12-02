@@ -57,6 +57,8 @@ pub(super) enum CursorSpace {
     PluginPrompt,
     /// Focused input provided by a plugin surface.
     PluginInput,
+    /// Independently scrolling native pane, popup, or fixed command row.
+    NativePlugin(gpui::EntityId),
     /// The experiment's locally owned text input.
     #[cfg(feature = "plugin-probe")]
     PluginProbe,
@@ -197,6 +199,17 @@ impl Workspace {
             return CursorSpace::PluginManager;
         }
         if self.plugins.surface.focused {
+            if let Some(panel) = self.plugins.surface.native() {
+                if panel
+                    .editor()
+                    .is_some_and(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search))
+                {
+                    return CursorSpace::NativePlugin(self.footer_panel.entity_id());
+                }
+                if let Some(viewport) = panel.cursor_viewport() {
+                    return CursorSpace::NativePlugin(viewport.panel.entity_id());
+                }
+            }
             return CursorSpace::PluginInput;
         }
         #[cfg(feature = "plugin-probe")]
@@ -345,6 +358,7 @@ impl Workspace {
                 | CursorSpace::PluginManager
                 | CursorSpace::PluginPrompt
                 | CursorSpace::PluginInput
+                | CursorSpace::NativePlugin(_)
                 | CursorSpace::FilePreviewText
                 | CursorSpace::FilePreviewInput
                 | CursorSpace::LanguageList => None,
@@ -450,6 +464,12 @@ impl Workspace {
         self.update_canvas_text_layout(window);
         let (x, y, width, insert, visible) = self.caret();
         let space = self.cursor_space();
+        let native_viewport = self
+            .plugins
+            .surface
+            .native()
+            .and_then(|panel| panel.cursor_viewport())
+            .filter(|viewport| space == CursorSpace::NativePlugin(viewport.panel.entity_id()));
         let start = if matches!(space, CursorSpace::Start(_)) {
             self.start_layout()
         } else {
@@ -538,6 +558,17 @@ impl Workspace {
                     0.,
                 )
             }),
+            CursorSpace::NativePlugin(_) => native_viewport.as_ref().and_then(|viewport| {
+                viewport.scroll.map(|scroll| {
+                    (
+                        viewport.panel,
+                        viewport.area,
+                        scroll,
+                        viewport.rows,
+                        viewport.text_displacement,
+                    )
+                })
+            }),
             CursorSpace::Settings(_)
             | CursorSpace::Start(_)
             | CursorSpace::CommandLine
@@ -559,16 +590,20 @@ impl Workspace {
         let mut text_cell = None;
         if insert {
             painted_width = 2.;
-        } else if matches!(
-            space,
-            CursorSpace::Settings(_)
-                | CursorSpace::Manager
-                | CursorSpace::HelpList
-                | CursorSpace::LanguageList
-                | CursorSpace::FilePicker
-                | CursorSpace::PluginManager
-                | CursorSpace::Start(StartFocus::Projects)
-        ) {
+        } else if native_viewport
+            .as_ref()
+            .is_some_and(|viewport| viewport.row_cursor)
+            || matches!(
+                space,
+                CursorSpace::Settings(_)
+                    | CursorSpace::Manager
+                    | CursorSpace::HelpList
+                    | CursorSpace::LanguageList
+                    | CursorSpace::FilePicker
+                    | CursorSpace::PluginManager
+                    | CursorSpace::Start(StartFocus::Projects)
+            )
+        {
             painted_width *= 0.5;
         } else if visible {
             text_cell = keyboard_caret
@@ -649,9 +684,30 @@ impl Workspace {
                 .map(|area| language_list_bounds(area, self.metrics));
             // The choices own nearby-text effects while the cursor can travel across the workspace.
             (Some(self.language_list.clone()), clip, None)
+        } else if let Some(viewport) = &native_viewport {
+            let area = viewport.area;
+            let head_clip = viewport.scroll.and_then(|scroll| {
+                let (above, below) = scroll.wheel_row_insets(area.h, viewport.rows);
+                (above + below > 0).then(|| {
+                    Rect {
+                        y: area.y + above,
+                        h: area.h - above - below,
+                        ..area
+                    }
+                    .pixels(self.metrics)
+                })
+            });
+            (
+                Some(viewport.panel.clone()),
+                Some(area.pixels(self.metrics)),
+                head_clip,
+            )
         } else if matches!(
             space,
-            CursorSpace::PluginManager | CursorSpace::PluginPrompt | CursorSpace::PluginInput
+            CursorSpace::PluginManager
+                | CursorSpace::PluginPrompt
+                | CursorSpace::PluginInput
+                | CursorSpace::NativePlugin(_)
         ) {
             self.plugin_cursor_panel()
                 .map_or((None, None, None), |(panel, area, field)| {
@@ -711,6 +767,11 @@ impl Workspace {
                 CursorSpace::CommandLine
                 | CursorSpace::FilePreviewInput
                 | CursorSpace::CommandWindowPrompt => Some(ThemeComponent::Footer),
+                CursorSpace::NativePlugin(_) => native_viewport
+                    .as_ref()
+                    .map_or(Some(ThemeComponent::Footer), |viewport| {
+                        viewport.theme_component
+                    }),
                 _ => None,
             };
             cursor.set_theme_component(component, cx);
@@ -820,7 +881,7 @@ impl Workspace {
     ) {
         self.advance_definition_hover_scroll();
         if self.plugins.surface.native().is_some() && !self.modal_open() {
-            self.advance_native_plugin(ScrollInput::Advance, ScrollInput::Advance);
+            self.advance_native_plugin(ScrollInput::Advance, ScrollInput::Advance, cx);
         } else if self.settings.is_some() {
             self.advance_settings(cx);
             self.refresh_settings(cx);

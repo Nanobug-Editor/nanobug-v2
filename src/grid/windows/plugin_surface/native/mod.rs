@@ -118,6 +118,7 @@ pub(in crate::grid) struct NativePanel {
     locked_panes: BTreeSet<String>,
 }
 
+mod cursor;
 mod file_tree;
 mod input;
 mod layout;

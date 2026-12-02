@@ -32,4 +32,6 @@
 
 `Panel.open_file` 是显式用户动作后的单次请求，按 `id` 去重。宿主检查项目读取权限、真实路径的项目归属以及文件存在，再走普通编辑器打开流程。此请求可以与 `closed = true` 一起发布，宿主先处理打开请求再结束覆盖。
 
-实现入口为 `src/grid/windows/plugin_surface/native/mod.rs`，输入、布局、绘制和滚动分别在同目录模块中；协调、Session 回调和原生事件接入位于 `src/grid/workspace/plugins/native_panel.rs`。关闭覆盖保留活跃 owner 的状态，项目关闭、模块失效或卸载后按发布的 `View.surfaces` 释放缓存。隐藏 pane 和关闭菜单不再请求动画帧。窗口不依赖整个 Workspace。
+光标复用宿主的动画与绘制系统。列表、文件树和菜单在选中行前显示半格导航光标；文本窗格按 Vim 模式显示普通或插入光标，保留文字覆盖着色。`cursor.rs` 提供当前光标位置、所属绘制层及独立视口，工作区负责动画、主题和裁剪。纵横滚动时光标跟随同一变换，移出正文后隐藏；固定表头、行号槽和相邻窗格不接收正文光标。折叠窗口仅在标题显示导航光标，菜单打开后独占光标，关闭后恢复原窗格。插件失去焦点时隐藏光标，搜索和命令输入仍使用底栏。插件无需新增协议字段。
+
+实现入口为 `src/grid/windows/plugin_surface/native/mod.rs`，输入、布局、绘制、光标视口和滚动分别在同目录模块中；协调、Session 回调和原生事件接入位于 `src/grid/workspace/plugins/native_panel.rs`。关闭覆盖保留活跃 owner 的状态，项目关闭、模块失效或卸载后按发布的 `View.surfaces` 释放缓存。隐藏 pane 和关闭菜单不再请求动画帧。窗口不依赖整个 Workspace。

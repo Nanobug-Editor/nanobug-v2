@@ -57,8 +57,12 @@ impl Workspace {
                     Some(bounds),
                 ));
             }
-            let (panel, area) = native.cursor_panel()?;
-            return Some((panel, area, Some(area.pixels(self.metrics))));
+            let viewport = native.cursor_viewport()?;
+            return Some((
+                viewport.panel.clone(),
+                viewport.area,
+                Some(viewport.area.pixels(self.metrics)),
+            ));
         }
         let area = if self.plugins.open {
             self.plugin_manager_area()
@@ -90,6 +94,9 @@ impl Workspace {
         if !self.plugins.open
             && let Some(panel) = self.plugins.surface.native()
         {
+            if !self.plugins.surface.focused {
+                return Some((0., 0., 1., false, false));
+            }
             if let Some(editor) = panel
                 .editor()
                 .filter(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search))

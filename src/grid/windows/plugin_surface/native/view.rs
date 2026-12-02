@@ -40,26 +40,6 @@ impl NativePanel {
         )
     }
 
-    /// Native caret position for the workspace cursor and system IME anchor.
-    pub(in crate::grid) fn caret(
-        &self,
-        spacing: &TextSpacing,
-    ) -> Option<(f32, f32, f32, bool, bool)> {
-        Some(
-            self.editor()?
-                .body_caret(*self.areas.get(&self.focus)?, spacing),
-        )
-    }
-    /// Retained text layer and clip used by the shared workspace cursor.
-    pub(in crate::grid) fn cursor_panel(&self) -> Option<(Entity<RenderPanel>, Rect)> {
-        let editor = self.editor()?;
-        let state = self.panes.get(&self.focus)?;
-        Some((
-            state.layers.as_ref()?.text.clone(),
-            editor.text_area(*self.areas.get(&self.focus)?),
-        ))
-    }
-
     /// Paint each native component into retained, independently clipped grid layers.
     pub(in crate::grid) fn layers(
         &mut self,
@@ -308,12 +288,7 @@ impl NativePanel {
                 frame.tint(row, 0, area.w, style(cx).panel());
             }
             frame.border(&menu.title, true, false, spacing);
-            let body = Rect {
-                x: area.x + 1,
-                y: area.y + 1,
-                w: area.w.saturating_sub(2),
-                h: area.h.saturating_sub(2),
-            };
+            let body = self.menu_body_area();
             let first = self.menu_scroll.first_cell();
             let mut content = Frame::viewport(body.w, body.h + 1, first);
             for row in 0..body.h + 1 {
