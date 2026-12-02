@@ -89,7 +89,7 @@ impl Worker {
         }
     }
 
-    /// Keep every event on the real UI lane; the larger business fuel allowance is never used.
+    /// Keep one interactive instance; service continuations and UI actions retain the same state.
     fn call(&mut self, id: u64, event: PluginEvent) -> Result<Output> {
         self.result(
             id,
@@ -290,6 +290,190 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
     ensure!(
         panel(&escaped)?.closed,
         "Escape must remain responsive after the large tree"
+    );
+    Ok(())
+}
+
+/// Replay an actual helper response without involving Git startup in the guest's execution budget.
+#[test]
+#[ignore = "requires NANOBUG_GIT_PLUGIN_ZIP and NANOBUG_GIT_DIFF_REPLY"]
+fn real_git_diff_keeps_complete_content_and_responsive_ui() -> Result<()> {
+    let archive = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("Git package")?;
+    let reply_path =
+        std::env::var_os("NANOBUG_GIT_DIFF_REPLY").context("captured helper response")?;
+    let response = std::fs::read_to_string(reply_path)?;
+    let value: serde_json::Value = serde_json::from_str(&response)?;
+    let diff = &value["result"]["Ok"]["diff"];
+    let path = diff["path"].as_str().context("diff path")?;
+    let oid = diff["source"]["commit"]
+        .as_str()
+        .context("history commit")?;
+    let commit = json!({"oid":oid,"subject":"large diff","message":"large diff", "author":"Test",
+        "time":"2026-12-02 00:00:00", "references":"", "parents":[]});
+    let temp = tempfile::tempdir()?;
+    let wasm = temp.path().join("git.wasm");
+    extract_guest(Path::new(&archive), &wasm)?;
+    let mut worker = Worker::start()?;
+    worker.result(
+        1,
+        Request::Open {
+            id: 1,
+            instance: instance(),
+            wasm,
+            interactive: true,
+            input: Box::new(input(PluginEvent::Command {
+                id: "open".into(),
+                argument: json!(null),
+            })),
+        },
+    )?;
+    let history = worker.call(
+        2,
+        PluginEvent::Ui {
+            action: "enter-reference".into(),
+            argument: json!({"pane":"local", "id":"refs/heads/main"}),
+        },
+    )?;
+    worker.call(3, PluginEvent::ServiceResult { result: ServiceResult {
+        token: history.services[0].token, value: Ok(json!({"code":0, "truncated":false,"stderr":"",
+            "stdout":json!({"result":{"Ok":{"kind":"history", "commits":[commit], "more":false}}}).to_string()})) } })?;
+    let detail = worker.call(
+        4,
+        PluginEvent::Ui {
+            action: "open-commit".into(),
+            argument: json!({"pane":"history", "id":oid}),
+        },
+    )?;
+    worker.call(
+        5,
+        PluginEvent::ServiceResult {
+            result: ServiceResult {
+                token: detail.services[0].token,
+                value: Ok(json!({"code":0,"truncated":false,"stderr":"",
+            "stdout":json!({"result":{"Ok":{"kind":"commit_detail", "detail":{
+                "commit":commit,"parent":0,"files":[{"path":path,"status":"M"}]}}}}).to_string()})),
+            },
+        },
+    )?;
+    let requested = worker.call(
+        6,
+        PluginEvent::Ui {
+            action: "open-file".into(),
+            argument: json!({"pane":"files", "id":path}),
+        },
+    )?;
+    let started = std::time::Instant::now();
+    let shown = worker.call(
+        7,
+        PluginEvent::ServiceResult {
+            result: ServiceResult {
+                token: requested.services[0].token,
+                value: Ok(json!({"code":0,"truncated":false,
+            "stderr":"","stdout":response})),
+            },
+        },
+    )?;
+    eprintln!(
+        "real diff: {} bytes, {:?}",
+        response.len(),
+        started.elapsed()
+    );
+    for (pane, side) in [("new", "new"), ("old", "old")] {
+        let content = &panel(&shown)?
+            .panes
+            .iter()
+            .find(|item| item.id == pane)
+            .context("diff pane")?
+            .content;
+        let Content::Text { document } = content else {
+            bail!("diff pane is not text")
+        };
+        ensure!(
+            Some(document.text.as_str()) == diff[side]["text"].as_str(),
+            "complete source text was lost"
+        );
+        ensure!(
+            document.presentation.rows.len() == diff["rows"].as_array().context("rows")?.len(),
+            "alignment rows were lost"
+        );
+        let expected_rows: Vec<_> = diff["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[side].as_u64().map(|line| line as usize))
+            .collect();
+        ensure!(
+            document.presentation.rows == expected_rows,
+            "source line alignment changed"
+        );
+        let expected_marks: BTreeMap<_, _> = diff["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| {
+                let line = row[side].as_u64()? as usize;
+                let kind = match row["kind"].as_str()? {
+                    "addition" => nanobug_plugin_sdk::panel::ChangeKind::Added,
+                    "deletion" => nanobug_plugin_sdk::panel::ChangeKind::Deleted,
+                    "modification" => nanobug_plugin_sdk::panel::ChangeKind::Modified,
+                    _ => return None,
+                };
+                Some((line, std::mem::discriminant(&kind)))
+            })
+            .collect();
+        let actual_marks: BTreeMap<_, _> = document
+            .presentation
+            .marks
+            .iter()
+            .flat_map(|mark| {
+                (mark.start..mark.end).map(move |line| (line, std::mem::discriminant(&mark.kind)))
+            })
+            .collect();
+        ensure!(
+            actual_marks == expected_marks,
+            "changed-line colors were lost or extended over equal lines"
+        );
+    }
+    // These ordinary UI calls must remain within 6M fuel after a large result is retained.
+    let menu = worker.call(
+        8,
+        PluginEvent::Ui {
+            action: "menu".into(),
+            argument: json!({"pane":"new"}),
+        },
+    )?;
+    ensure!(panel(&menu)?.menu.is_some(), "large diff menu did not open");
+    worker.call(
+        9,
+        PluginEvent::Ui {
+            action: "select".into(),
+            argument: json!({"pane":"files", "id":path}),
+        },
+    )?;
+    let closed = worker.call(
+        10,
+        PluginEvent::Ui {
+            action: "close-menu".into(),
+            argument: json!({}),
+        },
+    )?;
+    ensure!(
+        panel(&closed)?.menu.is_none(),
+        "large diff menu did not close"
+    );
+    let escaped = worker.call(
+        11,
+        PluginEvent::Ui {
+            action: "escape".into(),
+            argument: json!({}),
+        },
+    )?;
+    ensure!(
+        panel(&escaped)?
+            .panes
+            .iter()
+            .any(|pane| pane.id == "history"),
+        "Escape did not return to history"
     );
     Ok(())
 }

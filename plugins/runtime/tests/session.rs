@@ -9,6 +9,8 @@ mod canvas_cases;
 mod executable_settings;
 #[path = "session/git_flows.rs"]
 mod git_flows;
+#[path = "session/git_loading.rs"]
+mod git_loading;
 #[path = "session/git_plugin.rs"]
 mod git_plugin;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

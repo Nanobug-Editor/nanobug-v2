@@ -58,6 +58,7 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - 命令清单可通过 `contexts` 指定 `editor_normal`、`editor_visual` 和 `explorer`。省略时在这些位置都可用，输入文字和输入法时暂停插件快捷键。用户映射随当前本机配置环境保存。
 - 设置等价改名时可用 `renamed_from` 指出同类型的旧键。宿主读取旧值，保存新键需先在设置页准备修改再按 Apply。旧键和无法转换的值会保留，值类型或保存范围发生变化时在设置页提示。
 - 工具和凭据等操作使用 `Output.services`，回调通过 `ServiceResult` 返回。工具需要插件安装权限和项目执行许可。可选协作只访问对方已声明且已经就绪的服务。
+- `ServiceResult` 可能包含完整工具数据，调用使用现有的 60M 有界业务计算预算，但仍由原模块实例和原队列处理，不迁移或重建交互状态。普通交互事件仍使用 6M 预算。该预算分配不增加传输、内存上限，也不重试工具操作。
 - 声明 `credential_events = true` 的模块会在自己的凭据变更后收到 `CredentialChanged`。通知仅含设置键和修订，使用 `ReadCredential` 读取新值。处理该服务回复时可通过 `Output.credential_rejected` 报告认证失败，宿主显示固定提示并保留新值。
 
 ## 文档语言功能

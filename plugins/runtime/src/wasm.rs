@@ -240,6 +240,13 @@ fn lane(engine: Engine, requests: mpsc::Receiver<Job>, output: Output, fuel: u64
                 },
                 _,
             ) => {
+                // Data continuations may parse a complete tool result. Keep the owning guest
+                // and queue, but allow the bounded business budget instead of the input budget.
+                let fuel = if matches!(input.event, PluginEvent::ServiceResult { .. }) {
+                    BUSINESS_FUEL
+                } else {
+                    fuel
+                };
                 let start = Instant::now();
                 let result = guests
                     .get_mut(&instance)
