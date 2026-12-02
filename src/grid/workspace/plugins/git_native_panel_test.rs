@@ -528,11 +528,10 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     "Esc must remove the inline detail summary"
                 );
                 ensure!(
-                    panel
-                        .frame_areas()
+                    ["files", "message", "new", "old"]
                         .iter()
-                        .all(|(title, _)| title != "提交详情"),
-                    "Esc must remove the nested detail window"
+                        .all(|id| panel.pane_area(id).is_none()),
+                    "Esc must remove the detail panes"
                 );
                 Ok(())
             })?;
@@ -1570,7 +1569,7 @@ fn click_collapsed_section(
     Ok(())
 }
 
-/// Compare actual allocated rectangles with the approved nesting and proportions after Enter.
+/// Detail panes fill the history frame below its summary without an extra frame or loading row.
 fn verify_nested_history(
     workspace: &Workspace,
     previous_outer: crate::grid::render::Rect,
@@ -1586,26 +1585,18 @@ fn verify_nested_history(
         .find(|(title, _)| title == "提交历史")
         .context("history window frame")?
         .1;
-    let inner = frames
-        .iter()
-        .find(|(title, _)| title == "提交详情")
-        .context("nested detail frame")?
-        .1;
+    ensure!(
+        frames.iter().all(|(title, _)| title != "提交详情"),
+        "detail panes must not add a second enclosing frame"
+    );
     ensure!(
         outer == previous_outer,
         "Enter must preserve the original history window bounds"
     );
-    ensure!(
-        inner.x == outer.x + 2
-            && inner.y == outer.y + 3
-            && inner.x + inner.w == outer.x + outer.w - 2
-            && inner.y + inner.h == outer.y + outer.h - 1,
-        "detail must sit directly under the selected row inside the history border: {outer:?} / {inner:?}"
-    );
     let summary = panel
         .pane_area("history-summary")
         .context("current commit row")?;
-    ensure!(summary.h == 2 && summary.y == outer.y + 1 && summary.y + summary.h == inner.y);
+    ensure!(summary.h == 2 && summary.y == outer.y + 1);
     let area = |id| {
         panel
             .pane_area(id)
@@ -1619,20 +1610,21 @@ fn verify_nested_history(
         ensure!(
             part.w > 0
                 && part.h > 0
-                && part.x >= inner.x + 2
-                && part.y >= inner.y + 1
-                && part.x + part.w <= inner.x + inner.w - 2
-                && part.y + part.h <= inner.y + inner.h - 1,
-            "detail content must stay inside its own padded subwindow: {inner:?} / {part:?}"
+                && part.x >= outer.x + 2
+                && part.y >= summary.y + summary.h
+                && part.x + part.w <= outer.x + outer.w - 2
+                && part.y + part.h <= outer.y + outer.h - 1,
+            "detail content must stay directly inside the history window: {outer:?} / {part:?}"
         );
     }
     ensure!(files.x == message.x && files.w == message.w && files.y + files.h == message.y);
     ensure!(
-        files.y == inner.y + 1
+        files.x == outer.x + 2
+            && files.y == summary.y + summary.h
             && files.y == new.y
             && files.x + files.w + 1 == new.x
             && message.y + message.h == new.y + new.h
-            && new.y + new.h == inner.y + inner.h - 1,
+            && new.y + new.h == outer.y + outer.h - 1,
         "history file/message column must keep one grid column before the comparison"
     );
     ensure!(
