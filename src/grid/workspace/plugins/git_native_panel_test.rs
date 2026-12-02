@@ -225,8 +225,8 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 let covered = workspace.plugin_surface_area().context("native cover")?;
                 ensure!(covered.x == 0 && covered.y == 1 && covered.w == workspace.layout.cols);
                 ensure!(
-                    covered.pixels(workspace.metrics).bottom() <= workspace.footer_bounds().top(),
-                    "native panel must preserve the complete footer row"
+                    covered == workspace.layout.pane_area(),
+                    "native panel must use the editor allocation without losing the last row"
                 );
                 ensure!(!workspace.accepts_native_text());
                 for key in ["k"] {
@@ -1515,16 +1515,16 @@ fn verify_nested_history(
         "Enter must preserve the original history window bounds"
     );
     ensure!(
-        inner.x >= outer.x + 2
-            && inner.y >= outer.y + 4
-            && inner.x + inner.w <= outer.x + outer.w - 2
-            && inner.y + inner.h <= outer.y + outer.h - 2,
-        "detail must sit under the selected row inside the padded history frame: {outer:?} / {inner:?}"
+        inner.x == outer.x + 2
+            && inner.y == outer.y + 3
+            && inner.x + inner.w == outer.x + outer.w - 2
+            && inner.y + inner.h == outer.y + outer.h - 1,
+        "detail must sit directly under the selected row inside the history border: {outer:?} / {inner:?}"
     );
     let summary = panel
         .pane_area("history-summary")
         .context("current commit row")?;
-    ensure!(summary.h == 2 && summary.y >= outer.y + 2 && summary.y + summary.h <= inner.y);
+    ensure!(summary.h == 2 && summary.y == outer.y + 1 && summary.y + summary.h == inner.y);
     let area = |id| {
         panel
             .pane_area(id)
@@ -1539,17 +1539,19 @@ fn verify_nested_history(
             part.w > 0
                 && part.h > 0
                 && part.x >= inner.x + 2
-                && part.y >= inner.y + 2
+                && part.y >= inner.y + 1
                 && part.x + part.w <= inner.x + inner.w - 2
-                && part.y + part.h <= inner.y + inner.h - 2,
+                && part.y + part.h <= inner.y + inner.h - 1,
             "detail content must stay inside its own padded subwindow: {inner:?} / {part:?}"
         );
     }
     ensure!(files.x == message.x && files.w == message.w && files.y + files.h == message.y);
     ensure!(
-        files.y == new.y
+        files.y == inner.y + 1
+            && files.y == new.y
             && files.x + files.w + 1 == new.x
-            && message.y + message.h == new.y + new.h,
+            && message.y + message.h == new.y + new.h
+            && new.y + new.h == inner.y + inner.h - 1,
         "history file/message column must keep one grid column before the comparison"
     );
     ensure!(

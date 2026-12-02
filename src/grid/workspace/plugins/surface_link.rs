@@ -23,13 +23,9 @@ impl Workspace {
             .displayed_plugin_surface()
             .is_some_and(|surface| surface.frame.panel.is_some())
         {
-            let mut area = self.layout.pane_area();
-            // The footer uses a pixel anchor independent from the ordinary pane's border grid.
-            let height = f32::from(self.footer_bounds().top() - area.pixels(self.metrics).top());
-            area.h = area
-                .h
-                .min((height / self.metrics.lh).floor().max(0.) as usize);
-            return Some(area);
+            // Reuse the editor's border allocation; painting clips to the footer in pixels.
+            // Rounding that pixel clip down to whole rows would discard usable content space.
+            return Some(self.layout.pane_area());
         }
         let editor = self.layout.editor;
         let height = editor.h.clamp(4, 10);

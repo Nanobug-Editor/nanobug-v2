@@ -330,12 +330,12 @@ fn nested_windows_keep_summary_and_equal_diff_panes_inside_both_borders() {
     let summary = panel.pane_area("history").unwrap();
     let new = panel.pane_area("new").unwrap();
     let old = panel.pane_area("old").unwrap();
-    assert_eq!((summary.x, summary.y, summary.w, summary.h), (7, 5, 96, 2));
-    assert_eq!((new.x, new.y, new.w, new.h), (9, 9, 45, 30));
-    assert_eq!((old.x, old.y, old.w, old.h), (55, 9, 46, 30));
+    assert_eq!((summary.x, summary.y, summary.w, summary.h), (7, 4, 96, 2));
+    assert_eq!((new.x, new.y, new.w, new.h), (9, 7, 45, 34));
+    assert_eq!((old.x, old.y, old.w, old.h), (55, 7, 46, 34));
     assert_eq!(
         panel.body_area("history").map(|area| (area.y, area.h)),
-        Some((6, 1))
+        Some((5, 1))
     );
     for width in 0..9 {
         for height in 0..9 {

@@ -85,7 +85,7 @@ impl NativePanel {
         Some(if self.inline.contains(id) {
             area
         } else {
-            inset(area, 1)
+            inset(area, 1, 1)
         })
     }
 
@@ -135,7 +135,7 @@ impl NativePanel {
     }
     /// Menu rows share one inner clip for painting, scrolling and the animated cursor.
     pub(super) fn menu_body_area(&self) -> Rect {
-        inset(self.menu_area(), 1)
+        inset(self.menu_area(), 1, 1)
     }
 
     /// Recompute native split rectangles, clipping fixed children at tiny viewport sizes.
@@ -158,7 +158,7 @@ impl NativePanel {
                 }
                 Layout::PaneWithFooter { id, footer, rows } => {
                     output.insert(id.clone(), area);
-                    let body = inset(area, 1);
+                    let body = inset(area, 1, 1);
                     let height = (*rows).min(body.h);
                     output.insert(
                         footer.clone(),
@@ -180,7 +180,8 @@ impl NativePanel {
                         title: title.clone(),
                         area,
                     });
-                    visit(child, inset(area, 2), output, footers, inline, frames);
+                    // Keep side clearance while reserving only the title and bottom border rows.
+                    visit(child, inset(area, 2, 1), output, footers, inline, frames);
                 }
                 Layout::Split { axis, children } => {
                     let total = match axis {
@@ -250,11 +251,11 @@ impl NativePanel {
 }
 
 /// Saturating padding keeps tiny nested windows within their parent's allocation.
-fn inset(area: Rect, padding: usize) -> Rect {
+fn inset(area: Rect, columns: usize, rows: usize) -> Rect {
     Rect {
-        x: area.x + padding.min(area.w),
-        y: area.y + padding.min(area.h),
-        w: area.w.saturating_sub(padding * 2),
-        h: area.h.saturating_sub(padding * 2),
+        x: area.x + columns.min(area.w),
+        y: area.y + rows.min(area.h),
+        w: area.w.saturating_sub(columns * 2),
+        h: area.h.saturating_sub(rows * 2),
     }
 }
