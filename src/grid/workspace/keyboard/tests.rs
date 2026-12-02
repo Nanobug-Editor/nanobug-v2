@@ -28,6 +28,7 @@ fn shell_shortcut(
         prefix,
         &key,
         normal_character(&key).as_deref(),
+        None,
     )
 }
 
@@ -119,7 +120,7 @@ fn plugin_manager_requires_space_then_shift_p_outside_text_input() {
     );
     assert_eq!(
         shell_shortcut(Focus::Editor, Mode::Normal, None, leader, "p"),
-        Some(ShellShortcut::AwaitLeader(LeaderPrefix("p")))
+        Some(ShellShortcut::AwaitLeader(LeaderPrefix::new("p").unwrap()))
     );
 }
 
@@ -127,7 +128,7 @@ fn plugin_manager_requires_space_then_shift_p_outside_text_input() {
 #[test]
 fn leader_language_picker_requires_uppercase_l() {
     let leader = Some(PendingPrefix::Leader(LeaderPrefix::ROOT));
-    let subgroup = Some(PendingPrefix::Leader(LeaderPrefix("p")));
+    let subgroup = Some(PendingPrefix::Leader(LeaderPrefix::new("p").unwrap()));
     for (focus, mode) in [
         (Focus::Editor, Mode::Normal),
         (Focus::Manager, Mode::Insert),
@@ -175,6 +176,7 @@ fn leader_letter_case_requires_shift() {
             leader,
             &key,
             normal_character(&key).as_deref(),
+            None,
         )
     };
     assert_eq!(resolve("l", "L", false), None);
@@ -224,6 +226,7 @@ fn question_mark_requires_the_leader_and_a_help_target() {
                 leader,
                 &key,
                 normal_character(&key).as_deref(),
+                None,
             ),
             expected
         );
@@ -246,10 +249,13 @@ fn leader_close_resolves_grid_and_tab_actions() {
         assert_eq!(command(None, "q"), None);
         assert_eq!(
             command(leader, "q"),
-            Some(ShellShortcut::AwaitLeader(LeaderPrefix("q")))
+            Some(ShellShortcut::AwaitLeader(LeaderPrefix::new("q").unwrap()))
         );
         assert_eq!(
-            command(Some(PendingPrefix::Leader(LeaderPrefix("q"))), "q"),
+            command(
+                Some(PendingPrefix::Leader(LeaderPrefix::new("q").unwrap())),
+                "q"
+            ),
             Some(ShellShortcut::CloseTabs(CloseTarget::Quit))
         );
         assert_eq!(command(leader, "a"), None);
@@ -289,6 +295,7 @@ fn popup_leader_only_closes_the_popup() {
             Some(PendingPrefix::Leader(LeaderPrefix::ROOT)),
             &key,
             normal_character(&key).as_deref(),
+            None,
         )
     };
     assert_eq!(command("q"), None);
@@ -301,7 +308,7 @@ fn popup_leader_only_closes_the_popup() {
 #[test]
 fn project_and_close_actions_resolve_in_panes_and_on_the_start_page() {
     let root = Some(PendingPrefix::Leader(LeaderPrefix::ROOT));
-    let project = Some(PendingPrefix::Leader(LeaderPrefix("p")));
+    let project = Some(PendingPrefix::Leader(LeaderPrefix::new("p").unwrap()));
     for focus in [Some(Focus::Editor), Some(Focus::Manager), None] {
         let command = |prefix, key| {
             let key = Keystroke::parse(key).unwrap();
@@ -322,11 +329,12 @@ fn project_and_close_actions_resolve_in_panes_and_on_the_start_page() {
                 prefix,
                 &key,
                 normal_character(&key).as_deref(),
+                None,
             )
         };
         assert_eq!(
             command(root, "p"),
-            Some(ShellShortcut::AwaitLeader(LeaderPrefix("p")))
+            Some(ShellShortcut::AwaitLeader(LeaderPrefix::new("p").unwrap()))
         );
         assert_eq!(command(project, "a"), Some(ShellShortcut::OpenStart));
         assert_eq!(command(project, "q"), None);
@@ -337,7 +345,7 @@ fn project_and_close_actions_resolve_in_panes_and_on_the_start_page() {
         assert_eq!(command(root, "f"), None);
         assert_eq!(
             command(root, "q"),
-            Some(ShellShortcut::AwaitLeader(LeaderPrefix("q")))
+            Some(ShellShortcut::AwaitLeader(LeaderPrefix::new("q").unwrap()))
         );
         assert_eq!(command(root, "x"), None);
         assert_eq!(command(root, "shift-x"), None);
@@ -367,6 +375,7 @@ fn standalone_editor_omits_explorer_bindings() {
             prefix,
             &key,
             normal_character(&key).as_deref(),
+            None,
         )
     };
     let leader = Some(PendingPrefix::Leader(LeaderPrefix::ROOT));
@@ -379,7 +388,7 @@ fn standalone_editor_omits_explorer_bindings() {
     assert_eq!(command(None, "shift-e"), None);
     assert_eq!(
         command(leader, "q"),
-        Some(ShellShortcut::AwaitLeader(LeaderPrefix("q")))
+        Some(ShellShortcut::AwaitLeader(LeaderPrefix::new("q").unwrap()))
     );
     assert_eq!(command(leader, "x"), None);
     assert!(
@@ -394,7 +403,7 @@ fn standalone_editor_omits_explorer_bindings() {
 fn backspace_returns_to_the_parent_leader_group() {
     let command = |prefix| shell_shortcut(Focus::Editor, Mode::Normal, None, prefix, "backspace");
     assert_eq!(
-        command(Some(PendingPrefix::Leader(LeaderPrefix("p")))),
+        command(Some(PendingPrefix::Leader(LeaderPrefix::new("p").unwrap()))),
         Some(ShellShortcut::AwaitLeader(LeaderPrefix::ROOT))
     );
     assert_eq!(
@@ -413,7 +422,10 @@ fn leader_group_title_uses_the_binding_description() {
         ("w", Some("leader.window_group")),
         ("\t", Some("leader.tabpage_group")),
     ] {
-        assert_eq!(LeaderPrefix(prefix).group_description_key(), description);
+        assert_eq!(
+            LeaderPrefix::new(prefix).unwrap().group_description_key(),
+            description
+        );
     }
 }
 
@@ -429,7 +441,7 @@ fn markdown_view_bindings_require_a_markdown_editor() {
         tabs: true,
         ..Default::default()
     };
-    let group = LeaderPrefix("m");
+    let group = LeaderPrefix::new("m").unwrap();
     let root = LeaderPrefix::ROOT;
     let command = |mode, availability, prefix, key| {
         let key = Keystroke::parse(key).unwrap();
@@ -442,6 +454,7 @@ fn markdown_view_bindings_require_a_markdown_editor() {
             Some(PendingPrefix::Leader(prefix)),
             &key,
             normal_character(&key).as_deref(),
+            None,
         )
     };
     assert!(root.bindings(availability).any(|(key, _)| key == "m"));

@@ -107,7 +107,6 @@ impl Workspace {
         self.plugins.composition.clear();
         self.plugins.surface.clear_attachment();
         self.plugins.pending_native_open = None;
-        self.plugins.plugin_leader = None;
         self.plugins.interaction = Default::default();
         self.plugins.pending_project_surface = snapshot.surface;
         self.plugins.open = snapshot.manager_open;

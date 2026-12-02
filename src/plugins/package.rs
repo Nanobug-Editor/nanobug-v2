@@ -1,8 +1,10 @@
 //! Validated package staging, compatibility, and atomic local install records.
 
 use super::pipe::{Worker, check_scripts};
+mod keymaps;
 mod rule_paths;
 use anyhow::{Context, Result, bail, ensure};
+pub use keymaps::{KeymapBinding, KeymapGroup, Keymaps, parse_leader_keys};
 use nanobug_plugin_sdk::{API, Permission, Reply, Request};
 pub use rule_paths::ApprovedRulePaths;
 #[cfg(windows)]
@@ -303,6 +305,9 @@ pub struct Manifest {
     pub settings: BTreeMap<String, SettingDecl>,
     #[serde(default)]
     pub commands: Vec<CommandDecl>,
+    /// Optional package-relative TOML file declaring Leader groups and command bindings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keymaps: Option<String>,
     #[serde(default)]
     pub tools: BTreeMap<String, ToolDecl>,
     #[serde(default)]
@@ -342,6 +347,13 @@ impl Manifest {
     /// Validate cross-references without running any package code.
     fn validate(&self, entries: &BTreeMap<String, String>) -> Result<()> {
         Identity::new(self.name.clone(), self.id.clone())?;
+        if let Some(path) = &self.keymaps {
+            portable_path(path)?;
+            ensure!(
+                path.ends_with(".toml") && entries.contains_key(path),
+                "Missing plugin keymap file: {path}"
+            );
+        }
         rule_paths::validate(
             &self.rule_paths,
             self.permissions.contains(&Permission::ReadRulePaths),
@@ -661,6 +673,9 @@ impl HostCompatibility {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Release {
     pub manifest: Manifest,
+    /// Validated static mappings retained for dispatch and hints without per-key file reads.
+    #[serde(default)]
+    pub keymaps: Keymaps,
     pub digest: String,
     pub files: BTreeMap<String, String>,
     pub source: PathBuf,
@@ -945,6 +960,10 @@ impl InstallStore {
                 );
                 validate_digest(&release.release.digest)?;
                 release.release.manifest.validate(&release.release.files)?;
+                release
+                    .release
+                    .keymaps
+                    .validate(&release.release.manifest)?;
                 ensure!(
                     release.grants == release.release.manifest.permissions,
                     "Invalid plugin index permissions"
@@ -968,8 +987,10 @@ impl InstallStore {
             toml::from_str(std::str::from_utf8(&data)?).context("Invalid plugin manifest")?;
         manifest.validate(&files)?;
         self.compatibility.check(&manifest)?;
+        let keymaps = Keymaps::load(staging.path(), &manifest)?;
         let release = Release {
             manifest,
+            keymaps,
             digest,
             files,
             source: path.to_path_buf(),
@@ -1043,10 +1064,12 @@ impl InstallStore {
             toml::from_str(std::str::from_utf8(&bytes)?).context("Invalid plugin manifest")?;
         manifest.validate(&files)?;
         self.compatibility.check(&manifest)?;
+        let keymaps = Keymaps::load(staging.path(), &manifest)?;
         let digest = hash_bytes(&serde_json::to_vec(&files)?);
         let package = Prepared {
             release: Release {
                 manifest,
+                keymaps,
                 digest,
                 files,
                 source: root,
@@ -1205,7 +1228,7 @@ impl InstallStore {
             .unwrap_or(0);
         let mut shortcut_order = BTreeMap::new();
         for command in &package.release.manifest.commands {
-            let Some(key) = command.key.as_ref() else {
+            let Some(key) = package.release.command_key(command) else {
                 continue;
             };
             let order = previous
@@ -1213,10 +1236,13 @@ impl InstallStore {
                 .filter(|record| {
                     record.release.manifest.commands.iter().any(|old| {
                         old.id == command.id
-                            && old
-                                .key
-                                .as_ref()
-                                .is_some_and(|prior| prior.eq_ignore_ascii_case(key))
+                            && record.release.command_key(old).is_some_and(|prior| {
+                                if parse_leader_keys(key).is_some() {
+                                    prior == key
+                                } else {
+                                    prior.eq_ignore_ascii_case(key)
+                                }
+                            })
                             && old.contexts == command.contexts
                     })
                 })

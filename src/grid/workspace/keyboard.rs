@@ -1,5 +1,8 @@
 //! Global shortcuts, modal keyboard routing and committed native text.
 
+mod leader;
+pub(super) use leader::{LeaderMenu, conflicts_with_builtin_leader};
+
 use crate::grid::windows::{
     editor::{EditorWindow, MarkdownViewMode},
     help::HelpCommand,
@@ -37,7 +40,11 @@ pub(super) enum PendingPrefix {
 
 /// The complete suffix entered after the leader, identifying the current group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct LeaderPrefix(&'static str);
+pub(super) struct LeaderPrefix {
+    /// Bounded ASCII keys keep pending input copyable without leaking plugin strings.
+    bytes: [u8; 8],
+    len: u8,
+}
 
 /// Targets available to the leader hint and keyboard dispatcher.
 #[derive(Clone, Copy, Default)]
@@ -346,24 +353,41 @@ impl LeaderBinding {
 
 impl LeaderPrefix {
     /// Current shared prefix for opt-in plugin command continuations.
-    pub(super) fn suffix(self) -> &'static str {
-        self.0
+    pub(super) fn suffix(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).expect("ASCII leader keys")
     }
     /// The menu opened by the leader key alone.
-    pub(super) const ROOT: Self = Self("");
+    pub(super) const ROOT: Self = Self {
+        bytes: [0; 8],
+        len: 0,
+    };
+
+    /// Copy a validated suffix, including the built-in Tab group, into pending state.
+    pub(super) fn new(value: &str) -> Option<Self> {
+        if value.len() > 8 || !value.is_ascii() {
+            return None;
+        }
+        let mut result = Self::ROOT;
+        result.bytes[..value.len()].copy_from_slice(value.as_bytes());
+        result.len = value.len() as u8;
+        Some(result)
+    }
 
     /// Return the current group's description key, or None for the root.
     pub(super) fn group_description_key(self) -> Option<&'static str> {
         LEADER_BINDINGS
             .iter()
-            .find(|binding| binding.sequence == self.0 && binding.is_group())
+            .find(|binding| binding.sequence == self.suffix() && binding.is_group())
             .map(|binding| binding.description_key)
     }
 
     /// Remove the most recent group key, returning None when already at the root.
     pub(super) fn parent(self) -> Option<Self> {
-        let (end, _) = self.0.char_indices().next_back()?;
-        Some(Self(&self.0[..end]))
+        let len = self.len.checked_sub(1)?;
+        let mut parent = self;
+        parent.len = len;
+        parent.bytes[usize::from(len)] = 0;
+        Some(parent)
     }
 
     /// Yield the group's bindings in display order for the current `availability`.
@@ -372,7 +396,7 @@ impl LeaderPrefix {
         availability: LeaderAvailability,
     ) -> impl Iterator<Item = (&'static str, &'static LeaderBinding)> {
         LEADER_BINDINGS.iter().filter_map(move |binding| {
-            let key = binding.sequence.strip_prefix(self.0)?;
+            let key = binding.sequence.strip_prefix(self.suffix())?;
             let available = match binding.shortcut {
                 None if binding.sequence == "q" => availability.tabs,
                 Some(ShellShortcut::CloseTabs(_)) => availability.tabs,
@@ -407,6 +431,8 @@ impl LeaderPrefix {
 /// A shell shortcut recognized before the active pane handles the key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShellShortcut {
+    /// Invoke the currently available plugin mapped to this complete Leader sequence.
+    PluginLeader(LeaderPrefix),
     /// Wait for the next key in a leader sequence.
     AwaitLeader(LeaderPrefix),
     /// Dismiss the leader hint without sending Escape to the active pane.
@@ -487,6 +513,7 @@ impl ShellShortcut {
         prefix: Option<PendingPrefix>,
         key: &Keystroke,
         character: Option<&str>,
+        menu: Option<&LeaderMenu>,
     ) -> Option<Self> {
         let modifiers = key.modifiers;
         let uppercase = matches!(character.map(str::as_bytes), Some([b'A'..=b'Z']));
@@ -495,7 +522,12 @@ impl ShellShortcut {
         if editing
             || modifiers.alt
             || modifiers.platform
-            || (!matches!(character, Some("?" | "|")) && modifiers.shift != uppercase)
+            || (!matches!(character, Some("?" | "|"))
+                && !(matches!(prefix, Some(PendingPrefix::Leader(_)))
+                    && character.is_some_and(|value| {
+                        value.len() == 1 && value.as_bytes()[0].is_ascii_punctuation()
+                    }))
+                && modifiers.shift != uppercase)
             || modifiers.function
         {
             return None;
@@ -548,6 +580,7 @@ impl ShellShortcut {
                     .parent()
                     .map_or(Self::CancelLeader, Self::AwaitLeader),
             ),
+            _ if menu.is_some() => menu?.resolve(continuation?),
             _ => prefix
                 .bindings(LeaderAvailability {
                     close_only: availability.close_only || visual,
@@ -555,9 +588,9 @@ impl ShellShortcut {
                 })
                 .find(|(key, _)| Some(*key) == continuation)
                 .map(|(_, binding)| {
-                    binding
-                        .shortcut
-                        .unwrap_or(Self::AwaitLeader(LeaderPrefix(binding.sequence)))
+                    binding.shortcut.unwrap_or(Self::AwaitLeader(
+                        LeaderPrefix::new(binding.sequence).expect("built-in leader length"),
+                    ))
                 }),
         }
     }
@@ -1067,6 +1100,7 @@ impl Workspace {
         let mode = project.editor.vim().mode;
         let preview_only = project.editor.markdown_view_mode() == Some(MarkdownViewMode::Preview);
         let awaiting_key = focus == Focus::Editor && project.editor.vim().awaiting_key();
+        let leader_menu = self.pending_leader_menu();
         let shortcut = if awaiting_key || keyboard_help {
             None
         } else {
@@ -1079,6 +1113,7 @@ impl Workspace {
                 self.prefix,
                 &event.keystroke,
                 character.as_deref(),
+                leader_menu.as_ref(),
             )
         };
         let leader_pending = matches!(self.prefix, Some(PendingPrefix::Leader(_)));
@@ -1434,6 +1469,7 @@ impl Workspace {
         let key = &event.keystroke;
         let character = normal_character(key);
         let pending = matches!(self.prefix, Some(PendingPrefix::Leader(_)));
+        let leader_menu = self.pending_leader_menu();
         let shortcut = ShellShortcut::resolve(
             focus,
             Mode::Normal,
@@ -1443,6 +1479,7 @@ impl Workspace {
             self.prefix,
             key,
             character.as_deref(),
+            leader_menu.as_ref(),
         );
         // Only a leader binding available on this surface can claim a new sequence.
         if !pending && !matches!(shortcut, Some(ShellShortcut::AwaitLeader(_))) {
@@ -1531,6 +1568,7 @@ impl Workspace {
     ) {
         self.cancel_pending_pane_input();
         match shortcut {
+            ShellShortcut::PluginLeader(prefix) => self.run_plugin_leader(prefix, window, cx),
             ShellShortcut::AwaitLeader(prefix) => self.show_leader_hint(prefix, cx),
             ShellShortcut::CancelLeader => self.held_close_key = Some(raw.into()),
             ShellShortcut::Select(target) => {

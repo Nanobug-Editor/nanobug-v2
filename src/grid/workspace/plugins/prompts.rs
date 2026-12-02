@@ -139,7 +139,7 @@ impl Workspace {
                 let value = input.value.trim();
                 let error = if value == "inherit" || value.is_empty() {
                     None
-                } else if let Some(stroke) = shortcuts::parse(value) {
+                } else if shortcuts::valid(value) {
                     let selected = shortcuts::declaration(&self.plugins.view, &namespace, &command);
                     self.plugins
                         .view
@@ -163,10 +163,8 @@ impl Workspace {
                                             .is_none_or(|(current, prior)| {
                                                 current.shares_context(prior)
                                             });
-                                        (!same && overlaps)
-                                            .then(|| shortcuts::parse(mapped))
-                                            .flatten()
-                                            .filter(|existing| existing == &stroke)
+                                        (!same && overlaps && shortcuts::conflicts(value, mapped))
+                                            .then_some(())
                                             .map(|_| {
                                                 format!("This key is already assigned to {other}.")
                                             })
@@ -174,7 +172,7 @@ impl Workspace {
                                 })
                         })
                 } else {
-                    Some("Choose a free function key or Ctrl+Alt chord. Enter inherit or leave empty to disable.".into())
+                    Some("Choose a free function key, Ctrl+Alt chord, or <leader> sequence. Built-in keys are reserved. Enter inherit to restore the package default; leave empty to disable.".into())
                 };
                 if let Some(error) = error {
                     self.plugins.manager.feedback = Some(error);

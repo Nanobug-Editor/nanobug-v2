@@ -2,7 +2,7 @@
 
 use super::{
     Workspace,
-    keyboard::{LeaderAvailability, LeaderPrefix, PendingPrefix},
+    keyboard::{LeaderMenu, LeaderPrefix, PendingPrefix},
     layout::{FOOTER_ROWS, Focus, pane_border_offsets},
 };
 use crate::ui::components::grid_popup::GridPopup;
@@ -63,7 +63,7 @@ pub(super) enum HintDelay {
 /// A sequence in the shell or in the currently focused command surface.
 enum ActiveHint<'a> {
     /// The workspace's Space sequence and its available shell targets.
-    Leader(LeaderPrefix, LeaderAvailability),
+    Leader(LeaderMenu),
     /// A command sequence in Explorer or a Vim editor.
     Pane(SequenceHint),
     /// The effective mappings still reachable from a pending Vim prefix.
@@ -88,7 +88,7 @@ impl<'a> ActiveHint<'a> {
     /// Return a prefix identity for continuations. A spelling result already needs a choice.
     fn delay_prefix(self) -> Option<HintPrefix> {
         match self {
-            Self::Leader(prefix, _) => Some(HintPrefix::Leader(prefix)),
+            Self::Leader(menu) => Some(HintPrefix::Leader(menu.prefix)),
             Self::Pane(hint) => Some(HintPrefix::Pane(hint.prefix, hint.group)),
             Self::Mapping(hint) => Some(HintPrefix::Pane(hint.prefix, MAPPING_GROUP)),
             Self::Spelling(_) => None,
@@ -98,7 +98,7 @@ impl<'a> ActiveHint<'a> {
     /// Count the rows without collecting the shell bindings for positioning.
     fn len(&self) -> usize {
         match self {
-            Self::Leader(prefix, availability) => prefix.bindings(*availability).count(),
+            Self::Leader(menu) => menu.rows.len(),
             Self::Pane(hint) => hint.continuations.len(),
             Self::Mapping(hint) => {
                 hint.continuations.len() + usize::from(hint.timeout_replacement.is_some())
@@ -110,7 +110,7 @@ impl<'a> ActiveHint<'a> {
     /// Show the localized group, including the typed prefix for custom mappings.
     fn title(&self) -> Cow<'static, str> {
         let group = match self {
-            Self::Leader(prefix, _) => prefix.group_description_key(),
+            Self::Leader(menu) => return Cow::Owned(menu.title.clone()),
             Self::Pane(hint) => Some(hint.group),
             Self::Mapping(hint) => {
                 return Cow::Owned(format!("{}[+{}]", hint.prefix, i18n::text(MAPPING_GROUP)));
@@ -126,15 +126,10 @@ impl<'a> ActiveHint<'a> {
     /// Resolve captions for the rows, retaining candidate text verbatim.
     fn rows(&self) -> Vec<(&str, &str, bool)> {
         match self {
-            Self::Leader(prefix, availability) => prefix
-                .bindings(*availability)
-                .map(|(label, binding)| {
-                    (
-                        leader_key_label(label),
-                        i18n::text(binding.description_key),
-                        binding.is_group(),
-                    )
-                })
+            Self::Leader(menu) => menu
+                .rows
+                .iter()
+                .map(|row| (leader_key_label(&row.key), row.caption.as_str(), row.group))
                 .collect(),
             Self::Pane(hint) => hint
                 .continuations
@@ -245,11 +240,8 @@ impl Workspace {
             return None;
         }
         if let Some(PendingPrefix::Leader(prefix)) = self.prefix {
-            let availability = self.leader_availability();
-            return prefix
-                .bindings(availability)
-                .next()
-                .map(|_| ActiveHint::Leader(prefix, availability));
+            let menu = self.leader_menu(prefix);
+            return (!menu.rows.is_empty()).then_some(ActiveHint::Leader(menu));
         }
         if let Some(PendingPrefix::Window(sequence)) = self.prefix {
             return self.window_sequence_hint(sequence).map(ActiveHint::Pane);
@@ -676,6 +668,36 @@ impl Workspace {
                     cx.stop_propagation();
                 }),
             );
+        // Leader rows select the same current catalog entry as keyboard continuations.
+        if let Some(leader @ ActiveHint::Leader(_)) = self.visible_sequence_hint() {
+            let layout = self.sequence_hint_layout(&leader);
+            let ActiveHint::Leader(menu) = leader else {
+                unreachable!()
+            };
+            let pages = menu.rows.len().div_ceil(layout.page_size).max(1);
+            let start = self.hint_page.min(pages - 1) * layout.page_size;
+            let count = (menu.rows.len() - start).min(layout.page_size);
+            let column_width = area.w / count.div_ceil(layout.rows).max(1);
+            for (index, entry) in menu.rows.into_iter().skip(start).take(count).enumerate() {
+                let col = index / layout.rows * column_width;
+                let row = index % layout.rows + 1;
+                hint = hint.child(
+                    div()
+                        .id(("leader-continuation", index))
+                        .absolute()
+                        .left(px((col + 1) as f32 * self.metrics.cw))
+                        .top(px(row as f32 * self.metrics.lh))
+                        .w(px(column_width.saturating_sub(2) as f32 * self.metrics.cw))
+                        .h(px(self.metrics.lh))
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |workspace, _, window, cx| {
+                            workspace.activate_leader_entry(menu.prefix, &entry.key, window, cx);
+                            cx.stop_propagation();
+                        })),
+                );
+            }
+        }
         if let Some(ActiveHint::Spelling(suggestions)) = self.visible_sequence_hint() {
             let layout = self.sequence_hint_layout(&ActiveHint::Spelling(suggestions));
             let pages = suggestions.len().div_ceil(layout.page_size).max(1);
@@ -821,7 +843,8 @@ mod tests {
     /// Title text contains only Space or the current localized group name.
     #[test]
     fn hint_title_describes_the_current_group() {
-        let leader = ActiveHint::Leader(LeaderPrefix::ROOT, LeaderAvailability::default());
+        let leader =
+            ActiveHint::Leader(LeaderMenu::builtin(LeaderPrefix::ROOT, Default::default()));
         assert_eq!(leader.title(), i18n::text("leader.space"));
         let vim = ActiveHint::Pane(SequenceHint {
             prefix: "Ctrl+w 2 g".into(),

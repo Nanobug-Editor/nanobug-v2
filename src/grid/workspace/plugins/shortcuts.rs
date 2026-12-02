@@ -1,23 +1,31 @@
 //! Resolve current global mappings without stealing the editor's normal keys.
 
 use super::Workspace;
-use crate::grid::workspace::{layout::Focus, tabs::ProjectShortcut};
+use crate::grid::workspace::{
+    keyboard::conflicts_with_builtin_leader, layout::Focus, tabs::ProjectShortcut,
+};
 use gpui::{Context, KeyDownEvent, Keystroke, OperatingSystem, Window};
 use nanobug::{
     plugins::{
-        package::{CommandContext, CommandDecl},
+        package::{CommandContext, CommandDecl, parse_leader_keys},
         session::{ConfigScope, Key, State, View},
     },
     vim::Mode,
 };
 use nanobug_plugin_sdk::Instance;
 
-pub(super) struct Binding {
+/// Effective command mapping, shared by shortcut help and keyboard dispatch.
+pub(in crate::grid::workspace) struct Binding {
     pub label: String,
     pub shortcut: String,
     pub command: String,
     pub key: Key,
     pub issue: Option<&'static str>,
+    /// Localized command caption without the plugin name prefix.
+    pub title: String,
+    /// Localized group captions plus fallback name for user-created prefix paths.
+    pub groups: Vec<(String, String)>,
+    pub plugin_title: String,
     stroke: Option<Keystroke>,
     custom: bool,
     order: u64,
@@ -49,16 +57,34 @@ pub(super) fn parse(value: &str) -> Option<Keystroke> {
 }
 
 /// A bounded ASCII suffix for plugin-owned Leader continuations.
-fn leader_sequence(value: &str) -> Option<String> {
+pub(in crate::grid::workspace) fn leader_sequence(value: &str) -> Option<String> {
     let value = value.trim();
-    let suffix = value
-        .strip_prefix("<leader>")
-        .or_else(|| value.strip_prefix("leader "))?;
-    let suffix: String = suffix.chars().filter(|ch| !ch.is_whitespace()).collect();
-    (suffix.len() >= 2
-        && suffix.len() <= 8
-        && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-    .then_some(suffix)
+    parse_leader_keys(value).or_else(|| {
+        // Legacy commands.key accepted spacing after either Leader spelling.
+        // Package mapping files are validated strictly before reaching this compatibility path.
+        let suffix: String = value
+            .strip_prefix("leader ")
+            .or_else(|| value.strip_prefix("<leader>"))?
+            .split_whitespace()
+            .collect();
+        parse_leader_keys(&format!("<leader>{suffix}"))
+    })
+}
+
+/// Accept function/chord mappings or a Leader path outside the built-in reserved leaves.
+pub(super) fn valid(value: &str) -> bool {
+    parse(value).is_some()
+        || leader_sequence(value).is_some_and(|keys| !conflicts_with_builtin_leader(&keys))
+}
+
+/// Prefix collisions are ambiguous for Leader commands, just like equal function chords.
+pub(super) fn conflicts(left: &str, right: &str) -> bool {
+    if let (Some(left), Some(right)) = (leader_sequence(left), leader_sequence(right)) {
+        return left.starts_with(&right) || right.starts_with(&left);
+    }
+    parse(left)
+        .zip(parse(right))
+        .is_some_and(|(left, right)| left == right)
 }
 
 pub(super) fn declaration<'a>(
@@ -81,7 +107,7 @@ pub(super) fn declaration<'a>(
 }
 
 /// The help view and the keyboard use the same resolved mapping and availability.
-pub(super) fn bindings(
+pub(in crate::grid::workspace) fn bindings(
     view: &View,
     project: Option<u64>,
     context: Option<CommandContext>,
@@ -99,8 +125,8 @@ pub(super) fn bindings(
                     .is_some_and(|context| {
                         declaration(view, owner, id).is_none_or(|cmd| cmd.applies(context))
                     })
-                    .then(|| parse(mapped))
-                    .flatten()
+                    .then_some(mapped.as_str())
+                    .filter(|mapped| valid(mapped))
             })
         })
         .collect::<Vec<_>>();
@@ -111,9 +137,15 @@ pub(super) fn bindings(
         for command in &manifest.commands {
             let override_key = configured.and_then(|keys| keys.get(&namespace)?.get(&command.id));
             let shortcut = override_key
-                .or(command.key.as_ref())
-                .cloned()
+                .map(String::as_str)
+                .or_else(|| record.release.command_key(command))
                 .unwrap_or_default();
+            let title = record
+                .release
+                .command_mapping(&command.id)
+                .map_or(command.title.as_str(), |mapping| {
+                    mapping.title(nanobug::i18n::locale().tag(), &command.title)
+                });
             let stroke = parse(&shortcut);
             let key = Key {
                 namespace: namespace.clone(),
@@ -124,7 +156,7 @@ pub(super) fn bindings(
             };
             let issue = if shortcut.is_empty() {
                 Some("Unassigned")
-            } else if stroke.is_none() && leader_sequence(&shortcut).is_none() {
+            } else if !valid(shortcut) {
                 Some("Reserved or invalid key")
             } else if !record.enabled {
                 Some("Plugin disabled")
@@ -136,8 +168,22 @@ pub(super) fn bindings(
                 None
             };
             candidates.push(Binding {
-                label: format!("{} · {}", manifest.name, command.title),
-                shortcut,
+                label: format!("{} · {}", manifest.name, title),
+                title: title.into(),
+                plugin_title: manifest.name.clone(),
+                groups: record
+                    .release
+                    .keymaps
+                    .groups
+                    .iter()
+                    .filter_map(|group| {
+                        Some((
+                            leader_sequence(&group.keys)?,
+                            group.title(nanobug::i18n::locale().tag()).into(),
+                        ))
+                    })
+                    .collect(),
+                shortcut: shortcut.into(),
                 command: command.id.clone(),
                 key,
                 issue,
@@ -150,13 +196,18 @@ pub(super) fn bindings(
     let mut occupied = Vec::new();
     candidates.sort_by_key(|binding| (!binding.custom, binding.order));
     for binding in &mut candidates {
-        if binding.issue.is_none()
-            && let Some(stroke) = &binding.stroke
-        {
-            if occupied.contains(&stroke) || !binding.custom && user_keys.contains(stroke) {
+        if binding.issue.is_none() {
+            if occupied
+                .iter()
+                .any(|other: &&str| conflicts(other, &binding.shortcut))
+                || !binding.custom
+                    && user_keys
+                        .iter()
+                        .any(|other| conflicts(other, &binding.shortcut))
+            {
                 binding.issue = Some("Key conflicts with another command");
             } else {
-                occupied.push(stroke);
+                occupied.push(binding.shortcut.as_str());
             }
         }
     }
@@ -165,6 +216,15 @@ pub(super) fn bindings(
 }
 
 impl Workspace {
+    /// Publish the current command mappings without exposing plugin coordinator state.
+    pub(in crate::grid::workspace) fn plugin_bindings(&self) -> Vec<Binding> {
+        bindings(
+            &self.plugins.view,
+            self.plugins.active,
+            self.plugin_command_context(),
+        )
+    }
+
     pub(super) fn plugin_command_context(&self) -> Option<CommandContext> {
         let project = self.projects.active_project()?;
         match (project.focus, project.editor.vim().mode) {
@@ -182,9 +242,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.plugin_leader_key(event, window, cx) {
-            return true;
-        }
         if self.modal_open() || self.accepts_native_text() || event.is_held || self.prefix.is_some()
         {
             return false;
@@ -208,62 +265,6 @@ impl Workspace {
             return false;
         };
         self.plugin_command(binding.key, binding.command, window, cx);
-        true
-    }
-
-    /// Continue plugin declarations from the shared Leader root without claiming built-in groups.
-    fn plugin_leader_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        use crate::grid::workspace::keyboard::PendingPrefix;
-        if self.modal_open() || self.accepts_native_text() {
-            self.plugins.plugin_leader = None;
-            return false;
-        }
-        let own = self.plugins.plugin_leader.clone();
-        let root = matches!(self.prefix, Some(PendingPrefix::Leader(prefix)) if prefix.suffix().is_empty());
-        if own.is_none() && !root {
-            return false;
-        }
-        if event.is_held {
-            return own.is_some();
-        }
-        if event.keystroke.key == "escape" {
-            return self.plugins.plugin_leader.take().is_some();
-        }
-        let Some(character) = crate::ui::keys::normal_character(&event.keystroke) else {
-            return own.is_some();
-        };
-        let prefix = format!("{}{character}", own.as_deref().unwrap_or(""));
-        let candidates = bindings(
-            &self.plugins.view,
-            self.plugins.active,
-            self.plugin_command_context(),
-        )
-        .into_iter()
-        .filter_map(|binding| {
-            let sequence = leader_sequence(&binding.shortcut)?;
-            (binding.issue.is_none() && sequence.starts_with(&prefix))
-                .then_some((sequence, binding))
-        })
-        .collect::<Vec<_>>();
-        if candidates.is_empty() {
-            self.plugins.plugin_leader = None;
-            return own.is_some();
-        }
-        self.dismiss_leader_hint(cx);
-        if let Some((_, binding)) = candidates
-            .into_iter()
-            .find(|(sequence, _)| sequence == &prefix)
-        {
-            self.plugins.plugin_leader = None;
-            self.plugin_command(binding.key, binding.command, window, cx);
-        } else {
-            self.plugins.plugin_leader = Some(prefix);
-        }
         true
     }
 }
@@ -301,6 +302,82 @@ mod tests {
         for key in ["F1", "F10", "F24", "ctrl-alt-a"] {
             assert!(parse(key).is_some(), "{key}");
         }
+    }
+
+    /// Settings and runtime agree on aliases, case-sensitive paths and prefix conflicts.
+    #[test]
+    fn leader_shortcuts_share_validation_and_collision_rules() {
+        for key in [
+            "<leader>gg",
+            "leader g g",
+            "<leader>g g",
+            "<leader>g!",
+            "<leader>cZ",
+        ] {
+            assert!(valid(key), "{key}");
+        }
+        for key in [
+            "<leader>e",
+            "<leader>ex",
+            "<leader>c",
+            "<leader>cd",
+            "<leader>\\g",
+        ] {
+            assert!(!valid(key), "{key}");
+        }
+        assert!(conflicts("<leader>g", "leader g g"));
+        assert!(conflicts("<leader>gg", "<leader>ggx"));
+        assert!(!conflicts("<leader>gg", "<leader>gG"));
+        assert!(!conflicts("F10", "<leader>gg"));
+    }
+
+    /// Explicit user mappings reserve their entire path even while their module is unavailable.
+    #[test]
+    fn leader_conflicts_use_install_priority_then_user_overrides() {
+        let mut older = plugin("Earlier", "editor_normal", 1);
+        let mut newer = plugin("Later", "editor_normal", 2);
+        older.release.manifest.commands[0].key = Some("<leader>g".into());
+        newer.release.manifest.commands[0].key = Some("<leader>gg".into());
+        let old = older.release.manifest.identity().namespace();
+        let new = newer.release.manifest.identity().namespace();
+        let mut view = View {
+            installed: Arc::new(vec![newer, older]),
+            ..Default::default()
+        };
+        for namespace in [&old, &new] {
+            view.modules.insert(
+                Key {
+                    namespace: namespace.clone(),
+                    instance: Instance {
+                        project: 1,
+                        module: "main".into(),
+                    },
+                },
+                State::Ready,
+            );
+        }
+        let winners = |view: &View| {
+            bindings(view, Some(1), Some(CommandContext::EditorNormal))
+                .into_iter()
+                .filter(|binding| binding.issue.is_none())
+                .map(|binding| binding.key.namespace)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(winners(&view), vec![old.clone()]);
+        let mut config = ConfigView::default();
+        config.applied.shortcuts.insert(
+            new.clone(),
+            BTreeMap::from([("choose".into(), "<leader>gg".into())]),
+        );
+        view.configurations = Arc::new(BTreeMap::from([(ConfigScope::AllProjects, config)]));
+        assert_eq!(winners(&view), vec![new.clone()]);
+        view.modules.retain(|key, _| key.namespace != new);
+        assert!(winners(&view).is_empty());
+        assert!(
+            bindings(&view, Some(1), Some(CommandContext::Explorer))
+                .iter()
+                .all(|binding| binding.issue.is_some())
+        );
     }
 
     #[test]

@@ -123,6 +123,46 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             applied.recv().await?.map_err(anyhow::Error::msg)?;
             until(app, window, "Git settings adopted", |workspace| Ok(workspace.plugins.view.surfaces.values().any(|surface| surface.frame.panel.as_ref().is_some_and(|panel| panel.panes.iter().any(|pane| matches!(&pane.content, Content::Label { text } if text.contains("路径已应用"))))))).await?;
             step(app, window, |workspace, native, cx| {
+                native_key(workspace, "space", native, cx)
+            })?;
+            observe_leader_labels(app, window, &["g", "Git"]).await?;
+            step(app, window, |workspace, native, cx| {
+                native_key(workspace, "g", native, cx)
+            })?;
+            let open_label = if nanobug::i18n::locale() == nanobug::i18n::Locale::SimplifiedChinese
+            {
+                "打开 Git 面板"
+            } else {
+                "Open Git panel"
+            };
+            observe_leader_labels(app, window, &["g", open_label]).await?;
+            step(app, window, |workspace, native, cx| {
+                native_key(workspace, "backspace", native, cx)
+            })?;
+            observe_leader_labels(app, window, &["g", "Git"]).await?;
+            step(app, window, |workspace, native, cx| {
+                native_key(workspace, "escape", native, cx)?;
+                ensure!(workspace.prefix.is_none() && workspace.sequence_hint_area().is_none());
+                ensure!(
+                    workspace.plugins.surface.native().is_none(),
+                    "cancel must not open Git"
+                );
+                // A clicked leaf must release the same prefix as keyboard execution.
+                let focus = workspace.projects.active().focus;
+                for _ in 0..2 {
+                    let root = crate::grid::workspace::keyboard::LeaderPrefix::ROOT;
+                    workspace.show_leader_hint(root, cx);
+                    workspace.activate_leader_entry(root, "e", native, cx);
+                    ensure!(
+                        workspace.prefix.is_none() && workspace.sequence_hint_area().is_none(),
+                        "clicked Leader action must consume its prefix"
+                    );
+                }
+                workspace.projects.active_mut().focus = focus;
+                workspace.sync(native, cx);
+                Ok(())
+            })?;
+            step(app, window, |workspace, native, cx| {
                 for key in ["space", "g", "g"] {
                     workspace.key_down(
                         &KeyDownEvent {
@@ -1331,6 +1371,40 @@ async fn observe_file_row(
         );
         app.background_executor()
             .timer(std::time::Duration::from_millis(5))
+            .await;
+    }
+}
+
+/// Observe the actual Leader popup so mapped commands cannot execute through an invisible prefix.
+async fn observe_leader_labels(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+    expected: &[&str],
+) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let labels = app.update(|app| {
+            window.update(app, |workspace, _, cx| {
+                workspace.sequence_hint_area().map(|area| {
+                    (0..area.h)
+                        .flat_map(|row| workspace.popup_panel.read(cx).row_labels(row))
+                        .collect::<Vec<_>>()
+                })
+            })
+        })?;
+        if labels.as_ref().is_some_and(|labels| {
+            expected
+                .iter()
+                .all(|expected| labels.iter().any(|label| label == expected))
+        }) {
+            return Ok(());
+        }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "mapped Leader hint missing {expected:?}: {labels:?}"
+        );
+        app.background_executor()
+            .timer(std::time::Duration::from_millis(12))
             .await;
     }
 }

@@ -36,7 +36,7 @@ mod rust_analyzer_test;
 mod rust_plugin_test;
 mod session_link;
 pub(super) mod settings_data;
-mod shortcuts;
+pub(super) mod shortcuts;
 mod sql_dialect;
 mod surface_link;
 mod syntax_selection;
@@ -112,8 +112,6 @@ pub(super) struct PluginCoordinator {
     pending_project_surface: Option<SurfaceSnapshot>,
     /// Command-requested panel owner and old publication, preventing passive focus theft.
     pending_native_open: Option<(nanobug::plugins::session::Key, u64)>,
-    /// Continuation after a plugin-owned Leader prefix.
-    plugin_leader: Option<String>,
     /// Browsing state before close confirmation temporarily borrows the plugin manager.
     closing_project_windows: Option<PluginWindowsSnapshot>,
     snapshots: BTreeMap<u64, Arc<DocumentSnapshot>>,
@@ -184,7 +182,6 @@ impl PluginCoordinator {
             project_windows_scope: None,
             pending_project_surface: None,
             pending_native_open: None,
-            plugin_leader: None,
             closing_project_windows: None,
             snapshots: BTreeMap::new(),
             open_snapshots: BTreeMap::new(),

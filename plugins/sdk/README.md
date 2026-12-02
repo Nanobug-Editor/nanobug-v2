@@ -1,5 +1,7 @@
 # Nanobug 插件 SDK
 
+插件自定义 Leader 组合键应随包提供声明式映射文件，并由 manifest 的 `keymaps` 字段引用。编辑器统一处理提示、命令执行、回退、取消及冲突，不在插件中另设按键前缀状态。参见[插件按键映射](../../docs/plugin_keymaps.md)和 Git 插件的 `keymaps.toml` 示例。
+
 插件以 ZIP 交付，根目录使用 `nanobug-plugin.toml`。清单的规范名称和 ID 共同标识插件。业务模块使用 WASM，激活条件可以使用单独的 JS 文件。当前公开 API 标记为 `1.0`。UI SDK 通过单独的实验契约启用。
 
 ## 在 Windows 测试示例

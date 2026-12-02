@@ -5,7 +5,7 @@ use nanobug::{
     i18n,
     plugins::{
         file_operations::FileStepState,
-        package::{Installed, Manifest, Provider},
+        package::{Installed, Manifest, Provider, Release},
         session::{
             Action, BackgroundToolPhase, ConfigEdit, ConfigScope, Key, PROCESS_MEMORY_LABEL, Rule,
             State, ToolOperationState,
@@ -151,8 +151,8 @@ pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
         return match ui.manager.detail_page {
             Detail::Overview => overview(ui, namespace, record),
             Detail::Modules => modules(ui, namespace, record),
-            Detail::Rules => config(ui, namespace, &record.release.manifest, true),
-            Detail::Settings => config(ui, namespace, &record.release.manifest, false),
+            Detail::Rules => config(ui, namespace, &record.release, true),
+            Detail::Settings => config(ui, namespace, &record.release, false),
             Detail::Logs => ui
                 .view
                 .logs
@@ -743,7 +743,8 @@ fn modules(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row>
     rows
 }
 
-fn config(ui: &RowContext<'_>, namespace: &str, manifest: &Manifest, rules: bool) -> Vec<Row> {
+fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) -> Vec<Row> {
+    let manifest = &release.manifest;
     let Some(scope) = ui.manager.scope(ui.active) else {
         return Vec::new();
     };
@@ -844,11 +845,17 @@ fn config(ui: &RowContext<'_>, namespace: &str, manifest: &Manifest, rules: bool
                     .and_then(|commands| commands.get(&command.id));
                 let value = current.cloned().unwrap_or_else(|| "inherit".into());
                 let effective = current
-                    .or(command.key.as_ref())
+                    .map(String::as_str)
+                    .or_else(|| release.command_key(command))
                     .filter(|key| !key.is_empty())
-                    .map_or("Unassigned", String::as_str);
+                    .unwrap_or("Unassigned");
+                let title = release
+                    .command_mapping(&command.id)
+                    .map_or(command.title.as_str(), |mapping| {
+                        mapping.title(i18n::locale().tag(), &command.title)
+                    });
                 rows.push(row(
-                    format!("Shortcut · {} · {effective}", command.title),
+                    format!("Shortcut · {title} · {effective}"),
                     "Global mapping for every project. Apply to change it.",
                     Target::Prompt(Input::new(
                         Prompt::Shortcut {
