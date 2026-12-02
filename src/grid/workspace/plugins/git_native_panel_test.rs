@@ -55,7 +55,10 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             "commit",
             "--allow-empty",
             "-m",
-            &format!("history row {index}"),
+            &format!(
+                "history row {index} {}",
+                "很长的提交描述 with combining a\u{301} and enough text to exceed its column ".repeat(3)
+            ),
         ])?;
     }
     git(&["branch", "feat/xiaoming/v1.0.8"])?;
@@ -1349,6 +1352,10 @@ async fn observe_history_columns(
             })
         })?;
         if let Some(labels) = labels.as_ref().filter(|labels| labels.len() == 4) {
+            ensure!(
+                labels[0].ends_with('…'),
+                "a long commit subject must show an overflow ellipsis: {labels:?}"
+            );
             ensure!(
                 labels[2].starts_with("Native") && labels[3].starts_with("20"),
                 "history author/time were clipped by refs: {labels:?}"

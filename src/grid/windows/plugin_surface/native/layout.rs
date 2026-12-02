@@ -2,7 +2,7 @@
 use super::*;
 use crate::grid::render::PANE_COLUMN_GAP;
 
-/// Allocate clips before measuring text so a long value never consumes another column's share.
+/// Reserve the row cursor's leading cell and up to two blank cells between independent columns.
 pub(super) fn column_slots(
     columns: &[nanobug_plugin_sdk::panel::ListColumn],
     width: usize,
@@ -11,7 +11,13 @@ pub(super) fn column_slots(
     if count == 0 {
         return Vec::new();
     }
-    let gap = usize::from(width >= count * 2 + count.saturating_sub(1));
+    let leading = width.min(1);
+    let width = width - leading;
+    let gap = if count > 1 {
+        (width.saturating_sub(count * 2) / (count - 1)).min(2)
+    } else {
+        0
+    };
     let available = width.saturating_sub(gap * count.saturating_sub(1));
     let minimum = (available / count).min(2);
     let flexible = available - minimum * count;
@@ -21,7 +27,7 @@ pub(super) fn column_slots(
         .sum::<usize>()
         .max(1);
     let mut assigned_weight = 0;
-    let mut start = 0;
+    let mut start = leading;
     columns
         .iter()
         .map(|column| {

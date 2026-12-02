@@ -363,20 +363,24 @@ fn native_list_columns_keep_author_and_time_slots_under_long_references() {
                 weight,
             }
         });
-    for width in [8, 11, 19, 32, 80, 160] {
+    for width in [9, 12, 19, 32, 80, 160] {
         let original = super::layout::column_slots(&columns, width);
         columns[1].text = "refs/remotes/origin/very-long-reference/".repeat(100);
         let long = super::layout::column_slots(&columns, width);
         assert_eq!(original, long, "reference length must not move author/time");
         assert_eq!(long.len(), 4);
         assert!(long.iter().all(|slot| !slot.is_empty()));
+        assert_eq!(long[0].start, 1, "the leading cell belongs to the row cursor");
         assert!(long.windows(2).all(|pair| pair[0].end <= pair[1].start));
         assert_eq!(long.last().unwrap().end, width);
-        if width >= 11 {
+        if width >= 12 {
             assert!(long.iter().all(|slot| slot.len() >= 2));
         }
+        if width >= 15 {
+            assert!(long.windows(2).all(|pair| pair[1].start - pair[0].end == 2));
+        }
     }
-    for width in 0..8 {
+    for width in 0..9 {
         let slots = super::layout::column_slots(&columns, width);
         assert!(
             slots

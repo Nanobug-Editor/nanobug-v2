@@ -256,7 +256,7 @@ impl NativePanel {
                         if row.columns.is_empty() {
                             frame.styled_label(
                                 offset,
-                                0..body.w,
+                                1.min(body.w)..body.w,
                                 &format!("{prefix}{}", row.text),
                                 TEXT,
                                 spacing,
@@ -274,6 +274,7 @@ impl NativePanel {
                                 } else {
                                     column.text.clone()
                                 };
+                                let text = spacing.ellipsize(&text, slot.len());
                                 frame.styled_label(offset, slot, &text, TEXT, spacing, style);
                             }
                         }
