@@ -5,13 +5,32 @@ use crate::plugins::{package::Provider, query, tools};
 use anyhow::{Context, ensure};
 use nanobug_plugin_sdk::{
     DocumentSnapshot, Permission, PluginEvent, Service, ServiceResult,
-    language::{ByteRange, DocumentFeatures},
+    language::{ByteRange, DocumentFeatures, Highlight},
 };
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
+
+/// Share the bounded UTF-8 and overlap checks across ordinary documents and transient panes.
+pub(super) fn validate_highlights(highlights: &mut Vec<Highlight>, text: &str) {
+    highlights.truncate(6144);
+    highlights.retain(|span| {
+        span.range.start < span.range.end
+            && text.is_char_boundary(span.range.start)
+            && text.is_char_boundary(span.range.end)
+    });
+    highlights.sort_unstable_by_key(|span| (span.range.start, span.range.end));
+    let mut end = 0;
+    highlights.retain(|span| {
+        if span.range.start < end {
+            return false;
+        }
+        end = span.range.end;
+        true
+    });
+}
 
 /// Retain the originating call's identity and deadline while its service runs off-thread.
 pub(super) struct Pending {
@@ -326,19 +345,7 @@ impl Engine {
                 && doc.text.is_char_boundary(range.start)
                 && doc.text.is_char_boundary(range.end)
         };
-        features.highlights.truncate(6144);
-        features.highlights.retain(|span| valid(span.range));
-        features
-            .highlights
-            .sort_unstable_by_key(|span| (span.range.start, span.range.end));
-        let mut end = 0;
-        features.highlights.retain(|span| {
-            if span.range.start < end {
-                return false;
-            }
-            end = span.range.end;
-            true
-        });
+        validate_highlights(&mut features.highlights, &doc.text);
         features.folds.truncate(2048);
         features.folds.retain(|range| valid(*range));
         features.symbols.truncate(2048);

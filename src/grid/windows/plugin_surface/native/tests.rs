@@ -13,6 +13,180 @@ fn cursor_metrics() -> Metrics {
     }
 }
 
+/// Distinct versions of one filename remain isolated from live files and each other's colors.
+#[test]
+fn native_preview_syntax_tracks_each_live_text_revision_without_file_attachment() {
+    use crate::ui::theme::{TEXT, syntax_color};
+    use nanobug::plugins::session::DocumentSyntax;
+    use nanobug_plugin_sdk::language::{ByteRange, Highlight, SyntaxKind};
+    use std::sync::Arc;
+
+    let mut frame: Panel = serde_json::from_value(json!({
+        "id":"diff", "focus":"old", "layout":{"type":"split","axis":"horizontal","children":[
+            {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"old"}},
+            {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"new"}}
+        ]},
+        "panes":[
+            {"id":"old","title":"Old","content":{"type":"text","document":{
+                "id":"old-version","path":"src/sample.rs","text":"let left = 1;\nold line","read_only":true,
+                "presentation":{"rows":[0,null,1],"marks":[{"start":0,"end":1,"kind":"modified"}]}
+            }}},
+            {"id":"new","title":"New","content":{"type":"text","document":{
+                "id":"new-version","path":"src/sample.rs","text":"const right = 2;\nnew line",
+                "presentation":{"rows":[0,null,1],"marks":[{"start":0,"end":1,"kind":"modified"}]}
+            }}},
+            {"id":"message","title":"Message","content":{"type":"text","document":{
+                "id":"message","text":"not a source file"}
+            }}
+        ]
+    })).unwrap();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    assert_eq!(
+        panel.syntax_stamps().len(),
+        2,
+        "metadata-only panes have no syntax request"
+    );
+    let old = panel.syntax_document("old").unwrap();
+    let new = panel.syntax_document("new").unwrap();
+    assert_eq!(old.path, new.path);
+    assert_ne!(old.opening, new.opening);
+    assert!(panel.syntax_document("message").is_none());
+    let result = |source: &nanobug_plugin_sdk::DocumentSnapshot, end, kind| {
+        Arc::new(DocumentSyntax {
+            grammar: None,
+            path: source.path.clone().unwrap(),
+            version: (source.opening, source.revision),
+            highlights: vec![Highlight {
+                range: ByteRange { start: 0, end },
+                kind,
+                modifiers: Default::default(),
+            }],
+        })
+    };
+    let old_result = result(&old, 3, SyntaxKind::Keyword);
+    let new_result = result(&new, 5, SyntaxKind::Type);
+    assert!(
+        !panel.apply_syntax("old", Some(new_result.clone())),
+        "same path cannot bypass opening checks"
+    );
+    assert!(panel.apply_syntax("old", Some(old_result.clone())));
+    assert!(panel.apply_syntax("new", Some(new_result.clone())));
+    assert!(
+        !panel.apply_syntax("new", Some(new_result.clone())),
+        "the same allocation does not repaint"
+    );
+    let spacing = TextSpacing::new(
+        Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
+    let paint = |panel: &NativePanel, pane: &str| {
+        panel.panes[pane]
+            .editor
+            .as_ref()
+            .unwrap()
+            .content_frames(
+                WindowFrame {
+                    area: Rect {
+                        w: 40,
+                        h: 8,
+                        ..Default::default()
+                    },
+                    selected: false,
+                    modal_open: false,
+                    controls_hovered: false,
+                    spacing: &spacing,
+                },
+                |_| None,
+            )
+            .1
+            .cell_paint_at(0, 0)
+    };
+    assert_eq!(
+        paint(&panel, "old").foreground,
+        syntax_color(SyntaxKind::Keyword)
+    );
+    assert_eq!(
+        paint(&panel, "new").foreground,
+        syntax_color(SyntaxKind::Type)
+    );
+    assert_eq!(
+        paint(&panel, "new").background,
+        0xf4d35e24,
+        "diff tint survives syntax colors"
+    );
+    for pane in ["old", "new"] {
+        assert!(
+            panel.panes[pane]
+                .editor
+                .as_ref()
+                .unwrap()
+                .vim()
+                .doc
+                .path
+                .is_none()
+        );
+    }
+
+    panel
+        .panes
+        .get_mut("new")
+        .unwrap()
+        .editor
+        .as_mut()
+        .unwrap()
+        .edit(|vim, _| {
+            vim.doc.replace(0..5, "let", true);
+            nanobug::vim::Action::None
+        });
+    let edited = panel.syntax_document("new").unwrap();
+    assert_eq!(
+        edited.text, "let right = 2;\nnew line",
+        "capture local edits before guest acknowledgement"
+    );
+    assert_ne!(edited.revision, new.revision);
+    assert_eq!(
+        paint(&panel, "new").foreground,
+        TEXT,
+        "old colors do not paint a new revision"
+    );
+    assert!(!panel.apply_syntax("new", Some(new_result)));
+    let edited_result = result(&edited, 3, SyntaxKind::Keyword);
+    assert!(panel.apply_syntax("new", Some(edited_result.clone())));
+    assert_eq!(
+        paint(&panel, "new").foreground,
+        syntax_color(SyntaxKind::Keyword)
+    );
+
+    if let Content::Text { document } = &mut frame.panes[1].content {
+        document.path = Some("src/sample.lua".into());
+    }
+    frame.revision += 1;
+    panel.sync(&frame, 1, "");
+    assert_eq!(
+        paint(&panel, "new").foreground,
+        TEXT,
+        "changing syntax metadata clears old colors"
+    );
+    assert!(
+        !panel.apply_syntax("new", Some(edited_result)),
+        "old paths cannot color a renamed preview"
+    );
+    assert!(panel.apply_syntax("old", None));
+    assert_eq!(paint(&panel, "old").foreground, TEXT);
+    frame.panes.remove(1);
+    frame.revision += 1;
+    frame.layout = Layout::Pane { id: "old".into() };
+    panel.sync(&frame, 1, "");
+    assert_eq!(
+        panel.syntax_stamps().len(),
+        1,
+        "retained state from removed panes is not requested"
+    );
+    assert!(panel.syntax_document("new").is_none());
+}
+
 /// A footer keeps its border, hit targets and wrapped buttons separate from the scrolling editor.
 #[test]
 fn native_text_footer_owns_internal_actions_and_excludes_editor_viewport() {

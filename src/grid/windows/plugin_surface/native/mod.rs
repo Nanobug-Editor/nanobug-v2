@@ -124,6 +124,8 @@ mod cursor;
 mod file_tree;
 mod input;
 mod layout;
+mod syntax;
+pub(in crate::grid) use syntax::NativeSyntaxStamp;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -295,6 +297,7 @@ impl NativePanel {
                 Content::Label { .. } | Content::Buttons { .. } => {}
             }
         }
+        self.reconcile_syntax_paths(frame);
         self.frame = frame.clone();
     }
 

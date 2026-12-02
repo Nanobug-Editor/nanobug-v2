@@ -151,6 +151,8 @@ pub(in crate::grid) struct Buffer {
     retained_highlights: Option<(u64, Vec<Highlight>)>,
     /// Native grammar and language-server spans, independently bound to a text snapshot.
     pub(super) syntax_layers: [Option<Arc<nanobug::plugins::session::DocumentSyntax>>; 2],
+    /// Isolated preview colors do not attach a filename, provider folds or language-server state.
+    pub(super) preview_syntax: Option<Arc<nanobug::plugins::session::DocumentSyntax>>,
     /// Native Markdown markup cached independently of optional language providers.
     pub(super) markdown_source: MarkdownSource,
     /// Opening and revision whose built-in Markdown folds are installed in the document.
@@ -275,6 +277,7 @@ impl Buffer {
             markdown_source: MarkdownSource::default(),
             markdown_fold_version: None,
             syntax_layers: Default::default(),
+            preview_syntax: None,
             message_spans: Vec::new(),
             diagnostics: Vec::new(),
             diagnostic_buffer: None,
@@ -449,6 +452,13 @@ impl Buffer {
 
     /// Sorted current syntax spans, including revalidated ranges pending a fresh parse.
     pub(super) fn highlights(&self) -> &[Highlight] {
+        if let Some(data) = self
+            .preview_syntax
+            .as_ref()
+            .filter(|data| data.version == (self.vim.doc.opening, self.vim.doc.revision))
+        {
+            return &data.highlights;
+        }
         if let Some(data) = self.presentation() {
             &data.features.highlights
         } else {

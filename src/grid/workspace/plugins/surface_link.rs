@@ -5,6 +5,7 @@ use super::*;
 impl Workspace {
     /// Dismiss the host surface and clear its local input state.
     pub(in crate::grid::workspace) fn close_plugin_surface(&mut self) {
+        self.clear_native_preview_syntax();
         self.plugins.surface.focused = false;
         self.plugins.surface.key = None;
         self.plugins.surface.viewport = None;

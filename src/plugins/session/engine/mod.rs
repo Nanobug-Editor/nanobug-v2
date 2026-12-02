@@ -8,6 +8,7 @@ mod hot_reload;
 mod installation;
 mod invocation;
 mod persistence;
+mod preview_syntax;
 mod queue;
 mod runtime;
 mod services;
@@ -132,6 +133,9 @@ struct Engine {
     last_canvas_prepare_us: BTreeMap<String, u64>,
     syntax: Arc<Mutex<Syntax>>,
     syntax_io: Pool,
+    /// Isolated lexical guests never join ordinary runtime membership or project documents.
+    preview_syntax: Arc<Mutex<preview_syntax::PreviewSyntax>>,
+    preview_syntax_io: Pool,
     builtin_syntax: builtin_syntax::State,
     tool_io: Pool,
     tool_writes: BTreeMap<Key, usize>,
@@ -238,6 +242,8 @@ impl Engine {
             last_canvas_prepare_us: BTreeMap::new(),
             syntax: Arc::new(Mutex::new(Syntax::default())),
             syntax_io: Pool::new(1, 8),
+            preview_syntax: Arc::new(Mutex::new(preview_syntax::PreviewSyntax::default())),
+            preview_syntax_io: Pool::new(1, 8),
             builtin_syntax: Default::default(),
             tool_io: Pool::new(2, 8),
             tool_writes: BTreeMap::new(),

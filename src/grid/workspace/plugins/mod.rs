@@ -26,6 +26,9 @@ mod manager_input;
 mod native_editing_tests;
 mod native_field;
 mod native_panel;
+mod native_syntax;
+#[cfg(all(test, windows))]
+mod native_syntax_tests;
 mod outline;
 mod presentation;
 mod project_session;
@@ -118,6 +121,8 @@ pub(super) struct PluginCoordinator {
     open_snapshots: BTreeMap<(u64, u64), Arc<DocumentSnapshot>>,
     /// Snapshots for additional visible panes that only the built-in highlighter reads.
     visible_syntax: Vec<Arc<DocumentSnapshot>>,
+    /// Independent requests for language colors in guest-owned historical text panes.
+    native_syntax: native_syntax::State,
     active: Option<u64>,
     projects: Vec<Project>,
     /// SQL overrides in the last project snapshot sent to the supervisor.
@@ -186,6 +191,7 @@ impl PluginCoordinator {
             snapshots: BTreeMap::new(),
             open_snapshots: BTreeMap::new(),
             visible_syntax: Vec::new(),
+            native_syntax: native_syntax::State::default(),
             active: None,
             projects: Vec::new(),
             sql_dialects: BTreeMap::new(),

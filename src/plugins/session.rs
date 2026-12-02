@@ -181,12 +181,32 @@ pub fn builtin_syntax_grammar(
 /// Additional highlighting tied to the exact file and revision that was analyzed.
 #[derive(Clone)]
 pub struct DocumentSyntax {
-    /// Bundled grammar for lexical captures. Language-server overlays carry no grammar.
+    /// Bundled grammar for lexical captures; plugin-provided spans carry no grammar.
     pub grammar: Option<&'static str>,
     pub version: (u64, u64),
     pub path: PathBuf,
     pub highlights: Vec<nanobug_plugin_sdk::language::Highlight>,
 }
+
+/// Distinguish temporary preview queue pressure from a failed provider invocation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PreviewSyntaxError {
+    /// A bounded host or worker queue is full; retry the same snapshot after backoff.
+    Busy,
+    /// The provider or syntax worker failed; callers may cap retries for this snapshot.
+    Failed(String),
+}
+
+impl std::fmt::Display for PreviewSyntaxError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => formatter.write_str("Preview syntax worker is busy"),
+            Self::Failed(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for PreviewSyntaxError {}
 
 /// Live diagnostics for a named or unsaved buffer at a specific revision.
 #[derive(Clone)]
@@ -391,6 +411,12 @@ pub struct CallResult {
 
 /// User and editor events queued on the supervisor.
 pub enum Action {
+    /// Highlight one transient pane snapshot without activating project language modules.
+    HighlightPreview {
+        project: u64,
+        document: DocumentSnapshot,
+        reply: async_channel::Sender<Result<Option<DocumentSyntax>, PreviewSyntaxError>>,
+    },
     /// Capture installed manifests and committed configuration even before the first native frame update.
     SettingsCatalog {
         project: Option<u64>,
@@ -590,6 +616,32 @@ pub struct Session {
 }
 
 impl Session {
+    /// Ask installed document providers for lexical colors without attaching a language server.
+    /// The caller owns snapshot identity and discards replies after its pane or provider changes.
+    pub fn highlight_preview(
+        &self,
+        project: u64,
+        document: DocumentSnapshot,
+        reply: async_channel::Sender<Result<Option<DocumentSyntax>, PreviewSyntaxError>>,
+    ) -> anyhow::Result<()> {
+        let on_busy = reply.clone();
+        let action = Action::HighlightPreview {
+            project,
+            document,
+            reply,
+        };
+        match self.actions.try_send(action) {
+            Ok(()) => self.wake.unpark(),
+            Err(mpsc::TrySendError::Full(_)) => {
+                // Queue pressure at either dispatch layer must not spend a provider-failure retry.
+                let _ = on_busy.try_send(Err(PreviewSyntaxError::Busy));
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                anyhow::bail!("Plugin manager is unavailable");
+            }
+        }
+        Ok(())
+    }
     /// Dispatch the native server `operation` and return its asynchronous acknowledgement.
     pub fn control_language_server(
         &self,

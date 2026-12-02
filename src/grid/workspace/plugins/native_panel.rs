@@ -501,6 +501,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.sync_native_plugin_panel();
+        self.sync_native_preview_syntax(window, cx);
         if let Some(path) = self
             .plugins
             .surface

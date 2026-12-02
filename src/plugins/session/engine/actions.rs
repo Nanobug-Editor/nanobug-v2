@@ -5,6 +5,13 @@ use super::*;
 impl Engine {
     pub(super) fn action(&mut self, action: Action) {
         match action {
+            Action::HighlightPreview {
+                project,
+                document,
+                reply,
+            } => {
+                self.highlight_preview(project, document, reply);
+            }
             Action::SettingsCatalog { project, reply } => {
                 let result = self.settings_catalog(project);
                 let _ = reply.try_send(result.map_err(|error| format!("{error:#}")));

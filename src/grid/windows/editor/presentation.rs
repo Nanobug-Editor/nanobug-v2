@@ -4,6 +4,21 @@ use nanobug::plugins::session::{DocumentDiagnostics, DocumentSyntax, State, View
 use std::{collections::BTreeMap, sync::Arc};
 
 impl EditorWindow {
+    /// Set only current preview foreground spans; file ownership, folds and diagnostics stay local.
+    pub(in crate::grid) fn set_preview_syntax(
+        &mut self,
+        next: Option<Arc<DocumentSyntax>>,
+    ) -> bool {
+        let buffer = &mut self.buffers[self.active];
+        if next
+            .as_ref()
+            .is_some_and(|data| data.version != (buffer.vim.doc.opening, buffer.vim.doc.revision))
+        {
+            return false;
+        }
+        replace_syntax(&mut buffer.preview_syntax, next)
+    }
+
     /// Apply syntax and the project's diagnostics grouped by shared buffer to this pane.
     pub(in crate::grid) fn sync_presentations(
         &mut self,
@@ -118,4 +133,42 @@ fn replace_syntax(
     }
     *slot = next;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nanobug::document::Document;
+    use nanobug_plugin_sdk::language::{ByteRange, Highlight, SyntaxKind};
+
+    /// Preview colors must not take ownership of native folding, diagnostics or a backing file.
+    #[test]
+    fn native_preview_syntax_changes_only_foreground_data() {
+        let mut editor = EditorWindow::new(Document::new("fn main() {\n    body();\n}\n"));
+        let doc = &mut editor.buffers[0].vim.doc;
+        doc.set_provider_folds(vec![0..3], false);
+        assert!(doc.toggle_fold(0));
+        assert!(doc.folded_at(0));
+        let result = Arc::new(DocumentSyntax {
+            grammar: None,
+            path: "src/main.rs".into(),
+            version: (doc.opening, doc.revision),
+            highlights: vec![Highlight {
+                range: ByteRange { start: 0, end: 2 },
+                kind: SyntaxKind::Keyword,
+                modifiers: Default::default(),
+            }],
+        });
+        assert!(editor.set_preview_syntax(Some(result.clone())));
+        assert_eq!(editor.buffers[0].highlights(), result.highlights);
+        assert!(editor.vim().doc.folded_at(0));
+        assert!(editor.vim().doc.path.is_none());
+        assert!(editor.buffer().symbols().is_empty());
+        assert!(editor.set_preview_syntax(None));
+        assert!(editor.buffers[0].highlights().is_empty());
+        assert!(
+            editor.vim().doc.folded_at(0),
+            "clearing colors does not clear existing folds"
+        );
+    }
 }

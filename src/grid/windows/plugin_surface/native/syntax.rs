@@ -1,0 +1,89 @@
+//! Snapshot identity and presentation for plugin-owned text without file or server attachment.
+
+use super::*;
+use nanobug::plugins::session::DocumentSyntax;
+use nanobug_plugin_sdk::DocumentSnapshot;
+use std::{path::PathBuf, sync::Arc};
+
+/// Small per-pane identity lets the workspace avoid copying unchanged preview text each frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::grid) struct NativeSyntaxStamp {
+    pub(in crate::grid) pane: String,
+    pub(in crate::grid) path: PathBuf,
+    pub(in crate::grid) version: (u64, u64),
+}
+
+impl NativePanel {
+    /// List only current text panes that opt into language recognition by supplying a filename.
+    pub(in crate::grid) fn syntax_stamps(&self) -> Vec<NativeSyntaxStamp> {
+        self.frame
+            .panes
+            .iter()
+            .filter_map(|pane| {
+                let path = syntax_path(&self.frame, &pane.id)?;
+                let editor = self.panes.get(&pane.id)?.editor.as_ref()?;
+                let doc = &editor.vim().doc;
+                Some(NativeSyntaxStamp {
+                    pane: pane.id.clone(),
+                    path: path.into(),
+                    version: (doc.opening, doc.revision),
+                })
+            })
+            .collect()
+    }
+
+    /// Capture the live local editor only when the caller needs a new syntax request.
+    pub(in crate::grid) fn syntax_document(&self, pane: &str) -> Option<Arc<DocumentSnapshot>> {
+        let path = syntax_path(&self.frame, pane)?;
+        let doc = &self.panes.get(pane)?.editor.as_ref()?.vim().doc;
+        Some(Arc::new(DocumentSnapshot {
+            path: Some(path.into()),
+            opening: doc.opening,
+            revision: doc.revision,
+            text: doc.text.clone(),
+        }))
+    }
+
+    /// Apply a matching reply without attaching the preview to a file, diagnostics or folding.
+    pub(in crate::grid) fn apply_syntax(
+        &mut self,
+        pane: &str,
+        data: Option<Arc<DocumentSyntax>>,
+    ) -> bool {
+        if data
+            .as_ref()
+            .is_some_and(|data| syntax_path(&self.frame, pane) != Some(data.path.as_path()))
+        {
+            return false;
+        }
+        self.panes
+            .get_mut(pane)
+            .and_then(|state| state.editor.as_mut())
+            .is_some_and(|editor| editor.set_preview_syntax(data))
+    }
+
+    /// A filename change can reuse local text; remove its old colors before the next request.
+    pub(super) fn reconcile_syntax_paths(&mut self, next: &Panel) {
+        for (id, state) in &mut self.panes {
+            let next_path = syntax_path(next, id);
+            if (next_path.is_none() || next_path != syntax_path(&self.frame, id))
+                && let Some(editor) = &mut state.editor
+            {
+                editor.set_preview_syntax(None);
+            }
+        }
+    }
+}
+
+/// Return a source filename only from a text pane in the currently published frame.
+fn syntax_path<'a>(frame: &'a Panel, pane: &str) -> Option<&'a Path> {
+    let Content::Text { document } = &frame.panes.iter().find(|item| item.id == pane)?.content
+    else {
+        return None;
+    };
+    document
+        .path
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+}
