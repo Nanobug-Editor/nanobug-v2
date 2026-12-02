@@ -36,6 +36,33 @@ pub(super) fn column_slots(
 }
 
 impl NativePanel {
+    /// Preserve the ordinary editor frame geometry while excluding its interior action rows.
+    pub(in crate::grid) fn editor_area(&self, id: &str) -> Option<Rect> {
+        let mut area = self.pane_area(id)?;
+        if let Some(footer) = self
+            .footers
+            .get(id)
+            .and_then(|footer| self.pane_area(footer))
+        {
+            area.h = area.h.saturating_sub(footer.h);
+        }
+        Some(area)
+    }
+
+    /// Interior controls receive hits before the enclosing text window's complete border area.
+    pub(super) fn pane_at(&self, x: usize, y: usize) -> Option<String> {
+        self.footers
+            .values()
+            .find(|id| self.areas.get(*id).is_some_and(|area| area.contains(x, y)))
+            .cloned()
+            .or_else(|| {
+                self.areas
+                    .iter()
+                    .find(|(_, area)| area.contains(x, y))
+                    .map(|(id, _)| id.clone())
+            })
+    }
+
     /// Only painted borders participate in shared seams; containers cannot see invisible inline rows.
     pub(super) fn bordered_areas(&self) -> Vec<Rect> {
         self.frames
@@ -54,7 +81,7 @@ impl NativePanel {
 
     /// Content rectangle for a declared pane; inline leaves do not reserve a second border.
     pub(super) fn content_area(&self, id: &str) -> Option<Rect> {
-        let area = self.areas.get(id).copied()?;
+        let area = self.editor_area(id)?;
         Some(if self.inline.contains(id) {
             area
         } else {
@@ -114,18 +141,35 @@ impl NativePanel {
     /// Recompute native split rectangles, clipping fixed children at tiny viewport sizes.
     pub(in crate::grid) fn layout(&mut self, area: Rect) {
         self.areas.clear();
+        self.footers.clear();
         self.inline.clear();
         self.frames.clear();
         fn visit(
             layout: &Layout,
             area: Rect,
             output: &mut BTreeMap<String, Rect>,
+            footers: &mut BTreeMap<String, String>,
             inline: &mut BTreeSet<String>,
             frames: &mut Vec<FrameArea>,
         ) {
             match layout {
                 Layout::Pane { id } => {
                     output.insert(id.clone(), area);
+                }
+                Layout::PaneWithFooter { id, footer, rows } => {
+                    output.insert(id.clone(), area);
+                    let body = inset(area, 1);
+                    let height = (*rows).min(body.h);
+                    output.insert(
+                        footer.clone(),
+                        Rect {
+                            y: body.y + body.h.saturating_sub(height),
+                            h: height,
+                            ..body
+                        },
+                    );
+                    footers.insert(id.clone(), footer.clone());
+                    inline.insert(footer.clone());
                 }
                 Layout::Inline { id } => {
                     inline.insert(id.clone());
@@ -136,7 +180,7 @@ impl NativePanel {
                         title: title.clone(),
                         area,
                     });
-                    visit(child, inset(area, 2), output, inline, frames);
+                    visit(child, inset(area, 2), output, footers, inline, frames);
                 }
                 Layout::Split { axis, children } => {
                     let total = match axis {
@@ -188,7 +232,7 @@ impl NativePanel {
                                 ..area
                             },
                         };
-                        visit(&child.node, bounds, output, inline, frames);
+                        visit(&child.node, bounds, output, footers, inline, frames);
                         used = (used + amount).saturating_add(gap).min(total);
                     }
                 }
@@ -198,6 +242,7 @@ impl NativePanel {
             &self.frame.layout,
             area,
             &mut self.areas,
+            &mut self.footers,
             &mut self.inline,
             &mut self.frames,
         );

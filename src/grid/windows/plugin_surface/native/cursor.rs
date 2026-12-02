@@ -64,7 +64,7 @@ impl NativePanel {
             ));
         }
         if let Some(editor) = self.editor() {
-            return Some(editor.body_caret(area, spacing));
+            return Some(editor.body_caret(self.editor_area(&self.focus)?, spacing));
         }
         let Content::List { rows, .. } = &self
             .frame
@@ -129,9 +129,9 @@ impl NativePanel {
                 let buffer = editor.buffer();
                 Some(NativeCursorViewport {
                     panel: &layers.text,
-                    area: editor.text_area(self.pane_area(&self.focus)?),
+                    area: editor.text_area(self.editor_area(&self.focus)?),
                     clip: editor
-                        .text_area(self.pane_area(&self.focus)?)
+                        .text_area(self.editor_area(&self.focus)?)
                         .pixels(metrics),
                     scroll: Some(&buffer.scroll),
                     columns: Some(&buffer.columns),

@@ -472,10 +472,19 @@ impl Render for Workspace {
                     .on_mouse_up(button, cx.listener(Self::plugin_canvas_up));
             }
         }
-        let layers = self.file_picker_layers().or_else(|| self.grid_layers());
-        let start_layout = self
-            .file_picker
-            .is_none()
+        // Native panels replace the scene, exposing the existing window material between panes.
+        let native_panel = self.plugins.surface.native().is_some()
+            && self.plugin_surface_area().is_some();
+        let layers = if native_panel {
+            Some(vec![GridLayer {
+                panel: self.footer_panel.clone(),
+                bounds: self.footer_bounds(),
+                clip: None,
+            }])
+        } else {
+            self.file_picker_layers().or_else(|| self.grid_layers())
+        };
+        let start_layout = (self.file_picker.is_none() && !native_panel)
             .then(|| self.start_layout())
             .flatten();
         let start = self.start_layers(start_layout);
@@ -512,7 +521,9 @@ impl Render for Workspace {
         let modal_bounds = small_popup_bounds.filter(|_| small_modal.is_some());
         let message_bounds = message.as_ref().map(|layer| layer.bounds);
         let (completion_bounds, completion) =
-            self.completion_menu(window)
+            (!native_panel)
+                .then(|| self.completion_menu(window))
+                .flatten()
                 .map_or((None, None), |(mut menu, labels, selected)| {
                     self.position_completion_menu(&mut menu, labels.len(), selected, true);
                     let bounds = menu.bounds();
@@ -528,7 +539,7 @@ impl Render for Workspace {
         if self.completion_scrolling() {
             self.schedule_scroll(window, cx);
         }
-        let hover = if small_popup.is_none() && plugin_popup.is_none() {
+        let hover = if !native_panel && small_popup.is_none() && plugin_popup.is_none() {
             self.definition_hover_popup(window, cx)
         } else {
             None
@@ -536,7 +547,7 @@ impl Render for Workspace {
         let inline_popup_bounds =
             completion_bounds.or_else(|| hover.as_ref().map(|popup| popup.bounds()));
         let markdown =
-            if self.file_picker.is_none() && !self.help.is_open() && plugin_popup.is_none() {
+            if !native_panel && self.file_picker.is_none() && !self.help.is_open() && plugin_popup.is_none() {
                 self.prepare_markdown_previews(window, cx)
             } else {
                 Vec::new()
@@ -650,7 +661,7 @@ impl Render for Workspace {
             }
         } else {
             self.dialog_backdrop.release(window);
-            let preview = if self.file_picker.is_none() && layers.is_some() {
+            let preview = if !native_panel && self.file_picker.is_none() && layers.is_some() {
                 self.tree_name_preview_layer()
             } else {
                 None

@@ -193,6 +193,7 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
     fn layout(node: &Layout) -> usize {
         match node {
             Layout::Pane { id } | Layout::Inline { id } => id.capacity(),
+            Layout::PaneWithFooter { id, footer, .. } => id.capacity() + footer.capacity(),
             Layout::Frame { title, child } => {
                 title.capacity() + size_of::<Layout>() + layout(child)
             }

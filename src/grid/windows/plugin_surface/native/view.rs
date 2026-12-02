@@ -91,6 +91,7 @@ impl NativePanel {
             let inline = self.inline.contains(&pane.id);
             let content = self.content_area(&pane.id).unwrap_or_default();
             let body = self.body_area(&pane.id).unwrap_or_default();
+            let editor_area = self.editor_area(&pane.id).unwrap_or(area);
             let state = self.panes.get_mut(&pane.id).unwrap();
             let layers = state.layers.get_or_insert_with(|| EditorLayers {
                 chrome: cx.new(|_| RenderPanel::new(metrics)),
@@ -126,13 +127,13 @@ impl NativePanel {
                 editor.set_input_mappings(mappings.clone());
                 let mut frames = editor.frames(
                     WindowFrame {
-                        area,
+                        area: editor_area,
                         selected,
                         modal_open: modal,
                         controls_hovered: false,
                         spacing,
                     },
-                    area.x + area.w,
+                    editor_area.x + editor_area.w,
                     mappings,
                 );
                 frames.chrome = Frame::new(area.w, area.h);
@@ -153,7 +154,12 @@ impl NativePanel {
                     bounds: area.pixels(metrics),
                     clip: None,
                 });
-                result.extend(editor.content_layers(area, metrics, &layers.numbers, &layers.text));
+                result.extend(editor.content_layers(
+                    editor_area,
+                    metrics,
+                    &layers.numbers,
+                    &layers.text,
+                ));
                 continue;
             }
             let mut chrome = Frame::new(area.w, area.h);

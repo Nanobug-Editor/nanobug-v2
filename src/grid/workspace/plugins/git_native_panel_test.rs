@@ -1399,7 +1399,7 @@ async fn observe_history_header(
     }
 }
 
-/// Collapsed sections retain both window borders while contributing no content rows.
+/// One reference list shares the sidebar with the bounded draft after its first expansion.
 fn verify_sidebar_windows(workspace: &Workspace, expanded: &str) -> Result<()> {
     let panel = workspace
         .plugins
@@ -1419,7 +1419,18 @@ fn verify_sidebar_windows(workspace: &Workspace, expanded: &str) -> Result<()> {
         }
         previous = Some(area);
         let body = crate::grid::windows::editor::EditorWindow::body(area);
-        if id == expanded {
+        let expanded_reference = if expanded == "commit" { "local" } else { expanded };
+        if id == "commit" && let Some(footer) = panel.pane_area("commit-buttons") {
+            ensure!(area.h <= 12 && body.h > 0, "draft must stay inside twelve total rows");
+            ensure!(footer.x > area.x && footer.x + footer.w < area.x + area.w
+                && footer.y > area.y && footer.y + footer.h < area.y + area.h,
+                "commit buttons must be inside their owning border");
+            if panel.focus() == "commit" {
+                let viewport = panel.cursor_viewport(workspace.metrics).context("draft viewport")?;
+                ensure!(viewport.area.y + viewport.area.h <= footer.y,
+                    "draft scrolling and caret must exclude the fixed buttons");
+            }
+        } else if id == expanded_reference {
             ensure!(body.h > 0, "expanded {id} must expose its content");
         } else {
             ensure!(
@@ -1431,7 +1442,7 @@ fn verify_sidebar_windows(workspace: &Workspace, expanded: &str) -> Result<()> {
     Ok(())
 }
 
-/// Use the visible title or bottom border to focus a collapsed window through native hit testing.
+/// Use the visible title or collapsed bottom border without relocating the retained draft cursor.
 fn click_collapsed_section(
     workspace: &mut Workspace,
     id: &str,
@@ -1446,7 +1457,7 @@ fn click_collapsed_section(
         .context("native sidebar")?
         .pane_area(id)
         .context("collapsed sidebar bounds")?;
-    ensure!(area.h == 2, "{id} must be collapsed before clicking");
+    ensure!(!bottom_border || area.h == 2, "bottom border activation applies to collapsed panes");
     let row = area.y + usize::from(bottom_border);
     let position = workspace.metrics.at(area.x as f32 + 2.5, row as f32 + 0.5);
     workspace.mouse_down(
@@ -1465,7 +1476,7 @@ fn click_collapsed_section(
         .native()
         .context("focused sidebar")?;
     ensure!(panel.focus() == id, "border click must focus {id}");
-    if let Some(editor) = panel.editor() {
+    if area.h == 2 && let Some(editor) = panel.editor() {
         ensure!(
             editor.text_area(area).h == 0,
             "collapsed editor must clip all text and gutter rows"

@@ -93,6 +93,8 @@ pub(in crate::grid) struct NativePanel {
     /// A requested focus token is consumed only once its pane is actually published.
     applied_focus_revision: Option<u64>,
     areas: BTreeMap<String, Rect>,
+    /// Text pane owners mapped to their separately focusable interior button footers.
+    footers: BTreeMap<String, String>,
     /// Leaves that use their entire allocation without an additional pane border.
     inline: BTreeSet<String>,
     /// Containers in preorder, painted before their children.
@@ -137,6 +139,7 @@ impl NativePanel {
             focus: String::new(),
             applied_focus_revision: None,
             areas: BTreeMap::new(),
+            footers: BTreeMap::new(),
             inline: BTreeSet::new(),
             frames: Vec::new(),
             frame_layers: Vec::new(),

@@ -22,7 +22,7 @@ impl NativePanel {
             return;
         }
         for pane in &self.frame.panes {
-            let Some(area) = self.areas.get(&pane.id).copied() else {
+            let Some(area) = self.editor_area(&pane.id) else {
                 continue;
             };
             let body = self.body_area(&pane.id).unwrap_or_default();
@@ -92,14 +92,14 @@ impl NativePanel {
             {
                 continue;
             }
-            if let Some(area) = self.areas.get(&pane.id)
+            if let Some(area) = self.editor_area(&pane.id)
                 && let Some(editor) = self
                     .panes
                     .get_mut(&pane.id)
                     .and_then(|state| state.editor.as_mut())
             {
                 editor.track_view(
-                    *area,
+                    area,
                     false,
                     spacing,
                     [ScrollInput::Position(target), ScrollInput::Advance],
@@ -124,12 +124,7 @@ impl NativePanel {
             return;
         }
         let (x, y) = metrics.cell(position);
-        let Some(id) = self
-            .areas
-            .iter()
-            .find(|(_, area)| area.contains(x, y))
-            .map(|(id, _)| id.clone())
-        else {
+        let Some(id) = self.pane_at(x, y) else {
             return;
         };
         let focus = std::mem::replace(&mut self.focus, id);
@@ -148,10 +143,8 @@ impl NativePanel {
             return 0;
         }
         let (x, y) = metrics.cell(position);
-        self.areas
-            .iter()
-            .find(|(_, area)| area.contains(x, y))
-            .and_then(|(id, _)| self.panes.get_mut(id))
+        self.pane_at(x, y)
+            .and_then(|id| self.panes.get_mut(&id))
             .and_then(|pane| pane.editor.as_mut())
             .map_or(0, |editor| editor.wheel_columns(delta / metrics.cw))
     }
@@ -163,7 +156,7 @@ impl NativePanel {
         metrics: Metrics,
         spacing: &TextSpacing,
     ) -> bool {
-        let Some(area) = self.pane_area(&self.focus) else {
+        let Some(area) = self.editor_area(&self.focus) else {
             return false;
         };
         self.editor_mut()

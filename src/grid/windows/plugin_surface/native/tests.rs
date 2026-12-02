@@ -13,6 +13,113 @@ fn cursor_metrics() -> Metrics {
     }
 }
 
+/// A footer keeps its border, hit targets and wrapped buttons separate from the scrolling editor.
+#[test]
+fn native_text_footer_owns_internal_actions_and_excludes_editor_viewport() {
+    let frame: Panel = serde_json::from_value(json!({
+        "id":"compose", "focus":"text",
+        "layout":{"type":"pane_with_footer", "id":"text", "footer":"actions", "rows":2},
+        "panes":[
+            {"id":"text", "title":"Commit", "content":{"type":"text", "document":{
+                "id":"message", "text":(0..30).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n")
+            }}},
+            {"id":"actions", "title":"", "content":{"type":"buttons", "items":[
+                {"label":"Save(&S)", "action":"save"}, {"label":"Push(&P)", "action":"push"}
+            ]}}
+        ]
+    })).unwrap();
+    frame.validate().unwrap();
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
+    let metrics = cursor_metrics();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    let window = Rect {
+        x: 5,
+        y: 3,
+        w: 30,
+        h: 12,
+    };
+    panel.layout(window);
+    assert_eq!(panel.pane_area("text"), Some(window));
+    assert_eq!(
+        panel.pane_area("actions"),
+        Some(Rect {
+            x: 6,
+            y: 12,
+            w: 28,
+            h: 2
+        })
+    );
+    assert_eq!(
+        panel.body_area("text"),
+        Some(Rect {
+            x: 6,
+            y: 4,
+            w: 28,
+            h: 8
+        })
+    );
+    assert_eq!(panel.bordered_areas(), vec![window]);
+    panel.key(
+        &Keystroke::parse("shift-g").unwrap(),
+        &spacing,
+        Path::new("."),
+        0.,
+    );
+    panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 5.);
+    let caret = panel.caret(&spacing, metrics).unwrap();
+    assert!(
+        caret.4 && caret.1 < 12.,
+        "last document row stays above the fixed actions"
+    );
+    let retained_cursor = panel.editor().unwrap().vim().doc.cursor;
+    panel.press(metrics.at(window.x as f32 + 2.5, window.y as f32 + 0.5), metrics, &spacing, 5.);
+    assert_eq!(panel.editor().unwrap().vim().doc.cursor, retained_cursor,
+        "clicking an expanded draft title changes focus, not its text cursor");
+    let Content::Buttons { items } = &frame.panes[1].content else {
+        unreachable!()
+    };
+    for width in [30, 13] {
+        panel.layout(Rect { w: width, ..window });
+        let footer = panel.pane_area("actions").unwrap();
+        let slots = buttons(items).trailing(0..footer.w, 0..footer.h, 1, &spacing);
+        assert_eq!(slots[1].columns.end, footer.w);
+        assert_eq!(slots[1].row, 1);
+        assert_eq!(slots[0].row, usize::from(width == 30));
+        for slot in slots {
+            let effects = panel.press(
+                metrics.at(
+                    (footer.x + slot.columns.start) as f32 + 0.5,
+                    (footer.y + slot.row) as f32 + 0.5,
+                ),
+                metrics,
+                &spacing,
+                6.,
+            );
+            assert!(effects.iter().any(|effect| matches!(effect,
+                Effect::Action { pane, action, .. } if pane == "actions" && action == &items[slot.action].action)));
+            assert_eq!(
+                panel.focus(),
+                "actions",
+                "footer clicks must not fall through to its parent editor"
+            );
+        }
+    }
+    panel.focus = "text".into();
+    for height in 0..=2 {
+        panel.layout(Rect {
+            h: height,
+            ..window
+        });
+        assert_eq!(panel.pane_area("actions").unwrap().h, 0);
+        assert_eq!(panel.body_area("text").unwrap().h, 0);
+    }
+}
+
 /// Lists and file trees expose the same visible row caret through the public navigation path.
 #[test]
 fn native_cursor_follows_list_rows_and_hides_outside_the_scrolled_body() {

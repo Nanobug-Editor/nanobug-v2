@@ -140,3 +140,19 @@ Spec 审查发现边框移动后折叠标题光标需要同步，已让 caret �
 - 隔离候选完整 `cargo test --workspace --locked`：743 通过、166 默认忽略、0 失败；日志 `C:/Users/Tmiracle/.codex/work/git-window-spacing-full-tests-final.log`。共享几何沿用原编辑器的多字号净空回归。
 - 最终真实 ZIP 原生完整流程 1/1 通过，36.45 秒，核对历史/工作区文件列与双栏之间各一列、竖向连续网格、两行折叠、原光标与交互；日志 `C:/Users/Tmiracle/.codex/work/git-window-spacing-native-verified.log`。插件仍为原 0.1.3 ZIP，不涉及契约或业务更改。
 - 根目录 `./Build.ps1` 成功并正常替换、重启便携版；最终 `Nanobug.exe` 86,277,120 字节，`nanobug-plugin-runtime.exe` 53,765,120 字节，`Nanobug-Windows-Preview.zip` 47,652,766 字节。日志 `C:/Users/Tmiracle/.codex/work/git-window-spacing-build-final.log`。
+
+## 2026-12-02：紧凑提交窗口与应用背景
+
+提交窗口首次打开后保持展开，总高度最多 12 行（含边框及按钮），与最后展开的一个标签或分支列表共存。提交和提交并推送按钮位于外框内部右下角；正文独立滚动，标题点击只切换焦点而不移动正文光标。
+
+SDK 契约升级至 `native-panel-2026-12-01-4`，新增 `Layout::PaneWithFooter`，宿主兼容旧版本 1–3。Git 插件更新为 0.1.4。Git 面板移除专用背景填色，沿用应用材质，并停止绘制被覆盖的编辑器、文件管理器、预览及补全内容。
+
+验证：
+- 独立 Git 插件完整测试 27 通过，WASM/helper/ZIP 构建成功。ZIP 843,750 字节，SHA256 `9EF2A593AE0F40A8A910702593FCA7F8C5A9CD84600E28B257F96AEC217D4677`。
+- 仅本轮改动组成的隔离宿主候选完整 workspace suite 745 通过、167 忽略、0 失败。日志 `C:/Users/Tmiracle/.codex/work/git-commit-layout-full-tests-final.log`。
+- 真实 ZIP 原生界面回归 1 通过，覆盖双窗口共存、框内按钮、草稿输入/光标恢复及实际选择性提交。日志 `C:/Users/Tmiracle/.codex/work/git-commit-layout-native-final.log`。
+- 独立原生像素回归 1 通过，验证背景沿用应用材质且不透出底层内容。日志 `C:/Users/Tmiracle/.codex/work/git-commit-layout-background-native-fixed.log`。
+- Standards 与 Spec 并行审查均无剩余发现。既有 Image 与其他工作区改动保留，候选未混入这些改动。
+- 根目录 `./Build.ps1` 成功，正常关闭、替换并重启便携版。最终产物：`Nanobug.exe` 86,317,056 字节、`nanobug-plugin-runtime.exe` 53,775,872 字节、`Nanobug-Windows-Preview.zip` 47,671,624 字节。日志 `C:/Users/Tmiracle/.codex/work/git-commit-layout-host-build-final.log`。
+
+当前便携版通过插件管理器安装 Git 0.1.4，界面确认无需新增权限并显示安装成功。实际打开提交模式，观察到本地分支与 12 行提交框共存、按钮位于框内右下角、应用背景贯通且不透出底层 Image 预览。

@@ -16,6 +16,105 @@ struct NativeCursorScroll {
     column: f32,
 }
 
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::grid::workspace::native_test;
+    use anyhow::{Context as _, Result, ensure};
+    use gpui::AppContext;
+    use nanobug::plugins::session;
+    use nanobug_plugin_sdk::{GridSurface, Instance};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    /// A transparent native panel replaces editor and Explorer pixels instead of tinting them.
+    #[test]
+    #[ignore = "requires Windows DirectWrite and DirectX"]
+    fn native_panel_uses_window_material_without_underlying_editor_pixels() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project)?;
+        let file = project.join("visible-underlay.txt");
+        std::fs::write(&file, "UNDERLYING EDITOR MUST STAY HIDDEN\n".repeat(80))?;
+        let options = session::Options::take(
+            &mut vec![
+                "--plugin-profile".into(),
+                temp.path().join("profile").into_os_string(),
+                "--no-plugins".into(),
+            ],
+            temp.path(),
+        )?;
+        native_test::run_async_visible(
+            project,
+            options,
+            |workspace| workspace.plugins.options = None,
+            async move |handle, app| {
+                let _keep_project = temp;
+                app.update_window(handle.into(), |_, window, _| {
+                    window.resize(gpui::size(gpui::px(920.), gpui::px(580.)))
+                })?;
+                // Win32 applies the client size on a later foreground message.
+                app.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
+                let area = app.update(|app| {
+                    handle.update(app, |workspace, window, cx| -> Result<_> {
+                        workspace.open(file, window, cx);
+                        let project = workspace.projects.active().plugin_scope;
+                        let key = session::Key {
+                            namespace: "native-background-test".into(),
+                            instance: Instance { project, module: "panel".into() },
+                        };
+                        let frame = serde_json::from_value(serde_json::json!({
+                            "id":"background", "layout":{"type":"pane", "id":"empty"},
+                            "panes":[{"id":"empty", "title":"Native panel", "content":{"type":"label", "text":""}}]
+                        }))?;
+                        let surface = session::Surface {
+                            generation: 1,
+                            revision: 1,
+                            frame: Arc::new(GridSurface { panel: Some(frame), ..Default::default() }),
+                            drawing: None,
+                            draft: String::new(),
+                        };
+                        workspace.plugins.view = Arc::new(session::View {
+                            surfaces: BTreeMap::from([(key.clone(), surface.clone())]),
+                            ..Default::default()
+                        });
+                        workspace.plugins.active = Some(project);
+                        workspace.plugins.surface.attach(key, &surface, true);
+                        workspace.sync(window, cx);
+                        let area = workspace.plugin_surface_area().context("native area")?;
+                        let metrics = workspace.metrics;
+                        let scale = window.scale_factor();
+                        let device = |value: gpui::Pixels| (f32::from(value) * scale).round() as u32;
+                        let content = Rect { x: area.x + 3, y: area.y + 3, w: area.w.saturating_sub(6), h: area.h.saturating_sub(6) }.pixels(metrics);
+                        Ok((device(content.left()), device(content.top()), device(content.right()), device(content.bottom())))
+                    })
+                })??;
+                let image = app.update_window(handle.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.render_to_image()
+                })??;
+                let (left, top, right, bottom) = area;
+                ensure!(
+                    left > 1 && top < bottom && right < image.width() && bottom < image.height(),
+                    "native content bounds {left},{top}..{right},{bottom} exceed captured image {}x{}",
+                    image.width(), image.height()
+                );
+                let material = image.get_pixel(1, (top + bottom) / 2);
+                for y in top..bottom {
+                    for x in left..right {
+                        ensure!(
+                            image.get_pixel(x, y) == material,
+                            "native panel adds a background or leaks underlying content at {x},{y}"
+                        );
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
 impl Workspace {
     /// Capture the focused native viewport without exposing its retained state to other windows.
     fn native_cursor_scroll(&self) -> Option<NativeCursorScroll> {
@@ -455,7 +554,6 @@ impl Workspace {
         self.follow_native_cursor_scroll(scroll, cx);
         // New native layers must exist before the cursor selects its drawing/effect owner.
         self.update_cursor(window, cx);
-        let bounds = clip;
         self.schedule_scroll(window, cx);
         Some(
             div()
@@ -463,15 +561,6 @@ impl Workspace {
                 .left_0()
                 .top_0()
                 .size_full()
-                .child(
-                    div()
-                        .absolute()
-                        .left(bounds.origin.x)
-                        .top(bounds.origin.y)
-                        .w(bounds.size.width)
-                        .h(bounds.size.height)
-                        .bg(rgba(style(cx).panel())),
-                )
                 .children(layers.into_iter().filter_map(|mut layer| {
                     layer.clip = Some(layer.clip.unwrap_or(layer.bounds).intersect(&clip));
                     super::super::view::layer_element(layer, window)

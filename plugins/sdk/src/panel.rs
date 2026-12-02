@@ -4,8 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Native text panes with an internal action footer inside their ordinary window border.
+pub const CONTRACT: &str = "native-panel-2026-12-01-4";
 /// Native panels with file-tree metadata drawn using the host explorer components.
-pub const CONTRACT: &str = "native-panel-2026-12-01-3";
+pub const FILE_TREE_CONTRACT: &str = "native-panel-2026-12-01-3";
 /// Native panels with nested frames, inline content and fixed table headers.
 pub const PREVIOUS_CONTRACT: &str = "native-panel-2026-12-01-2";
 /// Earlier flat panels remain readable by hosts advertising the current contract.
@@ -14,7 +16,14 @@ pub const LEGACY_CONTRACT: &str = "native-panel-2026-12-01-1";
 /// Accept only known panel generations no newer than the advertised host contract.
 pub fn accepts_contract(host: &str, requested: &str) -> bool {
     match host {
-        CONTRACT => matches!(requested, CONTRACT | PREVIOUS_CONTRACT | LEGACY_CONTRACT),
+        CONTRACT => matches!(
+            requested,
+            CONTRACT | FILE_TREE_CONTRACT | PREVIOUS_CONTRACT | LEGACY_CONTRACT
+        ),
+        FILE_TREE_CONTRACT => matches!(
+            requested,
+            FILE_TREE_CONTRACT | PREVIOUS_CONTRACT | LEGACY_CONTRACT
+        ),
         PREVIOUS_CONTRACT => matches!(requested, PREVIOUS_CONTRACT | LEGACY_CONTRACT),
         LEGACY_CONTRACT => requested == LEGACY_CONTRACT,
         _ => false,
@@ -67,6 +76,15 @@ pub struct OpenFileRequest {
 pub enum Layout {
     /// Native pane identified in `Panel::panes`.
     Pane { id: String },
+    /// A text editor with a separately focusable button row inside the same window border.
+    PaneWithFooter {
+        /// Text pane supplying the title, retained document and editor focus.
+        id: String,
+        /// Buttons pane supplying actions and its own keyboard focus.
+        footer: String,
+        /// Reserved interior footer rows, from 1 to 8; clipped when the window is smaller.
+        rows: usize,
+    },
     /// List, label or buttons drawn directly inside a surrounding native window.
     Inline { id: String },
     /// A native window border enclosing a child layout with an inset content area.
@@ -431,6 +449,26 @@ impl Panel {
                 return Err("Native layout nesting exceeds 16".into());
             }
             match node {
+                Layout::PaneWithFooter { id, footer, rows } => {
+                    if !(1..=8).contains(rows)
+                        || !panes.iter().any(|pane| {
+                            pane.id == *id && matches!(pane.content, Content::Text { .. })
+                        })
+                        || !panes.iter().any(|pane| {
+                            pane.id == *footer && matches!(pane.content, Content::Buttons { .. })
+                        })
+                    {
+                        return Err(
+                            "Native window footers require a text pane, buttons and 1–8 rows"
+                                .into(),
+                        );
+                    }
+                    for pane in [id, footer] {
+                        if !ids.contains(pane.as_str()) || !leaves.insert(pane.as_str()) {
+                            return Err("Native layout has an unknown or repeated pane".into());
+                        }
+                    }
+                }
                 Layout::Pane { id } | Layout::Inline { id } => {
                     if !ids.contains(id.as_str()) || !leaves.insert(id.as_str()) {
                         return Err("Native layout has an unknown or repeated pane".into());
@@ -609,6 +647,45 @@ mod column_tests {
         let legacy: Row = serde_json::from_str(r#"{"id":"legacy","text":"ordinary list"}"#).unwrap();
         assert!(legacy.file.is_none());
         assert!(serde_json::to_value(legacy).unwrap().get("file").is_none());
+    }
+
+    #[test]
+    fn text_window_footer_validates_identity_content_and_bounded_rows() {
+        let value = serde_json::json!({
+            "id":"compose", "layout":{"type":"pane_with_footer", "id":"text", "footer":"actions", "rows":2},
+            "panes":[
+                {"id":"text", "title":"Commit", "content":{"type":"text", "document":{"id":"draft"}}},
+                {"id":"actions", "title":"", "content":{"type":"buttons", "items":[{"label":"&Commit", "action":"commit"}]}}
+            ]
+        });
+        let parsed: Panel =
+            serde_json::from_value(value.clone()).expect("text panes support an internal footer");
+        parsed.validate().unwrap();
+        for (field, invalid) in [
+            ("rows", serde_json::json!(0)),
+            ("rows", serde_json::json!(9)),
+            ("footer", serde_json::json!("missing")),
+            ("footer", serde_json::json!("text")),
+            ("id", serde_json::json!("actions")),
+        ] {
+            let mut invalid_value = value.clone();
+            invalid_value["layout"][field] = invalid;
+            assert!(
+                serde_json::from_value::<Panel>(invalid_value)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
+        let mut invalid_value = value;
+        invalid_value["panes"][1]["content"] =
+            serde_json::json!({"type":"label", "text":"not buttons"});
+        assert!(
+            serde_json::from_value::<Panel>(invalid_value)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
     }
 
     #[test]

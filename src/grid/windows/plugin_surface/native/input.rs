@@ -200,19 +200,15 @@ impl NativePanel {
                     self.advance(spacing, ScrollInput::Reveal, ScrollInput::Reveal, now);
                     return Vec::new();
                 }
-                if let Ok(previous) = Keystroke::parse(if prefix == '[' { "[" } else { "]" })
-                    && let Some(editor) = self
+                if let Ok(previous) = Keystroke::parse(if prefix == '[' { "[" } else { "]" }) {
+                    let area = self.editor_area(&pane.id).unwrap_or_default();
+                    if let Some(editor) = self
                         .panes
                         .get_mut(&pane.id)
                         .and_then(|state| state.editor.as_mut())
-                {
-                    editor.key(
-                        &previous,
-                        *self.areas.get(&pane.id).unwrap_or(&Rect::default()),
-                        spacing,
-                        directory,
-                        false,
-                    );
+                    {
+                        editor.key(&previous, area, spacing, directory, false);
+                    }
                 }
             } else if matches!(token.as_str(), "[" | "]") {
                 self.difference_prefix = token.chars().next();
@@ -240,7 +236,7 @@ impl NativePanel {
                 }];
             }
         }
-        let area = self.areas.get(&self.focus).copied().unwrap_or_default();
+        let area = self.editor_area(&self.focus).unwrap_or_default();
         let body = self.body_area(&self.focus).unwrap_or_default();
         if locked && token != "Escape" {
             return Vec::new();
@@ -442,14 +438,11 @@ impl NativePanel {
             }
             return Vec::new();
         }
-        let Some((id, area)) = self
-            .areas
-            .iter()
-            .find(|(_, area)| area.contains(x, y))
-            .map(|(id, area)| (id.clone(), *area))
-        else {
+        let Some(id) = self.pane_at(x, y) else {
             return Vec::new();
         };
+        let area = self.pane_area(&id).unwrap();
+        let editor_area = self.editor_area(&id).unwrap_or(area);
         let mut effects = self.focus_pane(id.clone());
         let body = self.body_area(&id).unwrap_or_default();
         let pane = self.frame.panes.iter().find(|pane| pane.id == id).unwrap();
@@ -471,8 +464,8 @@ impl NativePanel {
             return effects;
         }
         let state = self.panes.get_mut(&id).unwrap();
-        if let Some(editor) = &mut state.editor {
-            editor.press(position, area, metrics, spacing);
+        if body.contains(x, y) && let Some(editor) = &mut state.editor {
+            editor.press(position, editor_area, metrics, spacing);
         }
         if let Content::List {
             rows, on_select, ..
