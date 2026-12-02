@@ -1,7 +1,9 @@
 //! Logical caret and retained viewport ownership for the shared workspace cursor.
 
 use super::*;
+use crate::grid::render::pane_border_offsets;
 use crate::ui::theme::ThemeComponent;
+use gpui::Bounds;
 
 /// The focused native component's retained text, clip and scroll transform.
 pub(in crate::grid) struct NativeCursorViewport<'a> {
@@ -9,6 +11,8 @@ pub(in crate::grid) struct NativeCursorViewport<'a> {
     pub(in crate::grid) panel: &'a Entity<RenderPanel>,
     /// Unscrolled viewport in workspace grid cells.
     pub(in crate::grid) area: Rect,
+    /// Painted clip, including fractional title movement at stacked window seams.
+    pub(in crate::grid) clip: Bounds<Pixels>,
     /// Vertical animation, absent for fixed title rows.
     pub(in crate::grid) scroll: Option<&'a GridScroll>,
     /// Independent horizontal animation of text editors.
@@ -24,10 +28,11 @@ pub(in crate::grid) struct NativeCursorViewport<'a> {
 }
 
 impl NativePanel {
-    /// Resolve the logical caret in grid cells using `spacing` for editor text measurement.
+    /// Resolve the caret in grid cells using text `spacing` and painted border `metrics`.
     pub(in crate::grid) fn caret(
         &self,
         spacing: &TextSpacing,
+        metrics: Metrics,
     ) -> Option<(f32, f32, f32, bool, bool)> {
         if self.frame.closed {
             return None;
@@ -51,7 +56,8 @@ impl NativePanel {
             };
             return Some((
                 (title.x + column) as f32,
-                title.y as f32,
+                f32::from(self.collapsed_title_clip(metrics)?.top() - metrics.origin.y)
+                    / metrics.lh,
                 1.,
                 false,
                 column < title.w,
@@ -81,7 +87,10 @@ impl NativePanel {
     }
 
     /// Provide the same retained layer and clipping geometry used to paint the focused component.
-    pub(in crate::grid) fn cursor_viewport(&self) -> Option<NativeCursorViewport<'_>> {
+    pub(in crate::grid) fn cursor_viewport(
+        &self,
+        metrics: Metrics,
+    ) -> Option<NativeCursorViewport<'_>> {
         if self.frame.closed {
             return None;
         }
@@ -89,6 +98,7 @@ impl NativePanel {
             return Some(NativeCursorViewport {
                 panel: self.menu_text_panel.as_ref()?,
                 area: self.menu_body_area(),
+                clip: self.menu_body_area().pixels(metrics),
                 scroll: Some(&self.menu_scroll),
                 columns: None,
                 rows: self.frame.menu.as_ref()?.items.len(),
@@ -104,6 +114,7 @@ impl NativePanel {
             return Some(NativeCursorViewport {
                 panel: &layers.chrome,
                 area,
+                clip: self.collapsed_title_clip(metrics)?,
                 scroll: None,
                 columns: None,
                 rows: 1,
@@ -119,6 +130,9 @@ impl NativePanel {
                 Some(NativeCursorViewport {
                     panel: &layers.text,
                     area: editor.text_area(self.pane_area(&self.focus)?),
+                    clip: editor
+                        .text_area(self.pane_area(&self.focus)?)
+                        .pixels(metrics),
                     scroll: Some(&buffer.scroll),
                     columns: Some(&buffer.columns),
                     rows: if document.presentation.rows.is_empty() {
@@ -134,6 +148,7 @@ impl NativePanel {
             Content::List { rows, .. } => Some(NativeCursorViewport {
                 panel: &layers.text,
                 area: self.body_area(&self.focus)?,
+                clip: self.body_area(&self.focus)?.pixels(metrics),
                 scroll: Some(&state.scroll),
                 columns: None,
                 rows: rows.len(),
@@ -159,6 +174,16 @@ impl NativePanel {
             && !pane.title.is_empty()
             && matches!(pane.content, Content::List { .. } | Content::Text { .. }))
         .then_some(Rect { h: 1, ..area })
+    }
+
+    /// Keep the title caret and its clip on the same shifted border as the retained title glyphs.
+    fn collapsed_title_clip(&self, metrics: Metrics) -> Option<Bounds<Pixels>> {
+        let mut clip = self.collapsed_title_area()?.pixels(metrics);
+        let area = self.pane_area(&self.focus)?;
+        if area.w >= 2 && area.h >= 2 {
+            clip.origin.y += pane_border_offsets(area, &self.bordered_areas(), metrics).0;
+        }
+        Some(clip)
     }
 }
 

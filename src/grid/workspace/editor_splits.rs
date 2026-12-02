@@ -1,6 +1,6 @@
 //! The split tree and grid geometry of one Tabpage's editor area.
 
-use crate::grid::render::Rect;
+use crate::grid::render::{PANE_COLUMN_GAP as COLUMN_GAP, Rect};
 
 /// An editor window's stable identity within a project.
 pub(super) type PaneId = usize;
@@ -8,8 +8,6 @@ pub(super) type PaneId = usize;
 /// Preferred pane size with room for the border, gutter and visible document text.
 const MIN_WIDTH: usize = 12;
 const MIN_HEIGHT: usize = 4;
-/// Grid columns reserved between side-by-side editor panes.
-const COLUMN_GAP: usize = 1;
 
 /// Dimension divided between sibling editor panes.
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]

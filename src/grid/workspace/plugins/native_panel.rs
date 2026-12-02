@@ -22,7 +22,7 @@ impl Workspace {
         if !self.plugins.surface.focused || self.plugins.open {
             return None;
         }
-        let viewport = self.plugins.surface.native()?.cursor_viewport()?;
+        let viewport = self.plugins.surface.native()?.cursor_viewport(self.metrics)?;
         Some(NativeCursorScroll {
             panel: viewport.panel.entity_id(),
             row: viewport.scroll?.position(),
@@ -46,7 +46,7 @@ impl Workspace {
             .plugins
             .surface
             .native()
-            .and_then(|panel| panel.cursor_viewport())
+            .and_then(|panel| panel.cursor_viewport(self.metrics))
         else {
             return;
         };

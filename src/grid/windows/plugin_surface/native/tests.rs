@@ -3,6 +3,16 @@ use super::input::difference_starts;
 use super::*;
 use nanobug_plugin_sdk::panel::{ChangeKind, LineMark};
 
+/// Native caret fixtures use the same row and font measurements as their border geometry.
+fn cursor_metrics() -> Metrics {
+    Metrics {
+        cw: 9.,
+        lh: 22.,
+        font_size: 16.,
+        origin: gpui::point(gpui::px(0.), gpui::px(0.)),
+    }
+}
+
 /// Lists and file trees expose the same visible row caret through the public navigation path.
 #[test]
 fn native_cursor_follows_list_rows_and_hides_outside_the_scrolled_body() {
@@ -41,7 +51,10 @@ fn native_cursor_follows_list_rows_and_hides_outside_the_scrolled_body() {
         });
         panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 0.);
         let first_y = if file_tree { 4. } else { 5. };
-        assert_eq!(panel.caret(&spacing), Some((6., first_y, 1., false, true)));
+        assert_eq!(
+            panel.caret(&spacing, cursor_metrics()),
+            Some((6., first_y, 1., false, true))
+        );
         panel.key(
             &Keystroke::parse("j").unwrap(),
             &spacing,
@@ -49,13 +62,13 @@ fn native_cursor_follows_list_rows_and_hides_outside_the_scrolled_body() {
             0.1,
         );
         assert_eq!(
-            panel.caret(&spacing),
+            panel.caret(&spacing, cursor_metrics()),
             Some((6., first_y + 1., 1., false, true))
         );
         panel.advance(&spacing, ScrollInput::Wheel(20), ScrollInput::Advance, 1.);
         panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 5.);
         assert!(
-            !panel.caret(&spacing).unwrap().4,
+            !panel.caret(&spacing, cursor_metrics()).unwrap().4,
             "an offscreen selected row has no visible cursor"
         );
         panel.key(
@@ -66,7 +79,7 @@ fn native_cursor_follows_list_rows_and_hides_outside_the_scrolled_body() {
         );
         panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 10.);
         assert!(
-            panel.caret(&spacing).unwrap().4,
+            panel.caret(&spacing, cursor_metrics()).unwrap().4,
             "keyboard navigation reveals its cursor again"
         );
     }
@@ -90,29 +103,35 @@ fn native_cursor_menu_owns_navigation_and_restores_the_editor() {
         h: 10,
     });
     panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 0.);
-    let editor_caret = panel.caret(&spacing);
+    let editor_caret = panel.caret(&spacing, cursor_metrics());
     assert!(editor_caret.unwrap().4);
     frame.revision += 1;
     frame.menu = Some(serde_json::from_value(json!({"title":"Operations", "items":(0..20).map(|index| json!({"label":format!("Action {index}"), "action":"pick"})).collect::<Vec<_>>()})).unwrap());
     panel.sync(&frame, 1, "");
-    assert_eq!(panel.caret(&spacing), Some((6., 4., 1., false, true)));
+    assert_eq!(
+        panel.caret(&spacing, cursor_metrics()),
+        Some((6., 4., 1., false, true))
+    );
     panel.key(
         &Keystroke::parse("j").unwrap(),
         &spacing,
         Path::new("."),
         0.1,
     );
-    assert_eq!(panel.caret(&spacing), Some((6., 5., 1., false, true)));
+    assert_eq!(
+        panel.caret(&spacing, cursor_metrics()),
+        Some((6., 5., 1., false, true))
+    );
     panel.advance(&spacing, ScrollInput::Wheel(10), ScrollInput::Advance, 1.);
     panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 5.);
-    assert!(!panel.caret(&spacing).unwrap().4);
+    assert!(!panel.caret(&spacing, cursor_metrics()).unwrap().4);
     panel.key(
         &Keystroke::parse("escape").unwrap(),
         &spacing,
         Path::new("."),
         5.1,
     );
-    assert_eq!(panel.caret(&spacing), editor_caret);
+    assert_eq!(panel.caret(&spacing, cursor_metrics()), editor_caret);
 }
 
 /// A collapsed editor keeps a navigable title caret without exposing its hidden text caret.
@@ -133,14 +152,41 @@ fn native_cursor_collapsed_title_does_not_point_into_hidden_text() {
         w: 40,
         h: 2,
     });
-    assert_eq!(panel.caret(&spacing), Some((8., 3., 1., false, true)));
+    assert_eq!(
+        panel.caret(&spacing, cursor_metrics()),
+        Some((8., 3., 1., false, true))
+    );
     panel.layout(Rect {
         x: 5,
         y: 3,
         w: 0,
         h: 0,
     });
-    assert!(panel.caret(&spacing).is_none_or(|caret| !caret.4));
+    assert!(
+        panel
+            .caret(&spacing, cursor_metrics())
+            .is_none_or(|caret| !caret.4)
+    );
+
+    // A middle collapsed title follows its shifted top border while keeping its hidden body empty.
+    let mut upper = frame.panes[0].clone();
+    upper.id = "upper".into();
+    let mut lower = frame.panes[0].clone();
+    lower.id = "lower".into();
+    frame.panes.extend([upper, lower]);
+    frame.layout = serde_json::from_value(json!({"type":"split", "axis":"vertical", "children":
+        (["upper", "text", "lower"].map(|id| json!({"size":{"type":"fixed", "value":2}, "node":{"type":"pane", "id":id}})))
+    })).unwrap();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect {
+        x: 5,
+        y: 3,
+        w: 40,
+        h: 6,
+    });
+    let caret = panel.caret(&spacing, cursor_metrics()).unwrap();
+    assert!((caret.1 * 22. - (5. * 22. - 2.8)).abs() < 0.001);
+    assert_eq!(panel.body_area("text").unwrap().h, 0);
 }
 
 /// The published shape keeps a header/summary above a nested detail window.
@@ -178,7 +224,7 @@ fn nested_windows_keep_summary_and_equal_diff_panes_inside_both_borders() {
     let new = panel.pane_area("new").unwrap();
     let old = panel.pane_area("old").unwrap();
     assert_eq!((summary.x, summary.y, summary.w, summary.h), (7, 5, 96, 2));
-    assert_eq!((new.x, new.y, new.w, new.h), (9, 9, 46, 30));
+    assert_eq!((new.x, new.y, new.w, new.h), (9, 9, 45, 30));
     assert_eq!((old.x, old.y, old.w, old.h), (55, 9, 46, 30));
     assert_eq!(
         panel.body_area("history").map(|area| (area.y, area.h)),

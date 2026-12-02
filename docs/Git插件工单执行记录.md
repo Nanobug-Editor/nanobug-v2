@@ -129,3 +129,14 @@ Git ZIP 为 844,202 字节，SHA256 `D7F906EBC0AF849242466637D25ACF57DB172856ECC
 - 根目录 `./Build.ps1` 成功，正常关闭、替换并重启便携版。产物大小：`Nanobug.exe` 86,235,648 字节、`nanobug-plugin-runtime.exe` 53,765,120 字节、`Nanobug-Windows-Preview.zip` 47,637,925 字节。日志 `C:/Users/Tmiracle/.codex/work/git-native-cursor-build.log`。
 
 原工作区 162 个范围外文件的哈希保持不变；两个已有未提交改动的工作区适配文件只移植本轮增量，源码组织文档只追加光标职责。已有 Git 0.1.3 安装包保持不变，较大差异预览的既有 UI fuel 限制仍按上节记录。
+
+## Git 窗口间距与编辑器一致
+
+原生面板复用编辑器窗口的布局间距：横向分配先预留一列，纵向保留原网格行数，描边通过同一像素偏移维持相等净空。已有公式与常量提升到 `grid/render/pane_geometry.rs`，编辑器和原生面板共享；Inline、按钮、紧凑状态文本不参与窗口邻接。历史内嵌 Frame 的两格内距、折叠侧栏两行边框和零行正文保持原结构。
+
+Spec 审查发现边框移动后折叠标题光标需要同步，已让 caret 与实际像素 clip 共用 `collapsed_title_clip`，并将工作区光标裁剪接到该结果。中间折叠窗格的标题上移与正文高度已有验证；Standards 与 Spec 最终复核无待修问题。两份工作区已有未提交内容仅移植本轮接口增量，其余旧修改保持独立。
+
+- 原生局部 12 项通过，包含极小尺寸嵌套边界和折叠标题光标。
+- 隔离候选完整 `cargo test --workspace --locked`：743 通过、166 默认忽略、0 失败；日志 `C:/Users/Tmiracle/.codex/work/git-window-spacing-full-tests-final.log`。共享几何沿用原编辑器的多字号净空回归。
+- 最终真实 ZIP 原生完整流程 1/1 通过，36.45 秒，核对历史/工作区文件列与双栏之间各一列、竖向连续网格、两行折叠、原光标与交互；日志 `C:/Users/Tmiracle/.codex/work/git-window-spacing-native-verified.log`。插件仍为原 0.1.3 ZIP，不涉及契约或业务更改。
+- 根目录 `./Build.ps1` 成功并正常替换、重启便携版；最终 `Nanobug.exe` 86,277,120 字节，`nanobug-plugin-runtime.exe` 53,765,120 字节，`Nanobug-Windows-Preview.zip` 47,652,766 字节。日志 `C:/Users/Tmiracle/.codex/work/git-window-spacing-build-final.log`。

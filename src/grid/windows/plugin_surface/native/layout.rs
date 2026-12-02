@@ -1,5 +1,6 @@
 //! Grid allocation for the panel and its native action menu.
 use super::*;
+use crate::grid::render::PANE_COLUMN_GAP;
 
 /// Allocate clips before measuring text so a long value never consumes another column's share.
 pub(super) fn column_slots(
@@ -35,6 +36,22 @@ pub(super) fn column_slots(
 }
 
 impl NativePanel {
+    /// Only painted borders participate in shared seams; containers cannot see invisible inline rows.
+    pub(super) fn bordered_areas(&self) -> Vec<Rect> {
+        self.frames
+            .iter()
+            .map(|frame| frame.area)
+            .chain(self.frame.panes.iter().filter_map(|pane| {
+                let area = self.pane_area(&pane.id)?;
+                (!self.inline.contains(&pane.id)
+                    && !matches!(pane.content, Content::Buttons { .. })
+                    && (!matches!(pane.content, Content::Label { .. }) || area.h > 2))
+                    .then_some(area)
+            }))
+            .filter(|area| area.w >= 2 && area.h >= 2)
+            .collect()
+    }
+
     /// Content rectangle for a declared pane; inline leaves do not reserve a second border.
     pub(super) fn content_area(&self, id: &str) -> Option<Rect> {
         let area = self.areas.get(id).copied()?;
@@ -141,7 +158,12 @@ impl NativePanel {
                         })
                         .sum::<usize>()
                         .max(1);
-                    let available = total.saturating_sub(fixed);
+                    let gap = match axis {
+                        Axis::Horizontal => PANE_COLUMN_GAP,
+                        Axis::Vertical => 0,
+                    };
+                    let gaps = gap * children.len().saturating_sub(1);
+                    let available = total.saturating_sub(fixed.saturating_add(gaps));
                     let mut used = 0;
                     let mut allocated_weight = 0;
                     for child in children {
@@ -167,7 +189,7 @@ impl NativePanel {
                             },
                         };
                         visit(&child.node, bounds, output, inline, frames);
-                        used += amount;
+                        used = (used + amount).saturating_add(gap).min(total);
                     }
                 }
             }

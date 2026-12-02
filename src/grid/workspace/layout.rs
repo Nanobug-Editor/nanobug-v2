@@ -1,7 +1,11 @@
 //! Pane focus, cell rectangles, popup placement and close button geometry.
 
 use super::Workspace;
-use crate::grid::render::{Metrics, Rect, solid_stroke_width};
+pub(super) use crate::grid::render::pane_border_offsets;
+use crate::grid::render::{
+    Metrics, PANE_BOTTOM_INSET_ROWS, PANE_COLUMN_GAP, Rect, solid_stroke_width,
+    stacked_path_insets,
+};
 use crate::ui::components::grid_dialog::GridDialog;
 use gpui::{Bounds, Pixels, Point, Window, point, px};
 use std::ops::Range;
@@ -15,8 +19,6 @@ pub(super) const OUTER_INSET_Y: f32 = 5.;
 const CAPTION_EXTRA_Y: f32 = 4.;
 /// Minimum visible gap on each side of the pane grid, in grid rows.
 const MIN_PANE_OUTER_GAP_ROWS: f32 = 0.25;
-/// Clearance below the content viewport at the exterior bottom edge, in grid rows.
-const PANE_BOTTOM_INSET_ROWS: f32 = 0.25;
 /// The workspace's shared status and command row.
 pub(super) const FOOTER_ROWS: usize = 1;
 /// Space above and below the status badge fills within the row, in logical pixels.
@@ -83,7 +85,7 @@ pub(super) fn split_panes(
         );
         (Rect { h: manager, ..area }, Rect { h: editor, ..area })
     } else {
-        let (manager, editor) = split_sizes(area.w - 1, sidebar, (16, 29));
+        let (manager, editor) = split_sizes(area.w - PANE_COLUMN_GAP, sidebar, (16, 29));
         (Rect { w: manager, ..area }, Rect { w: editor, ..area })
     };
     let (first, mut second) = if editor_first {
@@ -94,7 +96,7 @@ pub(super) fn split_panes(
     if stacked {
         second.y += first.h;
     } else {
-        second.x += first.w + 1;
+        second.x += first.w + PANE_COLUMN_GAP;
     }
     if editor_first {
         (second, first)
@@ -208,42 +210,6 @@ fn vertical_geometry(height: Pixels, line_height: f32, font_size: f32) -> (usize
         px(grid_origin_y),
         px(footer_top),
     )
-}
-
-/// Distances from a stacked seam to the top and bottom path centerlines.
-/// The title edge gets half a stroke less, and the lower edge gets the same amount more.
-fn stacked_path_insets(metrics: Metrics) -> (Pixels, Pixels) {
-    let column = px(metrics.cw);
-    let half_stroke = solid_stroke_width(metrics.font_size) * 0.5;
-    (column - half_stroke, column + half_stroke)
-}
-
-/// Return signed vertical shifts of `area`'s paths at stacked seams and the exterior bottom.
-pub(super) fn pane_border_offsets(
-    area: Rect,
-    panes: &[Rect],
-    metrics: Metrics,
-) -> (Pixels, Pixels) {
-    if area.w == 0 || area.h == 0 {
-        return (px(0.), px(0.));
-    }
-    let mut offsets = (px(0.), px(metrics.lh * (PANE_BOTTOM_INSET_ROWS - 0.5)));
-    let (top, bottom) = stacked_path_insets(metrics);
-    let half_row = px(metrics.lh * 0.5);
-    for neighbor in panes.iter().filter(|neighbor| {
-        neighbor.w > 0
-            && neighbor.h > 0
-            && neighbor.x < area.x + area.w
-            && area.x < neighbor.x + neighbor.w
-    }) {
-        if neighbor.y + neighbor.h == area.y {
-            offsets.0 = top - half_row;
-        }
-        if area.y + area.h == neighbor.y {
-            offsets.1 = half_row - bottom;
-        }
-    }
-    offsets
 }
 
 /// Convert a logical stacked divider `seam` to the blank area between its two painted paths.

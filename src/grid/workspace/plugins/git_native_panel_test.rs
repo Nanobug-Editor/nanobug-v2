@@ -711,6 +711,27 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             })
             .await?;
             inspect_native(app, "working-diff").await?;
+            step(app, window, |workspace, _, _| {
+                let panel = workspace
+                    .plugins
+                    .surface
+                    .native()
+                    .context("working comparison")?;
+                let files = panel
+                    .pane_area("work-files")
+                    .context("working file column")?;
+                let new = panel.pane_area("new").context("working new side")?;
+                let old = panel.pane_area("old").context("working old side")?;
+                ensure!(
+                    files.x + files.w + 1 == new.x && new.x + new.w + 1 == old.x,
+                    "working comparison must reserve one grid column between sibling windows"
+                );
+                ensure!(
+                    files.y == new.y && new.y == old.y && files.h == new.h && new.h == old.h,
+                    "working comparison panes must retain aligned top and bottom edges"
+                );
+                Ok(())
+            })?;
             let work_cursor = observe_native_cursor(app, window, "new", false).await?;
             step(app, window, |workspace, native, cx| {
                 native_key(workspace, "tab", native, cx)
@@ -1136,17 +1157,18 @@ async fn observe_native_cursor(
             window.update(app, |workspace, native, cx| -> Result<_> {
                 let panel = workspace.plugins.surface.native().context("native cursor panel")?;
                 ensure!(panel.focus() == focus && panel.frame().menu.is_some() == menu);
-                let Some(viewport) = panel.cursor_viewport() else { return Ok(None); };
+                let Some(viewport) = panel.cursor_viewport(workspace.metrics) else { return Ok(None); };
                 let Some((x, y, _, _, visible)) = workspace.plugin_caret() else { return Ok(None); };
                 let Some(space) = workspace.last_cursor_space else { return Ok(None); };
                 ensure!(space != CursorSpace::PluginInput,
                     "native {focus} cursor still uses the legacy one-line plugin input coordinate space");
                 if !visible { return Ok(None); }
-                let (body, clip, _) = workspace.plugin_cursor_panel().context("native cursor owner")?;
-                ensure!(body.entity_id() == viewport.panel.entity_id() && clip == viewport.area,
+                let (body, area, clip) = workspace.plugin_cursor_panel().context("native cursor owner")?;
+                ensure!(body.entity_id() == viewport.panel.entity_id() && area == viewport.area
+                    && clip == Some(viewport.clip),
                     "native caret effects must use its actually painted layer and viewport");
                 let point = workspace.metrics.at(x, y);
-                ensure!(viewport.area.pixels(workspace.metrics).contains(&point),
+                ensure!(viewport.clip.contains(&point),
                     "native {focus} cursor escaped its visible viewport");
                 // Avoid the idle blink hiding a valid cursor during a pixel assertion.
                 workspace.cursor.update(cx, |cursor, cx| cursor.activity(native, cx));
@@ -1384,10 +1406,18 @@ fn verify_sidebar_windows(workspace: &Workspace, expanded: &str) -> Result<()> {
         .surface
         .native()
         .context("native sidebar")?;
+    let mut previous: Option<crate::grid::render::Rect> = None;
     for id in ["tags", "local", "remote", "commit"] {
         let area = panel
             .pane_area(id)
             .with_context(|| format!("sidebar {id}"))?;
+        if let Some(previous) = previous {
+            ensure!(
+                previous.x == area.x && previous.w == area.w && previous.y + previous.h == area.y,
+                "stacked sidebar windows must share grid seams; their outlines provide the visible spacing"
+            );
+        }
+        previous = Some(area);
         let body = crate::grid::windows::editor::EditorWindow::body(area);
         if id == expanded {
             ensure!(body.h > 0, "expanded {id} must expose its content");
@@ -1506,10 +1536,17 @@ fn verify_nested_history(
     }
     ensure!(files.x == message.x && files.w == message.w && files.y + files.h == message.y);
     ensure!(
-        files.y == new.y && files.x + files.w == new.x && message.y + message.h == new.y + new.h
+        files.y == new.y
+            && files.x + files.w + 1 == new.x
+            && message.y + message.h == new.y + new.h,
+        "history file/message column must keep one grid column before the comparison"
     );
     ensure!(
-        new.y == old.y && new.h == old.h && new.x + new.w == old.x && new.w.abs_diff(old.w) <= 1
+        new.y == old.y
+            && new.h == old.h
+            && new.x + new.w + 1 == old.x
+            && new.w.abs_diff(old.w) <= 1,
+        "history comparison sides must share the remaining width around a one-column gap"
     );
     ensure!(
         files.w < new.w,

@@ -206,7 +206,7 @@ impl Workspace {
                 {
                     return CursorSpace::NativePlugin(self.footer_panel.entity_id());
                 }
-                if let Some(viewport) = panel.cursor_viewport() {
+                if let Some(viewport) = panel.cursor_viewport(self.metrics) {
                     return CursorSpace::NativePlugin(viewport.panel.entity_id());
                 }
             }
@@ -468,7 +468,7 @@ impl Workspace {
             .plugins
             .surface
             .native()
-            .and_then(|panel| panel.cursor_viewport())
+            .and_then(|panel| panel.cursor_viewport(self.metrics))
             .filter(|viewport| space == CursorSpace::NativePlugin(viewport.panel.entity_id()));
         let start = if matches!(space, CursorSpace::Start(_)) {
             self.start_layout()
@@ -699,7 +699,7 @@ impl Workspace {
             });
             (
                 Some(viewport.panel.clone()),
-                Some(area.pixels(self.metrics)),
+                Some(viewport.clip),
                 head_clip,
             )
         } else if matches!(

@@ -6,6 +6,7 @@ mod cursor;
 mod geometry;
 mod layer;
 mod outline;
+mod pane_geometry;
 mod panel;
 mod popup;
 mod prompt;
@@ -18,6 +19,9 @@ pub(crate) use geometry::Metrics;
 pub(in crate::grid) use geometry::exposed_regions;
 pub(in crate::grid) use layer::GridLayer;
 pub(in crate::grid) use outline::{OutlineStyle, outline_path, solid_stroke_width};
+pub(in crate::grid) use pane_geometry::{
+    PANE_BOTTOM_INSET_ROWS, PANE_COLUMN_GAP, pane_border_offsets, stacked_path_insets,
+};
 pub(in crate::grid) use panel::sample_waves;
 pub(crate) use panel::{CursorCell, Panel};
 pub(in crate::grid) use popup::{dashed_outline_element, dialog_backdrop, paint_dashed_outline};

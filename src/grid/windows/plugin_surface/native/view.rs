@@ -1,5 +1,6 @@
 //! Retained native grid/editor drawing and pointer geometry.
 use super::*;
+use crate::grid::render::pane_border_offsets;
 impl NativePanel {
     /// Fixed headings from the actual retained chrome layer, excluding scrolling row labels.
     #[cfg(all(test, windows))]
@@ -50,6 +51,7 @@ impl NativePanel {
     ) -> Vec<GridLayer> {
         let mut result = Vec::new();
         let modal = self.menu_open();
+        let bordered_areas = self.bordered_areas();
         self.frame_layers.truncate(self.frames.len());
         for (index, container) in self.frames.iter().enumerate() {
             if self.frame_layers.len() == index {
@@ -67,6 +69,8 @@ impl NativePanel {
                     .is_some_and(|child| area.contains(child.x, child.y));
             let mut chrome = Frame::new(area.w, area.h);
             chrome.border(&container.title, selected, false, spacing);
+            let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
+            chrome.offset_pane_borders(top, bottom);
             let layer = &self.frame_layers[index];
             layer.update(cx, |panel, cx| panel.set(chrome, cx));
             result.push(GridLayer {
@@ -133,6 +137,8 @@ impl NativePanel {
                 );
                 frames.chrome = Frame::new(area.w, area.h);
                 frames.chrome.border(&pane.title, selected, false, spacing);
+                let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
+                frames.chrome.offset_pane_borders(top, bottom);
                 layers
                     .chrome
                     .update(cx, |panel, cx| panel.set(frames.chrome, cx));
@@ -188,6 +194,8 @@ impl NativePanel {
                     );
                 }
             }
+            let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
+            chrome.offset_pane_borders(top, bottom);
             layers.chrome.update(cx, |panel, cx| panel.set(chrome, cx));
             result.push(GridLayer {
                 panel: layers.chrome.clone(),

@@ -57,11 +57,11 @@ impl Workspace {
                     Some(bounds),
                 ));
             }
-            let viewport = native.cursor_viewport()?;
+            let viewport = native.cursor_viewport(self.metrics)?;
             return Some((
                 viewport.panel.clone(),
                 viewport.area,
-                Some(viewport.area.pixels(self.metrics)),
+                Some(viewport.clip),
             ));
         }
         let area = if self.plugins.open {
@@ -118,7 +118,7 @@ impl Workspace {
                 ));
             }
             return panel
-                .caret(&self.spacing)
+                .caret(&self.spacing, self.metrics)
                 .or(Some((0., 0., 1., false, false)));
         }
         if self.plugins.surface.focused && !self.plugins.open {
