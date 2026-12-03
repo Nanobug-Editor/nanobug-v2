@@ -75,7 +75,7 @@ fn native_markdown_preview_clicks_anchors_and_relative_files() -> Result<()> {
                     ensure!(editor.markdown_view_mode() == Some(MarkdownViewMode::Split));
                     Ok::<_, anyhow::Error>((
                         editor.vim().doc.cursor,
-                        editor.buffer().scroll.target(),
+                        editor.buffer().scroll.y().target(),
                     ))
                 })
             })??;
@@ -120,7 +120,7 @@ fn native_markdown_preview_clicks_anchors_and_relative_files() -> Result<()> {
                     let editor = &workspace.projects.active().editor;
                     ensure!(
                         editor.vim().doc.cursor == caret
-                            && editor.buffer().scroll.target() > source_top,
+                            && editor.buffer().scroll.y().target() > source_top,
                         "same-document anchor did not align the source while retaining its caret"
                     );
                     let hit = rendered_link(

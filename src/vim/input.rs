@@ -10,6 +10,23 @@ pub(super) const TRIM_YANK_OPERATOR: char = '\u{1}';
 use unicode_segmentation::UnicodeSegmentation;
 
 impl Vim {
+    /// End a host-dismissed Visual/Select range, retaining gv and marks without running key maps.
+    pub fn end_selection(&mut self) {
+        if !self.mode.is_visual() {
+            return;
+        }
+        let prior = (self.mode, self.anchor, self.doc.cursor, self.doc.revision);
+        self.end_prompt_search();
+        self.mode = Mode::Normal;
+        self.cancel_pending();
+        self.command.clear();
+        self.command_pos = 0;
+        self.command_selection = None;
+        self.filter_range = None;
+        self.clamp_normal();
+        self.track_g_input(prior.0, prior.1, prior.2, prior.3, false);
+    }
+
     /// Feed a sequence of typed graphemes, for callers driving modal commands as text.
     pub fn text(&mut self, text: &str, register: &mut Register) -> Action {
         for key in text.graphemes(true) {

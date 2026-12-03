@@ -37,6 +37,12 @@ impl Engine {
     ) {
         let ServiceRequest { token, operation } = request;
         match operation {
+            Service::HighlightSyntax { request } => {
+                *self.requests.service_pending.entry(key.namespace.clone()).or_default() += 1;
+                self.highlight_syntax(Some(key.instance.project), request,
+                    preview_syntax::Answer::Service(self.finish.clone(), key, generation, token));
+                return;
+            }
             Service::ParseDocument { language } => {
                 self.parse_document(key, generation, token, language);
                 return;
@@ -131,6 +137,7 @@ impl Engine {
                 return;
             }
             Service::ParseDocument { .. }
+            | Service::HighlightSyntax { .. }
             | Service::ReadProjectText { .. }
             | Service::MeasureText { .. }
             | Service::StageSettings { .. }

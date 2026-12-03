@@ -1,10 +1,14 @@
 //! Shared directory reads and reversible file transfers, independent of native windows.
 
 mod listing;
+mod history;
 mod transfer;
+#[cfg(test)]
+mod history_tests;
 
 pub use listing::{DirectoryEntry, DirectoryOptions, read_directory};
-use std::path::PathBuf;
+pub use history::{HistoryOperation, OperationHistory, PreparedHistory};
+use std::path::{Path, PathBuf};
 pub use transfer::{FileTransfers, TransferKind, move_exclusive};
 
 /// A visible filesystem change that open documents and listings must reconcile.
@@ -13,4 +17,31 @@ pub struct PathChange {
     pub from: PathBuf,
     /// Destination after a move; None closes stale documents at the previous path.
     pub to: Option<PathBuf>,
+}
+
+/// Give ordinary and verbatim Windows drive and UNC paths the same lexical spelling.
+/// Callers opening a path must check that this spelling names the intended filesystem entry.
+pub fn normalized_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let mut parts = path.components();
+        if let Some(Component::Prefix(prefix)) = parts.next() {
+            let mut normal = match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:\\", char::from(drive))),
+                Prefix::VerbatimUNC(host, share) => {
+                    let mut normal = std::ffi::OsString::from("\\\\");
+                    normal.push(host);
+                    normal.push("\\");
+                    normal.push(share);
+                    normal.push("\\");
+                    PathBuf::from(normal)
+                }
+                _ => return path.components().collect(),
+            };
+            normal.extend(parts.filter(|part| *part != Component::RootDir));
+            return normal;
+        }
+    }
+    path.components().collect()
 }

@@ -389,3 +389,179 @@ fn tabnew_without_path_starts_blank() -> anyhow::Result<()> {
     assert_eq!(project.editor.vim().doc.text, "keep this file\n");
     Ok(())
 }
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use crate::app::{Restart, RestartTab, prepare_startup_for_test as prepare};
+    use nanobug::plugins::session::Options;
+
+    /// Build an empty isolated plugin profile without depending on the normal installation.
+    fn empty_profile(root: &Path) -> anyhow::Result<Options> {
+        Options::take(
+            &mut vec![
+                "--plugin-profile".into(),
+                root.join("profile").into_os_string(),
+            ],
+            root,
+        )
+    }
+
+    /// Install a local preview fixture into `options` without starting its worker.
+    fn install_preview(options: &Options, root: &Path) -> anyhow::Result<()> {
+        use std::{collections::BTreeSet, io::Write};
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let archive = root.join("image-plugin.zip");
+        let mut zip = ZipWriter::new(std::fs::File::create(&archive)?);
+        zip.start_file("nanobug-plugin.toml", SimpleFileOptions::default())?;
+        zip.write_all(
+            br#"name = "Image"
+id = "image"
+version = "0.1.0"
+permissions = ["read_document"]
+[engines]
+nanobug = "^0.1.1"
+[[modules]]
+id = "preview"
+wasm = "image.wasm"
+provides = ["preview"]
+document_extensions = ["png"]
+"#,
+        )?;
+        zip.start_file("image.wasm", SimpleFileOptions::default())?;
+        zip.write_all(&wat::parse_str(
+            r#"(module
+            (memory (export "memory") 1)
+            (data (i32.const 16) "{}")
+            (func (export "nb_alloc") (param i32) (result i32) i32.const 1024)
+            (func (export "nb_free") (param i32 i32))
+            (func (export "nb_run") (param i32 i32) (result i64) i64.const 68719476738))"#,
+        )?)?;
+        zip.finish()?;
+        let store = options.clone().store()?;
+        store.install(
+            store.prepare(&archive)?,
+            &BTreeSet::from([nanobug_plugin_sdk::Permission::ReadDocument]),
+        )?;
+        Ok(())
+    }
+
+    /// Installed declarations permit an initial image even before any runtime View exists.
+    #[test]
+    fn startup_image_with_installed_provider_opens_before_worker_ready() -> anyhow::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let image = temporary.path().join("image.PNG");
+        std::fs::write(&image, b"\x89PNG\0\xffimage")?;
+        let options = empty_profile(temporary.path())?;
+        install_preview(&options, temporary.path())?;
+        let (tabs, command, blocked) = prepare(vec![image], None, false, &options);
+        assert!(tabs.active().editor.is_image());
+        assert_eq!(tabs.len(), 1);
+        assert!(command.is_none());
+        assert!(blocked.is_empty());
+        Ok(())
+    }
+
+    /// A rejected command-line image creates neither a project tab nor an editing pane.
+    #[test]
+    fn startup_image_without_plugin_keeps_start_page() -> anyhow::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let options = empty_profile(temporary.path())?;
+        for name in ["image.PNG", "image.jpg"] {
+            let image = temporary.path().join(name);
+            std::fs::write(&image, b"\0\xffimage")?;
+            let (tabs, command, blocked) = prepare(vec![image.clone()], None, false, &options);
+            assert!(tabs.start().is_some());
+            assert!(tabs.active_project().is_none());
+            assert_eq!(tabs.len(), 1);
+            assert!(command.is_none());
+            assert_eq!(blocked, vec![image]);
+        }
+        Ok(())
+    }
+
+    /// Filtering an image leaves unrelated file arguments and image-suffixed directories intact.
+    #[test]
+    fn startup_image_filter_preserves_text_and_project_arguments() -> anyhow::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let image = temporary.path().join("image.svg");
+        let text = temporary.path().join("notes.txt");
+        let directory = temporary.path().join("assets.png");
+        std::fs::write(&image, "<svg/>")?;
+        std::fs::write(&text, "kept text")?;
+        std::fs::create_dir(&directory)?;
+        let options = empty_profile(temporary.path())?;
+        let (tabs, _, blocked) = prepare(
+            vec![image.clone(), text.clone(), directory],
+            None,
+            false,
+            &options,
+        );
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(
+            tabs.active().editor.vim().doc.path.as_deref(),
+            Some(text.canonicalize()?.as_path())
+        );
+        assert_eq!(blocked, vec![image]);
+        Ok(())
+    }
+
+    /// Removing the selected image on restart cannot retarget a write command to another file.
+    #[test]
+    fn startup_blocked_restart_image_drops_its_command() -> anyhow::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let image = temporary.path().join("image.webp");
+        let text = temporary.path().join("notes.txt");
+        std::fs::write(&image, b"RIFF\0WEBP")?;
+        std::fs::write(&text, "kept text")?;
+        let options = empty_profile(temporary.path())?;
+        let (tabs, command, blocked) = prepare(
+            Vec::new(),
+            Some(Restart {
+                tabs: vec![RestartTab::File(text), RestartTab::File(image.clone())],
+                selected: 1,
+                command: "write overwritten.txt".into(),
+            }),
+            false,
+            &options,
+        );
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs.start().is_some());
+        assert!(command.is_none());
+        assert_eq!(blocked, vec![image]);
+        Ok(())
+    }
+
+    /// Removing an earlier denied image preserves the selected text tab's restart command.
+    #[test]
+    fn startup_image_filter_rebases_surviving_restart_selection() -> anyhow::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let image = temporary.path().join("image.gif");
+        let text = temporary.path().join("notes.txt");
+        std::fs::write(&image, b"GIF89a")?;
+        std::fs::write(&text, "kept text")?;
+        let options = empty_profile(temporary.path())?;
+        let (tabs, command, blocked) = prepare(
+            Vec::new(),
+            Some(Restart {
+                tabs: vec![
+                    RestartTab::File(image.clone()),
+                    RestartTab::File(text.clone()),
+                ],
+                selected: 1,
+                command: "echo 'ready'".into(),
+            }),
+            false,
+            &options,
+        );
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(
+            tabs.active().editor.vim().doc.path.as_deref(),
+            Some(text.canonicalize()?.as_path())
+        );
+        assert_eq!(command.as_deref(), Some("echo 'ready'"));
+        assert_eq!(blocked, vec![image]);
+        Ok(())
+    }
+}

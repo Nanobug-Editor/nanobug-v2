@@ -1,6 +1,62 @@
 //! Pane selection, corner hit testing and footer clearance regressions.
 
 use super::*;
+use crate::grid::workspace::editor_splits::SplitAxis;
+
+/// Resize bands stay six logical pixels wide and follow the painted pane edges at every font size.
+#[test]
+fn divider_hit_bands_keep_six_pixel_edges() {
+    let upper = Rect {
+        x: 3,
+        y: 2,
+        w: 24,
+        h: 10,
+    };
+    let lower = Rect {
+        y: upper.y + upper.h,
+        ..upper
+    };
+    let column_seam = Rect {
+        x: upper.x + upper.w,
+        w: 1,
+        ..upper
+    };
+    let row_seam = Rect { h: 1, ..lower };
+    for (cw, lh, font_size) in [(4.5, 12., 9.), (9., 21., 16.), (13.5, 30.5, 25.)] {
+        let metrics = Metrics {
+            cw,
+            lh,
+            font_size,
+            origin: point(px(14.25), px(9.5)),
+        };
+        let columns = divider_bounds(SplitAxis::Columns, column_seam, metrics);
+        let midpoint = column_seam.pixels(metrics).center();
+        assert_eq!(columns.size.width, px(6.));
+        assert_eq!(columns.left(), midpoint.x - px(3.));
+        assert_eq!(columns.right(), midpoint.x + px(3.));
+        assert_eq!(columns.top(), upper.pixels(metrics).top());
+        assert_eq!(columns.bottom(), upper.pixels(metrics).bottom());
+        assert!(columns.contains(&point(columns.left() + px(0.01), midpoint.y)));
+        assert!(columns.contains(&point(columns.right() - px(0.01), midpoint.y)));
+        assert!(!columns.contains(&point(columns.left() - px(0.01), midpoint.y)));
+        assert!(!columns.contains(&point(columns.right() + px(0.01), midpoint.y)));
+
+        let rows = divider_bounds(SplitAxis::Rows, row_seam, metrics);
+        let (_, offset) = pane_border_offsets(upper, &[upper, lower], metrics);
+        let painted_bottom = upper.pixels(metrics).bottom() - px(lh * 0.5)
+            + offset
+            + solid_stroke_width(font_size) * 0.5;
+        assert!((rows.top() - painted_bottom).abs() < px(0.001));
+        assert_eq!(rows.size.height, px(6.));
+        assert_eq!(rows.left(), upper.pixels(metrics).left());
+        assert_eq!(rows.right(), upper.pixels(metrics).right());
+        let x = rows.center().x;
+        assert!(rows.contains(&point(x, rows.top() + px(0.01))));
+        assert!(rows.contains(&point(x, rows.bottom() - px(0.01))));
+        assert!(!rows.contains(&point(x, rows.top() - px(0.01))));
+        assert!(!rows.contains(&point(x, rows.bottom() + px(0.01))));
+    }
+}
 
 /// Stacked and side-by-side strokes have equal clearance, with less space on the title side.
 #[test]

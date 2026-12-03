@@ -1,12 +1,13 @@
 //! One retained document viewport, including IME display text and measured caret positions.
 
+use crate::ui::components::grid_view::GridView;
+
 use super::markdown::{MarkdownSource, MarkdownViewport, is_markdown};
 use crate::{
     grid::windows::terminal::Terminal,
     ui::text::{TextSpacing, UNITS_PER_COLUMN},
 };
 use nanobug::{
-    animation::scroll::GridScroll,
     document::Document,
     plugins::session::{DocumentDiagnostics, DocumentPresentation},
     vim::{ExMessageOutput, ExMessageSpan, HighlightStyle, Vim},
@@ -131,14 +132,14 @@ pub(in crate::grid) struct Buffer {
     pub(in crate::grid) vim: Vim,
     /// Terminal screen and process when this buffer is backed by a PTY.
     pub(super) terminal: Option<Terminal>,
+    /// Lazy image resource and this pane's independent preview transform.
+    pub(super) image: Option<super::image::ImagePreview>,
     /// List shown by this read-only buffer and the pane used for jumps.
     pub(super) results: Option<(super::ResultList, usize)>,
-    /// Continuous viewport position with a whole-row destination.
-    pub(in crate::grid) scroll: GridScroll,
+    /// Shared two-axis viewport with independent whole-row and whole-column targets.
+    pub(in crate::grid) scroll: GridView,
     /// Last bound target and the requested row before clamping at a document boundary.
     pub(super) bound_scroll: Option<(usize, isize)>,
-    /// Continuous horizontal offset in base grid columns, independent of logical text columns.
-    pub(in crate::grid) columns: GridScroll,
     /// Markdown mode and scroll position materialized from the current Tabpage.
     pub(super) markdown: MarkdownViewport,
     /// Most recently measured Markdown source rows and their layout inputs.
@@ -205,15 +206,29 @@ impl Buffer {
         view
     }
 
+    /// Open a historical `doc` with the ordinary editor's read-only Vim navigation.
+    pub(in crate::grid) fn read_only_document(doc: Document) -> Self {
+        Self::with_vim(Vim::read_only(doc))
+    }
+
     /// Whether this buffer represents editable text that other panes can display.
     pub(in crate::grid) fn supports_shared_view(&self) -> bool {
         self.terminal.is_none() && !self.vim.is_read_only()
+    }
+
+    /// Whether this text or image buffer can retain independent file views across panes.
+    pub(in crate::grid) fn supports_file_view(&self) -> bool {
+        self.supports_shared_view() || self.vim.doc.is_image()
     }
 
     /// Open a fresh caret and viewport onto this buffer's shared document.
     pub(in crate::grid) fn shared_view(&self) -> Self {
         let mut view = Self::new(self.vim.doc.shared_view());
         view.share_buffer_options(self);
+        view.image = self
+            .image
+            .as_ref()
+            .map(super::image::ImagePreview::shared_view);
         view
     }
 
@@ -235,23 +250,61 @@ impl Buffer {
             Vim::read_only(doc)
         });
         view.terminal = self.terminal.as_ref().map(Terminal::shared_view);
-        if view.terminal.is_some() {
+        view.image = self
+            .image
+            .as_ref()
+            .map(super::image::ImagePreview::shared_view);
+        if view.terminal.is_some() || view.image.is_some() {
             view.share_buffer_options(self);
         }
         view
     }
 
-    /// Share a text buffer or PTY in a new pane with its own local input state.
+    /// Share text, image pixels or a PTY in a new pane with its own local input state.
     pub(in crate::grid) fn split_view(&self) -> Option<Self> {
-        (self.supports_shared_view() || self.terminal.is_some()).then(|| self.preview_view())
+        (self.supports_file_view() || self.terminal.is_some()).then(|| self.preview_view())
     }
 
     /// Incorporate changes from another view, invalidating derived presentation for old text.
     pub(super) fn refresh_shared_document(&mut self) {
+        let prior_path = self.vim.doc.path.clone();
         if self.vim.refresh_shared_document() {
             self.set_presentation(None);
         }
+        if self.vim.doc.is_image() && (self.vim.doc.path != prior_path || self.image.is_none()) {
+            self.reset_image();
+        }
         self.refresh_markdown_folds();
+    }
+
+    /// Materialize a listed file while preserving its stable document number and image safety.
+    pub(in crate::grid) fn load_file_contents(&mut self) -> anyhow::Result<()> {
+        self.vim.doc.load_file_contents()?;
+        if self.vim.doc.is_image() {
+            self.reset_image();
+        }
+        Ok(())
+    }
+
+    /// Release retained file contents and image resources while preserving the buffer number.
+    pub(in crate::grid) fn unload_file_contents(&mut self) {
+        self.vim.doc.unload_file_contents();
+        self.image = None;
+    }
+
+    /// Recreate a lazy image view after its backing filename changes or is reloaded.
+    pub(super) fn reset_image(&mut self) {
+        if self.vim.doc.is_image() && !self.vim.is_read_only() {
+            let document = std::mem::replace(&mut self.vim.doc, Document::new(""));
+            self.vim = Vim::read_only(document);
+        }
+        self.image = self
+            .vim
+            .doc
+            .path
+            .clone()
+            .filter(|_| self.vim.doc.is_image())
+            .map(super::image::ImagePreview::new);
     }
 
     /// Start editing `doc` with a fresh Vim state and viewport.
@@ -261,14 +314,26 @@ impl Buffer {
 
     /// Put `vim` in a fresh viewport with a unique buffer identity.
     pub(super) fn with_vim(vim: Vim) -> Self {
+        let vim = if vim.doc.is_image() && !vim.is_read_only() {
+            Vim::read_only(vim.doc)
+        } else {
+            vim
+        };
+        let image = vim
+            .doc
+            .path
+            .clone()
+            .filter(|_| vim.doc.is_image())
+            .map(super::image::ImagePreview::new);
         let mut buffer = Self {
             id: NEXT_BUFFER_ID.fetch_add(1, Ordering::Relaxed),
             vim,
             terminal: None,
+            image,
             results: None,
-            scroll: GridScroll::default(),
+            scroll: GridView::default()
+                .scroll_x(crate::ui::components::grid_view::ScrollMode::Auto),
             bound_scroll: None,
-            columns: GridScroll::default(),
             markdown: MarkdownViewport::default(),
             wraps: RefCell::new(None),
             restored_wrap_byte: None,
@@ -685,12 +750,12 @@ impl Buffer {
 
     /// Number of retained columns before the first visible text column.
     pub(in crate::grid) fn left_padding(&self) -> usize {
-        self.columns.first_cell().min(TEXT_OVERSCAN)
+        self.scroll.x().first_cell().min(TEXT_OVERSCAN)
     }
 
     /// Text panel's horizontal displacement from its clip, in base grid columns.
     pub(in crate::grid) fn text_displacement(&self) -> f32 {
-        self.left_padding() as f32 + self.columns.fraction()
+        self.left_padding() as f32 + self.scroll.x().fraction()
     }
 }
 

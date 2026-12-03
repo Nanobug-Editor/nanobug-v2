@@ -2,6 +2,9 @@
 use super::cursor::Spring;
 use std::ops::Range;
 
+mod viewport;
+pub use viewport::{ScrollMode, ScrollViewport};
+
 /// Complete rows kept between the caret and a scrollable edge.
 const ROW_CARET_MARGIN: usize = 3;
 /// Complete display columns kept between the caret and a scrollable edge.
@@ -29,6 +32,8 @@ pub enum ScrollInput {
 /// Smooth movement along one viewport axis, with a whole-cell logical target.
 #[derive(Default)]
 pub struct GridScroll {
+    /// Axis policy shared by every viewport; direct motion requests obey `None` too.
+    mode: ScrollMode,
     /// Continuous offset and velocity in cells.
     spring: Spring,
     /// Integer destination.
@@ -46,6 +51,34 @@ pub struct GridScroll {
 }
 
 impl GridScroll {
+    /// Return the configured capability, independent of current content size.
+    pub fn mode(&self) -> ScrollMode {
+        self.mode
+    }
+
+    /// Whether wheel motion still owns this axis, including its deceleration frames.
+    pub fn wheel_active(&self) -> bool {
+        self.wheeling
+    }
+
+    /// Whether this axis accepts scrolling at its last measured content boundary.
+    pub fn accepts_scroll(&self) -> bool {
+        match self.mode {
+            ScrollMode::None => false,
+            ScrollMode::Auto => self.maximum > 0,
+            ScrollMode::Scroll => true,
+        }
+    }
+
+    /// Adopt `mode`; disabling an axis clears its animation and wheel ownership at `now`.
+    fn set_mode(&mut self, mode: ScrollMode, now: f64) {
+        self.mode = mode;
+        if mode == ScrollMode::None {
+            self.snap(0, now);
+            self.maximum = 0;
+        }
+    }
+
     /// Update a viewport of `height` rows over `rows` content rows at monotonic `now`.
     /// `input` chooses the scroll intent and `caret` names the row to keep visible, if present.
     /// Return the new caret row and the animated offset in rows, excluding any jump needed to reveal it.
@@ -70,6 +103,11 @@ impl GridScroll {
         now: f64,
         margin: usize,
     ) -> (Option<usize>, f32) {
+        if self.mode == ScrollMode::None || height == 0 {
+            self.snap(0, now);
+            self.maximum = 0;
+            return (caret, 0.);
+        }
         let height = height.max(1);
         let full_top = rows.saturating_sub(height);
         let maximum = match input {
@@ -82,7 +120,7 @@ impl GridScroll {
         let before = self.spring.value;
         let previous_target = self.target;
         let target = match input {
-            ScrollInput::Advance => self.target,
+            ScrollInput::Advance => self.target.min(maximum),
             ScrollInput::Position(top) | ScrollInput::PositionWithTail(top) => {
                 self.wheeling = false;
                 top
@@ -142,6 +180,11 @@ impl GridScroll {
         columns: Option<usize>,
         now: f64,
     ) -> f32 {
+        if self.mode == ScrollMode::None || width == 0 {
+            self.snap(0, now);
+            self.maximum = 0;
+            return 0.;
+        }
         let width = width.max(1);
         let full_maximum = columns.map_or(self.maximum, |columns| columns.saturating_sub(width));
         let maximum = match input {
@@ -154,7 +197,7 @@ impl GridScroll {
         let before = self.spring.value;
         let previous_target = self.target;
         let target = match input {
-            ScrollInput::Advance => self.target,
+            ScrollInput::Advance => self.target.min(maximum),
             ScrollInput::Position(first) | ScrollInput::PositionWithTail(first) => {
                 self.wheeling = false;
                 first.min(maximum)
@@ -177,6 +220,8 @@ impl GridScroll {
                 target
             }
         };
+        // A resize or shorter line can remove overflow while Reveal still owns the axis.
+        let target = target.min(maximum);
         let limits = caret.as_ref().filter(|_| !self.wheeling).map(|caret| {
             let end = caret.end.min(caret.start + width);
             (end.saturating_sub(width), caret.start)
@@ -307,6 +352,11 @@ impl GridScroll {
 
     /// Integrate the old destination, then request integer `target` within `maximum` at `now`.
     pub fn request(&mut self, target: usize, maximum: usize, now: f64) {
+        let maximum = if self.mode == ScrollMode::None {
+            0
+        } else {
+            maximum
+        };
         self.advance(now);
         self.maximum = maximum;
         self.target = target.min(maximum);
@@ -358,6 +408,11 @@ impl GridScroll {
     /// Follow an already animated `position` from another viewport within `maximum`.
     /// Use fractional cells while it moves, then settle on the nearest whole cell at `now`.
     pub fn follow(&mut self, position: f32, maximum: usize, moving: bool, now: f64) {
+        let maximum = if self.mode == ScrollMode::None {
+            0
+        } else {
+            maximum
+        };
         let position = f64::from(position).clamp(0., maximum as f64);
         self.maximum = maximum;
         self.target = position.round() as usize;
@@ -373,10 +428,16 @@ impl GridScroll {
     }
     /// Restore an inactive buffer directly to its integer `cell` at `now`.
     pub fn snap(&mut self, cell: usize, now: f64) {
+        let cell = if self.mode == ScrollMode::None {
+            0
+        } else {
+            cell
+        };
         self.target = cell;
         self.maximum = self.maximum.max(cell);
         self.spring.snap(cell as f64);
         self.last_time = now;
         self.wheeling = false;
+        self.tail = false;
     }
 }

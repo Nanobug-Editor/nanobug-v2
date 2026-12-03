@@ -109,7 +109,8 @@ fn capture_hover_body(
     Ok(image::imageops::crop_imm(&frame, left, top, right - left, bottom - top).to_image())
 }
 
-/// Wait for the live subscriber to publish `phase` to `window`, then capture its footer.
+/// Wait for the live subscriber to publish `phase` to `window`, verify loading-hint visibility,
+/// then capture the same lower-right body region for both visible and dismissed states.
 /// An optional `sample` name requests a full-size PNG in the configured artifact directory.
 async fn capture_rust_status(
     app: &AsyncApp,
@@ -120,16 +121,51 @@ async fn capture_rust_status(
     let expected = phase.map(|phase| ("rust-analyzer", phase));
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let (actual, bounds, scale) = app.update(|app| {
+        let (actual, hint, bounds, scale) = app.update(|app| {
             window.update(app, |workspace, native, _| {
+                let right = native.viewport_size().width;
+                let bottom = workspace.footer_bounds().top();
+                let bounds = Bounds::from_corners(
+                    point(
+                        (right - px(workspace.metrics.cw * 64.)).max(px(0.)),
+                        (bottom - px(workspace.metrics.lh * 10.)).max(px(0.)),
+                    ),
+                    point(right, bottom),
+                );
                 (
                     workspace.active_language_server_status(),
-                    workspace.footer_bounds(),
+                    workspace.language_loading_hint_area().map(|area| {
+                        let mut bounds = area.pixels(workspace.metrics);
+                        // The final grid row extends below its visible border stroke.
+                        bounds.size.height += workspace.corner_hint_viewport().1
+                            - px(workspace.metrics.lh / 2.)
+                            + crate::grid::render::solid_stroke_width(workspace.metrics.font_size)
+                                / 2.;
+                        bounds
+                    }),
+                    bounds,
                     native.scale_factor(),
                 )
             })
         })?;
         if actual == expected {
+            let loading = matches!(
+                phase,
+                Some(LanguageServerPhase::Starting | LanguageServerPhase::Indexing)
+            );
+            ensure!(
+                hint.is_some() == loading,
+                "Language loading hint visibility disagrees with {actual:?}: {hint:?}"
+            );
+            if let Some(hint) = hint {
+                ensure!(
+                    hint.left() >= bounds.left()
+                        && hint.top() >= bounds.top()
+                        && hint.right() <= bounds.right()
+                        && hint.bottom() <= bounds.bottom(),
+                    "Language loading hint must fit in the lower-right body, above the footer: hint={hint:?}, body={bounds:?}"
+                );
+            }
             // Explicit capture can occur before GPUI invalidates this window's cached scene.
             app.update(|app| window.update(app, |_, native, _| native.refresh()))?;
             let frame = capture_frame(app, window)?;
@@ -140,14 +176,15 @@ async fn capture_rust_status(
                 fs::create_dir_all(&path)?;
                 frame.save(path.join(format!("{sample}.png")))?;
             }
-            let top = (f32::from(bounds.top()) * scale).floor() as u32;
-            let bottom = (f32::from(bounds.bottom()) * scale).ceil() as u32;
+            let device = |value: Pixels| (f32::from(value) * scale).round() as u32;
+            let (left, right) = (device(bounds.left()), device(bounds.right()));
+            let (top, bottom) = (device(bounds.top()), device(bounds.bottom()));
             ensure!(
-                top < bottom && bottom <= frame.height(),
-                "Footer outside native frame"
+                left < right && right <= frame.width() && top < bottom && bottom <= frame.height(),
+                "Loading hint capture region outside native frame"
             );
             return Ok(
-                image::imageops::crop_imm(&frame, 0, top, frame.width(), bottom - top).to_image(),
+                image::imageops::crop_imm(&frame, left, top, right - left, bottom - top).to_image(),
             );
         }
         ensure!(
@@ -191,10 +228,11 @@ async fn while_rust_indexing(
     }
 }
 
-/// Verify background Rust indexing, early editor responses, and launch failure in the footer.
+/// Verify the loading hint during background Rust indexing, early editor responses, and dismissal.
 #[test]
 #[ignore = "requires Windows GPUI, matching runtime, rust-analyzer on PATH, and NANOBUG_RUST_PLUGIN_ZIP"]
-fn native_rust_analyzer_status_changes_in_footer() -> Result<()> {
+fn native_rust_analyzer_loading_hint_tracks_background_status() -> Result<()> {
+    use crate::grid::workspace::layout::Focus;
     use LanguageServerPhase::{Failed, Indexing, Ready, Starting};
 
     let temp = tempfile::tempdir()?;
@@ -263,7 +301,7 @@ fn native_rust_analyzer_status_changes_in_footer() -> Result<()> {
                 workspace.sync(native, cx);
                 Ok(workspace.projects.active().plugin_scope)
             })?;
-            let disabled = capture_rust_status(app, window, None, None).await?;
+            capture_rust_status(app, window, None, None).await?;
             step(app, window, |workspace, _, _| {
                 workspace
                     .plugins
@@ -279,6 +317,19 @@ fn native_rust_analyzer_status_changes_in_footer() -> Result<()> {
             let indexing =
                 capture_rust_status(app, window, Some(Indexing), Some("rust-analyzer-indexing"))
                     .await?;
+            ensure!(
+                starting != indexing,
+                "The loading hint did not repaint from starting to indexing"
+            );
+            step(app, window, |workspace, _, _| {
+                workspace.projects.active_mut().focus_pane(Focus::Manager);
+                ensure!(
+                    workspace.language_loading_hint_area().is_some(),
+                    "Background indexing must remain visible while Explorer owns focus"
+                );
+                workspace.projects.active_mut().focus_pane(Focus::Editor);
+                Ok(())
+            })?;
             let indexing_started = Instant::now();
             step(app, window, |workspace, native, cx| {
                 let vim = &mut workspace.projects.active_mut().editor.buffer_mut().vim;
@@ -362,10 +413,9 @@ fn native_rust_analyzer_status_changes_in_footer() -> Result<()> {
             })
             .await?;
             let definition_seen = indexing_started.elapsed();
-            let ready =
-                capture_rust_status(app, window, Some(Ready), Some("rust-analyzer-ready")).await?;
+            capture_rust_status(app, window, Some(Ready), Some("rust-analyzer-ready")).await?;
             eprintln!(
-                "Rust footer indexing to edit {:.0?}, completion {:.0?}, gd {:.0?}, ready {:.0?}",
+                "Rust loading hint indexing to edit {:.0?}, completion {:.0?}, gd {:.0?}, ready {:.0?}",
                 edit_seen,
                 completion_seen,
                 definition_seen,
@@ -430,9 +480,7 @@ fn native_rust_analyzer_status_changes_in_footer() -> Result<()> {
                     .send(Action::SetProjectExecution(scope, true))?;
                 Ok(())
             })?;
-            let failed =
-                capture_rust_status(app, window, Some(Failed), Some("rust-analyzer-failed"))
-                    .await?;
+            capture_rust_status(app, window, Some(Failed), Some("rust-analyzer-failed")).await?;
             step(app, window, |workspace, _, _| {
                 ensure!(
                     workspace
@@ -449,13 +497,6 @@ fn native_rust_analyzer_status_changes_in_footer() -> Result<()> {
                 Ok(())
             })?;
 
-            let rendered = [disabled, starting, indexing, ready, failed];
-            for (index, frame) in rendered.iter().enumerate() {
-                ensure!(
-                    rendered[..index].iter().all(|other| other != frame),
-                    "The native footer did not repaint for status frame {index}"
-                );
-            }
             Ok(())
         },
     )
@@ -797,7 +838,14 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                             < 2. * row_height,
                     "The popup must reserve less vertical room for chrome than before"
                 );
-                let editor_top = workspace.projects.active().editor.buffer().scroll.target();
+                let editor_top = workspace
+                    .projects
+                    .active()
+                    .editor
+                    .buffer()
+                    .scroll
+                    .y()
+                    .target();
                 ensure!(
                     editor_top > 0,
                     "Editor must be able to page up at the initial position"
@@ -812,7 +860,9 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                     .context("Paging and wheeling at the top must keep the popup open")?;
                 ensure!(popup.scroll_target() == 0 && popup.scroll_position() == 0.);
                 let buffer = workspace.projects.active().editor.buffer();
-                ensure!(buffer.vim.doc.cursor == cursor && buffer.scroll.target() == editor_top);
+                ensure!(
+                    buffer.vim.doc.cursor == cursor && buffer.scroll.y().target() == editor_top
+                );
 
                 wheel_rows(workspace, body_clip.center(), -0.5, native, cx);
                 ensure!(
@@ -844,7 +894,8 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                         ensure!(popup.scroll_target() == target);
                         let buffer = workspace.projects.active().editor.buffer();
                         ensure!(
-                            buffer.vim.doc.cursor == cursor && buffer.scroll.target() == editor_top,
+                            buffer.vim.doc.cursor == cursor
+                                && buffer.scroll.y().target() == editor_top,
                             "The editor moved during the hover animation"
                         );
                         let position = popup.scroll_position();
@@ -940,7 +991,9 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                     .context("Paging and wheeling at the bottom must keep the popup open")?;
                 ensure!(popup.scroll_target() == last && popup.scroll_position() == last as f64);
                 let buffer = workspace.projects.active().editor.buffer();
-                ensure!(buffer.vim.doc.cursor == cursor && buffer.scroll.target() == editor_top);
+                ensure!(
+                    buffer.vim.doc.cursor == cursor && buffer.scroll.y().target() == editor_top
+                );
 
                 keys(workspace, &["pageup"], native, cx);
                 let popup = workspace
@@ -956,12 +1009,28 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 ensure!(vim.doc.path.as_ref() == Some(&source) && vim.doc.cursor == cursor);
                 keys(workspace, &["pagedown"], native, cx);
                 ensure!(
-                    workspace.projects.active().editor.buffer().scroll.target() > editor_top,
+                    workspace
+                        .projects
+                        .active()
+                        .editor
+                        .buffer()
+                        .scroll
+                        .y()
+                        .target()
+                        > editor_top,
                     "PageDown must page the editor after closing the popup",
                 );
                 keys(workspace, &["pageup"], native, cx);
                 ensure!(
-                    workspace.projects.active().editor.buffer().scroll.target() == editor_top,
+                    workspace
+                        .projects
+                        .active()
+                        .editor
+                        .buffer()
+                        .scroll
+                        .y()
+                        .target()
+                        == editor_top,
                     "PageUp must page the editor after closing the popup",
                 );
                 workspace
@@ -1006,10 +1075,18 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                         && !popup.bounds().contains(&outside),
                     "The outside wheel point must hit editor text beyond the popup"
                 );
-                let before = editor.buffer().scroll.target();
+                let before = editor.buffer().scroll.y().target();
                 wheel_rows(workspace, outside, -3., native, cx);
                 ensure!(
-                    workspace.projects.active().editor.buffer().scroll.target() > before,
+                    workspace
+                        .projects
+                        .active()
+                        .editor
+                        .buffer()
+                        .scroll
+                        .y()
+                        .target()
+                        > before,
                     "Wheeling over the editor outside the popup must scroll the editor"
                 );
                 ensure!(
@@ -1632,7 +1709,7 @@ fn native_rust_analyzer_completes_diagnoses_and_navigates_unsaved_rust() -> Resu
             )
             .await?;
 
-            // The footer test exercises requests during indexing. These longer editing checks
+            // The loading-hint test exercises requests during indexing. These longer editing checks
             // begin after initial project loading to exercise ready-state editor behavior.
             until(app, window, "Rust language server ready", |workspace| {
                 Ok(workspace.active_language_server_status()

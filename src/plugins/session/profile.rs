@@ -16,6 +16,7 @@ use std::{
 };
 
 /// Plugin storage and SDK policy selected for this editor invocation.
+#[derive(Clone)]
 pub struct Options {
     /// Explicit profile for all plugin data, when supplied on the command line.
     root: Option<PathBuf>,
@@ -28,6 +29,20 @@ pub struct Options {
 }
 
 impl Options {
+    /// Check installed preview declarations for `path` before any project or worker starts.
+    /// Uses this invocation's profile and permissions; registry errors remain distinguishable.
+    pub fn can_preview_file(&self, path: &Path) -> Result<bool> {
+        if !self.enabled {
+            return Ok(false);
+        }
+        let store = self.clone().store()?;
+        Ok(crate::plugins::preview::supports_file_preview(
+            &store.list()?,
+            store.compatibility(),
+            path,
+        ))
+    }
+
     /// Consume plugin flags in `args`, resolving profile and trace paths relative to `cwd`.
     pub fn take(args: &mut Vec<OsString>, cwd: &Path) -> Result<Self> {
         let mut root = None;
@@ -101,7 +116,7 @@ impl Options {
         ))
     }
 
-    /// Open the installation beside `editor`, importing any previous state from `legacy`.
+    /// Open the plugin installation for `editor`, importing previous state from `legacy`.
     /// `debug` keeps plugin data in its own `plugins` directory.
     fn store_for_editor(
         self,
@@ -109,15 +124,13 @@ impl Options {
         legacy: Option<&Path>,
         debug: bool,
     ) -> Result<InstallStore> {
-        let directory = editor
-            .parent()
-            .context("Editor installation directory is unavailable")?;
+        let directory = crate::app_data::storage_root_for(editor)?;
         let installation = directory.join("plugins");
         if debug && self.root.is_none() {
             return self.open_profile(&installation);
         }
         let installation = resolve_prefix(&installation)?;
-        let data = resolve_prefix(&crate::app_data::directory_for(editor)?)?;
+        let data = resolve_prefix(&directory.join("data"))?;
         let state = resolve_prefix(&data.join("plugins"))?;
         if let Some(root) = &self.root {
             let root = resolve_prefix(root)?;

@@ -107,6 +107,15 @@ pub(super) struct DividerHit {
     anchors: [PaneId; 2],
 }
 
+/// Height of a bottom pane in framed grid rows, measured from the lower edge on window resizes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TrailingHeight {
+    /// Only the branch containing this pane retains the preferred height.
+    pane: PaneId,
+    /// Preferred outer height after the most recent divider or keyboard resize.
+    rows: usize,
+}
+
 /// A leaf editor or two neighboring subtrees within this Tabpage.
 #[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 enum Node {
@@ -118,6 +127,9 @@ enum Node {
         first_size: Option<usize>,
         /// Relative extents used until the split is explicitly resized.
         weights: [usize; 2],
+        /// Runtime size policy of a bottom panel. The page saves its last visible text height.
+        #[serde(skip)]
+        trailing_height: Option<TrailingHeight>,
     },
 }
 
@@ -203,6 +215,7 @@ impl Node {
                     children,
                     first_size: None,
                     weights: [1, 1],
+                    trailing_height: None,
                 };
             }
             Self::Split { children, .. } => {
@@ -264,16 +277,23 @@ impl Node {
         }
     }
 
-    /// Resolve this split's first-child extent to its allowed cell range.
-    fn preferred_first(
+    /// Resolve the leading extent and divider limits for painting, dragging and keyboard resizing.
+    fn allocation(
         length: usize,
         axis: SplitAxis,
+        children: &[Box<Node>; 2],
         first_size: Option<usize>,
         weights: [usize; 2],
-        (minimum, maximum): (usize, usize),
-    ) -> usize {
-        let preferred = first_size.unwrap_or_else(|| axis.weighted_first(length, weights));
-        preferred.clamp(minimum, maximum)
+        trailing: Option<TrailingHeight>,
+    ) -> Option<(usize, (usize, usize))> {
+        let (minimum, maximum) = Self::limits(axis, children, length)?;
+        let preferred =
+            if let Some(height) = trailing.filter(|height| children[1].contains(height.pane)) {
+                length.saturating_sub(height.rows)
+            } else {
+                first_size.unwrap_or_else(|| axis.weighted_first(length, weights))
+            };
+        Some((preferred.clamp(minimum, maximum), (minimum, maximum)))
     }
 
     /// Visit visible editors and their dividers. If neither sibling fits, give `area` to the active side.
@@ -291,10 +311,17 @@ impl Node {
                 children,
                 first_size,
                 weights,
+                trailing_height,
             } => {
                 let length = axis.length(area);
-                if let Some(limits) = Self::limits(*axis, children, length) {
-                    let first = Self::preferred_first(length, *axis, *first_size, *weights, limits);
+                if let Some((first, _)) = Self::allocation(
+                    length,
+                    *axis,
+                    children,
+                    *first_size,
+                    *weights,
+                    *trailing_height,
+                ) {
                     divider(*axis, axis.divider(area, first), children);
                     for (child, area) in children.iter().zip(axis.divide(area, first)) {
                         child.place(area, active, pane, divider);
@@ -321,6 +348,7 @@ impl Node {
             children,
             first_size,
             weights,
+            trailing_height,
         } = self
         else {
             return false;
@@ -330,14 +358,20 @@ impl Node {
             return false;
         };
         let length = axis.length(area);
-        let Some(limits) = Self::limits(*axis, children, length) else {
+        let Some((first, limits)) = Self::allocation(
+            length,
+            *axis,
+            children,
+            *first_size,
+            *weights,
+            *trailing_height,
+        ) else {
             // A compacted split has no divider, but the visible branch can have its own.
             let visible = usize::from(children[1].contains(active));
             return before == visible
                 && after == visible
                 && children[visible].move_divider(area, active, hit, x, y);
         };
-        let first = Self::preferred_first(length, *axis, *first_size, *weights, limits);
         if before == after {
             let child_area = axis.divide(area, first)[before];
             return children[before].move_divider(child_area, active, hit, x, y);
@@ -350,6 +384,9 @@ impl Node {
             return false;
         }
         *first_size = Some(next);
+        if let Some(height) = trailing_height {
+            height.rows = length - next;
+        }
         true
     }
 
@@ -360,16 +397,23 @@ impl Node {
             children,
             first_size,
             weights,
+            trailing_height,
         } = self
         else {
             return false;
         };
         let child = usize::from(!children[0].contains(target));
         let length = axis.length(area);
-        let Some(limits) = Self::limits(*axis, children, length) else {
+        let Some((first, limits)) = Self::allocation(
+            length,
+            *axis,
+            children,
+            *first_size,
+            *weights,
+            *trailing_height,
+        ) else {
             return children[child].resize(area, target, dimension, delta);
         };
-        let first = Self::preferred_first(length, *axis, *first_size, *weights, limits);
         let child_area = axis.divide(area, first)[child];
         if children[child].resize(child_area, target, dimension, delta) {
             return true;
@@ -389,6 +433,9 @@ impl Node {
             return false;
         }
         *first_size = Some(next);
+        if let Some(height) = trailing_height {
+            height.rows = length - next;
+        }
         true
     }
 
@@ -399,6 +446,7 @@ impl Node {
             children,
             first_size,
             weights,
+            ..
         } = self
         else {
             return false;
@@ -526,8 +574,24 @@ impl EditorSplits {
             children,
             first_size: None,
             weights: [1, 1],
+            trailing_height: None,
         };
         self.focus(new_id)
+    }
+
+    /// Size the newly opened outer bottom pane in grid rows, including its frame.
+    pub(super) fn set_bottom_height(&mut self, rows: usize) {
+        if let Node::Split {
+            axis: SplitAxis::Rows,
+            trailing_height,
+            ..
+        } = &mut self.root
+        {
+            *trailing_height = Some(TrailingHeight {
+                pane: self.active,
+                rows,
+            });
+        }
     }
 
     /// Close the active leaf and focus the promoted sibling if it was not the only editor.
@@ -625,6 +689,7 @@ impl EditorSplits {
             children,
             first_size: None,
             weights: [1, 1],
+            trailing_height: None,
         };
         true
     }
@@ -891,6 +956,18 @@ mod tests {
         assert_eq!(splits.divider_rects(compact).len(), 1);
         assert!(!splits.move_divider(compact, column, 0, 0));
         assert!(splits.move_divider(compact, row, 0, AREA.y + 10));
+    }
+
+    /// Fit the bottom pane around the other editors and restore its preferred height on expansion.
+    #[test]
+    fn bottom_pane_keeps_its_height_across_window_resizes() {
+        let mut splits = EditorSplits::new(0);
+        assert!(splits.split(1, SplitAxis::Rows, false, AREA));
+        assert!(splits.split_edge(2, SplitAxis::Rows, false, AREA));
+        splits.set_bottom_height(9);
+        assert_eq!(splits.rect(2, Rect { h: 12, ..AREA }).unwrap().h, 4);
+        assert_eq!(splits.rect(2, Rect { h: 10, ..AREA }).unwrap().h, 6);
+        assert_eq!(splits.rect(2, Rect { h: 100, ..AREA }).unwrap().h, 9);
     }
 
     #[test]

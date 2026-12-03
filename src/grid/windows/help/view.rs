@@ -12,7 +12,7 @@ use crate::{
         windows::WindowFrame,
     },
     ui::{
-        text::{TextSpacing, UNITS_PER_COLUMN},
+        text::{LabelStyle, TextSpacing, UNITS_PER_COLUMN},
         theme::{ACCENT, GOLD, MUTED, SELECTION, TEXT},
     },
 };
@@ -36,7 +36,7 @@ pub(in crate::grid) struct HelpFrames {
     pub chrome: Frame,
     /// Clipped shortcut rows.
     pub body: Frame,
-    /// Inactive scope title and its separator, composited at half opacity.
+    /// Empty retained layer; title opacity is applied within `chrome` for shared border measurement.
     pub dim_title: Frame,
     /// Search icon, query and buttons while the filter prompt is active.
     pub search: Option<Frame>,
@@ -216,7 +216,7 @@ impl HelpWindow {
                 list_frame(list, body, spacing)
             };
 
-        let mut dim_title = Frame::new(area.w, 1);
+        let dim_title = Frame::new(area.w, 1);
         let global = list.scope() == Scope::Global;
         let chrome = Frame::with_title(
             area,
@@ -228,20 +228,20 @@ impl HelpWindow {
                 let mut end = None;
                 for (index, text, part) in titles.visible() {
                     if let Some(previous) = end {
-                        dim_title.label(
+                        frame.styled_title_separator(
                             0,
-                            previous..part.start,
-                            titles.separator(),
+                            previous..previous + titles.separator_columns(),
                             color,
                             spacing,
+                            LabelStyle::Dimmed,
                         );
                     }
-                    let title = if index == usize::from(global) {
-                        &mut *frame
+                    let style = if index == usize::from(global) {
+                        LabelStyle::Text
                     } else {
-                        &mut dim_title
+                        LabelStyle::Dimmed
                     };
-                    end = Some(title.label(0, part, text, color, spacing));
+                    end = Some(frame.styled_label(0, part, text, color, spacing, style));
                 }
                 end.unwrap_or(start)
             },
@@ -316,7 +316,7 @@ impl HelpWindow {
 
 /// Draw the retained rows of `list` inside `body` with measured `spacing`.
 fn list_frame(list: &HelpList, body: Rect, spacing: &TextSpacing) -> Frame {
-    let first = list.scroll.first_cell();
+    let first = list.scroll.y().first_cell();
     let mut rows = Frame::viewport(body.w, body.h + 1, first);
     if list.len() == 0 {
         rows.label(

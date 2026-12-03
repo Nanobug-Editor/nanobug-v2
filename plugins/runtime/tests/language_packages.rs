@@ -396,6 +396,7 @@ fn exercise(
     };
     assert!(module.accepts_document(document.path.as_deref()), "{id}");
     let mut input = Input {
+        syntax_highlighting: false,
         document: Some(document.clone()),
         document_filetype: None,
         document_sql_dialect: None,
@@ -404,6 +405,9 @@ fn exercise(
         draft: Default::default(),
         viewport: None,
         canvas_sync: None,
+        ui_state_enabled: false,
+        ui_state: None,
+        native_panel_contract: None,
         open_documents: Vec::new(),
     };
 
@@ -613,6 +617,7 @@ fn release_python_explicit_filetype_with_no_extension() {
         text: "def title():\n    return '中文'\n".into(),
     };
     let mut input = Input {
+        syntax_highlighting: false,
         document: Some(doc.clone()),
         document_filetype: Some("python".into()),
         document_sql_dialect: None,
@@ -621,6 +626,9 @@ fn release_python_explicit_filetype_with_no_extension() {
         draft: String::new(),
         viewport: None,
         canvas_sync: None,
+        ui_state_enabled: false,
+        ui_state: None,
+        native_panel_contract: None,
         open_documents: Vec::new(),
     };
     let opened = result(

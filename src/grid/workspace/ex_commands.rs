@@ -374,6 +374,11 @@ impl Workspace {
     /// Select `selector` in the current window using the current Session's shared buffers.
     pub(super) fn select_ex_buffer(&mut self, selector: &str) {
         let number = resolve_buffer(self.projects.active(), selector);
+        if number.is_some_and(|number| {
+            !self.allow_split_file_open(&SplitDocument::SessionBuffer(number))
+        }) {
+            return;
+        }
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         let project = self.projects.active_mut();
         project.status.clear();
@@ -400,6 +405,9 @@ impl Workspace {
         } else {
             (index + count % len) % len
         };
+        if !self.allow_split_file_open(&SplitDocument::SessionBuffer(numbers[index])) {
+            return;
+        }
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         self.projects
             .active_mut()

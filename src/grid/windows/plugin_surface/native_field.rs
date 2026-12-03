@@ -35,6 +35,41 @@ pub(in crate::grid) struct NativeField {
 }
 
 impl NativeField {
+    /// Track semantic text, selection and horizontal scroll independently of published scenes.
+    pub(in crate::grid) fn backdrop_revision(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        self.line.text.as_str().hash(&mut hash);
+        self.selection.hash(&mut hash);
+        self.preedit.hash(&mut hash);
+        f32::from(self.scroll).to_bits().hash(&mut hash);
+        hash.finish()
+    }
+
+    /// Preserve the host text and its current selection in a dialog's background snapshot.
+    pub(in crate::grid) fn stamp_backdrop(
+        &self,
+        raster: &mut crate::ui::backdrop::BackdropRaster<'_>,
+        style: Style,
+    ) {
+        let origin = self.area.origin - point(self.scroll, px(0.));
+        if self.focused && !self.selection.is_empty() {
+            raster.fill(
+                self.range_bounds(origin, &self.selection)
+                    .intersect(&self.clip),
+                style.tint(SELECTION),
+            );
+        }
+        super::canvas::stamp_native_line(
+            &self.line,
+            origin,
+            self.area.size.height,
+            self.color,
+            self.clip,
+            raster,
+        );
+    }
+
     /// Approximate host field and caret storage, excluding GPUI's shared shaped glyph cache.
     pub(in crate::grid) fn owned_layout_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + std::mem::size_of_val(self.carets.as_ref())

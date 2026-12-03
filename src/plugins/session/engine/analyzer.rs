@@ -88,6 +88,7 @@ impl Engine {
         let mut visible = BTreeMap::new();
         let mut semantic = BTreeMap::new();
         let mut statuses = BTreeMap::<u64, LanguageServerStatus>::new();
+        let mut loading = BTreeMap::new();
         let mut errors = BTreeMap::new();
         for key in keys {
             let project = self.projects[&key.instance.project].clone();
@@ -292,20 +293,25 @@ impl Engine {
                     .any(|attached| same_snapshot(attached, document))
                     .then_some((document.opening, path))
             });
+            let status = LanguageServerStatus {
+                document: current_document.map(|(opening, path)| (opening, path.clone())),
+                name: binding.kind.name(),
+                phase: binding.phase,
+            };
+            // Loading belongs to every live binding, even when another server owns the file.
+            if matches!(
+                binding.phase,
+                LanguageServerPhase::Starting | LanguageServerPhase::Indexing
+            ) {
+                loading.insert(key.clone(), status.clone());
+            }
             // A server for the selected document takes priority over a project startup.
             if (starts_early || current_document.is_some())
                 && statuses
                     .get(&project.id)
                     .is_none_or(|status| status.document.is_none() && current_document.is_some())
             {
-                statuses.insert(
-                    project.id,
-                    LanguageServerStatus {
-                        document: current_document.map(|(opening, path)| (opening, path.clone())),
-                        name: binding.kind.name(),
-                        phase: binding.phase,
-                    },
-                );
+                statuses.insert(project.id, status);
             }
             self.analyzers.insert(key, binding);
         }
@@ -331,6 +337,10 @@ impl Engine {
         self.view.semantic_syntax = semantic;
         if self.view.language_servers != statuses {
             self.view.language_servers = statuses;
+            self.changed = true;
+        }
+        if self.view.language_server_loading != loading {
+            self.view.language_server_loading = loading;
             self.changed = true;
         }
         if self.view.analyzer_errors != errors {
@@ -790,7 +800,166 @@ fn diagnostics(text: &str, items: &[Value]) -> Vec<Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::{
+        package::{InstallStore, Installed},
+        session::{Project, engine::runtime::Runtime, language_server_configs},
+    };
     use serde_json::json;
+
+    /// Attach a process-free `phase` fixture for module `name` in project `project`.
+    /// Retaining a binding exercises normal publication without launching an executable.
+    fn loading_binding(
+        engine: &mut Engine,
+        project: u64,
+        name: &str,
+        phase: LanguageServerPhase,
+    ) -> Key {
+        let package: Installed = serde_json::from_value(json!({
+            "release": {
+                "manifest": {
+                    "name": name, "id": name, "version": "0.1.0", "engines": { "nanobug": "*" },
+                    "modules": [{ "id": "complete", "language_server": "typescript" }]
+                },
+                "digest": "", "files": {}, "source": "test"
+            },
+            "grants": ["read_document", "run_tool"], "previous": null, "enabled": true
+        }))
+        .unwrap();
+        let config = language_server_configs([&package], project).remove(0);
+        let key = config.key;
+        let module = config.module.clone();
+        engine
+            .records
+            .insert(key.namespace.clone(), Arc::new(package));
+        engine.lifecycle.runtimes.insert(
+            key.namespace.clone(),
+            Runtime {
+                generation: 1,
+                ..Runtime::default()
+            },
+        );
+        engine.lifecycle.wanted.insert(key.clone(), module);
+        engine.view.modules.insert(key.clone(), State::Ready);
+        engine.analyzers.insert(
+            key.clone(),
+            Binding {
+                root: engine.projects[&project].root.clone(),
+                kind: Server::Typescript,
+                automatic_exclusions: Arc::default(),
+                server_id: 1,
+                generation: 1,
+                sql_generation: None,
+                server: None,
+                phase,
+                documents: Vec::new(),
+                languages: BTreeMap::new(),
+                saves: BTreeMap::new(),
+                diagnostics: BTreeMap::new(),
+                semantics: BTreeMap::new(),
+                calls: BTreeMap::new(),
+                error: None,
+            },
+        );
+        key
+    }
+
+    /// Loading from every binding remains visible even while the selected server stays Ready.
+    #[test]
+    fn language_server_loading_tracks_all_bindings_and_publishes_completion() {
+        use LanguageServerPhase::{Failed, Indexing, Ready, Starting};
+        let directory = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new(InstallStore::new(directory.path().join("plugins")), true);
+        for id in [1, 2] {
+            let root = directory.path().join(id.to_string());
+            engine
+                .project_execution
+                .insert(query::project_key(&root), true);
+            engine.projects.insert(
+                id,
+                Project {
+                    id,
+                    document: Some(Arc::new(DocumentSnapshot {
+                        path: Some(root.join("main.fixture")),
+                        opening: id,
+                        revision: 1,
+                        text: "let value = 1;".into(),
+                    })),
+                    root,
+                    open_documents: Vec::new(),
+                },
+            );
+        }
+        let selected = loading_binding(&mut engine, 1, "alpha", Ready);
+        let loading = loading_binding(&mut engine, 1, "beta", Indexing);
+        let other = loading_binding(&mut engine, 2, "gamma", Starting);
+        // Only alpha owns the selected file; HashMap iteration must not choose this fixture's winner.
+        engine
+            .lifecycle
+            .wanted
+            .get_mut(&loading)
+            .unwrap()
+            .document_extensions
+            .insert("rs".into());
+        engine.sync_analyzers();
+        assert_eq!(engine.view.language_servers[&1].phase, Ready);
+        assert_eq!(engine.view.language_server_loading.len(), 2);
+        assert!(!engine.view.language_server_loading.contains_key(&selected));
+        assert_eq!(
+            engine.view.language_server_loading[&loading].phase,
+            Indexing
+        );
+        assert_eq!(engine.view.language_server_loading[&other].phase, Starting);
+        assert_eq!(
+            engine.view.language_servers[&1].document,
+            Some((1, engine.projects[&1].root.join("main.fixture")))
+        );
+        assert_eq!(engine.view.language_server_loading[&loading].document, None);
+
+        let selected_status = engine.view.language_servers.clone();
+        engine.changed = false;
+        engine.sync_analyzers();
+        assert!(
+            !engine.changed,
+            "unchanged loading must not publish redundant updates"
+        );
+        engine.analyzer_event(&loading, 1, Event::Phase(Ready));
+        engine.sync_analyzers();
+        assert!(
+            engine.changed,
+            "a non-selected server completing must notify the UI"
+        );
+        assert_eq!(engine.view.language_servers, selected_status);
+        assert!(!engine.view.language_server_loading.contains_key(&loading));
+        assert!(engine.view.language_server_loading.contains_key(&other));
+
+        // An attached server remains independently visible without a selected document.
+        engine.projects.get_mut(&1).unwrap().document = None;
+        engine.analyzer_event(&loading, 1, Event::Phase(Starting));
+        engine.sync_analyzers();
+        assert_eq!(
+            engine.view.language_server_loading[&loading].phase,
+            Starting
+        );
+        assert_eq!(engine.view.language_server_loading[&loading].document, None);
+        assert!(!engine.view.language_servers.contains_key(&1));
+
+        engine.analyzer_event(&loading, 1, Event::Failed("test transport failure".into()));
+        engine.sync_analyzers();
+        assert_eq!(engine.analyzers[&loading].phase, Failed);
+        assert!(!engine.view.language_server_loading.contains_key(&loading));
+        assert_eq!(
+            engine.view.analyzer_errors[&loading],
+            "test transport failure"
+        );
+        engine.projects.remove(&2);
+        engine.changed = false;
+        engine.sync_analyzers();
+        assert!(
+            engine.changed,
+            "closing a project must clear its loading notification"
+        );
+        assert!(engine.view.language_server_loading.is_empty());
+    }
 
     /// A UTF-16 surrogate pair before a diagnostic shifts its UTF-8 byte range on screen.
     #[test]

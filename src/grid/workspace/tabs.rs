@@ -23,7 +23,12 @@ use nanobug::{
     animation::cursor::Spring,
     i18n::{self, Locale},
 };
-use std::{ops::Range, time::Instant};
+use std::{
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    ops::Range,
+    time::Instant,
+};
 
 /// Space on each side of a tab name, in narrow grid columns.
 const TAB_PADDING: usize = 2;
@@ -381,6 +386,59 @@ impl TabBar {
             )
             .filter(|(_, target)| target.w > 0)
             .map(move |(target, rect)| (target, rect.pixels(metrics)))
+    }
+
+    /// Fingerprint retained panels, strip geometry and selection through `cx` for backdrop reuse.
+    pub(super) fn backdrop_revision(&self, cx: &App) -> u64 {
+        let mut hash = DefaultHasher::new();
+        self.labels.read(cx).backdrop_revision().hash(&mut hash);
+        self.covered.read(cx).backdrop_revision().hash(&mut hash);
+        self.layout.map(|layout| layout.0).hash(&mut hash);
+        self.project_cols.hash(&mut hash);
+        for edge in &self.edges {
+            edge.value.to_bits().hash(&mut hash);
+        }
+        for target in self.target {
+            target.to_bits().hash(&mut hash);
+        }
+        style(cx).cursor().hash(&mut hash);
+        hash.finish()
+    }
+
+    /// Stamp the retained labels and current selection at `metrics` into `raster`.
+    /// `window` and `cx` supply the same glyphs and palette as normal painting; animation stays sampled.
+    pub(super) fn stamp_backdrop(
+        &self,
+        metrics: Metrics,
+        raster: &mut crate::ui::backdrop::BackdropRaster<'_>,
+        window: &Window,
+        cx: &App,
+    ) {
+        let header = Rect {
+            x: 0,
+            y: 0,
+            w: self.layout.map_or(0, |layout| layout.0),
+            h: 1,
+        }
+        .pixels(metrics);
+        if header.is_empty() {
+            return;
+        }
+        self.labels
+            .read(cx)
+            .stamp_backdrop(header, header, raster, window, cx);
+        let left = self.edges[0].value.clamp(0., self.project_cols as f64) as f32;
+        let right = self.edges[1]
+            .value
+            .clamp(left as f64, self.project_cols as f64) as f32;
+        let block =
+            Bounds::from_corners(metrics.at(left, 0.), metrics.at(right, 1.)).intersect(&header);
+        if !block.is_empty() {
+            raster.fill(block, (style(cx).cursor() << 8) | 0xff);
+            self.covered
+                .read(cx)
+                .stamp_backdrop(header, block, raster, window, cx);
+        }
     }
 
     /// Draw the block and masked text at `metrics`, advancing animation in `window` through `cx`.

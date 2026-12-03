@@ -69,8 +69,10 @@ pub(super) struct PickerSession {
     mode: PickerMode,
     /// Logical browsing state.
     pub(super) state: FilePicker,
-    /// Picker border and directory rows, also used by cursor effects.
+    /// Fixed picker border, headings and footer.
     pub(super) panel: Entity<Panel>,
+    /// Directory rows and preview gutter, clipped independently for each column.
+    pub(super) content_panel: Entity<Panel>,
     /// Right-column text and syntax colors.
     pub(super) text_panel: Entity<Panel>,
     /// Current mode's bottom shortcut row.
@@ -95,8 +97,13 @@ pub(super) struct PickerSession {
 
 impl PickerSession {
     /// Retained layers share the workspace grid for painting and pointer hit testing.
-    pub(super) fn panels(&self) -> [&Entity<Panel>; 3] {
-        [&self.panel, &self.text_panel, &self.message_panel]
+    pub(super) fn panels(&self) -> [&Entity<Panel>; 4] {
+        [
+            &self.panel,
+            &self.content_panel,
+            &self.text_panel,
+            &self.message_panel,
+        ]
     }
 
     /// Start a session in `mode` with retained panels using grid `metrics` and workspace `cx`.
@@ -105,6 +112,7 @@ impl PickerSession {
             mode,
             state: FilePicker::default(),
             panel: cx.new(|_| Panel::new(metrics)),
+            content_panel: cx.new(|_| Panel::new(metrics)),
             text_panel: cx.new(|_| Panel::new(metrics)),
             footer_panel: cx.new(|_| Panel::new(metrics)),
             message_panel: cx.new(|_| Panel::new(metrics)),
@@ -345,18 +353,29 @@ impl Workspace {
     /// Refresh picker and floating panels through `cx`, clamping resized viewports.
     pub(super) fn refresh_file_picker(&mut self, cx: &mut Context<Self>) {
         let layout = self.file_picker_layout();
+        let now = self.scroll_epoch.elapsed().as_secs_f64();
         let active = !self.help.is_open() && !self.small_modal_open();
         let Some(session) = &mut self.file_picker else {
             return;
         };
         let frame = if let Some(file) = &session.focused {
+            session.state.advance_file_parent(layout, now);
+            let content = session
+                .state
+                .file_content_frame(layout, &file.path, &self.spacing);
+            session
+                .content_panel
+                .update(cx, |panel, cx| panel.set(content, cx));
             file.refresh(layout, active, &self.spacing, &session.text_panel, cx);
             session
                 .state
                 .file_frame(layout, &file.path, file.status(), active, &self.spacing)
         } else {
-            session.state.reveal(layout.current.h);
-            session.state.scroll_preview(0, layout.preview.h);
+            session.state.advance(layout, now);
+            let content = session.state.content_frame(layout, active, &self.spacing);
+            session
+                .content_panel
+                .update(cx, |panel, cx| panel.set(content, cx));
             if let Some(frame) = session.state.text_frame(layout, &self.spacing) {
                 session
                     .text_panel
@@ -393,16 +412,48 @@ impl Workspace {
             clip: None,
         }];
         if let Some(file) = &session.focused {
-            file.layers(layout, self.metrics, &session.text_panel, &mut layers);
-        } else if session.state.delete.is_none()
-            && matches!(session.state.preview, Preview::Text(_))
-        {
-            let bounds = layout.text_area().pixels(self.metrics);
+            let mut bounds = layout.area.pixels(self.metrics);
+            bounds.origin.y -= gpui::px(session.state.views[0].y().fraction() * self.metrics.lh);
+            bounds.size.height += gpui::px(self.metrics.lh);
+            let clip = Rect {
+                x: layout.area.x + layout.parent.x,
+                y: layout.area.y + layout.parent.y,
+                ..layout.parent
+            };
             layers.push(GridLayer {
-                panel: session.text_panel.clone(),
+                panel: session.content_panel.clone(),
                 bounds,
-                clip: Some(bounds),
+                clip: Some(clip.pixels(self.metrics)),
             });
+            file.layers(layout, self.metrics, &session.text_panel, &mut layers);
+        } else {
+            for (index, rect) in [layout.parent, layout.current, layout.preview]
+                .into_iter()
+                .enumerate()
+            {
+                let mut bounds = layout.area.pixels(self.metrics);
+                bounds.origin.y -=
+                    gpui::px(session.state.views[index].y().fraction() * self.metrics.lh);
+                bounds.size.height += gpui::px(self.metrics.lh);
+                let clip = Rect {
+                    x: layout.area.x + rect.x,
+                    y: layout.area.y + rect.y,
+                    ..rect
+                };
+                layers.push(GridLayer {
+                    panel: session.content_panel.clone(),
+                    bounds,
+                    clip: Some(clip.pixels(self.metrics)),
+                });
+            }
+            if session.state.delete.is_none() && matches!(session.state.preview, Preview::Text(_)) {
+                layers.push(GridLayer::scrolled(
+                    &session.text_panel,
+                    layout.text_area(),
+                    session.state.views[2].y().fraction(),
+                    self.metrics,
+                ));
+            }
         }
         layers.push(GridLayer {
             panel: session.footer_panel.clone(),
@@ -476,7 +527,7 @@ impl Workspace {
         }
         session.preview = None;
         session.preview_path = target.as_ref().map(|(path, _)| path.clone());
-        session.state.preview_first = 0;
+        session.state.reset_preview_scroll();
         session.state.preview = Preview::Empty;
         let Some((path, directory)) = target else {
             return;
@@ -823,7 +874,7 @@ impl Workspace {
                 }
                 if !paths.is_empty() {
                     paths.sort();
-                    session.state.preview_first = 0;
+                    session.state.reset_preview_scroll();
                     session.state.delete = Some(Delete {
                         paths,
                         permanent: command == "D",
@@ -952,15 +1003,12 @@ impl Workspace {
             return;
         }
         if !entry.directory
+            && !nanobug::document::is_image_path(&entry.path)
             && (matches!(state.preview, Preview::Unavailable)
                 || Preview::requires_system_open(&entry.path))
         {
-            self.show_picker_message(
-                MessageLevel::Error,
-                i18n::text("picker.use_external").into(),
-                window,
-                cx,
-            );
+            let path = entry.path.clone();
+            self.warn_file_open(&path);
             self.sync(window, cx);
             return;
         }
@@ -976,6 +1024,10 @@ impl Workspace {
             session.focused = None;
             self.last_cursor_space = None;
             self.browse_picker(Browse::Path(path.to_path_buf(), None), window, cx);
+            return;
+        }
+        if !path.is_dir() && !self.allow_file_open(path) {
+            self.sync(window, cx);
             return;
         }
         let result = fs::canonicalize(path)
@@ -1015,7 +1067,7 @@ impl Workspace {
     ) {
         let state = &mut self.file_picker.as_mut().expect("active picker").state;
         let delete = state.delete.take();
-        state.preview_first = 0;
+        state.reset_preview_scroll();
         if let Some(delete) = delete.filter(|_| confirm) {
             self.run_picker_operation(Operation::Delete(delete), window, cx);
         } else {
@@ -1039,9 +1091,27 @@ impl Workspace {
             .collect::<Vec<_>>();
         let session = self.file_picker.as_mut().expect("active picker");
         let directory = session.state.directory().map(Path::to_path_buf);
+        let history_scope = directory.as_ref().map(|directory| {
+            roots
+                .iter()
+                .filter(|root| directory.starts_with(root))
+                .max_by_key(|root| root.components().count())
+                .cloned()
+                .unwrap_or_else(|| directory.clone())
+        });
+        let history = self
+            .file_history
+            .store
+            .as_ref()
+            .zip(history_scope)
+            .map(|(store, scope)| {
+                nanobug::filesystem::OperationHistory::new(store.clone(), scope)
+                    .with_roots(roots.clone())
+            });
         let previous = session.state.entry().map(|entry| entry.path.clone());
         let extensions = session.extensions();
         let mut transfers = std::mem::take(&mut session.transfers);
+        transfers.set_history(history);
         session.state.busy = true;
         let worker = cx.background_executor().spawn(async move {
             let refresh = !matches!(operation, Operation::External(_));
@@ -1189,7 +1259,14 @@ impl Workspace {
         }
         session.state.goto = false;
         if layout.current.contains(x, y) {
-            let row = session.state.first + y - layout.current.y;
+            let local_y = (f32::from(event.position.y - self.metrics.origin.y) / self.metrics.lh)
+                - (layout.area.y + layout.current.y) as f32;
+            let Some(row) = session.state.views[1]
+                .rows(session.state.visible.len(), layout.current.h)
+                .hit(local_y)
+            else {
+                return;
+            };
             if row < session.state.visible.len() {
                 let activate = row == session.state.selected && event.click_count > 1;
                 session.state.selected = row;
@@ -1199,7 +1276,19 @@ impl Workspace {
                 }
             }
         } else if layout.parent.contains(x, y) {
-            let row = session.state.parent_first(layout) + y - layout.parent.y;
+            let local_y = (f32::from(event.position.y - self.metrics.origin.y) / self.metrics.lh)
+                - (layout.area.y + layout.parent.y) as f32;
+            let count = session
+                .state
+                .listing
+                .as_ref()
+                .map_or(0, |listing| listing.parent.len());
+            let Some(row) = session.state.views[0]
+                .rows(count, layout.parent.h)
+                .hit(local_y)
+            else {
+                return;
+            };
             if let Some(entry) = session
                 .state
                 .listing

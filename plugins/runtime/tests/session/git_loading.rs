@@ -6,7 +6,7 @@ use nanobug_plugin_sdk::panel::{Content, Panel, TextDocument};
 use serde_json::{Value, json};
 
 /// The currently selected ZIP supplies its own version, so the regression survives package updates.
-fn install_current_git(session: &Session) -> String {
+pub(super) fn install_current_git(session: &Session) -> String {
     let archive =
         PathBuf::from(std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").expect("select built Git ZIP"));
     session.send(Action::InspectZip(archive)).unwrap();
@@ -43,6 +43,9 @@ fn measured_panel(
                 .get(key)
                 .and_then(|surface| surface.frame.panel.as_ref())
                 .is_some_and(|panel| {
+                    if label == "automatic-history" {
+                        assert!(panel.notice.is_none(), "{label}: {:?}", panel.notice);
+                    }
                     predicate(panel)
                         && !panel.panes.iter().any(|pane| {
                             matches!(&pane.content, Content::Label { text }
@@ -90,23 +93,23 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         &["config", "user.email", "loading@example.invalid"],
     );
     git(&project.root, &["config", "core.autocrlf", "false"]);
-    let before: String = (0..750)
-        .map(|line| format!("let value_{line:04} = \"fixture content for comparison\";\n"))
+    let before: String = (0..20_000)
+        .map(|line| format!("let value_{line:05} = \"fixture line text\";\n"))
         .collect();
     let after = before.replace(
-        "let value_0375 = \"fixture content for comparison\";",
-        "let value_0375 = \"modified content for comparison\";",
+        "let value_00375 = \"fixture line text\";",
+        "let value_00375 = \"modified line text\";",
     );
-    // Hit both supported limits: 1,440 lines of 41 bytes plus 60 lines of 40 bytes.
+    // Both sparse and all-line replacements must cross the old 60 KiB/1,500-line boundary.
     let maximum_text = |fill: &str| -> String {
-        (0..1500)
-            .map(|line| format!("{}\n", fill.repeat(if line < 1440 { 40 } else { 39 })))
+        (0..20_000)
+            .map(|_| format!("{}\n", fill.repeat(40)))
             .collect()
     };
     let maximum_before = maximum_text("a");
     let maximum_after = maximum_text("b");
-    assert_eq!(maximum_before.len(), 60 * 1024);
-    assert_eq!(maximum_after.len(), 60 * 1024);
+    assert_eq!(maximum_before.len(), 820_000);
+    assert_eq!(maximum_after.len(), 820_000);
     fs::write(project.root.join("large.rs"), &before).unwrap();
     fs::write(project.root.join("max.rs"), &maximum_before).unwrap();
     fs::write(project.root.join("small.rs"), "old small\n").unwrap();
@@ -153,63 +156,52 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
             timeout: Duration::from_secs(2),
         })
         .unwrap();
-    measured_panel(&session, &key, "snapshot", start, |panel| {
-        panel.panes.iter().any(|pane| {
-            pane.id == "local"
-                && matches!(&pane.content, Content::List { rows, .. }
-                if rows.iter().any(|row| row.id == "refs/heads/main" && row.current))
-        })
-    });
-
-    let start = Instant::now();
-    action(
-        &session,
-        &key,
-        "local",
-        "enter-reference",
-        json!({"id":"refs/heads/main"}),
-    );
-    measured_panel(&session, &key, "history", start, |panel| {
-        panel.panes.iter().any(|pane| {
-            pane.id == "history"
-                && matches!(&pane.content, Content::List { rows, .. }
-                if rows.len() == 2 && rows[0].id == head)
-        })
-    });
-    let start = Instant::now();
-    action(&session, &key, "history", "open-commit", json!({"id":head}));
-    measured_panel(&session, &key, "detail", start, |panel| {
-        document(panel, "message")
-            .is_some_and(|document| document.text == "changed\n\ncomplete detail message")
+    measured_panel(&session, &key, "automatic-history", start, |panel| {
+        panel.focus.as_deref() == Some("local")
             && panel.panes.iter().any(|pane| {
-                pane.id == "files"
+                pane.id == "local"
+                    && matches!(&pane.content, Content::List { rows, selected, .. }
+                if selected.as_deref() == Some("refs/heads/main")
+                    && rows.iter().any(|row| row.id == "refs/heads/main" && row.current))
+            })
+            && panel.panes.iter().any(|pane| {
+                pane.id == "history"
                     && matches!(&pane.content, Content::List { rows, .. }
-                    if rows.iter().any(|row| row.id == "large.rs")
-                        && rows.iter().any(|row| row.id == "max.rs")
-                        && rows.iter().any(|row| row.id == "small.rs"))
+                if rows.len() == 2 && rows[0].id == head)
             })
     });
     let start = Instant::now();
-    action(
+    action(&session, &key, "history", "open-commit", json!({"id":head}));
+    let view = measured_panel(
         &session,
         &key,
-        "files",
-        "open-file",
-        json!({"id":"large.rs"}),
+        "automatic-first-file-diff",
+        start,
+        |panel| {
+            panel.focus.as_deref() == Some("files")
+                && document(panel, "message")
+                    .is_some_and(|document| document.text == "changed\n\ncomplete detail message")
+                && panel.panes.iter().any(|pane| {
+                    pane.id == "files"
+                        && matches!(&pane.content, Content::List { rows, selected, .. }
+                    if selected.as_deref() == Some("large.rs")
+                        && rows.iter().any(|row| row.id == "large.rs")
+                        && rows.iter().any(|row| row.id == "max.rs")
+                        && rows.iter().any(|row| row.id == "small.rs"))
+                })
+                && document(panel, "new").is_some_and(|document| document.text == after)
+                && document(panel, "old").is_some_and(|document| document.text == before)
+        },
     );
-    let view = measured_panel(&session, &key, "large-diff", start, |panel| {
-        document(panel, "new").is_some_and(|document| document.text == after)
-            && document(panel, "old").is_some_and(|document| document.text == before)
-    });
     let panel = view.surfaces[&key].frame.panel.as_ref().unwrap();
     for pane in ["new", "old"] {
         let document = document(panel, pane).unwrap();
         assert_eq!(document.path.as_deref(), Some("large.rs"));
-        assert_eq!(document.text.lines().count(), 750);
+        assert_eq!(document.text.lines().count(), 20_000);
         assert!(document.read_only);
         assert_eq!(
             document.presentation.rows,
-            (0..750).map(Some).collect::<Vec<_>>()
+            (0..20_000).map(Some).collect::<Vec<_>>()
         );
         assert!(
             document
@@ -220,6 +212,24 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         );
     }
 
+    let completed = view.runtime_status[&key.namespace].completed;
+    let start = Instant::now();
+    action(&session, &key, "files", "open-file", json!({"id":"large.rs"}));
+    let entered = measured_panel(&session, &key, "cached-first-file-enter", start, |panel| {
+        panel.focus.as_deref() == Some("new")
+            && document(panel, "new").is_some_and(|document| document.text == after)
+    });
+    assert_eq!(entered.runtime_status[&key.namespace].completed, completed + 1,
+        "Enter on the loaded immutable preview must not invoke the helper again");
+    let start = Instant::now();
+    action(&session, &key, "@panel", "escape", json!({"focus":"new"}));
+    measured_panel(&session, &key, "first-diff-back-to-files", start, |panel| {
+        panel.focus.as_deref() == Some("files")
+            && panel.panes.iter().any(|pane| pane.id == "files"
+                && matches!(&pane.content, Content::List { selected, .. }
+                    if selected.as_deref() == Some("large.rs")))
+            && document(panel, "new").is_some_and(|document| document.text == after)
+    });
     let start = Instant::now();
     action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
     measured_panel(&session, &key, "escape", start, |panel| {
@@ -237,24 +247,25 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         panel.panes.iter().any(|pane| pane.id == "files")
     });
     let start = Instant::now();
-    action(&session, &key, "files", "open-file", json!({"id":"max.rs"}));
+    action(&session, &key, "files", "select", json!({"id":"max.rs"}));
     let view = measured_panel(&session, &key, "maximum-diff", start, |panel| {
-        document(panel, "new").is_some_and(|document| document.text == maximum_after)
+        panel.focus.as_deref() == Some("files")
+            && document(panel, "new").is_some_and(|document| document.text == maximum_after)
             && document(panel, "old").is_some_and(|document| document.text == maximum_before)
     });
     let panel = view.surfaces[&key].frame.panel.as_ref().unwrap();
     for pane in ["new", "old"] {
         let document = document(panel, pane).unwrap();
         assert_eq!(document.path.as_deref(), Some("max.rs"));
-        assert_eq!(document.text.len(), 60 * 1024);
-        assert_eq!(document.text.lines().count(), 1500);
+        assert_eq!(document.text.len(), 820_000);
+        assert_eq!(document.text.lines().count(), 20_000);
         assert!(document.read_only);
         assert_eq!(
             document.presentation.rows,
-            (0..1500).map(Some).collect::<Vec<_>>()
+            (0..20_000).map(Some).collect::<Vec<_>>()
         );
         // Check every physical line is marked, regardless of how ranges are coalesced.
-        for line in 0..1500 {
+        for line in 0..20_000 {
             assert!(document.presentation.marks.iter().any(|mark| {
                 mark.start <= line
                     && line < mark.end
@@ -262,28 +273,44 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
             }));
         }
     }
+    let maximum_document_id = document(panel, "new").unwrap().id.clone();
+    let completed = view.runtime_status[&key.namespace].completed;
+    let start = Instant::now();
+    action(&session, &key, "files", "open-file", json!({"id":"max.rs"}));
+    let entered = measured_panel(&session, &key, "cached-maximum-enter", start, |panel| {
+        panel.focus.as_deref() == Some("new")
+            && document(panel, "new").is_some_and(|document| document.id == maximum_document_id)
+    });
+    assert_eq!(entered.runtime_status[&key.namespace].completed, completed + 1,
+        "Entering the selected large preview must publish focus without another helper result");
     let start = Instant::now();
     action(&session, &key, "new", "menu", json!({}));
     measured_panel(&session, &key, "maximum-menu", start, |panel| {
         panel.menu.is_some()
-            && document(panel, "new").is_some_and(|document| document.text == maximum_after)
-    });
-    let start = Instant::now();
-    action(&session, &key, "files", "select", json!({"id":"small.rs"}));
-    measured_panel(&session, &key, "maximum-select", start, |panel| {
-        panel.menu.is_some()
-            && panel.panes.iter().any(|pane| {
-                pane.id == "files"
-                    && matches!(&pane.content, Content::List { selected, .. }
-                        if selected.as_deref() == Some("small.rs"))
+            && document(panel, "new").is_some_and(|document| {
+                !document.retain_content
+                    && document.id == maximum_document_id
+                    && document.text == maximum_after
             })
-            && document(panel, "new").is_some_and(|document| document.text == maximum_after)
     });
     let start = Instant::now();
     action(&session, &key, "@menu", "close-menu", Value::Null);
     measured_panel(&session, &key, "maximum-close-menu", start, |panel| {
         panel.menu.is_none()
-            && document(panel, "new").is_some_and(|document| document.text == maximum_after)
+            && document(panel, "new").is_some_and(|document| {
+                !document.retain_content
+                    && document.id == maximum_document_id
+                    && document.text == maximum_after
+            })
+    });
+    let start = Instant::now();
+    action(&session, &key, "@panel", "escape", json!({"focus":"new"}));
+    measured_panel(&session, &key, "maximum-back-to-files", start, |panel| {
+        panel.focus.as_deref() == Some("files")
+            && panel.panes.iter().any(|pane| pane.id == "files"
+                && matches!(&pane.content, Content::List { selected, .. }
+                    if selected.as_deref() == Some("max.rs")))
+            && document(panel, "new").is_some_and(|document| document.id == maximum_document_id)
     });
     let start = Instant::now();
     action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
@@ -306,14 +333,26 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         &session,
         &key,
         "files",
-        "open-file",
+        "select",
         json!({"id":"small.rs"}),
     );
     measured_panel(&session, &key, "small-diff-after-large", start, |panel| {
-        document(panel, "new").is_some_and(|document| {
+        panel.focus.as_deref() == Some("files") && document(panel, "new").is_some_and(|document| {
             document.path.as_deref() == Some("small.rs")
                 && document.text == "new small\nsecond line\n"
         }) && document(panel, "old").is_some_and(|document| document.text == "old small\n")
+    });
+    action(&session, &key, "files", "open-file", json!({"id":"small.rs"}));
+    super::git_plugin::panel(&session, &key, |panel| panel.focus.as_deref() == Some("new"));
+    // The native pane supplies its actual owner on Escape, including the old comparison side.
+    let start = Instant::now();
+    action(&session, &key, "@panel", "escape", json!({"focus":"old"}));
+    measured_panel(&session, &key, "old-diff-back-to-files", start, |panel| {
+        panel.focus.as_deref() == Some("files")
+            && panel.panes.iter().any(|pane| pane.id == "files"
+                && matches!(&pane.content, Content::List { selected, .. }
+                    if selected.as_deref() == Some("small.rs")))
+            && document(panel, "new").is_some_and(|document| document.path.as_deref() == Some("small.rs"))
     });
     assert_eq!(git(&project.root, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&project.root, &["status", "--porcelain"]), "");

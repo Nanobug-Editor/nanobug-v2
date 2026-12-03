@@ -6,6 +6,31 @@ use gpui::{FontId, Keystroke, NoopTextSystem};
 use nanobug::{document::Document, vim::Mode};
 use std::{fs, path::Path, sync::Arc};
 
+/// A narrow terminal yields its margins before losing either of its first two columns.
+#[test]
+fn terminal_padding_keeps_whole_columns_in_narrow_panes() {
+    for (width, columns, margin) in [
+        (2, 0, 0.),
+        (3, 1, 0.),
+        (4, 2, 0.),
+        (5, 2, 0.5),
+        (18, 15, 0.5),
+    ] {
+        let pane = Rect {
+            x: 7,
+            y: 1,
+            w: width,
+            h: 6,
+        };
+        let body = EditorWindow::body(pane);
+        let viewport = EditorWindow::terminal_viewport(pane);
+        let left = viewport.cells.x as f32 + viewport.offset_x;
+        assert_eq!(viewport.cells.w, columns);
+        assert_eq!(left - body.x as f32, margin);
+        assert_eq!((body.x + body.w) as f32 - (left + columns as f32), margin);
+    }
+}
+
 /// Ex styles compose with SDK-provided syntax spans and clear back to the live theme.
 #[test]
 fn ex_highlight_overlays_retained_language_plugin_spans() -> Result<(), String> {
@@ -170,7 +195,7 @@ fn markdown_pages_through_one_wrapped_source_line() {
         [ScrollInput::PositionWithTail(4), ScrollInput::Reveal],
         0.,
     );
-    assert_eq!(editor.buffer().scroll.target(), 4);
+    assert_eq!(editor.buffer().scroll.y().target(), 4);
     assert!(editor.vim().doc.cursor > editor.text_area(area).w);
     assert_eq!(editor.vim().doc.starts, [0]);
     assert_eq!(editor.vim().doc.text, text);
@@ -524,7 +549,7 @@ fn gutter_counts_visible_steps_from_the_absolute_caret_line() {
         for (row, label) in labels.into_iter().enumerate() {
             frame.text(0, row, label, MUTED, 2);
         }
-        frame.right_aligned_icon(2, 1, super::view::FOLD_ARROW, 56);
+        frame.right_aligned_icon(2, 1, super::view::FOLD_ARROW.clone(), 56);
         frame.text(1, 4, "~", MUTED, 1);
         frame
     };
@@ -874,15 +899,15 @@ fn fold_clicks_preserve_the_caret_and_open_one_layer() {
         let cursor = doc.cursor;
         let mut editor = EditorWindow::new(doc);
         let buffer = editor.buffer_mut();
-        buffer.scroll.snap(1, 0.);
-        buffer.scroll.request(0, 1, 0.);
-        buffer.scroll.advance(0.04);
-        buffer.columns.snap(3, 0.);
-        buffer.columns.request(0, 3, 0.);
-        buffer.columns.advance(0.04);
-        let (top, left) = (buffer.scroll.position(), buffer.columns.position());
+        buffer.scroll.y_mut().snap(1, 0.);
+        buffer.scroll.y_mut().request(0, 1, 0.);
+        buffer.scroll.y_mut().advance(0.04);
+        buffer.scroll.x_mut().snap(3, 0.);
+        buffer.scroll.x_mut().request(0, 3, 0.);
+        buffer.scroll.x_mut().advance(0.04);
+        let (top, left) = (buffer.scroll.y().position(), buffer.scroll.x().position());
         assert!((0.5..1.).contains(&top));
-        assert!(buffer.columns.fraction() > 0.);
+        assert!(buffer.scroll.x().fraction() > 0.);
         let body = editor.text_area(area);
         // Scrolling moves the folded row's center into the first row of the viewport.
         let y = body.y as f32 + 1.5 - top;
@@ -1105,7 +1130,7 @@ fn buffer_switches_retain_independent_views() {
     let mut editor = EditorWindow::new(Document::new(text));
     let id = editor.buffer().id;
     editor.jump_to(3);
-    editor.buffers[editor.active].scroll.snap(1, 1.);
+    editor.buffers[editor.active].scroll.y_mut().snap(1, 1.);
     let other = editor.retain_document(Document::new(text));
     let other = editor.buffers()[other].id;
     assert!(editor.select_buffer(other, 2.));
@@ -1116,15 +1141,15 @@ fn buffer_switches_retain_independent_views() {
         nanobug::vim::Action::None
     });
     editor.jump_to(14);
-    editor.buffers[editor.active].scroll.snap(2, 2.);
+    editor.buffers[editor.active].scroll.y_mut().snap(2, 2.);
     assert!(editor.select_buffer(id, 3.));
     assert_eq!(editor.buffer().id, id);
     assert_eq!(editor.vim().doc.cursor, 3);
-    assert_eq!(editor.buffer().scroll.first_cell(), 1);
+    assert_eq!(editor.buffer().scroll.y().first_cell(), 1);
     assert_eq!(editor.vim().doc.text, text);
     assert!(editor.select_buffer(other, 4.));
     assert_eq!(editor.vim().doc.cursor, 14);
-    assert_eq!(editor.buffer().scroll.first_cell(), 2);
+    assert_eq!(editor.buffer().scroll.y().first_cell(), 2);
     assert_eq!(editor.vim().doc.text, "甲乙\n丙丁\n新");
     editor.edit(|vim, _| {
         vim.doc.undo(false);
@@ -1420,13 +1445,13 @@ fn native_z_scroll_places_measured_columns_and_limits_rendered_rows() {
         [ScrollInput::Reveal, ScrollInput::PositionWithTail(6)],
         1.,
     );
-    assert_eq!(editor.buffer().columns.target(), 6);
+    assert_eq!(editor.buffer().scroll.x().target(), 6);
 
     input(&mut editor, "z");
     input(&mut editor, "2");
     input(&mut editor, "enter");
     assert_eq!(editor.text_area(area).h, 2);
     editor.track_view(area, true, &spacing, [ScrollInput::Reveal; 2], 2.);
-    assert_eq!(editor.buffer().columns.target(), 6);
+    assert_eq!(editor.buffer().scroll.x().target(), 6);
     assert!(editor.body_caret(area, &spacing).4);
 }

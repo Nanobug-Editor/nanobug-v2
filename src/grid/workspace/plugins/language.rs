@@ -1,5 +1,7 @@
 //! Show valid language results as each active provider replies.
 
+use crate::ui::components::grid_view::GridView;
+
 use super::{
     Workspace,
     rows::{Row, Target, row},
@@ -38,7 +40,7 @@ type Candidates = Vec<(Completion, Vec<String>)>;
 /// A nonmodal completion request whose edits and selection belong to the active caret.
 pub(super) struct CompletionPopup {
     /// Last painted viewport, shared by this popup's hit testing and animation.
-    scroll: std::cell::RefCell<nanobug::animation::scroll::GridScroll>,
+    scroll: std::cell::RefCell<GridView>,
     /// Validated replies for the exact document revision and insertion point.
     results: LanguageResults,
     /// Matching candidates rebased to the latest edit while its query is pending.
@@ -379,6 +381,7 @@ impl Workspace {
         let vim = editor.vim();
         (!self.modal_open()
             && !self.plugins.owns_input()
+            && self.file_history.window.is_none()
             && project.focus == Focus::Editor
             && vim.mode.is_insert()
             && vim.accepts_text()
@@ -422,7 +425,7 @@ impl Workspace {
                     self.scroll_epoch.elapsed().as_secs_f64(),
                 );
             } else {
-                menu.position(popup.scroll.borrow().position());
+                menu.position(popup.scroll.borrow().y().position());
             }
         }
     }

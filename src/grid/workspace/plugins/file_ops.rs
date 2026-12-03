@@ -7,7 +7,7 @@ use super::{
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{Context, Window};
-use nanobug::filesystem::{PathChange, move_exclusive};
+use nanobug::filesystem::{HistoryOperation, OperationHistory, PathChange, move_exclusive};
 use nanobug::plugins::{
     file_operations::{
         DestinationCheck, FileContents, FileOperationIntent, FileOperationJournal, FileStamp,
@@ -215,7 +215,21 @@ impl Plan {
         rows
     }
 
-    fn execute(self, profile: &Path) -> (Vec<PathChange>, Vec<String>) {
+    /// Execute the approved plan in `profile`, optionally protecting files with durable `history`.
+    fn execute(self, profile: &Path, history: Option<&OperationHistory>) -> (Vec<PathChange>, Vec<String>) {
+        let history = match history.map(|history| {
+            let operations = self.entries.iter().map(|entry| match &entry.operation {
+                FileOperation::Create { .. } => HistoryOperation::Create(entry.sources[0].path.clone()),
+                FileOperation::Remove { .. } => HistoryOperation::Delete(entry.sources[0].path.clone()),
+                FileOperation::Move { .. } => HistoryOperation::Move {
+                    from: entry.sources[0].path.clone(), to: entry.sources[1].path.clone(),
+                },
+            }).collect::<Vec<_>>();
+            history.prepare(&operations, "插件文件操作")
+        }).transpose() {
+            Ok(history) => history,
+            Err(error) => return (Vec::new(), vec![format!("Not run · {error:#}")]),
+        };
         let intents = self.entries.iter().map(Entry::intent).collect();
         let mut journal = match FileOperationJournal::start(
             profile,
@@ -235,6 +249,7 @@ impl Plan {
             }
         };
         let mut changes = Vec::new();
+        let mut successful = Vec::new();
         let mut report = Vec::new();
         let mut failed = false;
         for (index, entry) in self.entries.into_iter().enumerate() {
@@ -257,6 +272,7 @@ impl Plan {
             }) {
                 Ok(change) => {
                     changes.push(change);
+                    successful.push(index);
                     match journal.record(index, FileStepState::Done) {
                         Ok(()) => report.push(format!("Done · {}", entry.label)),
                         Err(error) => {
@@ -277,6 +293,9 @@ impl Plan {
                     report.push(format!("{status} · {} · {error:#}", entry.label));
                 }
             }
+        }
+        if let Some(history) = history && let Err(error) = history.finish(&successful) {
+            report.push(format!("Local history warning · {error:#}"));
         }
         (changes, report)
     }
@@ -374,6 +393,7 @@ impl Workspace {
             return;
         }
         self.plugins.file_busy = true;
+        let history = self.file_history.store.as_ref().map(|store| OperationHistory::new(store.clone(), plan.root.clone()));
         let background = cx.background_executor().clone();
         cx.spawn_in(window, async move |workspace, cx| {
             let permitted = response.recv().await.unwrap_or_else(|_| {
@@ -383,7 +403,7 @@ impl Workspace {
                 Ok(()) => {
                     background
                         .spawn(async move {
-                            let outcome = plan.execute(&profile);
+                            let outcome = plan.execute(&profile, history.as_ref());
                             drop(lease);
                             outcome
                         })
@@ -421,6 +441,32 @@ mod tests {
     use super::*;
     use nanobug::plugins::session::Key;
     use nanobug_plugin_sdk::Instance;
+
+    /// One approved plugin batch becomes one grouped history event after its exact effects succeed.
+    #[test]
+    fn plugin_file_batch_records_shared_change_set_and_move_lineage() -> Result<()> {
+        use nanobug::file_history::{ChangeKind, HistoryStore};
+        use std::sync::Arc;
+        let project = tempfile::tempdir()?;
+        let root = project.path().canonicalize()?;
+        let store = Arc::new(HistoryStore::open(root.join("history"))?);
+        fs::write(root.join("old.txt"), b"old\r\n")?;
+        let plan = Plan::prepare(owner(), root.clone(), vec![
+            FileOperation::Move { from: "old.txt".into(), to: "new.txt".into() },
+            FileOperation::Create { path: "created.txt".into(), text: "created".into() },
+        ])?;
+        let profile = tempfile::tempdir()?;
+        let history = OperationHistory::new(store.clone(), root.clone());
+        let (changes, report) = plan.execute(profile.path(), Some(&history));
+        assert_eq!(changes.len(), 2, "{report:?}");
+        let moved = store.list_file(&root, &root.join("new.txt"))?;
+        let created = store.list_file(&root, &root.join("created.txt"))?;
+        assert_eq!(moved[0].kind, ChangeKind::Moved);
+        assert_eq!(moved[0].file_id, moved[1].file_id);
+        assert_eq!(moved[0].change_set, created[0].change_set);
+        assert_eq!(store.read(&moved[0])?, b"old\r\n");
+        Ok(())
+    }
 
     fn owner() -> PlanOwner {
         PlanOwner {
@@ -467,7 +513,7 @@ mod tests {
             .open(&source)?
             .set_times(fs::FileTimes::new().set_modified(modified))?;
         let profile = tempfile::tempdir()?;
-        let (changes, status) = plan.execute(profile.path());
+        let (changes, status) = plan.execute(profile.path(), None);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].from, root.join("first.txt"));
         assert!(changes[0].to.is_none());
@@ -507,7 +553,7 @@ mod tests {
         fs::write(&to, "user's target")?;
         assert!(Plan::prepare(owner(), root, vec![operation]).is_err());
         let profile = tempfile::tempdir()?;
-        let (changes, status) = plan.execute(profile.path());
+        let (changes, status) = plan.execute(profile.path(), None);
         assert!(changes.is_empty());
         assert!(status[0].starts_with("Failed"));
         assert_eq!(fs::read_to_string(from)?, "source text");
@@ -529,7 +575,7 @@ mod tests {
                 text: "planned".into(),
             }],
         )?;
-        let (changes, report) = plan.execute(profile.path());
+        let (changes, report) = plan.execute(profile.path(), None);
         assert!(changes.is_empty());
         assert!(report.iter().any(|line| line.starts_with("Not run")));
         assert!(!root.join("new.txt").exists());

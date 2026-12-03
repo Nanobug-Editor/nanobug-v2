@@ -4,6 +4,15 @@ use super::*;
 use crate::grid::workspace::layout::Focus;
 use nanobug::plugins::session::{ActiveSqlDialect, LanguageServerPhase};
 
+/// Deduplicate text overlays by shared buffer, but retain each image pane's opening identity.
+fn snapshot_identity(document: &nanobug::document::Document) -> (bool, u64) {
+    if document.is_image() {
+        (true, document.opening)
+    } else {
+        (false, document.buffer_number())
+    }
+}
+
 impl Workspace {
     /// Resolve the SQL selection only while it belongs to the visible editor buffer.
     pub(in crate::grid::workspace) fn active_sql_dialect(&self) -> Option<&ActiveSqlDialect> {
@@ -125,14 +134,18 @@ impl Workspace {
                         if cx
                             .update(|window, cx| {
                                 view.update(cx, |workspace, cx| {
-                                    let previous_server = workspace.active_language_server_status();
+                                    let previous_view = Arc::clone(&workspace.plugins.view);
                                     let previous_native_panel = workspace.plugins.surface.native().is_some();
                                     let previous_dialect = workspace.active_sql_dialect().cloned();
                                     workspace.plugins.update_view();
                                     workspace.sync_native_plugin_panel();
                                     let restored_surface = workspace.reattach_project_surface();
                                     let dialect_changed = previous_dialect.as_ref() != workspace.active_sql_dialect();
-                                    let footer_changed = previous_server != workspace.active_language_server_status() || dialect_changed;
+                                    let loading_changed = previous_view.language_server_loading != workspace.plugins.view.language_server_loading;
+                                    let previews_changed = previous_view.file_previews.len() != workspace.plugins.view.file_previews.len()
+                                        || workspace.plugins.view.file_previews.iter().any(|(id, preview)| {
+                                            previous_view.file_previews.get(id).is_none_or(|old| !Arc::ptr_eq(old, preview))
+                                        });
                                     if dialect_changed {
                                         workspace.dismiss_completion(cx);
                                         if workspace.plugins.language.as_ref().is_some_and(|results| results.is_completion()) {
@@ -168,10 +181,13 @@ impl Workspace {
                                         workspace.repaint([nanobug::animation::scroll::ScrollInput::Advance; 3], window, cx);
                                     } else {
                                         workspace.sync_plugin_projects();
-                                        if footer_changed {
+                                        if dialect_changed {
                                             workspace.refresh_footer(cx);
                                             cx.notify();
                                         }
+                                    }
+                                    if loading_changed || previews_changed {
+                                        cx.notify();
                                     }
                                     let native_panel = workspace.plugins.surface.native().is_some();
                                     if previous_native_panel || native_panel {
@@ -268,8 +284,8 @@ impl Workspace {
                 let mut remaining = 512 * 1024;
                 let open_documents = if document_readers {
                     // Give visible split buffers the first slots in the bounded overlay set.
-                    // Two panes viewing one shared buffer must send only one overlay for its URI.
-                    let mut seen = std::collections::BTreeSet::from([doc.buffer_number()]);
+                    // Text language overlays share a buffer; image policies bind every pane opening.
+                    let mut seen = std::collections::BTreeSet::from([snapshot_identity(doc)]);
                     project
                         .page_editors()
                         .map(|(_, editor)| editor.buffer())
@@ -277,7 +293,7 @@ impl Workspace {
                         .filter_map(|buffer| {
                             let other = &buffer.vim.doc;
                             if buffer.list_owner().is_some()
-                                || !seen.insert(other.buffer_number())
+                                || !seen.insert(snapshot_identity(other))
                                 || other.text.len() > 120 * 1024
                                 || other.text.len() > remaining
                             {
@@ -324,12 +340,11 @@ impl Workspace {
                     .map(move |(_, editor)| (scope, editor.vim()))
             })
             .filter_map(|(scope, vim)| {
-                use nanobug::plugins::session::builtin_syntax_grammar;
                 let doc = &vim.doc;
-                if doc.text.len() > nanobug_plugin_sdk::document_wire::MAX_DOCUMENT_BYTES {
+                if doc.text.len() > nanobug_plugin_sdk::syntax::MAX_TEXT_BYTES {
                     return None;
                 }
-                builtin_syntax_grammar(doc.path.as_deref(), vim.filetype_override().as_deref())?;
+                doc.path.as_ref()?;
                 let snapshot = self
                     .plugins
                     .open_snapshots
@@ -439,5 +454,32 @@ impl Workspace {
                 }),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snapshot_identity;
+    use nanobug::document::Document;
+    use std::collections::BTreeSet;
+
+    /// Image panes keep separate policies while duplicate text overlays remain coalesced.
+    #[test]
+    fn image_split_snapshots_keep_each_opening_of_one_shared_buffer() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = Document::open(&directory.path().join("split.png")).unwrap();
+        let split = image.shared_view();
+        assert_eq!(image.path, split.path);
+        assert_eq!(image.buffer_number(), split.buffer_number());
+        assert_ne!(image.opening, split.opening);
+        let text = Document::new("shared text");
+        let text_split = text.shared_view();
+        let identities = [&image, &split, &image, &text, &text_split]
+            .into_iter()
+            .map(snapshot_identity)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(identities.len(), 3);
+        assert!(identities.contains(&(true, image.opening)));
+        assert!(identities.contains(&(true, split.opening)));
     }
 }

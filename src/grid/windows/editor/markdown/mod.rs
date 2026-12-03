@@ -1,6 +1,8 @@
 //! Page-local Markdown presentation and the active document's native preview cache.
 
-mod folds;
+use crate::ui::components::grid_view::GridView;
+
+
 mod parser;
 mod render;
 mod source;
@@ -8,39 +10,27 @@ mod sync;
 
 use std::{
     cell::RefCell,
-    path::{Path, PathBuf},
+    hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
     rc::Rc,
 };
 
 use gpui::{AnyElement, App, Bounds, Pixels, Point, Window, point, px};
-use nanobug::animation::scroll::{GridScroll, ScrollInput};
-use pulldown_cmark::Options;
+use nanobug::animation::scroll::ScrollInput;
+
 
 use super::EditorWindow;
 use crate::{
     grid::render::{Metrics, Rect},
-    ui::theme::{Style, style},
+    ui::{
+        backdrop::BackdropRaster,
+        theme::{Style, style},
+    },
 };
 use sync::ScrollMap;
 pub(super) use {render::PreviewLayout, source::MarkdownSource};
 
-/// Common extensions used by the preview parser and Markdown source analysis.
-pub(super) const MARKDOWN_OPTIONS: Options = Options::ENABLE_TABLES
-    .union(Options::ENABLE_FOOTNOTES)
-    .union(Options::ENABLE_STRIKETHROUGH)
-    .union(Options::ENABLE_TASKLISTS)
-    .union(Options::ENABLE_GFM);
-
-/// Return whether `path` has one of the supported Markdown extensions.
-pub(super) fn is_markdown(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            ["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"]
-                .into_iter()
-                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
-        })
-}
+pub(super) use nanobug::syntax::markdown::{MARKDOWN_OPTIONS, is_markdown};
 
 /// Arrangement of the source and preview inside a Markdown file's editor pane.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -69,7 +59,7 @@ pub(super) struct MarkdownViewport {
     /// Mode restored when returning to this file on the page.
     pub(super) mode: MarkdownViewMode,
     /// Preview offset in logical pixels, animated by its own input or the source viewport.
-    pub(super) scroll: GridScroll,
+    pub(super) scroll: GridView,
     /// Last scroll position at which the bottom of the preview is visible.
     maximum: usize,
     /// Fractional logical pixels carried between continuous wheel events.
@@ -220,7 +210,7 @@ impl MarkdownSnippet {
 
 /// Visible preview positioned in the workspace and ready to paint through an overlay clip.
 pub(in crate::grid) struct MarkdownPreview {
-    /// Full viewport before intersecting it with any popup cutouts.
+    /// Displayed viewport before intersecting it with any popup cutouts.
     bounds: Bounds<Pixels>,
     /// Current animated offset in logical pixels.
     offset: Pixels,
@@ -229,6 +219,39 @@ pub(in crate::grid) struct MarkdownPreview {
 }
 
 impl MarkdownPreview {
+    /// Identify this immutable layout, displayed viewport, and scroll offset for backdrop caching.
+    pub(in crate::grid) fn backdrop_revision(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        Rc::as_ptr(&self.layout).hash(&mut hash);
+        for value in [
+            self.bounds.left(),
+            self.bounds.top(),
+            self.bounds.size.width,
+            self.bounds.size.height,
+            self.offset,
+        ] {
+            f32::from(value).to_bits().hash(&mut hash);
+        }
+        hash.finish()
+    }
+
+    /// Stamp retained preview content into `raster`, using `cx` for the current editor background.
+    pub(in crate::grid) fn stamp_backdrop(&self, raster: &mut BackdropRaster<'_>, cx: &App) {
+        self.layout
+            .stamp_backdrop(raster, self.bounds, self.offset, cx);
+    }
+
+    /// Return the displayed viewport in workspace-local logical pixels.
+    pub(in crate::grid) fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// Move or resize the displayed viewport to `bounds` without reshaping content
+    /// or changing its scroll offset; painting and link hit testing share these pixels.
+    pub(in crate::grid) fn set_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.bounds = bounds;
+    }
+
     /// Paint the preview inside the optional workspace overlay clip.
     pub(in crate::grid) fn element(&self, clip: Option<Bounds<Pixels>>) -> Option<AnyElement> {
         let clip = clip.map_or(self.bounds, |clip| self.bounds.intersect(&clip));
@@ -415,7 +438,7 @@ impl EditorWindow {
                     source.h,
                     maximum,
                 )
-                .map(|map| map.preview_top(buffer.scroll.position()))
+                .map(|map| map.preview_top(buffer.scroll.y().position()))
             })
             .flatten();
         let view = &mut buffer.markdown;
@@ -424,13 +447,15 @@ impl EditorWindow {
         view.maximum = maximum;
         if let Some(preview_top) = preview_top {
             view.scroll
+                .y_mut()
                 .follow(preview_top, maximum, buffer.scroll.is_active(), now);
-        } else if resized || view.scroll.target() > maximum {
-            view.scroll.request(view.scroll.target(), maximum, now);
+        } else if resized || view.scroll.y().target() > maximum {
+            let target = view.scroll.y().target();
+            view.scroll.y_mut().request(target, maximum, now);
         }
         Some(MarkdownPreview {
             bounds,
-            offset: px(view.scroll.position()),
+            offset: px(view.scroll.y().position()),
             layout: layout.clone(),
         })
     }
@@ -440,19 +465,19 @@ impl EditorWindow {
         let buffer = &mut self.buffers[self.active];
         let view = &mut buffer.markdown;
         let target = match input {
-            ScrollInput::Wheel(pixels) => view.scroll.target().saturating_add_signed(pixels),
+            ScrollInput::Wheel(pixels) => view.scroll.y().target().saturating_add_signed(pixels),
             ScrollInput::Position(top) | ScrollInput::PositionWithTail(top) => top,
-            ScrollInput::Advance | ScrollInput::Reveal => view.scroll.target(),
+            ScrollInput::Advance | ScrollInput::Reveal => view.scroll.y().target(),
         };
         let target = target.min(view.maximum);
-        if view.mode == MarkdownViewMode::Split && target != view.scroll.target() {
+        if view.mode == MarkdownViewMode::Split && target != view.scroll.y().target() {
             view.preview_caret = Some(buffer.vim.doc.cursor);
             view.preview_scroll_origin = Some(PreviewScrollOrigin {
-                preview: view.scroll.position(),
-                source: buffer.scroll.position(),
+                preview: view.scroll.y().position(),
+                source: buffer.scroll.y().position(),
             });
         }
-        view.scroll.request(target, view.maximum, now);
+        view.scroll.y_mut().request(target, view.maximum, now);
     }
 
     /// Whether the visible split is following direct preview input with an unmoved source caret.
@@ -485,8 +510,8 @@ impl EditorWindow {
         let source = self.text_area(area);
         let buffer = &mut self.buffers[self.active];
         let view = &mut buffer.markdown;
-        let preview_before = view.scroll.position();
-        let moving = view.scroll.advance(now);
+        let preview_before = view.scroll.y().position();
+        let moving = view.scroll.y_mut().advance(now);
         if !follows {
             return (false, 0.);
         }
@@ -498,8 +523,8 @@ impl EditorWindow {
             return (false, 0.);
         }
         let reflow = std::mem::take(&mut view.source_sync_pending);
-        let first = buffer.scroll.first_cell();
-        let before = buffer.scroll.position();
+        let first = buffer.scroll.y().first_cell();
+        let before = buffer.scroll.y().position();
         let origin =
             view.preview_scroll_origin
                 .filter(|_| !reflow)
@@ -508,8 +533,8 @@ impl EditorWindow {
                     source: before,
                 });
         let (current, target, preview_maximum) = (
-            view.scroll.position(),
-            view.scroll.target() as f32,
+            view.scroll.y().position(),
+            view.scroll.y().target() as f32,
             view.maximum,
         );
         let Some(map) = ScrollMap::new(
@@ -522,10 +547,10 @@ impl EditorWindow {
         };
         let (position, maximum) = map.follow_preview(origin, current, target);
         buffer.markdown.preview_scroll_origin = moving.then_some(origin);
-        buffer.scroll.follow(position, maximum, moving, now);
+        buffer.scroll.y_mut().follow(position, maximum, moving, now);
         (
-            first != buffer.scroll.first_cell(),
-            buffer.scroll.position() - before,
+            first != buffer.scroll.y().first_cell(),
+            buffer.scroll.y().position() - before,
         )
     }
 
@@ -534,7 +559,7 @@ impl EditorWindow {
     pub(in crate::grid) fn markdown_preview_scroll_position(&self) -> Option<f32> {
         match self.markdown_view_mode()? {
             MarkdownViewMode::Split | MarkdownViewMode::Preview => {
-                Some(self.buffer().markdown.scroll.position())
+                Some(self.buffer().markdown.scroll.y().position())
             }
             MarkdownViewMode::Edit => None,
         }

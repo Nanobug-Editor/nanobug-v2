@@ -37,11 +37,22 @@ impl EditorWindow {
         for change in &changes {
             targets.push(match change.target {
                 TextTarget::Open { opening, revision } => {
-                    Some(self.buffer_version(opening, revision).ok_or_else(|| {
+                    let index = self.buffer_version(opening, revision).ok_or_else(|| {
                         anyhow::anyhow!("A document changed after preview. No changes applied.")
-                    })?)
+                    })?;
+                    anyhow::ensure!(
+                        !self.buffers[index].vim.doc.is_image(),
+                        nanobug::i18n::text("editor.read_only_preview")
+                    );
+                    Some(index)
                 }
-                TextTarget::New(_) => None,
+                TextTarget::New(ref document) => {
+                    anyhow::ensure!(
+                        !document.is_image(),
+                        nanobug::i18n::text("editor.read_only_preview")
+                    );
+                    None
+                }
             });
         }
         let mut documents = Vec::with_capacity(changes.len());
@@ -89,6 +100,49 @@ impl EditorWindow {
 mod tests {
     use super::*;
     use nanobug::vim::Action;
+
+    /// An image participant rejects the entire edit group before any text or buffer is changed.
+    #[test]
+    fn image_participant_rejects_text_edit_transaction() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let image = directory.path().join("image.webp");
+        std::fs::write(&image, b"RIFF\0\xffWEBP")?;
+        let mut editor = EditorWindow::new(Document::new("original"));
+        let text_version = (editor.vim().doc.opening, editor.vim().doc.revision);
+        editor.open(image.clone(), 0.)?;
+        let doc = &editor.vim().doc;
+        let changes = vec![
+            TextChange {
+                target: TextTarget::Open {
+                    opening: text_version.0,
+                    revision: text_version.1,
+                },
+                text: "changed".into(),
+            },
+            TextChange {
+                target: TextTarget::Open {
+                    opening: doc.opening,
+                    revision: doc.revision,
+                },
+                text: "image overwritten".into(),
+            },
+        ];
+        assert!(editor.apply_text_changes(changes).is_err());
+        assert_eq!(editor.buffers()[0].vim.doc.text, "original");
+        assert!(editor.vim().doc.text.is_empty());
+        let before = editor.buffers().len();
+        assert!(
+            editor
+                .apply_text_changes(vec![TextChange {
+                    target: TextTarget::New(Box::new(Document::open(&image)?)),
+                    text: "new image overwritten".into(),
+                }])
+                .is_err()
+        );
+        assert_eq!(editor.buffers().len(), before);
+        assert_eq!(std::fs::read(image)?, b"RIFF\0\xffWEBP");
+        Ok(())
+    }
 
     /// A late stale participant prevents both earlier replacements and newly retained buffers.
     #[test]

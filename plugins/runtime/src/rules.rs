@@ -1,7 +1,7 @@
 //! Independent QuickJS rules with cumulative execution and overall deadlines.
 
 use crate::Output;
-use nanobug_plugin_sdk::{ErrorKind, MAX_MESSAGE, Query, Reply, Request, receive};
+use nanobug_plugin_sdk::{ErrorKind, MAX_ORDINARY_MESSAGE, Query, Reply, Request, receive};
 use rquickjs::{
     CaughtError, Context, Ctx, Function, Module, Object, Runtime, module::Declared,
     promise::MaybePromise,
@@ -25,7 +25,7 @@ const MAX_QUERIES: usize = 32;
 /// Bound the number of array elements decoded from one rule result.
 const MAX_EXCLUDED_DIRS: usize = 128;
 /// Keep the encoded rule reply below the wire limit even after JSON escaping.
-const MAX_EXCLUSION_BYTES: usize = MAX_MESSAGE / 8;
+const MAX_EXCLUSION_BYTES: usize = MAX_ORDINARY_MESSAGE / 8;
 const COMPUTE: Duration = Duration::from_millis(20);
 const DEADLINE: Duration = Duration::from_secs(5);
 type RuleError = (ErrorKind, String);

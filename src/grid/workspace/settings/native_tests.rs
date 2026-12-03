@@ -5,7 +5,7 @@ use crate::{grid::windows::settings::Action, ui::mnemonic::Mnemonic};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AppContext, AsyncApp, Context, EntityInputHandler, KeyDownEvent, Keystroke, MouseButton,
-    MouseDownEvent, PlatformInput, Window, WindowHandle, px, size,
+    MouseDownEvent, PlatformInput, ScrollDelta, ScrollEvent, Window, WindowHandle, point, px, size,
 };
 use nanobug::{
     i18n::{self, Locale},
@@ -207,6 +207,22 @@ async fn native_image(
     })?
 }
 
+/// Measure adjacent RGB differences in an actual crop, so blur must soften ink rather than hide it.
+fn edge_energy(image: &image::RgbaImage) -> u64 {
+    let mut energy = 0;
+    for (x, y, pixel) in image.enumerate_pixels() {
+        for (next_x, next_y) in [(x + 1, y), (x, y + 1)] {
+            if next_x < image.width() && next_y < image.height() {
+                let next = image.get_pixel(next_x, next_y);
+                for channel in 0..3 {
+                    energy += (i64::from(pixel[channel]) - i64::from(next[channel])).pow(2) as u64;
+                }
+            }
+        }
+    }
+    energy
+}
+
 /// Export the client image when a capture directory is requested for visual verification.
 async fn capture(
     handle: WindowHandle<Workspace>,
@@ -337,7 +353,7 @@ fn native_settings_cursor_travels_between_regions() -> Result<()> {
     )
 }
 
-/// Check the rendered field positions and route real pointer events through the overlapping selector.
+/// Check transparent dialog blur, sharp fields and real pointer routing through its value selector.
 #[test]
 #[ignore = "requires the Windows DirectWrite and DirectX renderer"]
 fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()> {
@@ -382,21 +398,29 @@ fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()
             app.background_executor()
                 .timer(Duration::from_millis(160))
                 .await;
-            let footer_sample = handle.update(app, |ws, w, cx| {
+            let (tab_sample, scale) = handle.update(app, |ws, w, cx| -> Result<_> {
                 let mut appearance = ws.appearance;
                 appearance.zoom = 1.35;
                 ws.apply_appearance(appearance, w, cx);
                 ws.execute_ex_input("edit main.rs", "settings QA", 1, false, w, cx);
-                let footer = ws.footer_bounds();
+                let (_, tab) = ws
+                    .tabs
+                    .click_targets(ws.tab_metrics())
+                    .next()
+                    .context("visible project tab")?;
                 let scale = w.scale_factor();
-                (
-                    ((f32::from(footer.left()) + f32::from(footer.size.width) * 0.45) * scale)
-                        as u32,
-                    ((f32::from(footer.top()) + ws.metrics.lh * 0.1) * scale) as u32,
-                )
-            })?;
+                // Stay inside the selected tab's fill so only its lettering contributes edges.
+                let sample = (
+                    ((f32::from(tab.left()) + ws.metrics.cw) * scale).ceil() as u32,
+                    ((f32::from(tab.top()) + ws.metrics.lh * 0.2) * scale).ceil() as u32,
+                    ((f32::from(tab.size.width) - 2. * ws.metrics.cw) * scale).floor() as u32,
+                    (ws.metrics.lh * 0.6 * scale).floor() as u32,
+                );
+                Ok((sample, scale))
+            })??;
             let workspace_image = native_image(handle, app, 220).await?;
-            let footer_color = workspace_image[footer_sample];
+            let background_sample = (workspace_image.width() - 3, 2);
+            let background_color = workspace_image[background_sample];
             let (wrap_row, labels, settings_samples) =
                 handle.update(app, |ws, w, cx| -> Result<_> {
                     keys(ws, &["space", ","], w, cx)?;
@@ -434,20 +458,50 @@ fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()
             let closed = native_image(handle, app, 220).await?;
             for sample in settings_samples {
                 ensure!(
-                    closed[sample] == footer_color,
-                    "settings background {:?} must match workspace footer {footer_color:?}",
+                    closed[sample] == background_color,
+                    "settings blank {:?} must keep the shared window background {background_color:?}",
                     closed[sample]
                 );
             }
-            handle.update(app, |ws, w, cx| -> Result<()> {
+            ensure!(
+                closed[background_sample] == background_color,
+                "opening settings must not tint empty space outside the dialog"
+            );
+            let (tab_x, tab_y, tab_width, tab_height) = tab_sample;
+            let sharp_tab =
+                image::imageops::crop_imm(&workspace_image, tab_x, tab_y, tab_width, tab_height)
+                    .to_image();
+            let blurred_tab =
+                image::imageops::crop_imm(&closed, tab_x, tab_y, tab_width, tab_height).to_image();
+            let sharp_energy = edge_energy(&sharp_tab);
+            let blurred_energy = edge_energy(&blurred_tab);
+            ensure!(
+                blurred_energy > 0 && blurred_energy * 2 < sharp_energy,
+                "outside tab lettering must remain visible and soften: {sharp_energy} -> {blurred_energy}"
+            );
+            let selector_sample = handle.update(app, |ws, w, cx| -> Result<_> {
                 keys(ws, &["enter"], w, cx)?;
                 let (_, y, _, insert, visible) = ws.caret();
                 ensure!(visible && !insert && y > wrap_row && !ws.accepts_native_text());
-                Ok(())
+                let (_, layers) = ws
+                    .settings
+                    .as_ref()
+                    .context("settings selector")?
+                    .selector_layers(ws.settings_area(), ws.metrics)
+                    .context("selector layers")?;
+                let options = layers[1].clip.context("selector options clip")?;
+                Ok((
+                    (f32::from(options.left()) * scale).ceil() as u32,
+                    (f32::from(options.top()) * scale).ceil() as u32,
+                    (f32::from(options.size.width) * scale).floor() as u32,
+                    (f32::from(options.size.height) * scale).floor() as u32,
+                ))
             })??;
             let opened = native_image(handle, app, 220).await?;
-            if let Some(directory) = output {
-                fs::create_dir_all(&directory)?;
+            if let Some(directory) = &output {
+                fs::create_dir_all(directory)?;
+                workspace_image.save(directory.join("settings-background-before.png"))?;
+                closed.save(directory.join("settings-background-dialog.png"))?;
                 closed.save(directory.join("settings-switches-zh.png"))?;
                 opened.save(directory.join("settings-floating-selector-zh.png"))?;
             }
@@ -462,6 +516,15 @@ fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()
                 before.pixels().any(|p| p != before.get_pixel(0, 0)),
                 "sampled area must contain the painted field and legend"
             );
+            let (x, y, width, height) = selector_sample;
+            let options = image::imageops::crop_imm(&opened, x, y, width, height).to_image();
+            for (name, crop) in [("field labels", &before), ("selector choices", &options)] {
+                let softened = image::imageops::blur(crop, 2. * scale);
+                ensure!(
+                    edge_energy(crop) > edge_energy(&softened) * 3,
+                    "dialog {name} must retain sharp text and selection edges"
+                );
+            }
             let border = handle.update(app, |ws, _, _| MouseDownEvent {
                 position: ws.metrics.at(ws.caret().0 + 2.5, wrap_row + 1.5),
                 button: MouseButton::Left,
@@ -506,6 +569,21 @@ fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()
                 ensure!(ws.settings.is_none());
                 Ok(())
             })??;
+            let restored = native_image(handle, app, 220).await?;
+            let restored_tab =
+                image::imageops::crop_imm(&restored, tab_x, tab_y, tab_width, tab_height)
+                    .to_image();
+            ensure!(
+                restored_tab == sharp_tab,
+                "closing settings must restore sharp project lettering"
+            );
+            ensure!(
+                restored[background_sample] == background_color,
+                "closing settings must preserve the shared window background"
+            );
+            if let Some(directory) = &output {
+                restored.save(directory.join("settings-background-closed.png"))?;
+            }
             Ok(())
         },
     );
@@ -874,6 +952,418 @@ fn native_settings_rust_scan_applies_and_rolls_back() -> Result<()> {
     );
     i18n::set_locale(original_locale);
     result
+}
+
+/// Edit actual module rules through native keys, rejecting bad scripts and restoring applied changes on Cancel.
+#[test]
+#[ignore = "requires Windows DirectX and an installed plugin index"]
+fn native_settings_plugin_rules_edit_validate_and_roll_back() -> Result<()> {
+    use crate::grid::windows::settings::CursorRegion;
+    use nanobug::plugins::session::Config;
+
+    let sandbox = tempfile::tempdir()?;
+    let root = sandbox.path().join("project");
+    fs::create_dir(&root)?;
+    let editor_source = (0..240)
+        .map(|line| format!("// covered editor row {line}\n"))
+        .collect::<String>();
+    fs::write(root.join("main.rs"), editor_source + "fn main() {}\n")?;
+    let configuration = root.join(".nb/plugins.json");
+    let profile = sandbox.path().join("profile");
+    fs::create_dir(&profile)?;
+    let index = std::env::var_os("NANOBUG_SETTINGS_TEST_INDEX")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("dist/plugins/installed.json")
+        });
+    fs::copy(&index, profile.join("installed.json"))
+        .with_context(|| format!("Supply an installed plugin index at {}", index.display()))?;
+    let options = Options::take(
+        &mut vec![
+            "--plugin-profile".into(),
+            profile.into_os_string(),
+            "--no-plugins".into(),
+        ],
+        sandbox.path(),
+    )?;
+    let output = std::env::var_os("NANOBUG_SETTINGS_CAPTURE").map(PathBuf::from);
+    let original_locale = i18n::locale();
+    i18n::set_locale(Locale::SimplifiedChinese);
+    let result = native_test::run_async_visible(
+        root,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _sandbox = sandbox;
+            app.update_window(handle.into(), |_, win, _| {
+                win.resize(size(px(1440.), px(900.)))
+            })?;
+            app.background_executor()
+                .timer(Duration::from_millis(160))
+                .await;
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                ws.execute_ex_input("edit main.rs", "settings rules QA", 1, false, win, cx);
+                keys(ws, &["5", "0", "j", "z", "z", "space", ","], win, cx)
+            })??;
+            let page = wait_for_rule_page(handle, app).await?;
+            let (owner, module) = page
+                .strip_prefix("plugin.")
+                .unwrap()
+                .split_once(".rules.project.")
+                .unwrap();
+            let read_rule = || -> Result<Option<nanobug::plugins::session::Rule>> {
+                if !configuration.exists() {
+                    return Ok(None);
+                }
+                let config: Config = serde_json::from_slice(&fs::read(&configuration)?)?;
+                Ok(config
+                    .plugin(owner)
+                    .and_then(|plugin| plugin.rules.get(module))
+                    .cloned())
+            };
+            let source = "// 中文加载条件\n    return true;";
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                browse_to(ws, &page, win, cx)?;
+                keys(
+                    ws,
+                    &["tab", "enter", "end", "enter", "j", "enter", "ctrl-a"],
+                    win,
+                    cx,
+                )?;
+                ensure!(
+                    ws.accepts_native_text(),
+                    "code editor must own native text input"
+                );
+                ws.replace_and_mark_text_in_range(None, "中文", Some(2..2), win, cx);
+                ensure!(
+                    ws.marked_text_range(win, cx).is_some(),
+                    "code preedit missing"
+                );
+                ws.replace_text_in_range(None, "// 中文加载条件", win, cx);
+                keys(ws, &["enter", "tab"], win, cx)?;
+                ws.replace_text_in_range(None, "return true;", win, cx);
+                keys(ws, &["ctrl-enter", "k"], win, cx)?;
+                ensure!(
+                    !ws.accepts_native_text(),
+                    "Ctrl+Enter must leave native input"
+                );
+                ensure!(
+                    ws.settings.as_ref().unwrap().selected_field_id() == Some("mode"),
+                    "first navigation key after code editing was lost"
+                );
+                keys(ws, &["j", "enter", "ctrl-a"], win, cx)?;
+                ws.replace_text_in_range(None, "discard this edit", win, cx);
+                keys(ws, &["escape"], win, cx)?;
+                let plan = ws.settings.as_ref().unwrap().plan(Action::Apply);
+                ensure!(
+                    plan.len() == 1
+                        && plan[0]
+                            .1
+                            .iter()
+                            .any(|(id, value)| id == "script" && value == source),
+                    "multiline code or Esc rollback was lost: {plan:?}"
+                );
+                Ok(())
+            })??;
+            let (code_frame, code_body, editor_scroll, click) =
+                handle.update(app, |ws, _, _| {
+                    let (_, code) = ws
+                        .settings
+                        .as_ref()
+                        .unwrap()
+                        .code_window(ws.settings_area())
+                        .context("JavaScript child window")?;
+                    let bounds = code.bounds();
+                    let body = code.body();
+                    ensure!(
+                        body.x > bounds.x
+                            && body.y > bounds.y
+                            && body.x + body.w < bounds.x + bounds.w
+                            && body.y + body.h < bounds.y + bounds.h,
+                        "code viewport must remain inside all four borders"
+                    );
+                    let editor_scroll = ws.projects.active().editor.buffer().scroll.y().target();
+                    ensure!(
+                        editor_scroll > 0,
+                        "covered editor must be scrollable in both directions"
+                    );
+                    Ok((
+                        bounds,
+                        body,
+                        editor_scroll,
+                        MouseDownEvent {
+                            position: ws.metrics.at(body.x as f32 + 3.5, body.y as f32 + 0.5),
+                            button: MouseButton::Left,
+                            click_count: 1,
+                            ..Default::default()
+                        },
+                    ))
+                })??;
+            app.update_window(handle.into(), |_, win, cx| {
+                win.draw(cx).clear(cx);
+                win.dispatch_event(PlatformInput::MouseDown(click), cx);
+            })?;
+            handle.update(app, |ws, _, _| -> Result<()> {
+                let settings = ws.settings.as_ref().unwrap();
+                ensure!(
+                    ws.accepts_native_text() && settings.cursor_region() == CursorRegion::Code,
+                    "click inside the child window must enter its code editor"
+                );
+                ensure!(
+                    settings
+                        .cursor_viewport(ws.settings_area())
+                        .clip(ws.metrics)
+                        == code_body.pixels(ws.metrics),
+                    "code cursor effects must clip to the child body"
+                );
+                Ok(())
+            })??;
+            capture(
+                handle,
+                app,
+                output.as_deref(),
+                "settings-plugin-rules-zh.png",
+            )
+            .await?;
+            // A long draft scrolls only its child body; its border and the covered editor stay fixed.
+            let long_source = (0..160)
+                .map(|line| format!("// JavaScript rule row {line}\n"))
+                .collect::<String>()
+                + "return true;";
+            let last_scroll = long_source.lines().count().saturating_sub(code_body.h);
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                keys(ws, &["ctrl-a"], win, cx)?;
+                ws.replace_text_in_range(None, &long_source, win, cx);
+                let settings = ws.settings.as_ref().unwrap();
+                let (_, code) = settings.code_window(ws.settings_area()).unwrap();
+                ensure!(
+                    code.bounds() == code_frame && code.body() == code_body,
+                    "long code moved the fixed child border"
+                );
+                let viewport = settings.cursor_viewport(ws.settings_area());
+                ensure!(
+                    last_scroll > 0 && viewport.scroll.y().target() == last_scroll,
+                    "native paste must reveal the final code line"
+                );
+                ensure!(
+                    viewport.scroll.is_active(),
+                    "code reveal must animate smoothly"
+                );
+                Ok(())
+            })??;
+            wait_for_code_scroll(handle, app).await?;
+            handle.update(app, |ws, _, _| -> Result<()> {
+                let settings = ws.settings.as_ref().unwrap();
+                let (_, y) = settings
+                    .caret(ws.settings_area(), &ws.spacing)
+                    .context("last code line caret after scrolling")?;
+                ensure!(
+                    (y - (code_body.y + code_body.h - 1) as f32).abs() < 0.01,
+                    "last line must align with the final visible child row"
+                );
+                Ok(())
+            })??;
+            capture(
+                handle,
+                app,
+                output.as_deref(),
+                "settings-plugin-rules-scrolled-zh.png",
+            )
+            .await?;
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                let position = code_body.pixels(ws.metrics).center();
+                for (delta, expected) in [
+                    (-500., last_scroll),
+                    (-1., last_scroll),
+                    (3., last_scroll - 3),
+                    (500., 0),
+                    (1., 0),
+                ] {
+                    ws.scroll(
+                        &ScrollEvent {
+                            position,
+                            delta: ScrollDelta::Lines(point(0., delta)),
+                            ..Default::default()
+                        },
+                        win,
+                        cx,
+                    );
+                    let settings = ws.settings.as_ref().unwrap();
+                    let (_, code) = settings.code_window(ws.settings_area()).unwrap();
+                    ensure!(
+                        settings
+                            .cursor_viewport(ws.settings_area())
+                            .scroll
+                            .y()
+                            .target()
+                            == expected,
+                        "code wheel did not reverse or stop at its own boundary"
+                    );
+                    ensure!(
+                        code.bounds() == code_frame && code.body() == code_body,
+                        "code wheel moved the child frame"
+                    );
+                    ensure!(
+                        ws.projects.active().editor.buffer().scroll.y().target() == editor_scroll,
+                        "code wheel escaped into the covered editor"
+                    );
+                }
+                Ok(())
+            })??;
+            wait_for_code_scroll(handle, app).await?;
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                keys(ws, &["ctrl-a"], win, cx)?;
+                ws.replace_text_in_range(None, source, win, cx);
+                keys(ws, &["ctrl-enter"], win, cx)
+            })??;
+            handle.update(app, |ws, win, cx| {
+                click_button(ws, "settings.apply", win, cx)
+            })??;
+            wait_for_write(handle, app).await?;
+            ensure!(
+                read_rule()? == Some(nanobug::plugins::session::Rule::Script(source.into())),
+                "Apply did not persist native code input"
+            );
+
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                keys(ws, &["enter", "ctrl-a"], win, cx)?;
+                ws.replace_text_in_range(None, "return (", win, cx);
+                keys(ws, &["ctrl-enter"], win, cx)?;
+                click_button(ws, "settings.apply", win, cx)
+            })??;
+            wait_for_write(handle, app).await?;
+            ensure!(
+                read_rule()? == Some(nanobug::plugins::session::Rule::Script(source.into())),
+                "invalid code changed the saved rule"
+            );
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                ensure!(
+                    ws.settings.is_some(),
+                    "invalid rule closed the settings dialog"
+                );
+                ensure!(
+                    !ws.settings.as_ref().unwrap().plan(Action::Apply).is_empty(),
+                    "invalid draft was acknowledged as saved"
+                );
+                keys(ws, &["enter", "ctrl-a"], win, cx)?;
+                ws.replace_text_in_range(None, "// 第二次应用\r\nreturn false;", win, cx);
+                keys(ws, &["ctrl-enter"], win, cx)?;
+                click_button(ws, "settings.apply", win, cx)
+            })??;
+            wait_for_write(handle, app).await?;
+            ensure!(
+                read_rule()?
+                    == Some(nanobug::plugins::session::Rule::Script(
+                        "// 第二次应用\nreturn false;".into()
+                    )),
+                "repeat Apply or newline normalization failed"
+            );
+            handle.update(app, |ws, win, cx| {
+                click_button(ws, "settings.cancel", win, cx)
+            })??;
+            wait_for_write(handle, app).await?;
+            ensure!(
+                read_rule()?.is_none(),
+                "Cancel must restore inherited rules after repeated Apply"
+            );
+
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                ensure!(ws.settings.is_none(), "Cancel left the dialog open");
+                i18n::set_locale(Locale::English);
+                ws.open_settings(win, cx);
+                Ok(())
+            })??;
+            let reopened = wait_for_rule_page(handle, app).await?;
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                browse_to(ws, &reopened, win, cx)?;
+                let page = ws
+                    .settings
+                    .as_ref()
+                    .unwrap()
+                    .pages()
+                    .find(|p| p.id == reopened)
+                    .unwrap();
+                ensure!(
+                    page.fields
+                        .iter()
+                        .any(|f| f.id == "mode" && f.value == "inherit"),
+                    "reopen did not recover inheritance"
+                );
+                Ok(())
+            })??;
+            capture(
+                handle,
+                app,
+                output.as_deref(),
+                "settings-plugin-rules-en.png",
+            )
+            .await?;
+            handle.update(app, |ws, win, cx| {
+                click_button(ws, "settings.cancel", win, cx)
+            })??;
+            wait_for_write(handle, app).await?;
+            Ok(())
+        },
+    );
+    i18n::set_locale(original_locale);
+    result
+}
+
+/// Wait for the native frame loop to settle the independently clipped JavaScript viewport.
+async fn wait_for_code_scroll(handle: WindowHandle<Workspace>, app: &mut AsyncApp) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        let (position, target, active) = handle.update(app, |ws, _, _| {
+            let viewport = ws
+                .settings
+                .as_ref()
+                .unwrap()
+                .cursor_viewport(ws.settings_area());
+            (
+                viewport.scroll.y().position(),
+                viewport.scroll.y().target(),
+                viewport.scroll.is_active(),
+            )
+        })?;
+        if !active && (position - target as f32).abs() < 0.001 {
+            return Ok(());
+        }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "code scroll did not settle: position={position}, target={target}"
+        );
+        app.background_executor()
+            .timer(Duration::from_millis(20))
+            .await;
+    }
+}
+
+/// Wait for a module's shared-project rule page while its catalog arrives asynchronously.
+async fn wait_for_rule_page(handle: WindowHandle<Workspace>, app: &mut AsyncApp) -> Result<String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let page = handle.update(app, |ws, _, _| {
+            ws.settings.as_ref().and_then(|settings| {
+                settings
+                    .pages()
+                    .find(|page| {
+                        page.id.contains(".rules.project.")
+                            && page.fields.iter().any(|field| field.id == "mode")
+                    })
+                    .map(|page| page.id.clone())
+            })
+        })?;
+        if let Some(page) = page {
+            return Ok(page);
+        }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "plugin rules page unavailable in installed index"
+        );
+        app.background_executor()
+            .timer(Duration::from_millis(30))
+            .await;
+    }
 }
 
 /// Let the plugin supervisor finish the page write and notify the real workspace.

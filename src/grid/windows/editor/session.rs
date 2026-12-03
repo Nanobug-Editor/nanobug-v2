@@ -76,6 +76,29 @@ impl EditorWindow {
         self.buffers[self.active].terminal.as_mut()
     }
 
+    /// Whether the active file is an image preview rather than editable text.
+    pub(in crate::grid) fn is_image(&self) -> bool {
+        self.buffer().vim.doc.is_image()
+    }
+
+    /// Inspect the active image's retained resource and viewport.
+    pub(in crate::grid) fn image(&self) -> Option<&super::image::ImagePreview> {
+        self.buffer().image.as_ref()
+    }
+
+    /// Route preview operations to the active image without exposing the buffer collection.
+    pub(in crate::grid) fn image_mut(&mut self) -> Option<&mut super::image::ImagePreview> {
+        self.buffers[self.active].image.as_mut()
+    }
+
+    /// Point the ordinary Vim search prompt at the focused PTY's output.
+    pub(in crate::grid) fn prepare_terminal_search(&mut self, key: char) {
+        let buffer = &mut self.buffers[self.active];
+        if let Some(terminal) = &mut buffer.terminal {
+            terminal.prepare_search(&mut buffer.vim, key);
+        }
+    }
+
     /// Inspect all buffers owned by this window.
     pub(in crate::grid) fn buffers(&self) -> &[Buffer] {
         &self.buffers
@@ -134,6 +157,11 @@ impl EditorWindow {
     pub(super) fn reset_buffer_input(&mut self) {
         self.composition.clear();
         self.dragging = None;
+        for buffer in &mut self.buffers {
+            if let Some(image) = &mut buffer.image {
+                image.release();
+            }
+        }
         self.reset_wheel();
     }
 
@@ -204,13 +232,20 @@ impl EditorWindow {
         self.register.set_numbered_marks(marks);
     }
 
-    /// Cancel an incomplete command before another window receives input.
-    pub(in crate::grid) fn cancel_pending(&mut self) {
+    /// Discard incomplete key sequences while preserving the focused terminal's current mode.
+    pub(in crate::grid) fn cancel_key_sequences(&mut self) {
         if let Some(terminal) = self.terminal_mut() {
             terminal.clear_prefix();
-            terminal.enter_normal();
         }
         self.buffers[self.active].vim.cancel_pending();
+    }
+
+    /// Cancel an incomplete command before another window receives input.
+    pub(in crate::grid) fn cancel_pending(&mut self) {
+        self.cancel_key_sequences();
+        if let Some(terminal) = self.terminal_mut() {
+            terminal.enter_normal();
+        }
     }
 
     /// Hand a standalone normal-mode count to the workspace window-command parser.
@@ -218,22 +253,26 @@ impl EditorWindow {
         self.buffers[self.active].vim.take_window_count()
     }
 
-    /// End a Visual selection when a window command changes its owner.
+    /// End a Visual selection for window navigation or an outside click, retaining it for gv.
     pub(in crate::grid) fn end_window_selection(&mut self) {
-        let vim = &mut self.buffers[self.active].vim;
-        if vim.mode.is_visual() {
-            vim.key("Escape", &mut self.register);
-        }
+        self.buffers[self.active].vim.end_selection();
     }
 
-    /// Stop pointer selection and report whether this window owned a drag.
+    /// Stop text selection or image panning and report whether this window owned a drag.
     pub(in crate::grid) fn stop_drag(&mut self) -> bool {
-        self.dragging.take().is_some()
+        let text = self.dragging.take().is_some();
+        let image = self
+            .image_mut()
+            .is_some_and(super::image::ImagePreview::release);
+        text || image
     }
 
-    /// Whether a pointer selection started in this editor is still active.
+    /// Whether text selection or image panning still owns this editor's pointer movement.
     pub(in crate::grid) fn is_dragging(&self) -> bool {
         self.dragging.is_some()
+            || self
+                .image()
+                .is_some_and(super::image::ImagePreview::dragging)
     }
 
     /// Discard fractional horizontal wheel movement when the window loses its input session.

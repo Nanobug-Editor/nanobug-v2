@@ -5,7 +5,7 @@ use nanobug::{animation::scroll::ScrollInput, i18n};
 use std::path::{Path, PathBuf};
 use url::{ParseError, Url};
 
-use super::{Workspace, editor_splits::PaneId};
+use super::{Workspace, editor_splits::PaneId, layout_motion::PaneKey};
 use crate::grid::{
     render::Rect,
     windows::editor::{MarkdownPreview, MarkdownViewMode},
@@ -94,7 +94,8 @@ impl Workspace {
         Some(preview)
     }
 
-    /// Prepare previews for all visible editing panes and retain their IDs for link hit testing.
+    /// Prepare visible previews at their logical widths, then move their viewports
+    /// with the animated panes. Retain pane IDs and displayed bounds for link hit testing.
     pub(super) fn prepare_markdown_previews(
         &mut self,
         window: &mut Window,
@@ -104,8 +105,11 @@ impl Workspace {
             .editor_rects()
             .into_iter()
             .filter_map(|(pane, area)| {
-                self.prepare_editor_markdown_preview(pane, area, window, cx)
-                    .map(|preview| (pane, preview))
+                let mut preview = self.prepare_editor_markdown_preview(pane, area, window, cx)?;
+                let bounds =
+                    self.animate_pane_bounds(PaneKey::Editor(pane), preview.bounds(), true, true);
+                preview.set_bounds(bounds);
+                Some((pane, preview))
             })
             .collect();
         if !previews.is_empty() {

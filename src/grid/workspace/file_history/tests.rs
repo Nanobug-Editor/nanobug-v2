@@ -1,0 +1,740 @@
+//! Exercise built-in history through native workspace input without a plugin session.
+
+use super::*;
+use crate::grid::workspace::native_test;
+use anyhow::{Context as _, Result, ensure};
+use gpui::{Context, EntityInputHandler, KeyDownEvent, Keystroke, Window};
+use nanobug::{file_history::HistorySource, plugins::session::Options, vim::Mode};
+
+/// Opening history follows the current pane each time, even when other panes target different files.
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_file_history_shortcut_follows_focused_file_or_manager_selection() -> Result<()> {
+    use crate::grid::windows::file_history::Query;
+    use crate::grid::workspace::layout::Focus;
+    use gpui::{AppContext, px};
+    use std::time::Duration;
+
+    let temporary = tempfile::tempdir()?;
+    let project = temporary.path().join("project");
+    let directory = project.join("nested");
+    std::fs::create_dir_all(&directory)?;
+    let editor_file = project.join("editor.txt");
+    let selected_file = directory.join("selected.txt");
+    let split_file = project.join("split.txt");
+    for file in [&editor_file, &selected_file, &split_file] {
+        std::fs::write(file, "saved\n")?;
+    }
+    // Explorer entries use the project's canonical spelling on Windows.
+    let selected_file = selected_file.canonicalize()?;
+    let directory = directory.canonicalize()?;
+    let store = Arc::new(HistoryStore::open(temporary.path().join("data/history"))?);
+    let options = Options::take(
+        &mut vec![
+            "--plugin-profile".into(),
+            temporary.path().join("profile").into_os_string(),
+            "--no-plugins".into(),
+        ],
+        temporary.path(),
+    )?;
+    native_test::run_async(
+        project,
+        options,
+        move |workspace| workspace.file_history.store = Some(store),
+        async move |handle, app| {
+            let _keep_temporary = temporary;
+            // Hidden native windows need a size notification before opening real editor splits.
+            app.update_window(handle.into(), |_, window, _| {
+                window.resize(gpui::size(px(1000.), px(650.)));
+            })?;
+            app.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
+            app.update(|app| {
+                handle.update(app, |workspace, window, cx| -> Result<()> {
+                    ensure!(window.viewport_size().width > px(800.), "native geometry is ready");
+                    workspace.open(editor_file.clone(), window, cx);
+                    let first_pane = workspace.projects.active().active_editor_id();
+                    ensure!(workspace.projects.active_mut().manager.as_mut().context("manager")?
+                        .reveal_path(&selected_file)?);
+
+                    // A different tree selection must not override the focused editor's file.
+                    for key in ["space", "f", "h"] { press(workspace, key, window, cx)?; }
+                    ensure!(matches!(workspace.file_history.window.as_ref().context("editor history")?.query(),
+                        Query::File(path) if path.canonicalize()? == editor_file.canonicalize()?),
+                        "editor history used the manager selection");
+                    press(workspace, "escape", window, cx)?;
+
+                    // Opening from Explorer uses its selection, without opening that file in an editor.
+                    workspace.projects.active_mut().focus_pane(Focus::Manager);
+                    workspace.sync(window, cx);
+                    for key in ["space", "f", "h"] { press(workspace, key, window, cx)?; }
+                    ensure!(matches!(workspace.file_history.window.as_ref().context("selected file history")?.query(),
+                        Query::File(path) if path.canonicalize()? == selected_file.canonicalize()?),
+                        "manager file history used the active editor");
+                    press(workspace, "escape", window, cx)?;
+                    ensure!(workspace.projects.active().editor.vim().doc.path.as_ref()
+                        .context("editor path")?.canonicalize()? == editor_file.canonicalize()?);
+
+                    ensure!(workspace.projects.active_mut().manager.as_mut().context("manager")?
+                        .reveal_path(&directory)?);
+                    for key in ["space", "f", "h"] { press(workspace, key, window, cx)?; }
+                    ensure!(matches!(workspace.file_history.window.as_ref().context("directory history")?.query(),
+                        Query::Directory(path) if path.canonicalize()? == directory.canonicalize()?),
+                        "manager folder history did not use the newly selected directory");
+                    press(workspace, "escape", window, cx)?;
+
+                    // A newly focused split and the original split each retain their own default file.
+                    workspace.projects.active_mut().focus_pane(Focus::Editor);
+                    workspace.sync(window, cx);
+                    workspace.open_editor_split_at(false, true,
+                        crate::grid::workspace::projects::SplitDocument::File(split_file.clone(), None),
+                        None, window, cx);
+                    ensure!(workspace.projects.active().active_editor_id() != first_pane,
+                        "split did not open: {}", workspace.projects.active().status);
+                    for key in ["space", "f", "h"] { press(workspace, key, window, cx)?; }
+                    ensure!(matches!(workspace.file_history.window.as_ref().context("split history")?.query(),
+                        Query::File(path) if path.canonicalize()? == split_file.canonicalize()?),
+                        "history used the previous split's file");
+                    press(workspace, "escape", window, cx)?;
+                    ensure!(workspace.focus_editor_pane(first_pane, window, cx));
+                    for key in ["space", "f", "h"] { press(workspace, key, window, cx)?; }
+                    ensure!(matches!(workspace.file_history.window.as_ref().context("original split history")?.query(),
+                        Query::File(path) if path.canonicalize()? == editor_file.canonicalize()?),
+                        "history retained the previous opening's target");
+                    press(workspace, "escape", window, cx)?;
+                    Ok(())
+                })?
+            })
+        },
+    )
+}
+
+/// Dispatch `key` through the same workspace entry used by real keyboard input.
+fn press(
+    workspace: &mut Workspace,
+    key: &'static str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    workspace.key_down(
+        &KeyDownEvent {
+            keystroke: Keystroke::parse(key)?,
+            is_held: false,
+            prefer_character_input: false,
+        },
+        window,
+        cx,
+    );
+    if let Some(history) = &workspace.file_history.window {
+        let frame = history.snapshot();
+        frame.validate().map_err(anyhow::Error::msg)?;
+        if let Some(menu) = &frame.menu {
+            check_buttons(&menu.items)?;
+        }
+        for pane in &frame.panes {
+            if let nanobug_plugin_sdk::panel::Content::Buttons { items } = &pane.content {
+                check_buttons(items)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check the localized labels with the same parser used for key dispatch and underlines.
+fn check_buttons(items: &[nanobug_plugin_sdk::panel::MenuItem]) -> Result<()> {
+    use crate::ui::mnemonic::BorrowedMnemonic;
+    for letter in b'a'..=b'z' {
+        let key = char::from(letter).to_string();
+        ensure!(
+            items
+                .iter()
+                .filter(|item| BorrowedMnemonic::parse(&item.label).matches(&key))
+                .count()
+                <= 1,
+            "duplicate history button mnemonic {key}"
+        );
+    }
+    for item in items {
+        let parsed = BorrowedMnemonic::parse(&item.label);
+        ensure!(
+            parsed
+                .spans()
+                .iter()
+                .filter(|(text, style)| !text.is_empty()
+                    && matches!(style, crate::ui::text::LabelStyle::Key))
+                .count()
+                == 1,
+            "missing history button underline"
+        );
+    }
+    Ok(())
+}
+
+/// A deeply scrolled revision list and distinct same-path drafts keep their original owners.
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_file_history_retains_list_and_targets_own_project_buffer() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let first = temporary.path().join("first");
+    let second = temporary.path().join("second");
+    std::fs::create_dir(&first)?;
+    std::fs::create_dir(&second)?;
+    let file = first.join("shared.txt");
+    std::fs::write(&file, "disk\n")?;
+    let store = Arc::new(HistoryStore::open(temporary.path().join("data/history"))?);
+    for index in 0..80 {
+        store.capture(
+            &second,
+            &file,
+            format!("revision-{index}\n").as_bytes(),
+            HistorySource::ManualLabel,
+            Some(&format!("version-{index}")),
+        )?;
+    }
+    let options = Options::take(
+        &mut vec![
+            "--plugin-profile".into(),
+            temporary.path().join("profile").into_os_string(),
+            "--no-plugins".into(),
+        ],
+        temporary.path(),
+    )?;
+    native_test::run_async(
+        first,
+        options,
+        move |workspace| {
+            workspace.file_history.store = Some(store);
+        },
+        async move |handle, app| {
+            let _keep_temporary = temporary;
+            app.update(|app| {
+                handle.update(app, |workspace, window, cx| -> Result<()> {
+                    workspace.open(file.clone(), window, cx);
+                    workspace
+                        .projects
+                        .active_mut()
+                        .editor
+                        .restore_history_bytes(b"first dirty\n")?;
+                    let first_owner = workspace.projects.active().plugin_scope;
+                    let first_buffer = workspace.projects.active().editor.vim().doc.buffer_number();
+                    let (tab, _) = workspace.projects.add(second, None);
+                    workspace.projects.select(tab);
+                    workspace
+                        .projects
+                        .active_mut()
+                        .open_editor_file(file.clone(), 0.)?;
+                    workspace
+                        .projects
+                        .active_mut()
+                        .editor
+                        .restore_history_bytes(b"second dirty\n")?;
+                    let second_owner = workspace.projects.active().plugin_scope;
+                    let second_buffer =
+                        workspace.projects.active().editor.vim().doc.buffer_number();
+                    ensure!(first_buffer != second_buffer);
+                    workspace.sync(window, cx);
+                    workspace.open_file_history(window, cx);
+                    press(workspace, "end", window, cx)?;
+                    for _ in 0..6 {
+                        press(workspace, "k", window, cx)?;
+                    }
+                    let before = workspace
+                        .native_overlay()
+                        .context("history panel")?
+                        .list_navigation("history")
+                        .context("list")?;
+                    ensure!(
+                        before.2 > 20,
+                        "fixture did not scroll the real revision list"
+                    );
+                    press(workspace, "enter", window, cx)?;
+                    let detail = workspace
+                        .file_history
+                        .window
+                        .as_ref()
+                        .context("history")?
+                        .comparison()
+                        .context("detail")?;
+                    ensure!(
+                        detail.current == b"second dirty\n",
+                        "preview read another project's draft or disk"
+                    );
+                    let restored = detail.bytes.clone();
+                    ensure!(detail.buffer == Some(second_buffer));
+                    press(workspace, "escape", window, cx)?;
+                    workspace.sync_native_plugin_panel();
+                    let after = workspace
+                        .native_overlay()
+                        .context("history panel")?
+                        .list_navigation("history")
+                        .context("list")?;
+                    ensure!(
+                        before.0 == after.0 && before.2 == after.2,
+                        "return changed list selection or scroll target: {before:?} -> {after:?}"
+                    );
+                    ensure!(after.1 >= before.1, "return reset the animated viewport");
+                    press(workspace, "enter", window, cx)?;
+                    press(workspace, "r", window, cx)?;
+                    press(workspace, "y", window, cx)?;
+                    ensure!(workspace.file_history.window.is_none());
+                    ensure!(workspace.projects.active().plugin_scope == second_owner);
+                    ensure!(
+                        workspace.projects.active().editor.vim().doc.buffer_number()
+                            == second_buffer
+                    );
+                    ensure!(workspace.projects.active().editor.vim().doc.file_bytes() == restored);
+                    ensure!(
+                        workspace
+                            .projects
+                            .ordered()
+                            .find(|project| project.plugin_scope == first_owner)
+                            .context("first owner")?
+                            .session_buffer(first_buffer)
+                            .context("first buffer")?
+                            .vim
+                            .doc
+                            .text
+                            == "first dirty\n"
+                    );
+                    ensure!(std::fs::read(&file)? == b"disk\n");
+                    // Delete the backing file while retaining this loaded draft; restoration must
+                    // accept normalized and verbatim paths and still apply to the pinned buffer.
+                    std::fs::remove_file(&file)?;
+                    workspace.open_file_history(window, cx);
+                    press(workspace, "end", window, cx)?;
+                    press(workspace, "enter", window, cx)?;
+                    let deleted_version = workspace
+                        .file_history
+                        .window
+                        .as_ref()
+                        .context("deleted history")?
+                        .comparison()
+                        .context("deleted comparison")?
+                        .bytes
+                        .clone();
+                    press(workspace, "r", window, cx)?;
+                    press(workspace, "y", window, cx)?;
+                    ensure!(workspace.file_history.window.is_none());
+                    ensure!(std::fs::read(&file)? == deleted_version);
+                    ensure!(
+                        workspace.projects.active().editor.vim().doc.buffer_number()
+                            == second_buffer
+                    );
+                    let oversized = workspace
+                        .projects
+                        .active()
+                        .root
+                        .join("oversized-deleted.txt");
+                    workspace.open_file_history(window, cx);
+                    workspace
+                        .file_history
+                        .store
+                        .as_ref()
+                        .context("store")?
+                        .capture(
+                            &workspace.projects.active().root,
+                            &oversized,
+                            &vec![b'a'; nanobug::document::MAX_FILE_BYTES + 1],
+                            HistorySource::ManualLabel,
+                            Some("oversized snapshot"),
+                        )?;
+                    press(workspace, "m", window, cx)?;
+                    press(workspace, "p", window, cx)?;
+                    press(workspace, "home", window, cx)?;
+                    press(workspace, "enter", window, cx)?;
+                    ensure!(
+                        workspace
+                            .file_history
+                            .window
+                            .as_ref()
+                            .context("oversized history")?
+                            .comparison()
+                            .is_none(),
+                        "oversized snapshot was loaded for restoration"
+                    );
+                    ensure!(
+                        !oversized.exists(),
+                        "rejected snapshot created a deleted target"
+                    );
+                    press(workspace, "escape", window, cx)?;
+                    let external = workspace
+                        .projects
+                        .active()
+                        .root
+                        .join("oversized-external.txt");
+                    std::fs::File::create(&external)?
+                        .set_len(nanobug::document::MAX_FILE_BYTES as u64 + 1)?;
+                    workspace.open_file_history(window, cx);
+                    workspace
+                        .file_history
+                        .store
+                        .as_ref()
+                        .context("store")?
+                        .capture(
+                            &workspace.projects.active().root,
+                            &external,
+                            b"small history\n",
+                            HistorySource::ManualLabel,
+                            Some("oversized external"),
+                        )?;
+                    press(workspace, "m", window, cx)?;
+                    press(workspace, "p", window, cx)?;
+                    press(workspace, "home", window, cx)?;
+                    press(workspace, "enter", window, cx)?;
+                    ensure!(
+                        workspace
+                            .file_history
+                            .window
+                            .as_ref()
+                            .context("external history")?
+                            .comparison()
+                            .is_none(),
+                        "oversized disk contents were loaded"
+                    );
+                    ensure!(
+                        std::fs::metadata(&external)?.len()
+                            == nanobug::document::MAX_FILE_BYTES as u64 + 1
+                    );
+                    Ok(())
+                })?
+            })
+        },
+    )
+}
+
+/// Opening, searching, cancelling and restoring history must never leak input to the covered editor.
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_file_history_routes_search_restore_and_back_without_a_plugin() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let project = temporary.path().join("project");
+    std::fs::create_dir(&project)?;
+    let directory = project.join("nested");
+    std::fs::create_dir(&directory)?;
+    let file = project.join("history.txt");
+    let original_file = project.join("before-rename.txt");
+    let current = "first\n中文\nlast\n";
+    let old = "first\nold\nlast\n";
+    std::fs::write(&original_file, current)?;
+    let store = Arc::new(HistoryStore::open(temporary.path().join("data/history"))?);
+    store.capture(
+        &project,
+        &original_file,
+        old.as_bytes(),
+        HistorySource::Baseline,
+        None,
+    )?;
+    std::fs::rename(&original_file, &file)?;
+    store.record_move(
+        &project,
+        &original_file,
+        &file,
+        current.as_bytes(),
+        HistorySource::FileOperation,
+        None,
+    )?;
+    let options = Options::take(
+        &mut vec![
+            "--plugin-profile".into(),
+            temporary.path().join("profile").into_os_string(),
+            "--no-plugins".into(),
+        ],
+        temporary.path(),
+    )?;
+    native_test::run_async(
+        project,
+        options,
+        move |workspace| {
+            workspace.file_history.store = Some(store);
+        },
+        async move |handle, app| {
+            let _keep_temporary = temporary;
+            app.update(|app| {
+                handle.update(app, |workspace, window, cx| -> Result<()> {
+                    press(workspace, "space", window, cx)?;
+                    press(workspace, "f", window, cx)?;
+                    press(workspace, "h", window, cx)?;
+                    ensure!(
+                        workspace
+                            .file_history
+                            .window
+                            .as_ref()
+                            .is_some_and(|history| matches!(
+                                history.query(),
+                                crate::grid::windows::file_history::Query::Project
+                            )),
+                        "project history requires an open file"
+                    );
+                    press(workspace, "end", window, cx)?;
+                    std::fs::remove_file(&file)?;
+                    press(workspace, "m", window, cx)?;
+                    press(workspace, "k", window, cx)?;
+                    workspace.replace_text_in_range(None, "missing-label", window, cx);
+                    press(workspace, "enter", window, cx)?;
+                    ensure!(workspace.file_history.window.as_ref().context("missing label")?.snapshot().id == "builtin-file-history-label", "a missing unopened file was checkpointed as empty");
+                    let entries = workspace.file_history.store.as_ref().context("store")?.list_file(&workspace.projects.active().root, &file)?;
+                    ensure!(!entries.iter().any(|entry| entry.label.as_deref() == Some("missing-label")));
+                    press(workspace, "escape", window, cx)?;
+                    std::fs::write(&file, current)?;
+                    press(workspace, "m", window, cx)?;
+                    press(workspace, "k", window, cx)?;
+                    workspace.replace_text_in_range(None, "rename-checkpoint", window, cx);
+                    press(workspace, "enter", window, cx)?;
+                    {
+                        let store = workspace.file_history.store.as_ref().context("store")?;
+                        let entries = store.list_file(&workspace.projects.active().root, &file)?;
+                        let label = entries.iter().find(|entry| entry.label.as_deref() == Some("rename-checkpoint")).context("renamed checkpoint")?;
+                        ensure!(store.read(label)? == current.as_bytes());
+                        ensure!(label.path.file_name() == file.file_name());
+                    }
+                    ensure!(!original_file.exists(), "checkpoint recreated the obsolete filename");
+                    press(workspace, "end", window, cx)?;
+                    press(workspace, "enter", window, cx)?;
+                    let comparison = workspace.file_history.window.as_ref().context("project history")?.comparison().context("project comparison")?;
+                    ensure!(comparison.entry.path.file_name() == original_file.file_name());
+                    ensure!(comparison.path.file_name() == file.file_name(), "project history used the obsolete file name");
+                    ensure!(comparison.current == current.as_bytes());
+                    press(workspace, "escape", window, cx)?;
+                    press(workspace, "escape", window, cx)?;
+                    let directory = workspace.projects.active().root.join("nested");
+                    {
+                        let project = workspace.projects.active_mut();
+                        ensure!(project.manager.as_mut().context("manager")?.reveal_path(&directory)?);
+                        project.focus_pane(crate::grid::workspace::layout::Focus::Manager);
+                    }
+                    workspace.open_file_history(window, cx);
+                    ensure!(workspace.file_history.window.as_ref().is_some_and(|history| matches!(history.query(), crate::grid::windows::file_history::Query::Directory(path) if path == directory)), "manager directory was not used as history scope");
+                    press(workspace, "escape", window, cx)?;
+                    workspace.open(file.clone(), window, cx);
+                    workspace.open_file_history(window, cx);
+                    ensure!(
+                        workspace.file_history.window.is_some(),
+                        "history did not open"
+                    );
+                    ensure!(
+                        !workspace.plugins.owns_input(),
+                        "history incorrectly requires plugin ownership"
+                    );
+                    ensure!(workspace.plugin_surface_area() == Some(workspace.layout.pane_area()));
+                    ensure!(
+                        !workspace.accepts_text_input(window, cx),
+                        "list browsing must disable IME"
+                    );
+
+                    press(workspace, "end", window, cx)?;
+                    press(workspace, "enter", window, cx)?;
+                    ensure!(
+                        workspace
+                            .file_history
+                            .window
+                            .as_ref()
+                            .is_some_and(|history| history.comparison().is_some())
+                    );
+                    ensure!(workspace.native_overlay().context("comparison")?.focus() == "current");
+                    press(workspace, "i", window, cx)?;
+                    ensure!(
+                        !workspace.accepts_text_input(window, cx),
+                        "comparison source became editable"
+                    );
+                    ensure!(
+                        workspace
+                            .native_overlay()
+                            .and_then(|panel| panel.editor())
+                            .context("current editor")?
+                            .vim()
+                            .doc
+                            .text
+                            == current
+                    );
+
+                    press(workspace, "/", window, cx)?;
+                    ensure!(
+                        workspace.accepts_text_input(window, cx),
+                        "read-only search must accept native text"
+                    );
+                    workspace.replace_and_mark_text_in_range(None, "zhong", Some(5..5), window, cx);
+                    ensure!(workspace.marked_text_range(window, cx) == Some(0..5));
+                    workspace.replace_text_in_range(None, "中文", window, cx);
+                    ensure!(workspace.marked_text_range(window, cx).is_none());
+                    ensure!(
+                        workspace
+                            .native_overlay()
+                            .and_then(|panel| panel.editor())
+                            .context("search editor")?
+                            .command_text()
+                            .contains("中文")
+                    );
+                    press(workspace, "escape", window, cx)?;
+                    ensure!(
+                        !workspace.accepts_text_input(window, cx),
+                        "leaving search must disable native text"
+                    );
+                    press(workspace, "j", window, cx)?;
+                    ensure!(
+                        workspace
+                            .native_overlay()
+                            .and_then(|panel| panel.editor())
+                            .context("comparison editor")?
+                            .vim()
+                            .mode
+                            == Mode::Normal
+                    );
+                    ensure!(
+                        workspace.projects.active().editor.vim().doc.text == current,
+                        "native history input reached the covered document"
+                    );
+
+                    press(workspace, "r", window, cx)?;
+                    ensure!(
+                        workspace
+                            .file_history
+                            .window
+                            .as_ref()
+                            .is_some_and(|history| history.snapshot().menu.is_some())
+                    );
+                    press(workspace, "escape", window, cx)?;
+                    ensure!(
+                        workspace
+                            .file_history
+                            .window
+                            .as_ref()
+                            .is_some_and(|history| !history.snapshot().menu.is_some()
+                                && history.comparison().is_some())
+                    );
+                    ensure!(
+                        std::fs::read_to_string(&file)? == current,
+                        "cancel wrote the source file"
+                    );
+                    ensure!(workspace.projects.active().editor.vim().doc.text == current);
+
+                    press(workspace, "escape", window, cx)?;
+                    ensure!(
+                        workspace
+                            .file_history
+                            .window
+                            .as_ref()
+                            .is_some_and(|history| history.comparison().is_none())
+                    );
+                    press(workspace, "escape", window, cx)?;
+                    ensure!(
+                        workspace.file_history.window.is_none(),
+                        "second back must close the browser"
+                    );
+
+                    workspace.open_file_history(window, cx);
+                    press(workspace, "end", window, cx)?;
+                    press(workspace, "enter", window, cx)?;
+                    std::fs::write(&file, "external edit")?;
+                    press(workspace, "r", window, cx)?;
+                    press(workspace, "y", window, cx)?;
+                    ensure!(
+                        workspace.file_history.window.is_some(),
+                        "external disk edit was not rejected"
+                    );
+                    ensure!(workspace.projects.active().editor.vim().doc.text == current);
+                    ensure!(std::fs::read_to_string(&file)? == "external edit");
+                    std::fs::remove_file(&file)?;
+                    press(workspace, "r", window, cx)?;
+                    press(workspace, "y", window, cx)?;
+                    ensure!(
+                        workspace.file_history.window.is_some(),
+                        "deleted disk target was not rejected"
+                    );
+                    ensure!(!file.exists());
+                    press(workspace, "escape", window, cx)?;
+                    press(workspace, "enter", window, cx)?;
+                    std::fs::write(&file, "")?;
+                    press(workspace, "r", window, cx)?;
+                    press(workspace, "y", window, cx)?;
+                    ensure!(
+                        workspace.file_history.window.is_some(),
+                        "missing and empty disk states were confused"
+                    );
+                    ensure!(std::fs::read(&file)?.is_empty());
+                    std::fs::write(&file, current)?;
+                    press(workspace, "escape", window, cx)?;
+                    press(workspace, "enter", window, cx)?;
+                    press(workspace, "r", window, cx)?;
+                    press(workspace, "y", window, cx)?;
+                    ensure!(
+                        workspace.file_history.window.is_none(),
+                        "confirmed restore must return to the editor"
+                    );
+                    ensure!(workspace.projects.active().editor.vim().doc.text == old);
+                    ensure!(
+                        workspace.projects.active().editor.vim().doc.modified(),
+                        "restoration should be an unsaved edit"
+                    );
+                    ensure!(
+                        std::fs::read_to_string(&file)? == current,
+                        "restore overwrote disk before save"
+                    );
+                    press(workspace, "u", window, cx)?;
+                    ensure!(
+                        workspace.projects.active().editor.vim().doc.text == current,
+                        "restoration must remain undoable"
+                    );
+                    workspace.open_file_history(window, cx);
+                    press(workspace, "m", window, cx)?;
+                    press(workspace, "k", window, cx)?;
+                    ensure!(
+                        workspace
+                            .file_history
+                            .window
+                            .as_ref()
+                            .is_some_and(
+                                |history| history.snapshot().id == "builtin-file-history-label"
+                            ),
+                        "checkpoint mnemonic did not open label input"
+                    );
+                    ensure!(
+                        workspace.accepts_text_input(window, cx),
+                        "checkpoint input did not enable IME"
+                    );
+                    workspace.replace_and_mark_text_in_range(None, "ming", Some(4..4), window, cx);
+                    workspace.replace_text_in_range(None, "命名版本", window, cx);
+                    press(workspace, "escape", window, cx)?;
+                    ensure!(
+                        !workspace.accepts_text_input(window, cx),
+                        "cancel label left native text enabled"
+                    );
+                    ensure!(
+                        !workspace
+                            .file_history
+                            .store
+                            .as_ref()
+                            .context("store")?
+                            .list_file(&workspace.projects.active().root, &file)?
+                            .iter()
+                            .any(|entry| entry.label.as_deref() == Some("命名版本")),
+                        "cancel label wrote a checkpoint"
+                    );
+                    press(workspace, "m", window, cx)?;
+                    press(workspace, "k", window, cx)?;
+                    press(workspace, "enter", window, cx)?;
+                    ensure!(workspace.accepts_text_input(window, cx), "invalid label lost its editable prompt");
+                    workspace.replace_text_in_range(None, "命名版本", window, cx);
+                    press(workspace, "enter", window, cx)?;
+                    ensure!(
+                        workspace
+                            .file_history
+                            .store
+                            .as_ref()
+                            .context("store")?
+                            .list_file(&workspace.projects.active().root, &file)?
+                            .iter()
+                            .any(|entry| entry.label.as_deref() == Some("命名版本")),
+                        "confirmed label was not saved"
+                    );
+                    ensure!(!workspace.accepts_text_input(window, cx));
+                    ensure!(
+                        std::fs::read_to_string(&file)? == current,
+                        "label changed disk contents"
+                    );
+                    Ok(())
+                })?
+            })
+        },
+    )
+}

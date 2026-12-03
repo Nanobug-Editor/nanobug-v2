@@ -1,5 +1,7 @@
 //! Plugin management window: browsing state, rows, geometry and character rendering.
 
+use crate::ui::components::grid_view::GridView;
+
 pub(in crate::grid) mod comparison;
 mod input;
 pub(in crate::grid) mod layout;
@@ -121,7 +123,7 @@ pub(in crate::grid) struct ManagerWindow {
     pub(in crate::grid) list_selection: usize,
     pub(in crate::grid) offset: usize,
     /// Visual position of the entries between the fixed header and description.
-    pub(in crate::grid) list_scroll: nanobug::animation::scroll::GridScroll,
+    pub(in crate::grid) list_scroll: GridView,
     pub(in crate::grid) search: String,
     pub(in crate::grid) prompt: Option<Input>,
     pub(in crate::grid) help: bool,

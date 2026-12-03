@@ -11,6 +11,8 @@ pub(in crate::grid) mod vim_menu;
 
 pub(in crate::grid) mod plugin_manager;
 pub(in crate::grid) mod plugin_surface;
+pub(in crate::grid) mod native_panel;
+pub(in crate::grid) mod file_history;
 
 mod frame;
 pub(in crate::grid) use frame::WindowFrame;

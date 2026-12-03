@@ -1,5 +1,7 @@
 //! Draw and navigate one level of the editor's Vim menus.
 
+use crate::ui::components::grid_view::GridView;
+
 use crate::ui::components::grid_popup::GridPopup;
 use crate::{
     grid::render::{Frame, GridLayer, LabelStyle, Metrics, Panel, Rect},
@@ -9,11 +11,7 @@ use crate::{
     },
 };
 use gpui::{App, AppContext, Entity, Pixels, Point};
-use nanobug::{
-    animation::scroll::{GridScroll, ScrollInput},
-    i18n,
-    vim::MenuEntry,
-};
+use nanobug::{animation::scroll::ScrollInput, i18n, vim::MenuEntry};
 
 /// Rows in the scrollable menu viewport before it grows a scroll offset.
 const MAX_ROWS: usize = 18;
@@ -33,7 +31,7 @@ pub(in crate::grid) struct VimMenu {
     /// Fractional wheel displacement retained between native events.
     wheel: f32,
     /// Shared smooth-scroll model for the menu viewport.
-    scroll: GridScroll,
+    scroll: GridView,
     /// Fixed border and separately clipped scrolling entries.
     panels: [Entity<Panel>; 2],
 }
@@ -58,7 +56,7 @@ impl VimMenu {
             entries,
             selected,
             wheel: 0.,
-            scroll: GridScroll::default(),
+            scroll: GridView::default(),
             panels: std::array::from_fn(|_| cx.new(|_| Panel::new(metrics))),
         }
     }
@@ -117,18 +115,12 @@ impl VimMenu {
     /// Advance the row animation at `now`, revealing keyboard selection when requested by `input`.
     pub(in crate::grid) fn advance(&mut self, input: ScrollInput, area: Rect, now: f64) {
         let height = self.body(area).h;
-        let input = if matches!(input, ScrollInput::Reveal) {
-            let top = self.scroll.target();
-            let target = self
-                .selected
-                .map_or(top, |row| top.clamp(row.saturating_sub(height - 1), row));
-            ScrollInput::Position(target)
-        } else {
-            input
-        };
-        // The selection is highlighted in the list and can animate into the viewport.
+        let caret = matches!(input, ScrollInput::Reveal)
+            .then_some(self.selected)
+            .flatten();
         self.scroll
-            .track_rows(input, None, height, self.entries.len(), now);
+            .y_mut()
+            .track_rows(input, caret, height, self.entries.len(), now);
     }
 
     /// Move by `delta` enabled items, keeping the current item at the bounds.
@@ -162,9 +154,9 @@ impl VimMenu {
         if !body.contains(&point) {
             return false;
         }
-        let row = (f32::from(point.y - body.origin.y) / metrics.lh + self.scroll.fraction()).floor()
-            as usize;
-        let index = self.scroll.first_cell() + row;
+        let row = (f32::from(point.y - body.origin.y) / metrics.lh + self.scroll.y().fraction())
+            .floor() as usize;
+        let index = self.scroll.y().first_cell() + row;
         if self
             .entries
             .get(index)
@@ -254,10 +246,10 @@ impl VimMenu {
                 LabelStyle::Dimmed,
             );
         }
-        let height = body.h + usize::from(self.scroll.fraction() > 0.);
+        let height = body.h + usize::from(self.scroll.y().fraction() > 0.);
         let mut rows = Frame::new(body.w, height);
         rows.set_theme_component(ThemeComponent::Editor);
-        let first = self.scroll.first_cell();
+        let first = self.scroll.y().first_cell();
         for (y, entry) in self.entries.iter().skip(first).take(height).enumerate() {
             if entry.separator {
                 rows.text(
@@ -335,7 +327,7 @@ impl VimMenu {
             GridLayer::scrolled(
                 &self.panels[1],
                 self.body(area),
-                self.scroll.fraction(),
+                self.scroll.y().fraction(),
                 metrics,
             ),
         ]

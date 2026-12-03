@@ -1,5 +1,26 @@
 # Nanobug 插件 SDK
 
+## 插件 UI 本地状态
+
+在 manifest 的 `[experiments]` 中声明 `ui_state = "ui-state-1"`，可使用编辑器管理的本地存储。宿主按插件命名空间、规范项目路径和模块隔离数据，插件不提供文件路径。`Input.ui_state_enabled` 表示本次调用支持该服务；仅 `PluginEvent::Open` 携带 `Input.ui_state: Option<ui_state::Snapshot>`，普通 UI 调用不重传缓存。
+
+`Output.ui_state` 是键值补丁：设置 JSON 值更新该键，`null` 删除该键，省略键则保留。键限 128 字节的 ASCII 字母、数字及 `._-`；每个作用域最多 64 键、16 MiB。小型导航状态与大型列表、文档数据应使用不同键，只在数据发生变化时发布大值。宿主先写入不可变数据文件，再原子切换索引；重复值复用文件，保存失败保留重试，不阻塞草稿保存或退出。
+
+此存储是可重建的 UI 缓存，不保存凭据、执行许可或待执行写操作。插件负责数据版本、缓存失效和后台校验；旧版本或不可解析数据应回退到正常读取。缓存不会自动授予工具权限。原生面板的光标、滚动和焦点由宿主项目会话独立保存；插件应保持 pane/document 身份稳定，以便恢复后匹配。
+
+当前原生面板契约为 `native-panel-2026-12-03-5`。`Panel.retained_selections` 声明失焦后继续显示所选行背景的列表 pane id（最多 64 个），光标、边框和展开名称仍只跟随当前焦点；默认空集合保留原行为。列表元数据更新继续复用不可变行快照，新宿主兼容此前契约。
+
+契约 `native-panel-2026-12-03-3` 支持 `TextPresentation.soft_wrap`：非对齐文本可按窗格宽度软换行，保持原始文本不变；不能同时设置对齐 `rows` 或 `scroll_group`。默认关闭。
+
+契约 `native-panel-2026-12-03-2` 支持 `ListSnapshot.collapsed`：首次发布完整树基线，普通交互只引用相同版本并发送收起目录的行 ID。宿主恢复完整行后投影可见树，选择项仍必须可见；折叠不改基线版本。`ListSnapshotCache::resolve` 只处理原始插件发布，投影后的自足面板用于绘制，不回送同一缓存。详情见宿主 `docs/ui_components/native_panel.md`。
+
+原生面板契约 `native-panel-2026-12-03-1` 支持 `Panel.svg_icons` 图标表与 `Row.svg_icon` 引用。插件提供已填充颜色的基本 SVG 矢量，宿主负责缓存和树行绘制；目录仍可使用 `Row.icon = Some(HostIcon::Folder)`。每个面板最多 32 个 SVG，每个最多 4096 字节，禁止脚本及外部资源。详见宿主 `docs/ui_components/native_panel.md`。
+
+原生面板契约 `native-panel-2026-12-02-5` 向插件开放宿主图标。目录行设置
+`Row { icon: Some(panel::HostIcon::Folder), expanded: Some(open), text: name, ..Default::default() }`，
+即可使用编辑器的普通文件夹开合图标；不按名称匹配目录类型，不复制 SVG，也不访问文件系统。
+该字段用于普通目录树行，不能与文件元数据、拓扑图或表格列混用；省略时保留原样式。
+
 插件自定义 Leader 组合键应随包提供声明式映射文件，并由 manifest 的 `keymaps` 字段引用。编辑器统一处理提示、命令执行、回退、取消及冲突，不在插件中另设按键前缀状态。参见[插件按键映射](../../docs/plugin_keymaps.md)和 Git 插件的 `keymaps.toml` 示例。
 
 原生面板的 `TextDocument.path` 可提供语言识别文件名。宿主会用已安装且启用的 `Provider::Document` 语言插件为各文本窗独立请求语法颜色，包含可编辑合并结果；不授予真实文件读写权限，不启动语言服务器，不应用插件返回的折叠、诊断或编辑操作。未安装对应插件或文本超过插件通道的 120 KiB 上限时保持普通文本。
@@ -58,7 +79,11 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - 命令清单可通过 `contexts` 指定 `editor_normal`、`editor_visual` 和 `explorer`。省略时在这些位置都可用，输入文字和输入法时暂停插件快捷键。用户映射随当前本机配置环境保存。
 - 设置等价改名时可用 `renamed_from` 指出同类型的旧键。宿主读取旧值，保存新键需先在设置页准备修改再按 Apply。旧键和无法转换的值会保留，值类型或保存范围发生变化时在设置页提示。
 - 工具和凭据等操作使用 `Output.services`，回调通过 `ServiceResult` 返回。工具需要插件安装权限和项目执行许可。可选协作只访问对方已声明且已经就绪的服务。
-- `ServiceResult` 可能包含完整工具数据，调用使用现有的 60M 有界业务计算预算，但仍由原模块实例和原队列处理，不迁移或重建交互状态。普通交互事件仍使用 6M 预算。该预算分配不增加传输、内存上限，也不重试工具操作。
+- 普通 `ServiceResult` 使用 60M 有界业务预算，普通交互事件保持 6M。大文档原生面板的数据回调按实际输入字节分配预算（每字节 128 fuel，至少 60M、最多 1.2B），仍使用原模块实例和队列，不重试工具操作。全文首次发布，后续交互使用同版本 `retain_content` 引用。
+- `native-panel-2026-12-02-1` 至 `native-panel-2026-12-02-3` 的完整面板输出上限为 16 MiB，带 stdin 的已声明工具 stdout 上限为 8 MiB；stdin 仍为 256 KiB、stderr 为 64 KiB。普通插件输入/输出仍为 1 MiB/512 KiB。私有管道预留 32 MiB 信封以容纳 JSON 转义；WASM 内存仍为 64 MiB。
+- `native-panel-2026-12-02-2` 增加 `Row.graph: Option<GraphRow>`，在普通列表文字列前绘制节点和拓扑连接；`lanes`、`node`、`color` 以及 `incoming`/`outgoing` 两组 `GraphEdge { from, to, color }` 描述一行。轨道数为 1–64、颜色为 0–7、每组连接最多 128；所有图形行使用相同轨道宽度，摘要也保留该宽度。宿主负责矢量绘制、主题色、裁剪和滚动，插件负责父关系与轨道分配。旧契约继续受支持，大文档预算不会因契约升级而下降。
+- `native-panel-2026-12-02-3` 增加 `Layout::ExpandedRow { row, next, child }`，`native-panel-2026-12-02-4` 将底部 `next` 列表扩展为 1–3 条完整记录。上方仍为完整单行列表，可带表头；底部不得带表头，后续记录不存在时 `next = None`。全部记录的列权重、图轨道数及每对相邻图边界必须一致。宿主按底部实际条数预留高度，将 child 放在上下记录之间且位于图槽右侧，沿上方 outgoing 的终点轨道延长连线，不推断提交关系。使用方提供列表顺序中的后续记录，差异基准仍由其独立指定。新版宿主继续兼容单行底部的版本 3。
+- 同一契约的 `Panel.list_snapshots` 可用 `ListSnapshot { revision, retain_rows }` 引用不可变列表行：完整发布后，普通按键发送空 `rows` 和相同版本的引用，其余列表元数据照常声明。SDK `ListSnapshotCache` 提供原子恢复、同版内容一致性和完整面板预算检查；Session 跨暂时隐藏 pane 保留最多 64 pane/16 MiB 基线，按实例代隔离并在关闭或移除时清空。最新可见快照始终自包含，普通按键仍保持原有 6M fuel 上限。
 - 声明 `credential_events = true` 的模块会在自己的凭据变更后收到 `CredentialChanged`。通知仅含设置键和修订，使用 `ReadCredential` 读取新值。处理该服务回复时可通过 `Output.credential_rejected` 报告认证失败，宿主显示固定提示并保留新值。
 
 ## 文档语言功能
@@ -78,6 +103,16 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - `format` 提供者收到 `Format` 后，可以用 `Output.edits` 返回文本修改，或用 `Output.format_error` 报告失败。保存到新路径时，事件的可选 `path` 字段会提供目标，但编辑范围仍以当前缓冲区为准。
 - Rust 格式化提供者可以在等待式 `Format` 调用中请求 `Service::Rustfmt`。宿主要求读取和编辑文档、运行本机工具及当前项目执行权限，把当前正文通过标准输入传递给 rustfmt，并以字符串返回标准输出。
 - 其他格式化提供者可在等待式 `Format` 调用中使用 `Service::FormatLanguage { tool }`。宿主选择格式化命令，将文档正文通过标准输入发送。内置 SQL 格式化器使用文档权限。原生工具另需工具权限和项目授权。
+
+## 编辑区文件预览
+
+普通插件可声明 `provides = ["preview"]`、非空 `document_extensions`、WASM 入口与 `read_document` 权限。宿主对每个匹配的已打开文件发送 `PluginEvent::Preview`，包括未聚焦的分屏；此能力在普通配置环境可用，不需要 `interactive` 或 Canvas 实验契约。
+
+回调用 `Output.file_preview = Some(FilePreview::Image { minimum_short_edge: 240.0 })` 请求原生图像视图。`minimum_short_edge` 使用逻辑像素，接受 1–4096 的有限值；初始大小保留原尺寸，小图按短边下限放大，超出视口则等比缩小以完整显示。宿主提供缩放、平移、居中、重置与原始大小操作。
+
+`Input.document` 是本次请求的唯一文件身份，图像的正文为空占位，不包含二进制内容。宿主绑定 opening、revision、路径与插件运行代次，校验结果并独立保存各文件的预览。插件不能提交另一文件的路径。文件关闭或改名、权限撤销、插件禁用或运行进程失效后，旧预览策略会被移除。`Preview` 回调只采纳 `file_preview`；编辑、服务调用、文件操作与面板输出均被丢弃。
+
+Rust 实例参见主仓库旁的 `nanobug-image-plugin`，通过正常 ZIP 安装流程交付。
 
 ## Canvas 自绘
 
@@ -147,3 +182,5 @@ executable = "bin/helper.exe"
 可从快照安全重建的工具可以在 `[tools.helper]` 内声明 `background = { args = ["--nanobug-stdio"] }`。插件在用户命令中发送 `StartBackgroundTool`。工具逐行从标准输入读取 JSON 格式的 `ToolSnapshot`，处理后向标准输出写一条 `ToolSnapshotReply`。每条回复必须带上对应的 `revision`，可以附带少量可重建的 `result`。日志应使用标准错误流。
 
 宿主向持有 `read_document` 权限的服务发送该项目的当前正文，包括未保存的修改。单次同步最多 16 份文档和 120 KiB 文本，`omitted_documents` 指示未送出的快照数量。插件用 `BackgroundToolStatus` 取得当前状态和仍有效的结果。工具必须先确认一次快照才会自动恢复，恢复时只发送最新快照。Windows 发现进程持续超出 384 MiB 私有内存时会先通过 `discard_rebuildable_cache` 请求释放可重建缓存，再暂停超额服务。用户可以从模块状态发起重试。
+
+语法高亮：调用 Service::HighlightSyntax，使用 syntax::SyntaxRequest / SyntaxResponse。无需打开普通编辑文档或启动 LSP；原生 TextDocument 通过 path/filetype 自动接入。示例 examples/syntax-client.rs，完整契约见 ../../docs/语法高亮服务.md。

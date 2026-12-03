@@ -1,7 +1,7 @@
 //! Rounded and square path strokes shared by grid frames and popup decorations.
 
 use super::{Metrics, Rect};
-use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
+use gpui::{Bounds, Path, PathBuilder, Pixels, Point, Size, point, px};
 use smallvec::SmallVec;
 use std::{f32::consts::FRAC_PI_2, ops::Range};
 
@@ -36,8 +36,12 @@ pub(super) struct Outline {
     pub color: u32,
     /// Shape and stroke pattern.
     pub style: OutlineStyle,
-    /// Frame-local columns skipped along the top edge.
+    /// Additional frame-local gaps, such as corner controls, along the top edge.
     pub top: EdgeGaps,
+    /// Measured title columns, padded independently of control and button gaps.
+    pub title: Range<usize>,
+    /// Horizontal title translation in text spacing units, applied before measuring ink.
+    pub title_shift: isize,
     /// Frame-local columns skipped along the bottom edge.
     pub bottom: EdgeGaps,
     /// Signed logical pixels added to the centerline of the top edge.
@@ -47,8 +51,16 @@ pub(super) struct Outline {
 }
 
 impl Outline {
-    /// Tessellate the stroke using `metrics` and the panel's `origin`, for paint or backdrop capture.
-    pub fn path(&self, origin: Point<Pixels>, metrics: Metrics) -> Option<Path<Pixels>> {
+    /// Tessellate at panel `origin` using `metrics`; `title_ink` is the title's
+    /// measured visible extent in panel-local pixels, shared by paint and backdrop capture.
+    /// `pixel_size` overrides the outer grid size without changing cell or stroke metrics.
+    pub fn path(
+        &self,
+        origin: Point<Pixels>,
+        metrics: Metrics,
+        title_ink: Option<Range<Pixels>>,
+        pixel_size: Option<Size<Pixels>>,
+    ) -> Option<Path<Pixels>> {
         let metrics = Metrics { origin, ..metrics };
         let gaps = |gaps: &EdgeGaps| {
             gaps.iter()
@@ -57,17 +69,40 @@ impl Outline {
                 })
                 .collect::<SmallVec<[_; 2]>>()
         };
-        let mut bounds = cell_center_bounds(self.area.pixels(metrics), metrics);
+        let mut grid = self.area.pixels(metrics);
+        if let Some(size) = pixel_size {
+            grid.size = size;
+        }
+        let mut bounds = cell_center_bounds(grid, metrics);
         bounds.origin.y += self.top_offset;
         bounds.size.height += self.bottom_offset - self.top_offset;
+        let mut top = gaps(&self.top);
+        let title = title_ink
+            .map(|ink| origin.x + ink.start - px(metrics.cw)..origin.x + ink.end + px(metrics.cw))
+            .or_else(|| {
+                let shifted = Metrics {
+                    origin: origin + point(metrics.spacing_px(self.title_shift), px(0.)),
+                    ..metrics
+                };
+                title_gap(self.title.clone(), shifted)
+            });
+        top.extend(title);
         outline_path(
             bounds,
             self.style,
             metrics.font_size,
-            &gaps(&self.top),
+            &top,
             &gaps(&self.bottom),
         )
     }
+}
+
+/// Fall back to one cell of padding around title `columns` using `metrics`
+/// when native ink bounds are unavailable.
+pub(super) fn title_gap(columns: Range<usize>, metrics: Metrics) -> Option<Range<Pixels>> {
+    (!columns.is_empty()).then(|| {
+        metrics.at(columns.start as f32 - 1., 0.).x..metrics.at(columns.end as f32 + 1., 0.).x
+    })
 }
 
 /// Align the stroke centerline with the first and last cells of `grid` using `metrics`.
@@ -250,14 +285,14 @@ mod tests {
             Some(2..10),
         );
         let original = frame.outlines[0]
-            .path(metrics.origin, metrics)
+            .path(metrics.origin, metrics, None, None)
             .unwrap()
             .bounds;
         let top_shift = px(-3.);
         let bottom_shift = px(4.);
         frame.offset_pane_borders(top_shift, bottom_shift);
         let shifted = frame.outlines[0]
-            .path(metrics.origin, metrics)
+            .path(metrics.origin, metrics, None, None)
             .unwrap()
             .bounds;
         assert_eq!(shifted.origin, original.origin + point(px(0.), top_shift));

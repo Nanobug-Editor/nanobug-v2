@@ -2,9 +2,11 @@
 
 mod layout;
 mod tree;
+mod viewport;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use layout::{TreeRoots, TreeRow};
+pub(crate) use layout::TreeRow;
 pub(crate) use tree::GridTree;
+pub(crate) use viewport::TreeViewport;

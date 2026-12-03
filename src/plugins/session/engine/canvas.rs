@@ -23,6 +23,18 @@ const MAX_PENDING_PER_SURFACE: usize = 4;
 pub(super) struct Frames {
     pending: BTreeMap<Key, Queue>,
     sync: BTreeMap<Key, Baseline>,
+    /// Hidden native list versions, scoped to one runtime generation and panel identity.
+    lists: BTreeMap<Key, NativeLists>,
+}
+
+/// One module's immutable list baselines; visible snapshots remain independently self-contained.
+struct NativeLists {
+    /// Runtime generation which originally supplied these rows.
+    generation: u64,
+    /// Native panel identity, preventing reuse after replacing the whole surface.
+    panel: String,
+    /// Bounded rows retained across temporary removal of their panes.
+    cache: nanobug_plugin_sdk::panel::ListSnapshotCache,
 }
 
 #[derive(Default)]
@@ -66,6 +78,7 @@ impl Frames {
     pub(super) fn retain(&mut self, wanted: impl Fn(&Key) -> bool) {
         self.pending.retain(|key, _| wanted(key));
         self.sync.retain(|key, _| wanted(key));
+        self.lists.retain(|key, _| wanted(key));
     }
 
     pub(super) fn remove_plugin(&mut self, namespace: &str) {
@@ -74,6 +87,11 @@ impl Frames {
 
     /// Add queued and in-flight frame model bytes to the owning module's diagnostic total.
     pub(super) fn model_bytes(&self, per_scope: &mut BTreeMap<Key, usize>) {
+        for (owner, lists) in &self.lists {
+            *per_scope.entry(owner.clone()).or_default() += lists.cache.memory_bytes()
+                + std::mem::size_of::<NativeLists>() - std::mem::size_of::<nanobug_plugin_sdk::panel::ListSnapshotCache>()
+                + lists.panel.capacity();
+        }
         for (owner, queue) in &self.pending {
             let bytes = queue
                 .jobs
@@ -86,6 +104,38 @@ impl Frames {
                     .map_or(0, |(_, frame)| surface_bytes(frame));
             *per_scope.entry(owner.clone()).or_default() += bytes;
         }
+    }
+
+    /// Resolve row references before publishing, independently of which frames the workspace observed.
+    #[cfg(test)]
+    fn resolve_lists(&mut self, key: &Key, generation: u64, panel: &mut nanobug_plugin_sdk::panel::Panel) -> Result<(), String> {
+        self.resolve_lists_with_retention(key, generation, panel, false)
+    }
+
+    /// Checkpoint-enabled panels may seed or retain immutable row baselines while hidden.
+    fn resolve_lists_with_retention(&mut self, key: &Key, generation: u64, panel: &mut nanobug_plugin_sdk::panel::Panel, keep_closed: bool) -> Result<(), String> {
+        if self.lists.get(key).is_some_and(|saved| saved.generation != generation || saved.panel != panel.id) {
+            self.lists.remove(key);
+        }
+        if panel.closed && !keep_closed && panel.list_snapshots.is_empty() {
+            self.lists.remove(key);
+            return Ok(());
+        }
+        if panel.list_snapshots.is_empty() && !self.lists.contains_key(key) { return Ok(()); }
+        let mut cache = self.lists.get(key).map(|saved| saved.cache.clone()).unwrap_or_default();
+        // The shared legacy resolver drops closed baselines. Opted-in checkpoints retain them;
+        // the restored closed flag remains part of the published surface, never opening its UI.
+        let closed = panel.closed;
+        if keep_closed { panel.closed = false; }
+        let resolved = cache.resolve(panel);
+        panel.closed = closed;
+        resolved?;
+        if panel.closed && !keep_closed {
+            self.lists.remove(key);
+        } else {
+            self.lists.insert(key.clone(), NativeLists { generation, panel: panel.id.clone(), cache });
+        }
+        Ok(())
     }
 }
 
@@ -187,7 +237,11 @@ impl Engine {
     }
 
     /// Admit a complete frame without hiding the last valid frame while it is prepared.
-    pub(super) fn set_surface(&mut self, key: &Key, generation: u64, frame: GridSurface) {
+    pub(super) fn set_surface(&mut self, key: &Key, generation: u64, mut frame: GridSurface) {
+        if !valid_grid(&frame) {
+            self.log(&key.namespace, "Plugin frame exceeds the grid drawing budget");
+            return;
+        }
         if let Some(panel) = &frame.panel {
             let opted_in = self.records.get(&key.namespace).is_some_and(|record| {
                 record
@@ -214,13 +268,21 @@ impl Engine {
                 );
                 return;
             }
-        }
-        if !valid_grid(&frame) {
-            self.log(
-                &key.namespace,
-                "Plugin frame exceeds the grid drawing budget",
-            );
-            return;
+            if let Err(error) =
+                resolve_native_references(&mut frame, generation, self.view.surfaces.get(key))
+            {
+                self.log(&key.namespace, &error);
+                self.message(error);
+                return;
+            }
+            let keep_closed = self.ui_state_enabled(key);
+            if let Err(error) = self.frames.resolve_lists_with_retention(key, generation, frame.panel.as_mut().unwrap(), keep_closed) {
+                self.log(&key.namespace, &error);
+                self.message(error);
+                return;
+            }
+        } else {
+            self.frames.lists.remove(key);
         }
         if frame.canvas.is_none() {
             self.frames.pending.remove(key);
@@ -474,6 +536,56 @@ impl Engine {
     }
 }
 
+/// Resolve compact native documents before storing the latest scene: UI consumers may miss frames.
+/// References belong to the same `generation`, panel, pane and immutable document version only.
+fn resolve_native_references(
+    frame: &mut GridSurface,
+    generation: u64,
+    previous: Option<&Surface>,
+) -> Result<(), String> {
+    use nanobug_plugin_sdk::panel::Content;
+    let Some(panel) = frame.panel.as_mut() else {
+        return Ok(());
+    };
+    let previous = previous
+        .filter(|surface| surface.generation == generation)
+        .and_then(|surface| surface.frame.panel.as_ref())
+        .filter(|previous| previous.id == panel.id);
+    for pane in &mut panel.panes {
+        let Content::Text { document } = &mut pane.content else {
+            continue;
+        };
+        if !document.retain_content {
+            continue;
+        }
+        let saved = previous
+            .and_then(|panel| panel.panes.iter().find(|old| old.id == pane.id))
+            .and_then(|pane| match &pane.content {
+                Content::Text { document } => Some(document),
+                _ => None,
+            })
+            .filter(|saved| {
+                saved.id == document.id
+                    && saved.revision == document.revision
+                    && saved.read_only
+                    && !saved.draft
+                    && !saved.retain_content
+                    && document.read_only
+                    && !document.draft
+            })
+            .ok_or_else(|| {
+                "Native panel content reference is stale; reopen the file or reload the plugin"
+                    .to_owned()
+            })?;
+        let (reveal_line, reveal_revision) = (document.reveal_line, document.reveal_revision);
+        *document = saved.clone();
+        document.reveal_line = reveal_line;
+        document.reveal_revision = reveal_revision;
+    }
+    // An individually valid reference frame can expand past the complete scene's content budget.
+    panel.validate()
+}
+
 impl Pending {
     /// A newer successful frame wins even if its worker completed first.
     fn is_current(
@@ -507,7 +619,205 @@ fn valid_grid(frame: &GridSurface) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Pending;
+    use super::*;
+    use nanobug_plugin_sdk::panel::{Content, TextDocument};
+    use serde_json::json;
+
+    /// A small immutable table used to exercise generation and hidden-pane cache ownership.
+    fn list_panel(retained: bool) -> nanobug_plugin_sdk::panel::Panel {
+        serde_json::from_value(json!({
+            "id":"lists", "layout":{"type":"pane","id":"history"},
+            "list_snapshots":{"history":{"revision":8,"retain_rows":retained}},
+            "panes":[{"id":"history","title":"History","content":{"type":"list",
+                "rows":if retained { json!([]) } else { json!([{"id":"a","text":"first"}]) },
+                "selected":"a"}}]
+        })).unwrap()
+    }
+
+    /// Latest frames are complete even if the UI misses the baseline and an intermediate detail page.
+    #[test]
+    fn checkpoint_panels_seed_closed_baselines_and_reopen_without_republishing_rows() {
+        let key = Key { namespace:"fixture".into(), instance:nanobug_plugin_sdk::Instance { project:1, module:"ui".into() } };
+        let mut frames = Frames::default();
+        let mut closed = list_panel(false);
+        closed.closed = true;
+        frames.resolve_lists_with_retention(&key, 1, &mut closed, true).unwrap();
+        let mut open = list_panel(true);
+        frames.resolve_lists_with_retention(&key, 1, &mut open, true).unwrap();
+        let Content::List { rows, .. } = &open.panes[0].content else { panic!() };
+        assert_eq!(rows[0].id, "a");
+        assert!(frames.resolve_lists_with_retention(&key, 2, &mut list_panel(true), true).is_err());
+    }
+
+    /// Latest frames are complete even if the UI misses the baseline and an intermediate detail page.
+    #[test]
+    fn native_list_snapshots_are_scoped_and_hidden_rows_survive_coalescing() {
+        let key = Key { namespace:"fixture.graph".into(), instance:nanobug_plugin_sdk::Instance { project:1, module:"git".into() } };
+        let mut frames = Frames::default();
+        let mut latest = list_panel(false);
+        frames.resolve_lists(&key, 4, &mut latest).unwrap();
+        let mut bytes = BTreeMap::new();
+        frames.model_bytes(&mut bytes);
+        assert!(bytes[&key] > 0);
+        let mut hidden: nanobug_plugin_sdk::panel::Panel = serde_json::from_value(json!({
+            "id":"lists", "layout":{"type":"pane","id":"details"},
+            "panes":[{"id":"details","title":"Details","content":{"type":"label","text":"details"}}]
+        })).unwrap();
+        frames.resolve_lists(&key, 4, &mut hidden).unwrap();
+        for revision in 2..5 {
+            let mut compact = list_panel(true);
+            compact.revision = revision;
+            frames.resolve_lists(&key, 4, &mut compact).unwrap();
+            latest = compact;
+            let Content::List { rows, selected, .. } = &latest.panes[0].content else { panic!() };
+            assert_eq!(rows[0].text, "first");
+            assert_eq!(selected.as_deref(), Some("a"));
+            assert!(!latest.list_snapshots["history"].retain_rows);
+        }
+        let original = serde_json::to_value(&latest).unwrap();
+        let mut stale = list_panel(true);
+        stale.list_snapshots.get_mut("history").unwrap().revision = 7;
+        assert!(frames.resolve_lists(&key, 4, &mut stale).is_err());
+        assert_eq!(serde_json::to_value(&latest).unwrap(), original);
+        assert!(frames.resolve_lists(&key, 5, &mut list_panel(true)).is_err());
+        assert!(!frames.lists.contains_key(&key), "a new runtime generation discards old rows");
+        frames.resolve_lists(&key, 5, &mut list_panel(false)).unwrap();
+        frames.remove_plugin("fixture.graph");
+        assert!(!frames.lists.contains_key(&key));
+        frames.resolve_lists(&key, 5, &mut list_panel(false)).unwrap();
+        let mut closing = list_panel(true);
+        closing.closed = true;
+        frames.resolve_lists(&key, 5, &mut closing).unwrap();
+        assert!(!frames.lists.contains_key(&key));
+        let mut bytes = BTreeMap::new();
+        frames.model_bytes(&mut bytes);
+        assert!(!bytes.contains_key(&key));
+    }
+
+    /// The latest Session snapshot must stand alone even when no workspace consumed earlier frames.
+    #[test]
+    fn native_latest_snapshot_resolves_references_before_coalescing() {
+        let panel = serde_json::from_value(json!({
+            "id":"diff", "revision":1,"layout":{"type":"pane","id":"new"},
+            "panes":[{"id":"new","title":"New","content":{"type":"text","document":{
+                "id":"version-a","revision":7,"read_only":true,"text":"first\nsecond\n","path":"src/a.rs",
+                "presentation":{"gutter":"right","rows":[0,null,1],"marks":[{"start":0,"end":1,"kind":"modified"}],"scroll_group":"diff"}
+            }}}]
+        })).unwrap();
+        let mut latest = Surface {
+            generation: 4,
+            revision: 1,
+            frame: Arc::new(GridSurface {
+                panel: Some(panel),
+                ..Default::default()
+            }),
+            drawing: None,
+            draft: String::new(),
+        };
+        let original = latest.frame.panel.as_ref().unwrap().panes[0]
+            .content
+            .clone();
+        for revision in 2..=4 {
+            let mut compact = latest.frame.as_ref().clone();
+            let panel = compact.panel.as_mut().unwrap();
+            panel.revision = revision;
+            panel.panes[0].content = Content::Text {
+                document: TextDocument {
+                    id: "version-a".into(),
+                    revision: 7,
+                    read_only: true,
+                    retain_content: true,
+                    reveal_line: Some(1),
+                    reveal_revision: revision,
+                    ..Default::default()
+                },
+            };
+            panel.validate().unwrap();
+            resolve_native_references(&mut compact, 4, Some(&latest)).unwrap();
+            latest = Surface {
+                frame: Arc::new(compact),
+                revision,
+                ..latest
+            };
+            let Content::Text { document } = &latest.frame.panel.as_ref().unwrap().panes[0].content
+            else {
+                panic!()
+            };
+            let Content::Text { document: original } = &original else {
+                panic!()
+            };
+            assert_eq!(document.text, original.text);
+            assert_eq!(document.path, original.path);
+            assert_eq!(
+                serde_json::to_value(&document.presentation).unwrap(),
+                serde_json::to_value(&original.presentation).unwrap()
+            );
+            assert_eq!(document.reveal_revision, revision);
+            assert!(!document.retain_content);
+        }
+        let mut stale = latest.frame.as_ref().clone();
+        let Content::Text { document } = &mut stale.panel.as_mut().unwrap().panes[0].content else {
+            panic!()
+        };
+        *document = TextDocument {
+            id: "version-a".into(),
+            revision: 7,
+            read_only: true,
+            retain_content: true,
+            ..Default::default()
+        };
+        assert!(resolve_native_references(&mut stale.clone(), 5, Some(&latest)).is_err());
+        assert!(resolve_native_references(&mut stale.clone(), 4, None).is_err());
+        let Content::Text { document } = &mut stale.panel.as_mut().unwrap().panes[0].content else {
+            panic!()
+        };
+        document.revision += 1;
+        assert!(resolve_native_references(&mut stale, 4, Some(&latest)).is_err());
+        assert_eq!(latest.frame.panel.as_ref().unwrap().revision, 4);
+    }
+
+    /// A compact envelope cannot use old text to evade the complete native panel content limit.
+    #[test]
+    fn native_reference_expansion_rechecks_complete_content_budget() {
+        let panel = serde_json::from_value(json!({
+            "id":"budget","layout":{"type":"split","axis":"vertical","children":[
+                {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"text"}},
+                {"size":{"type":"fixed","value":1},"node":{"type":"pane","id":"label"}}
+            ]},"panes":[
+                {"id":"text","title":"","content":{"type":"text","document":{"id":"large","text":"x".repeat(16 * 1024 * 1024 - 20),"read_only":true}}},
+                {"id":"label","title":"","content":{"type":"label","text":""}}
+            ]
+        })).unwrap();
+        let latest = Surface {
+            generation: 1,
+            revision: 1,
+            frame: Arc::new(GridSurface {
+                panel: Some(panel),
+                ..Default::default()
+            }),
+            drawing: None,
+            draft: String::new(),
+        };
+        latest.frame.panel.as_ref().unwrap().validate().unwrap();
+        let mut compact = latest.frame.as_ref().clone();
+        let panel = compact.panel.as_mut().unwrap();
+        panel.panes[0].content = Content::Text {
+            document: TextDocument {
+                id: "large".into(),
+                read_only: true,
+                retain_content: true,
+                ..Default::default()
+            },
+        };
+        panel.panes[1].content = Content::Label {
+            text: "x".repeat(40),
+        };
+        panel.validate().unwrap();
+        assert!(resolve_native_references(&mut compact, 1, Some(&latest)).is_err());
+        assert!(
+            matches!(&latest.frame.panel.as_ref().unwrap().panes[1].content, Content::Label { text } if text.is_empty())
+        );
+    }
 
     #[test]
     fn canvas_preparations_drop_old_completions_and_keep_candidates_after_rejection() {

@@ -197,6 +197,10 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
             Layout::Frame { title, child } => {
                 title.capacity() + size_of::<Layout>() + layout(child)
             }
+            Layout::ExpandedRow { row, next, child } => {
+                row.capacity() + next.as_ref().map_or(0, String::capacity)
+                    + size_of::<Layout>() + layout(child)
+            }
             Layout::Split { children, .. } => {
                 vec_bytes(children)
                     + children
@@ -218,6 +222,11 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
     size_of::<nanobug_plugin_sdk::panel::Panel>()
         + panel.id.capacity()
         + panel.hints.capacity()
+        + panel.svg_icons.iter().map(|(key, svg)| size_of::<(String, String)>() + key.capacity() + svg.capacity()).sum::<usize>()
+        + panel.notice.as_ref().map_or(0, |notice| notice.message.capacity())
+        + panel.list_snapshots.iter().map(|(id, _)| {
+            size_of::<(String, nanobug_plugin_sdk::panel::ListSnapshot)>() + id.capacity()
+        }).sum::<usize>()
         + string_bytes(&panel.focus)
         + string_bytes(&panel.on_escape)
         + layout(&panel.layout)
@@ -226,6 +235,8 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
             .as_ref()
             .map_or(0, |request| request.path.capacity())
         + vec_bytes(&panel.locked_panes)
+        + vec_bytes(&panel.retained_selections)
+        + panel.retained_selections.iter().map(String::capacity).sum::<usize>()
         + panel
             .locked_panes
             .iter()
@@ -270,6 +281,7 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
                             selected,
                             on_select,
                             on_activate,
+                            on_reach_end,
                         } => {
                             vec_bytes(rows)
                                 + vec_bytes(header)
@@ -280,13 +292,18 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
                                 + string_bytes(selected)
                                 + string_bytes(on_select)
                                 + string_bytes(on_activate)
+                                + string_bytes(on_reach_end)
                                 + rows
                                     .iter()
                                     .map(|row| {
                                         row.id.capacity()
                                             + row.text.capacity()
+                                            + string_bytes(&row.svg_icon)
                                             + row.file.as_ref().map_or(0, |file| {
                                                 file.path.capacity() + file.decoration.capacity()
+                                            })
+                                            + row.graph.as_ref().map_or(0, |graph| {
+                                                vec_bytes(&graph.incoming) + vec_bytes(&graph.outgoing)
                                             })
                                             + vec_bytes(&row.columns)
                                             + row
@@ -416,6 +433,20 @@ mod native_column_tests {
     use super::*;
     use nanobug_plugin_sdk::panel::{Content, FileRow, ListColumn, Pane, Panel, Row};
 
+    /// Topology edge vectors are retained model allocations, including spare capacity.
+    #[test]
+    fn native_topology_heap_is_included_in_resource_estimates() {
+        use nanobug_plugin_sdk::panel::{GraphEdge, GraphRow};
+        let mut panel = Panel { panes: vec![Pane { id:"history".into(), title:String::new(),
+            on_focus:None, bindings:vec![], content:Content::List { rows:vec![Row::default()],
+                header:vec![], selected:None, on_select:None, on_activate:None, on_reach_end:None } }], ..Default::default() };
+        let before = native_panel_bytes(&panel);
+        let Content::List { rows, .. } = &mut panel.panes[0].content else { unreachable!() };
+        rows[0].graph = Some(GraphRow { lanes:1, node:0, color:0,
+            incoming:Vec::<GraphEdge>::with_capacity(23), outgoing:Vec::<GraphEdge>::with_capacity(31) });
+        assert_eq!(native_panel_bytes(&panel), before + (23 + 31) * size_of::<GraphEdge>());
+    }
+
     #[test]
     fn native_list_column_heap_is_included_in_resource_estimates() {
         let mut panel = Panel {
@@ -430,6 +461,7 @@ mod native_column_tests {
                     selected: None,
                     on_select: None,
                     on_activate: None,
+                    on_reach_end: None,
                 },
             }],
             ..Default::default()
@@ -459,6 +491,7 @@ mod native_column_tests {
                     selected: None,
                     on_select: None,
                     on_activate: None,
+                    on_reach_end: None,
                 },
             }],
             ..Default::default()
@@ -490,6 +523,7 @@ mod native_column_tests {
                     selected: None,
                     on_select: None,
                     on_activate: None,
+                    on_reach_end: None,
                 },
             }],
             ..Default::default()

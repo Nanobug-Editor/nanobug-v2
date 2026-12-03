@@ -4,8 +4,9 @@ use super::{Focus, PaneId, Project, Rect, SplitAxis, SplitDocument};
 use crate::grid::windows::editor::EditorWindow;
 use crate::grid::workspace::window_modifiers::SplitPosition;
 
-/// Default number of terminal text rows inside the panel's frame.
-const DEFAULT_TEXT_ROWS: usize = 8;
+/// Bounds for the first terminal viewport, measured inside the window frame.
+const DEFAULT_MIN_TEXT_ROWS: usize = 4;
+const DEFAULT_MAX_TEXT_ROWS: usize = 12;
 
 /// A tabpage's bottom terminal pane and the surface that invoked it.
 #[derive(Clone, Copy)]
@@ -41,7 +42,13 @@ impl Project {
         }
         let available = self.splits().max_edge_extent(SplitAxis::Rows, area)?;
         let frame_rows = area.h - body.h;
-        let h = available.min(DEFAULT_TEXT_ROWS + frame_rows);
+        let remembered = self.pages[self.active_page].terminal_rows;
+        if remembered.is_none() && available < DEFAULT_MIN_TEXT_ROWS + frame_rows {
+            return None;
+        }
+        let rows = remembered
+            .unwrap_or_else(|| (body.h / 3).clamp(DEFAULT_MIN_TEXT_ROWS, DEFAULT_MAX_TEXT_ROWS));
+        let h = available.min(rows.saturating_add(frame_rows));
         Some(Rect {
             y: area.y + area.h - h,
             h,
@@ -77,11 +84,7 @@ impl Project {
             )? {
                 return Ok(false);
             }
-            let id = self.active_editor_id();
-            if let Some(rect) = self.splits().rect(id, area) {
-                self.splits_mut()
-                    .resize(area, SplitAxis::Rows, height as isize - rect.h as isize);
-            }
+            self.splits_mut().set_bottom_height(height);
         }
         self.pages[self.active_page].terminal_panel = Some(TerminalPanel {
             pane: self.active_editor_id(),
@@ -93,6 +96,21 @@ impl Project {
             .expect("selected terminal buffer")
             .enter_input();
         Ok(true)
+    }
+
+    /// Remember the visible text height for shortcut, window-close and session restore paths.
+    pub(in crate::grid::workspace) fn remember_terminal_rows(&mut self, area: Rect) {
+        let page = &mut self.pages[self.active_page];
+        if !page.editor_zoomed
+            && area.w > 0
+            && let Some(panel) = page.terminal_panel
+            && let Some(rect) = page.splits.rect(panel.pane, area)
+        {
+            let rows = EditorWindow::body(rect).h;
+            if rows > 0 {
+                page.terminal_rows = Some(rows);
+            }
+        }
     }
 
     /// Hide the focused panel, retaining its shell and any file buffers opened in it.

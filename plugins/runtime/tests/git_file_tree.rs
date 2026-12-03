@@ -121,10 +121,14 @@ fn instance() -> Instance {
 /// Common settings make the guest request a snapshot without running any local Git command.
 fn input(event: PluginEvent) -> Input {
     Input {
+        syntax_highlighting: false,
         event,
         document: None,
         document_filetype: None,
         document_sql_dialect: None,
+        ui_state_enabled: false,
+        ui_state: None,
+        native_panel_contract: Some(nanobug_plugin_sdk::panel::CONTRACT.into()),
         settings: BTreeMap::from([("git-path".into(), json!("C:/Git/git.exe"))]),
         draft: String::new(),
         viewport: None,
@@ -298,6 +302,18 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
 #[test]
 #[ignore = "requires NANOBUG_GIT_PLUGIN_ZIP and NANOBUG_GIT_DIFF_REPLY"]
 fn real_git_diff_keeps_complete_content_and_responsive_ui() -> Result<()> {
+    replay_real_diff(false)
+}
+
+/// Selecting 49,999 inserted lines must remain an ordinary 6M-fuel action and a bounded helper request.
+#[test]
+#[ignore = "requires NANOBUG_GIT_PLUGIN_ZIP and a 50k-insertion NANOBUG_GIT_DIFF_REPLY"]
+fn real_git_large_selection_fits_interactive_fuel_and_control_transport() -> Result<()> {
+    replay_real_diff(true)
+}
+
+/// Exercise either ordinary diff navigation or the same flow with a near-complete line selection.
+fn replay_real_diff(select_large: bool) -> Result<()> {
     let archive = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("Git package")?;
     let reply_path =
         std::env::var_os("NANOBUG_GIT_DIFF_REPLY").context("captured helper response")?;
@@ -305,9 +321,10 @@ fn real_git_diff_keeps_complete_content_and_responsive_ui() -> Result<()> {
     let value: serde_json::Value = serde_json::from_str(&response)?;
     let diff = &value["result"]["Ok"]["diff"];
     let path = diff["path"].as_str().context("diff path")?;
+    // Worktree captures use the same diff display; only history navigation needs a synthetic OID.
     let oid = diff["source"]["commit"]
         .as_str()
-        .context("history commit")?;
+        .unwrap_or("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     let commit = json!({"oid":oid,"subject":"large diff","message":"large diff", "author":"Test",
         "time":"2026-12-02 00:00:00", "references":"", "parents":[]});
     let temp = tempfile::tempdir()?;
@@ -393,6 +410,10 @@ fn real_git_diff_keeps_complete_content_and_responsive_ui() -> Result<()> {
             "complete source text was lost"
         );
         ensure!(
+            !document.retain_content,
+            "initial publication must contain full documents"
+        );
+        ensure!(
             document.presentation.rows.len() == diff["rows"].as_array().context("rows")?.len(),
             "alignment rows were lost"
         );
@@ -400,7 +421,7 @@ fn real_git_diff_keeps_complete_content_and_responsive_ui() -> Result<()> {
             .as_array()
             .unwrap()
             .iter()
-            .map(|row| row[side].as_u64().map(|line| line as usize))
+            .map(|row| diff_row_line(row, side))
             .collect();
         ensure!(
             document.presentation.rows == expected_rows,
@@ -411,8 +432,12 @@ fn real_git_diff_keeps_complete_content_and_responsive_ui() -> Result<()> {
             .unwrap()
             .iter()
             .filter_map(|row| {
-                let line = row[side].as_u64()? as usize;
-                let kind = match row["kind"].as_str()? {
+                let line = diff_row_line(row, side)?;
+                let kind = match if row.is_array() {
+                    row[2].as_str()?
+                } else {
+                    row["kind"].as_str()?
+                } {
                     "addition" => nanobug_plugin_sdk::panel::ChangeKind::Added,
                     "deletion" => nanobug_plugin_sdk::panel::ChangeKind::Deleted,
                     "modification" => nanobug_plugin_sdk::panel::ChangeKind::Modified,
@@ -443,13 +468,15 @@ fn real_git_diff_keeps_complete_content_and_responsive_ui() -> Result<()> {
         },
     )?;
     ensure!(panel(&menu)?.menu.is_some(), "large diff menu did not open");
-    worker.call(
+    ensure_retained_diff(panel(&menu)?, panel(&shown)?)?;
+    let selected = worker.call(
         9,
         PluginEvent::Ui {
             action: "select".into(),
             argument: json!({"pane":"files", "id":path}),
         },
     )?;
+    ensure_retained_diff(panel(&selected)?, panel(&shown)?)?;
     let closed = worker.call(
         10,
         PluginEvent::Ui {
@@ -461,6 +488,55 @@ fn real_git_diff_keeps_complete_content_and_responsive_ui() -> Result<()> {
         panel(&closed)?.menu.is_none(),
         "large diff menu did not close"
     );
+    ensure_retained_diff(panel(&closed)?, panel(&shown)?)?;
+    if select_large {
+        ensure!(
+            diff["changes"]
+                .as_array()
+                .is_some_and(|changes| changes.len() == 50_000),
+            "selection fixture must contain 50,000 independently selectable insertions"
+        );
+        let added = worker.call(
+            12,
+            PluginEvent::Ui {
+                action: "add-lines".into(),
+                argument: json!({"pane":"new", "lines":[0, 49_999]}),
+            },
+        )?;
+        ensure_retained_diff(panel(&added)?, panel(&shown)?)?;
+        let mut committing = input(PluginEvent::Ui {
+            action: "commit".into(),
+            argument: json!({}),
+        });
+        committing.draft = "all but the last line".into();
+        let requested = worker.result(
+            13,
+            Request::Call {
+                id: 13,
+                instance: instance(),
+                input: Box::new(committing),
+                interactive: true,
+            },
+        )?;
+        let request = requested
+            .services
+            .first()
+            .context("partial commit service")?;
+        let nanobug_plugin_sdk::Service::RunToolInput { stdin, .. } = &request.operation else {
+            bail!("partial commit must use the bounded helper channel");
+        };
+        ensure!(
+            stdin.len() <= 256 * 1024,
+            "large selection exceeded the helper input limit"
+        );
+        let request: serde_json::Value = serde_json::from_str(stdin)?;
+        ensure!(
+            request["operation"]["selections"][0]["changes"].as_str()
+                == Some(format!("b:{}7", "f".repeat(12_499)).as_str()),
+            "large line selection lost or added changes"
+        );
+        eprintln!("49,999 selected lines: helper input {} bytes", stdin.len());
+    }
     let escaped = worker.call(
         11,
         PluginEvent::Ui {
@@ -475,5 +551,47 @@ fn real_git_diff_keeps_complete_content_and_responsive_ui() -> Result<()> {
             .any(|pane| pane.id == "history"),
         "Escape did not return to history"
     );
+    Ok(())
+}
+
+/// New tuple wire and earlier object captures must describe the same physical source line.
+fn diff_row_line(row: &serde_json::Value, side: &str) -> Option<usize> {
+    let value = if row.is_array() {
+        &row[if side == "new" { 0 } else { 1 }]
+    } else {
+        &row[side]
+    };
+    value.as_u64().map(|line| line as usize)
+}
+
+/// Ordinary UI actions retain both large native documents without rebuilding their text or rows.
+fn ensure_retained_diff(panel: &Panel, original: &Panel) -> Result<()> {
+    for id in ["new", "old"] {
+        let pane = panel
+            .panes
+            .iter()
+            .find(|pane| pane.id == id)
+            .context("retained diff pane")?;
+        let Content::Text { document } = &pane.content else {
+            bail!("retained diff is not text");
+        };
+        let original = original
+            .panes
+            .iter()
+            .find(|pane| pane.id == id)
+            .context("original diff pane")?;
+        let Content::Text { document: expected } = &original.content else {
+            bail!("original diff is not text");
+        };
+        ensure!(
+            document.retain_content
+                && document.text.is_empty()
+                && document.presentation.rows.is_empty()
+                && document.presentation.marks.is_empty()
+                && document.id == expected.id
+                && document.revision == expected.revision,
+            "{id} rebuilt large content during an ordinary UI action"
+        );
+    }
     Ok(())
 }

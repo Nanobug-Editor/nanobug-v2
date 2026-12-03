@@ -1,5 +1,7 @@
 //! Lay out and draw the completion menu alongside a visible editor caret.
 
+use crate::ui::components::grid_view::GridView;
+
 use super::EditorWindow;
 use crate::ui::components::grid_list::GridList;
 use crate::ui::components::grid_popover::GridPopover;
@@ -90,13 +92,13 @@ impl CompletionMenu {
 
     pub(in crate::grid) fn advance(
         &mut self,
-        scroll: &mut nanobug::animation::scroll::GridScroll,
+        scroll: &mut GridView,
         count: usize,
         selected: usize,
         now: f64,
     ) {
         GridList::follow(scroll, count, self.rows.height(), selected, now);
-        self.position(scroll.position());
+        self.position(scroll.y().position());
     }
 
     /// Return the window-local cutout used by the editor text layer and pointer hit testing.

@@ -88,7 +88,7 @@ pub use menu::MenuEntry;
 pub use mode::Mode;
 pub use motions::{HorizontalScroll, ScreenMotion, ScreenMotionResolver};
 pub use options::{VimOptions, WindowOptions};
-pub use register::Register;
+pub use register::{Kind as RegisterKind, Register};
 pub use script::{
     ScriptAutocmd, ScriptEvent, ScriptLine, ScriptProgram, ScriptTabScope, decode_ex_source,
 };

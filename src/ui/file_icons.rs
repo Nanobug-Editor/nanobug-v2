@@ -59,6 +59,11 @@ static THEME: LazyLock<Theme> = LazyLock::new(|| {
 pub(crate) struct EntryIcon(&'static str);
 
 impl EntryIcon {
+    /// Return the ordinary directory artwork for `expanded`, without filename classification.
+    pub(crate) fn folder(expanded: bool) -> Self {
+        Self(if expanded { &THEME.folder_expanded } else { &THEME.folder })
+    }
+
     /// Resolve `path` by its name and, for files, its longest matching suffix.
     /// `directory` selects folder rules, and `expanded` selects their open variant.
     pub(crate) fn for_path(path: &Path, directory: bool, expanded: bool) -> Self {

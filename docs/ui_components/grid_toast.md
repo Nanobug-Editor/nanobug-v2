@@ -1,6 +1,6 @@
 # GridToast 临时消息
 
-文件选择器用 `GridToast` 显示文件操作的结果、警告和错误。消息浮在预览区右上方，两秒后自动消失。显示期间可以继续操作下面的窗口。
+文件选择器用 `GridToast` 显示文件操作的结果、警告和错误；工作区也用它提示无法打开的文件类型。消息浮在所属区域右上方，两秒后自动消失。显示期间可以继续操作下面的窗口。
 
 ## 显示与替换
 
@@ -28,4 +28,10 @@ let (area, frame) = Frame::toast(toast, viewport, available_columns, spacing);
 
 `viewport` 是所属窗口的网格矩形，`available_columns` 是允许占用的总列数。调用方安装 `frame`，用 `area` 裁剪下层内容，并自行确定与交互弹窗的叠放顺序。消息随所属窗口一起销毁，替换或销毁都会取消旧计时器。
 
-[组件入口](../../src/ui/components/grid_toast/mod.rs) · [文件选择器反馈](../../src/grid/workspace/file_picker.rs) · [网格帧绘制](../../src/grid/render/components.rs)
+工作区的 `warn_file_open(path)` 只排队，不要求原生窗口上下文，也不改变焦点或创建窗格。下一次同步或绘制时启动计时并显示 `Warning`。普通界面使用编辑区域右上角；文件选择器打开时使用其预览区右上角，并暂时覆盖选择器先前的操作反馈。消息仍位于需要交互的确认弹窗下方。
+
+原生插件面板通过 `Panel.notice` 发送提示，工作区的 `warn_native_panel(owner, message)` 复用此警告弹窗。提示按插件实例与提示 ID 去重，普通重绘不延长计时；新提示替换旧提示。内容布局不插入状态行，键盘焦点保持原位。关闭所属面板或切换项目清除其待显示和可见消息。
+
+插件关闭流程使用 `warn_plugin_close(message, window, cx)` 报告服务停止或等待超时。消息位于关闭对话框右上角，沿用两秒自动消失；退出该对话框后不再显示。等待失败时保留输入和重试/取消选项，不把错误正文插入操作列表。
+
+[组件入口](../../src/ui/components/grid_toast/mod.rs) · [文件选择器反馈](../../src/grid/workspace/file_picker.rs) · [工作区反馈](../../src/grid/workspace/notifications.rs) · [网格帧绘制](../../src/grid/render/components.rs)

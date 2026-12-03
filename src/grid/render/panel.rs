@@ -12,15 +12,70 @@ use crate::{
     },
 };
 use gpui::{
-    App, Bounds, ContentMask, Context, Font, FontId, FontStyle, FontWeight, GlyphId, IntoElement,
-    PathBuilder, Pixels, PlatformTextSystem, Point, Render, RenderGlyphParams, ShapedGlyph,
-    ShapedLine, Styled, TextAlign, TextRun, UnderlineStyle, Window, WindowTextSystem, canvas, fill,
-    font, point, px, rgb, rgba,
+    App, Bounds, ContentMask, Context, Font, FontId, FontStyle, FontWeight, Global, GlyphId,
+    IntoElement, PathBuilder, Pixels, PlatformTextSystem, Point, Render, RenderGlyphParams,
+    ShapedGlyph, ShapedLine, Size, Styled, TextAlign, TextRun, UnderlineStyle, Window,
+    WindowTextSystem, canvas, fill, font, point, px, rgb, rgba,
 };
 use nanobug::animation::cursor::{Vec2, Wave};
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+/// Native font metrics shared with shaping, with reusable design-unit glyph bounds.
+struct TitleTextSystem {
+    /// The same platform text system that owns the shaped font and glyph IDs.
+    native: Arc<dyn PlatformTextSystem>,
+    /// Successful or unavailable glyph bounds, independent of font size and DPI.
+    bounds: RefCell<HashMap<(FontId, GlyphId), Option<Bounds<f32>>>>,
+}
+
+impl Global for TitleTextSystem {}
+
+impl TitleTextSystem {
+    /// Return the visible horizontal span of shaped `run` in panel-local pixels.
+    /// Whitespace contributes no ink; an unavailable glyph leaves its title on the layout fallback.
+    fn run_ink(&self, run: &Run) -> Option<Range<Pixels>> {
+        let mut ink: Option<Range<Pixels>> = None;
+        for shaped in &run.line.runs {
+            let scale = f32::from(run.line.font_size)
+                / self.native.font_metrics(shaped.font_id).units_per_em as f32;
+            for glyph in &shaped.glyphs {
+                let cluster = run.cluster(glyph.index);
+                let start = run.clusters[cluster];
+                let end = run
+                    .clusters
+                    .get(cluster + 1)
+                    .copied()
+                    .unwrap_or(run.line.text.len());
+                if run.line.text[start..end].trim().is_empty() {
+                    continue;
+                }
+                let bounds = *self
+                    .bounds
+                    .borrow_mut()
+                    .entry((shaped.font_id, glyph.id))
+                    .or_insert_with(|| {
+                        self.native
+                            .typographic_bounds(shaped.font_id, glyph.id)
+                            .ok()
+                    });
+                let bounds = bounds?;
+                if bounds.size.width <= 0. {
+                    continue;
+                }
+                let x = run.x + run.position(glyph, cluster).x;
+                let left = x + px(bounds.origin.x * scale);
+                let right = x + px((bounds.origin.x + bounds.size.width) * scale);
+                ink = Some(match ink {
+                    Some(previous) => previous.start.min(left)..previous.end.max(right),
+                    None => left..right,
+                });
+            }
+        }
+        ink
+    }
+}
 
 /// Font choice for one grid cell, also used to split shaping runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,6 +370,10 @@ struct PanelData {
     cache: Vec<Option<PreparedRow>>,
     /// Current text waves, independent of row shaping.
     waves: Vec<Wave>,
+    /// Pixel translation of workspace-anchored clips; content follows its element bounds.
+    layout_translation: Point<Pixels>,
+    /// Revision of retained content and geometry used by dialog backdrop snapshots.
+    backdrop_revision: u64,
 }
 
 /// Independent cached GPUI view for chrome, file manager or editing area.
@@ -324,6 +383,20 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Share `glyphs` with title measurement through `cx`, retaining cached bounds for the same system.
+    pub(in crate::grid) fn set_text_system(glyphs: Arc<dyn PlatformTextSystem>, cx: &mut App) {
+        if cx
+            .try_global::<TitleTextSystem>()
+            .is_some_and(|system| Arc::ptr_eq(&system.native, &glyphs))
+        {
+            return;
+        }
+        cx.set_global(TitleTextSystem {
+            native: glyphs,
+            bounds: RefCell::default(),
+        });
+    }
+
     /// Inspect the text actually retained for each label on a row in native rendering tests.
     #[cfg(all(test, windows))]
     pub(in crate::grid) fn row_labels(&self, row: usize) -> Vec<String> {
@@ -349,6 +422,8 @@ impl Panel {
                 style: Style::default(),
                 cache: Vec::new(),
                 waves: Vec::new(),
+                layout_translation: Point::default(),
+                backdrop_revision: 0,
             })),
         }
     }
@@ -390,17 +465,37 @@ impl Panel {
         let style = style(cx);
         let mut data = self.data.borrow_mut();
         let style = data.frame.theme_style(style);
-        if data.metrics != metrics || data.style != style {
-            data.metrics = metrics;
-            data.style = style;
-            data.cache.iter_mut().for_each(|row| *row = None);
+        if data.set_appearance(metrics, style) {
             cx.notify();
         }
+    }
+
+    /// Move workspace-anchored clips by `offset` without reshaping or translating glyphs twice.
+    pub(in crate::grid) fn set_layout_translation(
+        &mut self,
+        offset: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut data = self.data.borrow_mut();
+        if data.set_layout_translation(offset) {
+            cx.notify();
+        }
+    }
+
+    /// Identify changes to this panel's retained backdrop content for snapshot caching.
+    pub(in crate::grid) fn backdrop_revision(&self) -> u64 {
+        self.data.borrow().backdrop_revision
     }
 
     #[cfg(all(test, windows))]
     pub(crate) fn metrics(&self) -> Metrics {
         self.data.borrow().metrics
+    }
+
+    /// Inspect the same whole-grapheme boundary used by native glyph painting.
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn text_clip(&self, window: &Window) -> Option<Range<Pixels>> {
+        self.data.borrow().horizontal_grapheme_clip(window)
     }
 
     /// Install sampled `waves` without invalidating the prepared rows.
@@ -427,6 +522,7 @@ impl Panel {
         data.set_style(scoped);
         data.prepare(window);
         let metrics = data.metrics;
+        let clip = clip.intersect(&bounds);
         let source_clip = data.horizontal_grapheme_clip(window);
         data.paint_theme_background(bounds, |area, color| {
             raster.fill(area.intersect(&clip), color)
@@ -436,7 +532,13 @@ impl Panel {
         }
         let clip = text_bounds(clip, source_clip.as_ref());
         for outline in &data.frame.outlines {
-            if let Some(path) = outline.path(bounds.origin, metrics) {
+            let title_ink = data.title_ink(outline, window, cx);
+            if let Some(path) = outline.path(
+                bounds.origin,
+                metrics,
+                title_ink,
+                data.outline_pixel_size(outline, bounds),
+            ) {
                 let color = (data.style.foreground(outline.color) << 8) | 0xff;
                 raster.path(&path, clip, color);
             }
@@ -504,9 +606,15 @@ impl Panel {
                 guide.color(data.style),
             );
         }
+        for graph in &data.frame.graphs {
+            if let Some(path) = graph.path(bounds.origin, metrics) {
+                raster.path(&path, graph.clip(bounds.origin, metrics).intersect(&clip),
+                    (data.style.foreground(graph.color) << 8) | 0xff);
+            }
+        }
         for icon in &data.frame.icons {
             let origin = bounds.origin + point(px(0.), data.frame.title_offset(icon.row));
-            raster.icon(icon.icon, icon.bounds(origin, metrics, scale), clip);
+            raster.icon(icon.icon.clone(), icon.bounds(origin, metrics, scale), clip);
         }
     }
 
@@ -562,13 +670,127 @@ impl Panel {
 }
 
 impl PanelData {
+    /// Return the retained frame's full grid rectangle, independent of its animated pixel size.
+    fn frame_area(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            w: self.frame.rows.first().map_or(0, |row| row.cells.len()),
+            h: self.frame.rows.len(),
+        }
+    }
+
+    /// Fit only an `outline` covering the full frame to its current element `bounds`.
+    fn outline_pixel_size(
+        &self,
+        outline: &super::outline::Outline,
+        bounds: Bounds<Pixels>,
+    ) -> Option<Size<Pixels>> {
+        (outline.area == self.frame_area()).then_some(bounds.size)
+    }
+
+    /// Measure `outline`'s retained title at its own row and shifted column range.
+    /// `window` and `cx` supply the same glyph metrics and icon rasters as painting.
+    /// Return panel-local ink edges only when every visible title item can be measured.
+    fn title_ink(
+        &self,
+        outline: &super::outline::Outline,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Range<Pixels>> {
+        if outline.title.is_empty() {
+            return None;
+        }
+        let units = outline.title.start as isize * UNITS_PER_COLUMN as isize + outline.title_shift
+            ..outline.title.end as isize * UNITS_PER_COLUMN as isize + outline.title_shift;
+        let left = self.metrics.spacing_px(units.start);
+        let right = self.metrics.spacing_px(units.end);
+        let prepared = self.cache.get(outline.area.y)?.as_ref()?;
+        let labels = self.frame.labels.get(outline.area.y)?;
+        let mut ink: Option<Range<Pixels>> = None;
+        let mut first_anchor = units.end;
+        let mut last_edge = left;
+        let mut include = |next: Range<Pixels>| {
+            ink = Some(match ink.take() {
+                Some(previous) => previous.start.min(next.start)..previous.end.max(next.end),
+                None => next,
+            });
+        };
+        for label in labels {
+            if !units.contains(&(label.x as isize))
+                || !label
+                    .text
+                    .cells
+                    .iter()
+                    .any(|cell| !cell.text.trim().is_empty())
+            {
+                continue;
+            }
+            let text = cx.try_global::<TitleTextSystem>()?;
+            let label_left = self.metrics.spacing_px(label.x as isize);
+            let label_right = self.metrics.spacing_px((label.x + label.width()) as isize);
+            first_anchor = first_anchor.min(label.x as isize);
+            last_edge = last_edge.max(label_right);
+            let mut label_ink: Option<Range<Pixels>> = None;
+            for run in &prepared.label_runs {
+                if run.x < label_left || run.x >= label_right || run.line.text.trim().is_empty() {
+                    continue;
+                }
+                let next = text.run_ink(run)?;
+                label_ink = Some(match label_ink {
+                    Some(previous) => previous.start.min(next.start)..previous.end.max(next.end),
+                    None => next,
+                });
+            }
+            include(label_ink?);
+        }
+        for icon in &self.frame.icons {
+            let anchor = icon.column as isize * UNITS_PER_COLUMN as isize + icon.offset_x;
+            if icon.row != outline.area.y || !units.contains(&anchor) {
+                continue;
+            }
+            let bounds = icon.bounds(point(px(0.), px(0.)), self.metrics, window.scale_factor());
+            first_anchor = first_anchor.min(anchor);
+            last_edge = last_edge.max(bounds.right());
+            let visible = cx
+                .try_global::<IconCache>()?
+                .ink_bounds(icon.icon.clone(), bounds, window, cx)?;
+            include(visible.left()..visible.right());
+        }
+        let ink = ink?;
+        // The integer end may include less than one column of rounding; missing either
+        // boundary item must not shrink a multi-tab title to its remaining middle labels.
+        (first_anchor == units.start
+            && last_edge > right - px(self.metrics.cw)
+            && ink.start < right
+            && ink.end > left)
+            .then_some(ink)
+    }
+
     /// Invalidate the prepared rows when their resolved `style` changes.
     fn set_style(&mut self, style: Style) -> bool {
-        if self.style == style {
+        self.set_appearance(self.metrics, style)
+    }
+
+    /// Refresh row layouts and backdrop snapshots when their font, palette or metrics change.
+    fn set_appearance(&mut self, metrics: Metrics, style: Style) -> bool {
+        if self.metrics == metrics && self.style == style {
             return false;
         }
+        self.metrics = metrics;
         self.style = style;
         self.cache.iter_mut().for_each(|row| *row = None);
+        self.backdrop_revision = self.backdrop_revision.saturating_add(1);
+        true
+    }
+
+    /// Refresh backdrop clips without discarding text layouts when their translation changes.
+    fn set_layout_translation(&mut self, offset: Point<Pixels>) -> bool {
+        if self.layout_translation == offset {
+            return false;
+        }
+        self.layout_translation = offset;
+        self.backdrop_revision = self.backdrop_revision.saturating_add(1);
         true
     }
 
@@ -600,6 +822,7 @@ impl PanelData {
             }
         }
         self.frame = frame;
+        self.backdrop_revision = self.backdrop_revision.saturating_add(1);
         true
     }
 
@@ -857,6 +1080,28 @@ impl PanelData {
         (width.is_finite() && width > 0.).then_some(width)
     }
 
+    /// Place the grid `interior` inside `bounds`, retaining an outer chrome's four fixed insets.
+    fn background_interior(&self, interior: Rect, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        let mut interior = interior.pixels(Metrics {
+            origin: bounds.origin,
+            ..self.metrics
+        });
+        let frame_area = self.frame_area();
+        if self
+            .frame
+            .outlines
+            .iter()
+            .any(|outline| outline.area == frame_area)
+        {
+            let retained = frame_area.pixels(self.metrics).size;
+            interior.size.width =
+                (interior.size.width + bounds.size.width - retained.width).max(px(0.));
+            interior.size.height =
+                (interior.size.height + bounds.size.height - retained.height).max(px(0.));
+        }
+        interior
+    }
+
     /// Fill the scoped background in `bounds`, leaving child panels to draw their own material.
     /// `fill` receives the nonoverlapping rectangles and the resolved RGBA color.
     fn paint_theme_background(
@@ -871,10 +1116,7 @@ impl PanelData {
             ThemeBackground::Hidden => {}
             ThemeBackground::Full => fill(bounds, color),
             ThemeBackground::Excluding(interior) => {
-                let interior = interior.pixels(Metrics {
-                    origin: bounds.origin,
-                    ..self.metrics
-                });
+                let interior = self.background_interior(interior, bounds);
                 for area in exposed_regions(bounds, interior) {
                     if !area.is_empty() {
                         fill(area, color);
@@ -884,12 +1126,12 @@ impl PanelData {
         }
     }
 
-    /// Convert the source clip to device-snapped horizontal bounds in `window`.
+    /// Translate the workspace source clip with its pane, then device-snap it in `window`.
     fn horizontal_grapheme_clip(&self, window: &Window) -> Option<Range<Pixels>> {
         let columns = self.frame.whole_grapheme_columns.as_ref()?;
         let snap = |column| {
             window
-                .pixel_snap_point(self.metrics.at(column as f32, 0.))
+                .pixel_snap_point(self.metrics.at(column as f32, 0.) + self.layout_translation)
                 .x
         };
         Some(snap(columns.start).max(px(0.))..snap(columns.end).min(window.viewport_size().width))
@@ -930,7 +1172,13 @@ impl PanelData {
         let clip = text_bounds(bounds, source_clip.as_ref());
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             for outline in &self.frame.outlines {
-                if let Some(path) = outline.path(bounds.origin, self.metrics) {
+                let title_ink = self.title_ink(outline, window, cx);
+                if let Some(path) = outline.path(
+                    bounds.origin,
+                    self.metrics,
+                    title_ink,
+                    self.outline_pixel_size(outline, bounds),
+                ) {
                     window.paint_path(path, rgb(self.style.foreground(outline.color)));
                 }
             }
@@ -1037,10 +1285,18 @@ impl PanelData {
                     rgba(guide.color(self.style)),
                 ));
             }
+            for graph in &self.frame.graphs {
+                if let Some(path) = graph.path(bounds.origin, self.metrics) {
+                    let graph_clip = graph.clip(bounds.origin, self.metrics).intersect(&clip);
+                    window.with_content_mask(Some(ContentMask { bounds: graph_clip }), |window| {
+                        window.paint_path(path, rgb(self.style.foreground(graph.color)));
+                    });
+                }
+            }
             for icon in &self.frame.icons {
                 let origin = bounds.origin + point(px(0.), self.frame.title_offset(icon.row));
                 cx.global::<IconCache>().paint(
-                    icon.icon,
+                    icon.icon.clone(),
                     icon.bounds(origin, self.metrics, scale),
                     window,
                     cx,

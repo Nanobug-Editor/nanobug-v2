@@ -35,6 +35,18 @@ pub(super) struct PackageReview {
     pub(super) rule_paths: BTreeSet<String>,
 }
 
+/// One explicit caller owns its pending paths, current archive and ordered final receipt.
+struct DirectBatch {
+    /// Archives not yet handed to the package verifier.
+    pending: VecDeque<PathBuf>,
+    /// Archive occupying the ordinary inspection or commit slots.
+    current: Option<PathBuf>,
+    /// Completed outcomes retained until every archive has been attempted.
+    results: Vec<ZipInstallResult>,
+    /// Receives the complete batch without sharing UI review state.
+    reply: async_channel::Sender<Vec<ZipInstallResult>>,
+}
+
 /// State retained by the installation workflow across supervisor ticks.
 #[derive(Default)]
 pub(super) struct Installations {
@@ -48,9 +60,93 @@ pub(super) struct Installations {
     pub(super) review: Option<PackageReview>,
     /// Token of the archive inspection whose result is still current.
     pub(super) inspecting: Option<u64>,
+    /// Explicit direct requests queued in arrival order, independent of the local picker.
+    direct: VecDeque<DirectBatch>,
 }
 
 impl Engine {
+    /// Queue approved `paths` for `reply`, or report an occupied interactive installer explicitly.
+    pub(super) fn install_zips(
+        &mut self,
+        paths: Vec<PathBuf>,
+        reply: async_channel::Sender<Vec<ZipInstallResult>>,
+    ) {
+        let rejection = if paths.is_empty() || paths.len() > super::super::MAX_INSTALL_ZIPS {
+            Some("Specify between 1 and 256 plugin ZIP files")
+        } else if self.installation.direct.len() >= 16 {
+            Some("Too many plugin installation batches are queued")
+        } else if !self.installation.direct_active()
+            && (self.installation.occupied()
+                || self.development.developer_job.is_some()
+                || self.development.developer_ready.is_some()
+                || self.development.developer_install.is_some())
+        {
+            Some("Plugin installer is busy; finish or cancel the current installation first")
+        } else {
+            None
+        };
+        if let Some(message) = rejection {
+            let results = paths
+                .into_iter()
+                .map(|path| ZipInstallResult {
+                    path,
+                    result: Err(message.into()),
+                })
+                .collect();
+            let _ = reply.try_send(results);
+            return;
+        }
+        self.installation.direct.push_back(DirectBatch {
+            pending: paths.into(),
+            current: None,
+            results: Vec::new(),
+            reply,
+        });
+        self.view.installing = true;
+        self.message("Plugin ZIP installation queued");
+    }
+
+    /// Start only the next archive, using the same verifier and commit slots as a reviewed ZIP.
+    fn advance_direct_install(&mut self) {
+        if self.installation.occupied() {
+            return;
+        }
+        let Some(batch) = self.installation.direct.front_mut() else {
+            return;
+        };
+        if batch.current.is_some() {
+            return;
+        }
+        let Some(path) = batch.pending.pop_front() else {
+            return;
+        };
+        batch.current = Some(path.clone());
+        if !self.start_inspection(path, None, false) {
+            self.finish_direct_install(Err("Plugin installer is busy".into()));
+        }
+    }
+
+    /// Complete the current archive exactly once, publishing a batch only when all paths finish.
+    pub(super) fn finish_direct_install(&mut self, result: Result<Installed, String>) {
+        let Some(batch) = self.installation.direct.front_mut() else {
+            return;
+        };
+        let Some(path) = batch.current.take() else {
+            return;
+        };
+        batch.results.push(ZipInstallResult { path, result });
+        if batch.pending.is_empty() {
+            let batch = self
+                .installation
+                .direct
+                .pop_front()
+                .expect("completed batch");
+            let _ = batch.reply.try_send(batch.results);
+        }
+        self.view.installing = self.installation.direct_active();
+        self.changed = true;
+    }
+
     pub(super) fn read_catalog(&mut self) {
         let root = self.store.state_root().to_path_buf();
         let finish = self.finish.clone();
@@ -88,6 +184,10 @@ impl Engine {
 
     /// Inspect an `archive` chosen in the local file browser and save its parent for the next open.
     pub(super) fn inspect_chosen_zip(&mut self, archive: PathBuf) {
+        if self.installation.direct_active() {
+            self.message("Direct plugin installation is in progress");
+            return;
+        }
         let saved = if let Some(directory) = archive.parent().filter(|path| path.is_absolute()) {
             self.view.local_zip_directory = Some(directory.to_path_buf());
             self.changed = true;
@@ -113,11 +213,25 @@ impl Engine {
         expected: Option<CatalogEntry>,
         development: bool,
     ) {
+        if self.installation.direct_active() {
+            self.message("Direct plugin installation is in progress");
+            return;
+        }
+        self.start_inspection(path, expected, development);
+    }
+
+    /// Submit the chosen `path` or catalog candidate to the existing package verifier.
+    fn start_inspection(
+        &mut self,
+        path: PathBuf,
+        expected: Option<CatalogEntry>,
+        development: bool,
+    ) -> bool {
         if self.installation.inspecting.is_some()
             || self.installation.pending_change.is_some()
             || self.installation.mutating.is_some()
         {
-            return;
+            return false;
         }
         self.installation.review.take();
         self.view.review = None;
@@ -151,8 +265,10 @@ impl Engine {
             self.installation.inspecting = Some(id);
             self.view.installing = true;
             self.message("Checking ZIP…");
+            true
         } else {
             self.message("Installer is busy");
+            false
         }
     }
 
@@ -198,6 +314,7 @@ impl Engine {
     }
 
     pub(super) fn advance_install(&mut self) {
+        self.advance_direct_install();
         let Some(change) = &self.installation.pending_change else {
             return;
         };
@@ -254,6 +371,7 @@ impl Engine {
                 } else {
                     self.view.installing = false;
                     self.message("Installer is busy. Select the ZIP again.");
+                    self.finish_direct_install(Err("Plugin installer is busy".into()));
                 }
             }
             Change::Remove(namespace) => {
@@ -323,6 +441,19 @@ pub(super) fn prepare_catalog(
 }
 
 impl Installations {
+    /// Direct batches own the install slots until their ordered receipts have been published.
+    pub(super) fn direct_active(&self) -> bool {
+        !self.direct.is_empty()
+    }
+
+    /// Interactive review and asynchronous work all reserve the single installation pipeline.
+    fn occupied(&self) -> bool {
+        self.inspecting.is_some()
+            || self.review.is_some()
+            || self.pending_change.is_some()
+            || self.mutating.is_some()
+    }
+
     /// A package remains busy while its staged change is pending or being committed.
     pub(super) fn busy(&self, namespace: &str) -> bool {
         self.mutating.as_deref() == Some(namespace)

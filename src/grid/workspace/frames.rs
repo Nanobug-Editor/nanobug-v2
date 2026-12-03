@@ -113,8 +113,8 @@ fn footer_file_path(root: &Path, file: &Path) -> String {
     single_line(path)
 }
 
-/// Select the localized footer text and foreground role for the server `phase`.
-fn language_server_label(phase: LanguageServerPhase) -> (&'static str, u32) {
+/// Select the localized status text and foreground role for the server `phase`.
+pub(super) fn language_server_label(phase: LanguageServerPhase) -> (&'static str, u32) {
     let (key, color) = match phase {
         LanguageServerPhase::Starting => ("editor.language_server_starting", MUTED),
         LanguageServerPhase::Indexing => ("editor.language_server_indexing", MUTED),
@@ -283,10 +283,10 @@ impl Workspace {
                     let buffer = editor.buffer();
                     editor
                         .terminal()
-                        .is_some_and(|terminal| terminal.scroll().is_active())
+                        .is_some_and(|terminal| terminal.scrolling())
                         || editor.markdown_scroll_active(area)
                         || editor.markdown_view_mode() != Some(MarkdownViewMode::Preview)
-                            && (buffer.scroll.is_active() || buffer.columns.is_active())
+                            && buffer.scroll.is_active()
                 })
         })
     }
@@ -329,7 +329,7 @@ impl Workspace {
 
     /// Draw the footer with inward-pointing status badges and dim the mode when `modal_open`.
     fn footer_frame(&self, modal_open: bool) -> Frame {
-        if !modal_open && let Some(panel) = self.plugins.surface.native() {
+        if !modal_open && let Some(panel) = self.native_overlay() {
             let mut footer = Frame::new(self.layout.cols, FOOTER_ROWS);
             footer.set_theme_component(ThemeComponent::Footer);
             if let Some(editor) = panel
@@ -487,22 +487,6 @@ impl Workspace {
                 message_end = left.saturating_sub(FOOTER_LABEL_GAP).max(message_start);
             }
         }
-        if let Some((server, phase)) = self.active_language_server_status() {
-            let (state, color) = language_server_label(phase);
-            let message = message.lines().next().unwrap_or_default();
-            let available = message_end - message_start;
-            // Reserve part of the row for the path or command feedback when the server is present.
-            let reserved = self.spacing.columns(message).min(available / 2);
-            let gap = if reserved > 0 { FOOTER_LABEL_GAP } else { 0 };
-            for name in [server, "LSP"] {
-                let label = format!("{name} · {state}");
-                if self.spacing.columns(&label) + reserved + gap <= available {
-                    let left = footer.right_label(0, message_end, &label, color, &self.spacing);
-                    message_end = left.saturating_sub(gap).max(message_start);
-                    break;
-                }
-            }
-        }
         let slot = message_start..message_end;
         if let Some(path) = &path {
             let fitted = self.spacing.ellipsize_start(path, slot.len());
@@ -536,9 +520,9 @@ impl Workspace {
             controls_hovered: false,
             spacing: &self.spacing,
         };
-        let (manager_chrome, manager_body, manager_preview) =
+        let (manager_chrome, manager_body, manager_pinned, manager_preview) =
             self.projects.active().manager.as_ref().map_or_else(
-                || (Frame::new(0, 0), Frame::new(0, 0), None),
+                || (Frame::new(0, 0), Frame::new(0, 0), Frame::new(0, 0), None),
                 |manager| {
                     let mut frames = manager.frames(
                         context(Focus::Manager, layout.tree),
@@ -547,7 +531,7 @@ impl Workspace {
                     );
                     let (top, bottom) = pane_border_offsets(layout.tree, &pane_areas, self.metrics);
                     frames.chrome.offset_pane_borders(top, bottom);
-                    (frames.chrome, frames.body, frames.preview)
+                    (frames.chrome, frames.body, frames.pinned, frames.preview)
                 },
             );
         let editor_area = self.active_editor_area();
@@ -562,6 +546,8 @@ impl Workspace {
             .update(cx, |panel, cx| panel.set(manager_chrome, cx));
         self.manager_body
             .update(cx, |panel, cx| panel.set(manager_body, cx));
+        self.manager_pinned
+            .update(cx, |panel, cx| panel.set(manager_pinned, cx));
         self.editor_panels.set_frames(editor, cx);
         manager_preview
     }

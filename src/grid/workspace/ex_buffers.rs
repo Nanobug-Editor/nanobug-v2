@@ -83,6 +83,10 @@ impl Workspace {
             self.set_status(i18n::text("vim_bracket.no_arguments").into());
             return;
         };
+        if !self.allow_file_open(first) {
+            return;
+        }
+        let project = self.projects.active_mut();
         if let Err(error) = project.jump_file(first, false, now, |doc| Some(doc.cursor)) {
             project.status = format!("{error:#}");
             return;
@@ -270,6 +274,13 @@ impl Workspace {
             );
             return;
         };
+        if numbers
+            .iter()
+            .any(|&number| !self.allow_split_file_open(&SplitDocument::SessionBuffer(number)))
+        {
+            return;
+        }
+        let project = self.projects.active_mut();
         if let Some(tab) = tab {
             if project.manager.is_none() {
                 project.status = i18n::text("editor.tabpage_requires_project").into();

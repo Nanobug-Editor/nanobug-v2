@@ -5,34 +5,66 @@ use super::{
     outline::{cell_center_bounds, outline_path},
 };
 use crate::ui::{
+    backdrop::BackdropRaster,
     components::grid_dialog::DialogBackdrop,
     theme::{MUTED, style},
 };
 use gpui::{
     AnyElement, App, Bounds, IntoElement, Pixels, PlatformTextSystem, Styled, Window, canvas, rgb,
 };
-use std::ops::Range;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
+};
 
-/// Stamp the visible portions of the grid layers when the dialog needs a new background image.
+/// Blur visible `layers` outside `outline`, using `glyphs` in `window` and the palette in `cx`.
+/// `extra` pairs the non-grid content revision with its stamper; unchanged sources reuse `backdrop`.
 pub(in crate::grid) fn dialog_backdrop<'a>(
     backdrop: &mut DialogBackdrop,
     layers: impl IntoIterator<Item = &'a GridLayer>,
     outline: Bounds<Pixels>,
     glyphs: &dyn PlatformTextSystem,
+    extra: (u64, impl FnOnce(&mut BackdropRaster<'_>, &mut Window)),
     window: &mut Window,
     cx: &App,
 ) -> AnyElement {
-    backdrop.element(outline, glyphs, window, cx, |raster, window| {
-        for layer in layers {
-            let clip = layer.clip.unwrap_or(layer.bounds);
-            if !clip.is_empty() {
-                layer
-                    .panel
-                    .read(cx)
-                    .stamp_backdrop(layer.bounds, clip, raster, window, cx);
+    let layers = layers.into_iter().collect::<Vec<_>>();
+    let mut source = DefaultHasher::new();
+    extra.0.hash(&mut source);
+    window.scale_factor().to_bits().hash(&mut source);
+    for layer in &layers {
+        layer.panel.entity_id().hash(&mut source);
+        layer.panel.read(cx).backdrop_revision().hash(&mut source);
+        for bounds in [layer.bounds, layer.clip.unwrap_or(layer.bounds)] {
+            for value in [
+                bounds.left(),
+                bounds.top(),
+                bounds.size.width,
+                bounds.size.height,
+            ] {
+                f32::from(value).to_bits().hash(&mut source);
             }
         }
-    })
+    }
+    backdrop.element(
+        outline,
+        source.finish(),
+        glyphs,
+        window,
+        cx,
+        |raster, window| {
+            for layer in layers {
+                let clip = layer.clip.unwrap_or(layer.bounds);
+                if !clip.is_empty() {
+                    layer
+                        .panel
+                        .read(cx)
+                        .stamp_backdrop(layer.bounds, clip, raster, window, cx);
+                }
+            }
+            extra.1(raster, window);
+        },
+    )
 }
 
 /// Place a dashed outline along `area`'s edge cells using `metrics`.

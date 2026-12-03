@@ -1,7 +1,4 @@
-use crate::ui::{
-    mnemonic::{BorrowedMnemonic, Mnemonic},
-    text::TextSpacing,
-};
+use crate::ui::{mnemonic::{BorrowedMnemonic, Mnemonic}, text::TextSpacing};
 use std::ops::Range;
 
 /// A row of visible choices. Keyboard matching, drawing and pointer input share their order.

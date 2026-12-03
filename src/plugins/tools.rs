@@ -120,21 +120,17 @@ pub(super) fn execute(run: Run) -> Result<Value> {
 
 /// Execute one declared operation with a bounded UTF-8 request over stdin.
 pub(super) fn execute_input(run: Run, input: Option<String>) -> Result<Value> {
+    execute_input_bounded(run, input, 256 * 1024)
+}
+
+/// Capture a negotiated native panel result without changing stdin, stderr or process limits.
+pub(super) fn execute_input_bounded(run: Run, input: Option<String>, output_limit: usize) -> Result<Value> {
     check_run(&run)?;
-    ensure!(
-        input.as_ref().is_none_or(|text| text.len() <= 256 * 1024),
-        "Native tool input exceeds 256 KiB"
-    );
+    ensure!(output_limit <= 8 * 1024 * 1024, "Native tool output allowance exceeds 8 MiB");
+    ensure!(input.as_ref().is_none_or(|text| text.len() <= 256 * 1024), "Native tool input exceeds 256 KiB");
     let operation = receipt::Operation::start(&run.profile, &run.namespace, &run.tool)?;
     let mut command = command(&run.executable, &run.project);
-    command
-        .args(&run.args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stderr(Stdio::piped());
+    command.args(&run.args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::piped());
     let mut child = if run.closed.load(Ordering::Acquire) {
         operation.not_started()?;
         anyhow::bail!("Project closed before tool start");
@@ -148,23 +144,10 @@ pub(super) fn execute_input(run: Run, input: Option<String>) -> Result<Value> {
         }
     };
     // Drain stderr concurrently: an error-heavy child must never wait on a full pipe.
-    let errors = read_format_pipe(
-        child
-            .stderr
-            .take()
-            .context("Native tool stderr is unavailable")?,
-        OUTPUT_LIMIT,
-    );
-    let limit = if input.is_some() {
-        256 * 1024
-    } else {
-        OUTPUT_LIMIT
-    };
+    let errors = read_format_pipe(child.stderr.take().context("Native tool stderr is unavailable")?, OUTPUT_LIMIT);
+    let limit = if input.is_some() { output_limit } else { OUTPUT_LIMIT };
     let written = if let Some(text) = input {
-        let mut stdin = child
-            .stdin
-            .take()
-            .context("Native tool stdin is unavailable")?;
+        let mut stdin = child.stdin.take().context("Native tool stdin is unavailable")?;
         let (send, receive) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let result = stdin.write_all(text.as_bytes());
@@ -172,9 +155,7 @@ pub(super) fn execute_input(run: Run, input: Option<String>) -> Result<Value> {
             let _ = send.send(result);
         });
         Some(receive)
-    } else {
-        None
-    };
+    } else { None };
     let pending = || format!("Tool operation {}; result pending", operation.id());
     let (status, output) = collect(
         Process::own(child).with_context(pending)?,
@@ -186,17 +167,10 @@ pub(super) fn execute_input(run: Run, input: Option<String>) -> Result<Value> {
         },
     )
     .with_context(pending)?;
-    if status.success()
-        && let Some(written) = written
-    {
-        written
-            .recv_timeout(Duration::from_secs(1))
-            .context("Native tool did not consume its input")??;
+    if status.success() && let Some(written) = written {
+        written.recv_timeout(Duration::from_secs(1)).context("Native tool did not consume its input")??;
     }
-    let errors = errors
-        .recv_timeout(Duration::from_secs(1))
-        .ok()
-        .and_then(Result::ok);
+    let errors = errors.recv_timeout(Duration::from_secs(1)).ok().and_then(Result::ok);
     let errors_truncated = errors.as_ref().is_none_or(|data| data.len() > OUTPUT_LIMIT);
     Ok(json!({
         "operation": operation.id(), "state": "exited", "code": status.code(),
@@ -531,6 +505,51 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// Child fixture emits enough data to exercise both pipe drains without a shell or script.
+    #[test]
+    #[ignore = "subprocess fixture for negotiated_native_output_keeps_other_pipe_bounds"]
+    fn bounded_output_fixture() {
+        let mut request = String::new();
+        std::io::stdin().read_to_string(&mut request).unwrap();
+        if request == "stderr" {
+            std::io::stderr().write_all(&vec![b'e'; 100 * 1024]).unwrap();
+        }
+        std::io::stdout().write_all(&vec![b'x'; 300 * 1024]).unwrap();
+    }
+
+    /// Only negotiated stdin-tool stdout grows; legacy stdout, stderr and request caps remain fixed.
+    #[test]
+    fn negotiated_native_output_keeps_other_pipe_bounds() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let run = || Run {
+            profile: folder.path().join("profile"), namespace: "4".repeat(64), tool: "fixture".into(),
+            project: folder.path().to_path_buf(), executable: std::env::current_exe().unwrap(),
+            args: vec!["--exact".into(), "plugins::tools::tests::bounded_output_fixture".into(), "--ignored".into(), "--nocapture".into()],
+            closed: Arc::new(AtomicBool::new(false)), timeout: Duration::from_secs(5),
+        };
+        let ordinary = execute_input(run(), Some(String::new()))?;
+        assert_eq!(ordinary["code"], 0);
+        assert_eq!(ordinary["stdout"].as_str().unwrap().len(), 256 * 1024);
+        assert_eq!(ordinary["truncated"], true);
+        let negotiated = execute_input_bounded(run(), Some(String::new()), 8 * 1024 * 1024)?;
+        assert_eq!(negotiated["code"], 0);
+        assert!(negotiated["stdout"].as_str().unwrap().len() >= 300 * 1024);
+        assert_eq!(negotiated["truncated"], false);
+        let without_stdin = execute_input_bounded(run(), None, 8 * 1024 * 1024)?;
+        assert_eq!(without_stdin["stdout"].as_str().unwrap().len(), OUTPUT_LIMIT);
+        assert_eq!(without_stdin["truncated"], true);
+        let stderr = execute_input_bounded(run(), Some("stderr".into()), 8 * 1024 * 1024)?;
+        assert_eq!(stderr["code"], 0);
+        assert!(stderr["stdout"].as_str().unwrap().len() >= 300 * 1024);
+        assert_eq!(stderr["stderr"].as_str().unwrap().len(), OUTPUT_LIMIT);
+        assert_eq!(stderr["truncated"], true);
+        assert!(execute_input_bounded(run(), Some("x".repeat(256 * 1024 + 1)), 8 * 1024 * 1024)
+            .unwrap_err().to_string().contains("input exceeds"));
+        assert!(execute_input_bounded(run(), Some(String::new()), 8 * 1024 * 1024 + 1)
+            .unwrap_err().to_string().contains("allowance exceeds"));
+        Ok(())
+    }
+
     /// Input is passed verbatim through a pipe, never interpolated into a shell command.
     #[test]
     fn git_tool_accepts_multiline_unicode_stdin() -> Result<()> {
@@ -539,19 +558,16 @@ mod tests {
             .map(|directory| directory.join("git.exe"))
             .find(|path| path.is_file())
             .context("Install Git to run the Git plugin tests")?;
-        let result = execute_input(
-            Run {
-                profile: folder.path().join("profile"),
-                namespace: "3".repeat(64),
-                tool: "git".into(),
-                project: folder.path().to_path_buf(),
-                executable,
-                args: vec!["hash-object".into(), "--stdin".into()],
-                closed: Arc::new(AtomicBool::new(false)),
-                timeout: Duration::from_secs(3),
-            },
-            Some("提交说明\n第二行\n".into()),
-        )?;
+        let result = execute_input(Run {
+            profile: folder.path().join("profile"),
+            namespace: "3".repeat(64),
+            tool: "git".into(),
+            project: folder.path().to_path_buf(),
+            executable,
+            args: vec!["hash-object".into(), "--stdin".into()],
+            closed: Arc::new(AtomicBool::new(false)),
+            timeout: Duration::from_secs(3),
+        }, Some("提交说明\n第二行\n".into()))?;
         assert_eq!(result["code"], 0);
         assert_eq!(result["stdout"].as_str().unwrap().trim().len(), 40);
         assert_eq!(result["truncated"], false);
@@ -578,11 +594,7 @@ mod tests {
             timeout: Duration::from_secs(3),
         })?;
         assert_ne!(result["code"], 0);
-        assert!(
-            result["stderr"]
-                .as_str()
-                .is_some_and(|text| text.contains("not-a-git-command"))
-        );
+        assert!(result["stderr"].as_str().is_some_and(|text| text.contains("not-a-git-command")));
         assert_eq!(result["truncated"], false);
         Ok(())
     }

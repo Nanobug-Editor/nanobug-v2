@@ -6,6 +6,34 @@ use nanobug::document::Document;
 use std::path::PathBuf;
 
 impl EditorWindow {
+    /// Apply historical `bytes` to the active document as one ordinary editor operation.
+    pub(in crate::grid) fn restore_history_bytes(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
+        let mut result = Ok(());
+        self.edit(|vim, _| {
+            result = vim.doc.restore_history_bytes(bytes);
+            nanobug::vim::Action::None
+        });
+        result
+    }
+
+    /// Attach `store` with fixed project `scope`, or follow standalone files when it is absent.
+    pub(in crate::grid) fn attach_file_history(
+        &mut self,
+        store: std::sync::Arc<nanobug::file_history::HistoryStore>,
+        scope: Option<PathBuf>,
+    ) {
+        self.file_history = Some((store.clone(), scope.clone()));
+        for buffer in &mut self.buffers {
+            if buffer.supports_shared_view() {
+                if let Some(scope) = &scope {
+                    buffer.vim.doc.attach_history(store.clone(), scope.clone());
+                } else {
+                    buffer.vim.doc.attach_standalone_history(store.clone());
+                }
+            }
+        }
+    }
+
     /// Format command or search input with preedit and any completion output after the prompt.
     pub(in crate::grid) fn command_text(&self) -> String {
         let vim = self.vim();
@@ -107,7 +135,7 @@ impl EditorWindow {
                 .doc
                 .path
                 .clone()
-                .filter(|_| buffer.supports_shared_view())
+                .filter(|_| buffer.supports_file_view())
             else {
                 continue;
             };
@@ -116,6 +144,10 @@ impl EditorWindow {
                     let source = owner.get();
                     buffer.vim.doc.join_buffer(&source.vim.doc);
                     buffer.share_buffer_options(source);
+                    buffer.image = source
+                        .image
+                        .as_ref()
+                        .map(super::image::ImagePreview::shared_view);
                 }
                 Entry::Vacant(entry) => {
                     entry.insert(buffer.shared_view());
@@ -142,6 +174,9 @@ impl EditorWindow {
         let was_active = self.buffer().id;
         let mut buffer = self.buffers.remove(index);
         buffer.vim.cancel_pending();
+        if let Some(image) = &mut buffer.image {
+            image.release();
+        }
         self.reconcile_buffers(was_active);
         buffer
     }
@@ -154,6 +189,10 @@ impl EditorWindow {
         path: Option<PathBuf>,
         exclusive: bool,
     ) -> anyhow::Result<Option<PathBuf>> {
+        anyhow::ensure!(
+            !self.buffers[index].vim.doc.is_image(),
+            nanobug::i18n::text("editor.read_only_preview")
+        );
         let doc = &mut self.buffers[index].vim.doc;
         doc.refresh_shared();
         let previous = doc.path.clone();
@@ -217,6 +256,9 @@ impl EditorWindow {
                         to.join(relative)
                     };
                     buffer.vim.doc.relocate(path);
+                    if buffer.vim.doc.is_image() {
+                        buffer.reset_image();
+                    }
                     let doc = &buffer.vim.doc;
                     self.jump_history
                         .update_path(doc.opening, doc.path.as_deref());

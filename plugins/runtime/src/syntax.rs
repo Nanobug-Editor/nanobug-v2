@@ -23,7 +23,7 @@ const MAX_NODES: usize = 2048;
 /// Keep complete native node lists under the bounded reply size.
 const MAX_SELECTION_NODES: usize = 24_000;
 /// Cap both capture traffic and syntax error rows for a single snapshot.
-const MAX_CAPTURES: usize = 6144;
+const MAX_CAPTURES: usize = nanobug_plugin_sdk::syntax::MAX_HIGHLIGHTS;
 const MAX_DIAGNOSTICS: usize = 80;
 const MAX_EMBEDDED_RANGES: usize = 32;
 const MAX_CACHED: usize = 12;
@@ -93,7 +93,7 @@ impl Syntax {
         projection: Projection<'_>,
     ) -> anyhow::Result<Value> {
         anyhow::ensure!(
-            doc.text.len() <= 120 * 1024,
+            doc.text.len() <= nanobug_plugin_sdk::syntax::MAX_TEXT_BYTES,
             "Document exceeds syntax worker limit"
         );
         let base = grammar(&language).ok_or_else(|| anyhow::anyhow!("Grammar is not available"))?;

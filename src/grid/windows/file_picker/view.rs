@@ -182,9 +182,33 @@ impl FilePicker {
         for row in 1..area.h.saturating_sub(1) {
             frame.text(parent.x + parent.w, row, "│", MUTED, 1);
         }
+        if let Some(status) = status {
+            let slot = preview.x + 1..preview.x + preview.w;
+            frame.label(
+                preview.y,
+                slot.clone(),
+                &spacing.ellipsize(status, slot.len()),
+                MUTED,
+                spacing,
+            );
+        }
+        frame
+    }
+
+    /// Render the focused preview's parent list with one overscan row for GridView.
+    pub fn file_content_frame(
+        &self,
+        layout: PickerLayout,
+        path: &Path,
+        spacing: &TextSpacing,
+    ) -> Frame {
+        let parent = Rect {
+            h: layout.parent.h + 1,
+            ..layout.parent
+        };
+        let mut frame = Frame::new(layout.area.w, layout.area.h + 1);
         if let Some(listing) = &self.listing {
-            let selected = self.visible.get(self.selected).copied().unwrap_or(0);
-            let first = selected.saturating_add(1).saturating_sub(parent.h);
+            let first = self.views[0].y().first_cell();
             for (row, entry) in listing
                 .entries
                 .iter()
@@ -203,16 +227,6 @@ impl FilePicker {
                     spacing,
                 );
             }
-        }
-        if let Some(status) = status {
-            let slot = preview.x + 1..preview.x + preview.w;
-            frame.label(
-                preview.y,
-                slot.clone(),
-                &spacing.ellipsize(status, slot.len()),
-                MUTED,
-                spacing,
-            );
         }
         frame
     }
@@ -276,6 +290,26 @@ impl FilePicker {
                 frame.text(divider.x, row, "│", MUTED, 1);
             }
         }
+        self.draw_footer(&mut frame, layout, spacing);
+        frame
+    }
+
+    /// Paint scrollable columns separately from the fixed headings and footer.
+    pub fn content_frame(
+        &self,
+        layout: PickerLayout,
+        active: bool,
+        spacing: &TextSpacing,
+    ) -> Frame {
+        let parent = Rect {
+            h: layout.parent.h + 1,
+            ..layout.parent
+        };
+        let current = Rect {
+            h: layout.current.h + 1,
+            ..layout.current
+        };
+        let mut frame = Frame::new(layout.area.w, layout.area.h + 1);
         if let Some(listing) = &self.listing {
             let parent_first = self.parent_first(layout);
             for (row, entry) in listing
@@ -293,7 +327,9 @@ impl FilePicker {
                 );
             }
         }
-        for (row, index) in (self.first..self.first + current.h).enumerate() {
+        for (row, index) in
+            (self.views[1].y().first_cell()..self.views[1].y().first_cell() + current.h).enumerate()
+        {
             let Some(entry) = self.entry_at(index) else {
                 break;
             };
@@ -327,24 +363,12 @@ impl FilePicker {
             );
         }
         self.draw_preview(&mut frame, layout, spacing);
-        self.draw_footer(&mut frame, layout, spacing);
         frame
     }
 
     /// First visible parent row, keeping the current directory in view.
-    pub fn parent_first(&self, layout: PickerLayout) -> usize {
-        self.listing
-            .as_ref()
-            .and_then(|listing| {
-                let path = listing.directory.as_deref()?;
-                listing
-                    .parent
-                    .iter()
-                    .position(|entry| same_row(&entry.path, path))
-            })
-            .map_or(0, |row| {
-                row.saturating_add(1).saturating_sub(layout.parent.h)
-            })
+    pub fn parent_first(&self, _layout: PickerLayout) -> usize {
+        self.views[0].y().first_cell()
     }
 
     /// Draw `entry` at offset `row` inside `rect` with the selected, active and matched states.
@@ -376,13 +400,16 @@ impl FilePicker {
 
     /// Draw directory rows or the text gutter and preview status in the right column.
     fn draw_preview(&self, frame: &mut Frame, layout: PickerLayout, spacing: &TextSpacing) {
-        let rect = layout.preview;
+        let rect = Rect {
+            h: layout.preview.h + 1,
+            ..layout.preview
+        };
         if let Some(delete) = &self.delete {
             let slot = rect.x + 1..rect.x + rect.w;
             for (row, path) in delete
                 .paths
                 .iter()
-                .skip(self.preview_first)
+                .skip(self.views[2].y().first_cell())
                 .take(rect.h)
                 .enumerate()
             {
@@ -406,7 +433,7 @@ impl FilePicker {
             Preview::Directory(entries) if !entries.is_empty() => {
                 for (row, entry) in entries
                     .iter()
-                    .skip(self.preview_first)
+                    .skip(self.views[2].y().first_cell())
                     .take(rect.h)
                     .enumerate()
                 {
@@ -415,14 +442,15 @@ impl FilePicker {
                 return;
             }
             Preview::Text(_) => {
-                for row in 0..rect
-                    .h
-                    .min(self.preview.rows().saturating_sub(self.preview_first))
-                {
+                for row in 0..rect.h.min(
+                    self.preview
+                        .rows()
+                        .saturating_sub(self.views[2].y().first_cell()),
+                ) {
                     frame.right_label(
                         rect.y + row,
                         rect.x + 4,
-                        &(row + self.preview_first + 1).to_string(),
+                        &(row + self.views[2].y().first_cell() + 1).to_string(),
                         MUTED,
                         spacing,
                     );
@@ -468,9 +496,9 @@ impl FilePicker {
             return None;
         };
         let rect = layout.text_area();
-        let mut frame = Frame::new(rect.w, rect.h);
-        for row in 0..rect.h {
-            let Some((offset, line)) = text.line(row + self.preview_first) else {
+        let mut frame = Frame::new(rect.w, rect.h + 1);
+        for row in 0..rect.h + 1 {
+            let Some((offset, line)) = text.line(row + self.views[2].y().first_cell()) else {
                 break;
             };
             frame.viewport_line(row, spacing.cells(line), 0..rect.w, 0, |byte| {
@@ -649,13 +677,16 @@ impl FilePicker {
                 true,
             );
         }
-        let row = self.selected.saturating_sub(self.first);
+        let row = self.selected as f32 - self.views[1].y().position();
         (
             (area.x + layout.current.x) as f32,
-            (area.y + layout.current.y + row) as f32,
+            (area.y + layout.current.y) as f32 + row,
             1.,
             false,
-            self.entry().is_some() && row < layout.current.h && self.delete.is_none(),
+            self.entry().is_some()
+                && row >= 0.
+                && row + 1. <= layout.current.h as f32 + 0.001
+                && self.delete.is_none(),
         )
     }
 }

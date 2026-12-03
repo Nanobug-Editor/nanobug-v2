@@ -101,7 +101,7 @@ impl EditorWindow {
         }
         let buffer = self.buffer();
         let display_row =
-            buffer.scroll.first_cell() + (y + buffer.scroll.fraction()).floor() as usize;
+            buffer.scroll.y().first_cell() + (y + buffer.scroll.y().fraction()).floor() as usize;
         let Some(visual) = self.visual_rows(text.w, spacing).row(display_row) else {
             return false;
         };
@@ -127,8 +127,8 @@ impl EditorWindow {
                 }
                 units
             } else {
-                let visual_x = f64::from(x - gutter as f32 + buffer.columns.fraction())
-                    + buffer.columns.first_cell() as f64;
+                let visual_x = f64::from(x - gutter as f32 + buffer.scroll.x().fraction())
+                    + buffer.scroll.x().first_cell() as f64;
                 visual_x * UNITS_PER_COLUMN as f64
             };
             if !(dots.start as f64..dots.end as f64).contains(&units) {
@@ -149,7 +149,7 @@ impl EditorWindow {
         let buffer = self.buffer();
         let body = self.text_area(area);
         let y = f32::from(position.y - metrics.origin.y) / metrics.lh - body.y as f32;
-        let scroll = buffer.scroll.position();
+        let scroll = buffer.scroll.y().position();
         let last_visible = (scroll + body.h as f32).ceil() as usize;
         let rows = self.visual_rows(body.w, spacing);
         let display_row = ((y + scroll).floor().max(0.) as usize)
@@ -162,12 +162,13 @@ impl EditorWindow {
         let visual_x = if visual.segment.is_some() {
             f64::from(x)
         } else {
-            f64::from(x + buffer.columns.fraction()) + buffer.columns.first_cell() as f64
+            f64::from(x + buffer.scroll.x().fraction()) + buffer.scroll.x().first_cell() as f64
         };
         buffer.offset_in_visual_row(visual, visual_x, spacing, &self.composition.text)
     }
 
-    /// Handle a fold click or use `position` in `area` to place the caret and arm selection.
+    /// Handle a fold click or place the caret at `position` in `area` and arm selection.
+    /// A click outside the current Visual range ends it before moving the caret.
     /// `metrics` and `spacing` match the displayed fractional viewport.
     pub(in crate::grid) fn press(
         &mut self,
@@ -194,6 +195,15 @@ impl EditorWindow {
             return;
         }
         let offset = self.offset(position, area, metrics, spacing);
+        let vim = self.vim();
+        if vim.mode.is_visual()
+            && vim
+                .selection_on_line(vim.doc.location(offset).0)
+                .is_none_or(|selection| !selection.contains(&offset))
+        {
+            // Save the old endpoints for gv before the click places the new caret.
+            self.end_window_selection();
+        }
         self.buffers[self.active].vim.set_cursor(offset);
         self.dragging = Some((self.vim().doc.cursor, position));
     }
@@ -274,6 +284,7 @@ mod tests {
         let text = editor.text_area(area);
         editor.buffers[editor.active]
             .scroll
+            .y_mut()
             .follow(0.5, 1, true, 0.);
         let x = text.x as f32;
         let y = text.y as f32;
@@ -286,6 +297,89 @@ mod tests {
         assert_eq!(editor.vim().doc.cursor, 10);
         assert_eq!(editor.vim().selection_on_line(0), Some(5..11));
         assert_eq!(editor.vim().doc.text, "abcdEFGHijkl\nlast");
+    }
+
+    /// An outside click clears either drag direction without losing the old range for gv.
+    #[test]
+    fn mouse_click_outside_drag_selection_returns_to_normal() {
+        let source = "abcdEFGHijkl\nlast";
+        for reverse in [false, true] {
+            let (mut editor, area, metrics, spacing) = narrow_markdown(source);
+            // An outside mouse click must not invoke even a destructive Escape mapping.
+            editor.edit(|vim, register| vim.execute_ex_line("xnoremap <Esc> d", register));
+            let text = editor.text_area(area);
+            let at = |column, row| metrics.at(text.x as f32 + column, text.y as f32 + row);
+            let (start, end) = if reverse {
+                (at(2.5, 2.5), at(1.5, 1.5))
+            } else {
+                (at(1.5, 1.5), at(2.5, 2.5))
+            };
+            editor.press(start, area, metrics, &spacing);
+            assert!(editor.drag(end, area, metrics, &spacing));
+            assert!(editor.stop_drag());
+            assert_eq!(editor.vim().selection(), Some(5..11));
+
+            editor.press(at(0.5, 0.5), area, metrics, &spacing);
+            assert!(editor.stop_drag());
+            assert_eq!(editor.vim().mode, Mode::Normal);
+            assert_eq!(editor.vim().doc.cursor, 0);
+            assert_eq!(editor.vim().selection(), None);
+            for key in ["g", "v"] {
+                editor.edit(|vim, register| vim.key(key, register));
+            }
+            assert_eq!(editor.vim().selection(), Some(5..11));
+            assert_eq!(editor.vim().anchor, if reverse { 10 } else { 5 });
+            assert_eq!(editor.vim().doc.text, source);
+        }
+    }
+
+    /// Selected endpoints remain inside; an outside press can immediately begin a fresh drag.
+    #[test]
+    fn mouse_click_selection_boundary_and_new_drag_use_the_hit_anchor() {
+        let (mut editor, area, metrics, spacing) = narrow_markdown("abcdEFGHijkl\nlast");
+        let text = editor.text_area(area);
+        let at = |column, row| metrics.at(text.x as f32 + column, text.y as f32 + row);
+        editor.press(at(1.5, 1.5), area, metrics, &spacing);
+        editor.drag(at(2.5, 2.5), area, metrics, &spacing);
+        editor.stop_drag();
+
+        editor.press(at(2.5, 2.5), area, metrics, &spacing);
+        editor.stop_drag();
+        assert_eq!(editor.vim().mode, Mode::Visual);
+        assert_eq!(editor.vim().selection(), Some(5..11));
+
+        editor.press(at(3.5, 2.5), area, metrics, &spacing);
+        assert_eq!(editor.vim().mode, Mode::Normal);
+        assert_eq!(editor.vim().doc.cursor, 11);
+        assert!(editor.drag(at(1.5, 3.5), area, metrics, &spacing));
+        assert_eq!(editor.vim().mode, Mode::Visual);
+        assert_eq!(editor.vim().anchor, 11);
+        assert_eq!(editor.vim().doc.cursor, 14);
+    }
+
+    /// Rectangular selections use the clicked line's range, not a contiguous byte span.
+    #[test]
+    fn mouse_click_outside_visual_block_clears_selection() {
+        let (_, mut area, metrics, spacing) = narrow_markdown("");
+        area.w = 20;
+        let mut editor = EditorWindow::new(Document::new("abcdef\nabcdef\nabcdef"));
+        editor.edit(|vim, register| {
+            vim.set_cursor(1);
+            vim.key("Ctrl+v", register);
+            vim.key("j", register);
+            vim.key("l", register)
+        });
+        assert_eq!(editor.vim().mode, Mode::VisualBlock);
+        assert_eq!(editor.vim().selection_on_line(1), Some(8..10));
+        let text = editor.text_area(area);
+        editor.press(
+            metrics.at(text.x as f32 + 4.5, text.y as f32 + 0.5),
+            area,
+            metrics,
+            &spacing,
+        );
+        assert_eq!(editor.vim().mode, Mode::Normal);
+        assert_eq!(editor.vim().doc.cursor, 4);
     }
 
     /// Hit testing on a wrapped preedit still returns offsets in the committed document.

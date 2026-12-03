@@ -22,12 +22,14 @@ use std::collections::BTreeMap;
 /// A submitted write that may be awaited without holding the native window or its input thread.
 pub(super) struct PendingPluginWrite {
     page: String,
+    changes: Vec<(String, Value)>,
     result: async_channel::Receiver<Result<SettingsWrite, String>>,
 }
 
 /// Exact stored representation acknowledged by the supervisor.
 pub(super) struct FinishedPluginWrite {
     page: String,
+    changes: Vec<(String, Value)>,
     request: SettingsWrite,
 }
 
@@ -49,6 +51,7 @@ impl PendingPluginWrite {
             .map_err(anyhow::Error::msg)?;
         Ok(FinishedPluginWrite {
             page: self.page,
+            changes: self.changes,
             request,
         })
     }
@@ -58,6 +61,9 @@ impl Workspace {
     /// Refresh built-in labels after a language change while preserving manifest text and opening snapshots.
     pub(super) fn localized_plugin_settings_pages(&self, pages: &mut [Page]) {
         for page in pages.iter_mut().filter(|p| p.id.starts_with("plugin.")) {
+            if super::rules::relabel(page) {
+                continue;
+            }
             let Some(tail) = page.id.rsplit('.').next() else {
                 continue;
             };
@@ -275,6 +281,11 @@ impl Workspace {
                 }
             }
         }
+        pages.extend(super::rules::pages(
+            project,
+            &catalog,
+            &mut self.plugins.settings_sources,
+        ));
         Ok(pages)
     }
 
@@ -293,6 +304,7 @@ impl Workspace {
         let namespace = source.namespace.clone();
         let digest = source.digest.clone();
         let request = match &source.data {
+            Data::Rule(rule) => rule.write(namespace, digest, changes, intent)?,
             Data::Enabled(current) => SettingsWrite::Enabled {
                 namespace,
                 digest,
@@ -360,6 +372,7 @@ impl Workspace {
             .send(Action::WriteSettings(request, reply))?;
         Ok(PendingPluginWrite {
             page: page.id.clone(),
+            changes: changes.to_vec(),
             result,
         })
     }
@@ -373,7 +386,30 @@ impl Workspace {
             .expect("submitted page is retained while writing");
         let namespace = source.namespace.clone();
         let mut inherited = BTreeMap::new();
+        let mut inherited_rule = None;
         match (&mut source.data, finished.request) {
+            (Data::Rule(rule), SettingsWrite::Rules { fields, .. }) => {
+                let patch = fields
+                    .into_iter()
+                    .next()
+                    .expect("one module per rules page");
+                rule.previous = std::mem::replace(&mut rule.applied, patch.after);
+                for (id, value) in &finished.changes {
+                    if id == "script" {
+                        rule.script = value.as_str().unwrap_or_default().to_owned();
+                    }
+                }
+                if let Some(settings) = &mut self.settings {
+                    settings.mark_storage_changed(
+                        &finished.page,
+                        "mode",
+                        rule.applied != rule.opening,
+                    );
+                }
+                if rule.scope == ConfigScope::AllProjects {
+                    inherited_rule = Some((rule.module.clone(), rule.effective_script()));
+                }
+            }
             (Data::Enabled(current), SettingsWrite::Enabled { after, .. }) => *current = after,
             (
                 Data::Manifest { scope, fields, .. },
@@ -402,11 +438,31 @@ impl Workspace {
             (Data::Scan { applied, .. }, SettingsWrite::Scan { after, .. }) => *applied = after,
             _ => unreachable!("supervisor returns the submitted page write"),
         }
-        if inherited.is_empty() {
+        if inherited.is_empty() && inherited_rule.is_none() {
             return;
         }
         for (page_id, child) in &mut self.plugins.settings_sources {
             if child.namespace != namespace {
+                continue;
+            }
+            if let Data::Rule(rule) = &mut child.data {
+                if let Some((module, template)) = &inherited_rule
+                    && rule.scope != ConfigScope::AllProjects
+                    && rule.module == *module
+                {
+                    let follows_template = rule.applied.is_none() && rule.script == rule.template;
+                    rule.template.clone_from(template);
+                    if let Some(settings) = &mut self.settings
+                        && settings.refresh_inherited_default(
+                            page_id,
+                            "script",
+                            json!(template),
+                            follows_template,
+                        )
+                    {
+                        rule.script.clone_from(template);
+                    }
+                }
                 continue;
             }
             let Data::Manifest { scope, fields, .. } = &mut child.data else {

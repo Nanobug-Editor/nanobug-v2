@@ -97,6 +97,8 @@ struct EditorPage {
     preview: Option<PaneId>,
     /// Placement and return focus of this page's bottom terminal.
     terminal_panel: Option<terminal_panel::TerminalPanel>,
+    /// Text rows last shown by the bottom terminal on this page.
+    terminal_rows: Option<usize>,
     /// Ex directory shared by this Tabpage's editor windows.
     directory: DirectorySlot,
 }
@@ -207,6 +209,7 @@ impl Project {
                 editor_zoomed: false,
                 preview: None,
                 terminal_panel: None,
+                terminal_rows: None,
                 directory: DirectorySlot::default(),
             }],
             active_page: 0,
@@ -337,6 +340,7 @@ impl Project {
             editor_zoomed: false,
             preview: None,
             terminal_panel: None,
+            terminal_rows: None,
             directory: self.tabpage_directory().inherited(),
         }
     }
@@ -1616,6 +1620,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
+        if !self.allow_file_open(&path) {
+            return Ok(());
+        }
         // Opening globally returns to an existing pane, preferring project drafts.
         let existing = self
             .projects
@@ -1674,6 +1681,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if file
+            .as_deref()
+            .is_some_and(|path| !self.allow_file_open(path))
+        {
+            return;
+        }
         if file.is_none() && self.projects.start().is_some() {
             self.projects.replace_start_with_project(root.clone());
             self.reset_tab_view(window, cx);

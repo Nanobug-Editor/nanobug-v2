@@ -58,7 +58,11 @@ impl<'a> BorrowedMnemonic<'a> {
     }
 
     /// Show a symbol followed by a space and an underlined physical key.
-    pub(crate) fn symbol_key(symbol: &'a str, legend: &'a str, key: &'a str) -> Self {
+    pub(crate) fn symbol_key(
+        symbol: &'a str,
+        legend: &'a str,
+        key: &'a str,
+    ) -> Self {
         Self {
             symbol,
             ..Self::named_key(" ", legend, key)

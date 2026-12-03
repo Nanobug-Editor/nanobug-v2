@@ -3,7 +3,7 @@
 use crate::grid::{
     render::{CursorCell, Rect},
     windows::{
-        editor::MarkdownViewMode,
+        editor::{EditorWindow, MarkdownViewMode},
         help::HelpWindow,
         manager::ManagerWindow,
         settings::CursorRegion,
@@ -112,7 +112,7 @@ impl Workspace {
                 .pixels(HelpWindow::content_metrics(self.metrics))
                 .origin;
             let top = f32::from(origin.y - self.metrics.origin.y) / self.metrics.lh;
-            let row = list.selected as f32 - list.scroll.position();
+            let row = list.selected as f32 - list.scroll.y().position();
             return (
                 body.x as f32,
                 top + row,
@@ -143,16 +143,19 @@ impl Workspace {
             && let Some(manager) = &project.manager
         {
             let body = ManagerWindow::body(self.layout.tree);
-            let y = body.y as f32 + manager.tree().selected as f32 - manager.scroll().position();
+            let viewport = manager.viewport(self.layout.tree);
+            let row = viewport.row_y(manager.tree().selected);
+            let y = body.y as f32 + row.unwrap_or(0.);
             // The row caret starts in the same column at every nesting depth.
             return (
                 body.x as f32,
                 y,
                 1.,
                 false,
-                !manager.tree().entries.is_empty()
-                    && y >= body.y as f32
-                    && y + 1. <= (body.y + body.h) as f32 + 0.001,
+                row.is_some_and(|row| {
+                    viewport.is_pinned(manager.tree().selected)
+                        || row >= viewport.pinned_count() as f32
+                }) && y + 1. <= (body.y + body.h) as f32 + 0.001,
             );
         }
         let buffer = project.editor.buffer();
@@ -181,7 +184,7 @@ impl Workspace {
     }
 
     /// Coordinate system that should move with a scrolling viewport.
-    fn cursor_space(&self) -> CursorSpace {
+    pub(super) fn cursor_space(&self) -> CursorSpace {
         if let Some(settings) = &self.settings {
             return CursorSpace::Settings(settings.cursor_region());
         }
@@ -198,8 +201,8 @@ impl Workspace {
         if self.plugins.open {
             return CursorSpace::PluginManager;
         }
-        if self.plugins.surface.focused {
-            if let Some(panel) = self.plugins.surface.native() {
+        if self.native_overlay_focused() || self.plugins.surface.focused {
+            if let Some(panel) = self.native_overlay() {
                 if panel
                     .editor()
                     .is_some_and(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search))
@@ -252,13 +255,14 @@ impl Workspace {
 
     /// Rebuild changed panel cells and retarget the independent animated cursor.
     pub(super) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_file_history(window, cx);
         self.apply_noswapfile_to_loaded();
         self.observe_script_buffer(window, cx);
         if let Some(project) = self.projects.active_project_mut() {
             project.set_input_mappings(&self.input_mappings);
             project.refresh_shared_documents();
         }
-        self.update_layout(window);
+        self.update_layout(window, cx);
         self.refresh_document_presentation();
         #[cfg(feature = "plugin-probe")]
         self.sync_probe_projects();
@@ -274,7 +278,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.file_picker.is_some() {
-            return self.advance_file_preview([inputs[1], inputs[2]], cx);
+            let changed = self.advance_file_preview([inputs[1], inputs[2]], cx);
+            if self
+                .file_picker
+                .as_ref()
+                .is_some_and(|session| !session.previewing_file() || session.state.scrolling())
+            {
+                self.refresh_file_picker(cx);
+                return true;
+            }
+            return changed;
         }
         if self.plugins.open {
             self.advance_plugin_list();
@@ -336,12 +349,16 @@ impl Workspace {
                     .map(|manager| (manager.scroll(), tree_delta, None)),
                 CursorSpace::Document(_) => {
                     Some(if let Some(terminal) = project.editor.terminal() {
-                        (terminal.scroll(), document_delta, None)
+                        (
+                            terminal.scroll(),
+                            document_delta,
+                            Some((terminal.columns(), column_delta)),
+                        )
                     } else {
                         (
-                            &buffer.scroll,
+                            buffer.scroll.y(),
                             document_delta + preview_source_delta,
-                            Some((&buffer.columns, column_delta)),
+                            Some((buffer.scroll.x(), column_delta)),
                         )
                     })
                 }
@@ -365,7 +382,17 @@ impl Workspace {
                 #[cfg(feature = "plugin-probe")]
                 CursorSpace::PluginProbe => None,
             };
-            if let Some((rows, delta, columns)) = owned {
+            let pinned_manager = space == CursorSpace::Manager
+                && project.manager.as_ref().is_some_and(|manager| {
+                    manager
+                        .viewport(self.layout.tree)
+                        .is_pinned(manager.tree().selected)
+                });
+            if pinned_manager {
+                self.cursor.update(cx, |cursor, cx| {
+                    cursor.follow_scroll(Vec2::default(), Vec2::default(), false, true, cx)
+                });
+            } else if let Some((rows, delta, columns)) = owned {
                 self.follow_cursor_scroll(rows, delta, columns, cx);
             }
         }
@@ -454,22 +481,49 @@ impl Workspace {
             && let Some(list) = &self.help.list
             && !list.is_filtering()
         {
-            self.follow_cursor_scroll(&list.scroll, delta, None, cx);
+            self.follow_cursor_scroll(list.scroll.y(), delta, None, cx);
         }
         changed
     }
 
     /// Retarget the shared cursor in `window` using the active surface and its geometry through `cx`.
     pub(super) fn update_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use super::layout_motion::PaneKey;
+
         self.update_canvas_text_layout(window);
         let (x, y, width, insert, visible) = self.caret();
         let space = self.cursor_space();
         let native_viewport = self
-            .plugins
-            .surface
-            .native()
+            .native_overlay()
             .and_then(|panel| panel.cursor_viewport(self.metrics))
             .filter(|viewport| space == CursorSpace::NativePlugin(viewport.panel.entity_id()));
+        let pane = match space {
+            CursorSpace::Manager => Some(PaneKey::Manager),
+            CursorSpace::Document(_) => self
+                .projects
+                .active_project()
+                .map(|project| PaneKey::Editor(project.active_editor_id())),
+            _ => None,
+        };
+        let translation = pane.map_or_else(Default::default, |key| self.pane_translation(key));
+        let pane_origin = pane.map(|key| {
+            let area = match key {
+                PaneKey::Manager => self.layout.tree,
+                PaneKey::Editor(_) => self.active_editor_area(),
+            };
+            (key, area.pixels(self.metrics).origin + translation)
+        });
+        let space_changed = self.last_cursor_space != Some(space)
+            || self.last_cursor_pane_origin.map(|(key, _)| key) != pane;
+        // Rebase by displayed movement; a new target grid origin can change the
+        // translation in the opposite direction while the pane itself stays still.
+        let pane_delta = pane_origin
+            .zip(self.last_cursor_pane_origin)
+            .filter(|_| !space_changed)
+            .map_or_else(Vec2::default, |((_, current), (_, previous))| {
+                let delta = current - previous;
+                Vec2::new(f32::from(delta.x), f32::from(delta.y))
+            });
         let start = if matches!(space, CursorSpace::Start(_)) {
             self.start_layout()
         } else {
@@ -493,6 +547,12 @@ impl Workspace {
             let target = keyboard_caret.map_or_else(|| metrics.at(x, y), |cell| cell.origin);
             (target, width, insert, visible)
         };
+        let target = target + translation;
+        let mut clip_metrics = if space == CursorSpace::HelpList {
+            HelpWindow::content_metrics(self.metrics)
+        } else {
+            self.metrics
+        };
         let viewport = match space {
             CursorSpace::Manager => self.projects.active().manager.as_ref().map(|manager| {
                 (
@@ -505,20 +565,22 @@ impl Workspace {
             }),
             CursorSpace::Document(_) => {
                 let editor = &self.projects.active().editor;
-                let area = editor.text_area(self.active_editor_area());
+                let area = self.active_editor_area();
                 Some(if let Some(terminal) = editor.terminal() {
+                    let viewport = EditorWindow::terminal_viewport(area);
+                    clip_metrics = viewport.metrics(self.metrics);
                     (
                         &self.editor_panels.text,
-                        area,
+                        viewport.cells,
                         terminal.scroll(),
                         terminal.line_count(),
-                        0.,
+                        terminal.columns().fraction() - viewport.offset_x,
                     )
                 } else {
                     (
                         &self.editor_panels.text,
-                        area,
-                        &editor.buffer().scroll,
+                        editor.text_area(area),
+                        editor.buffer().scroll.y(),
                         editor.vim().line_count(),
                         editor.buffer().text_displacement(),
                     )
@@ -533,7 +595,7 @@ impl Workspace {
                     (
                         history.text_panel(),
                         history.editor.text_area(area),
-                        &buffer.scroll,
+                        buffer.scroll.y(),
                         buffer.vim.line_count(),
                         buffer.text_displacement(),
                     )
@@ -544,7 +606,7 @@ impl Workspace {
                 Some((
                     &session.text_panel,
                     editor.text_area(self.file_picker_layout().preview_editor_area()),
-                    &buffer.scroll,
+                    buffer.scroll.y(),
                     buffer.vim.line_count(),
                     buffer.text_displacement(),
                 ))
@@ -553,7 +615,7 @@ impl Workspace {
                 (
                     &self.help.body,
                     self.help.body(self.help_layout()),
-                    &list.scroll,
+                    list.scroll.y(),
                     list.len(),
                     0.,
                 )
@@ -610,7 +672,7 @@ impl Workspace {
                 .or(start_caret.map(|(cell, _)| cell))
                 .or_else(|| {
                     viewport.map(|(_, rect, scroll, _, displacement)| {
-                        // Undo the scroll offsets to find the glyph in the retained panel.
+                        // Undo the panel's inset and scroll offsets to find its retained glyph.
                         CursorCell {
                             row: (y - rect.y as f32 + scroll.fraction()).round() as usize,
                             column: x - rect.x as f32 + displacement,
@@ -644,6 +706,8 @@ impl Workspace {
             (
                 Some(if floating.is_some() {
                     self.popup_panel.clone()
+                } else if space == CursorSpace::FilePicker {
+                    session.content_panel.clone()
                 } else {
                     session.panel.clone()
                 }),
@@ -684,6 +748,30 @@ impl Workspace {
                 .map(|area| language_list_bounds(area, self.metrics));
             // The choices own nearby-text effects while the cursor can travel across the workspace.
             (Some(self.language_list.clone()), clip, None)
+        } else if space == CursorSpace::Manager {
+            self.projects
+                .active()
+                .manager
+                .as_ref()
+                .map_or((None, None, None), |manager| {
+                    let [pinned, scrolling] = manager.content_areas(self.layout.tree);
+                    if manager
+                        .viewport(self.layout.tree)
+                        .is_pinned(manager.tree().selected)
+                    {
+                        (
+                            Some(self.manager_pinned.clone()),
+                            Some(pinned.pixels(self.metrics)),
+                            None,
+                        )
+                    } else {
+                        (
+                            Some(self.manager_body.clone()),
+                            Some(scrolling.pixels(self.metrics)),
+                            None,
+                        )
+                    }
+                })
         } else if let Some(viewport) = &native_viewport {
             let area = viewport.area;
             let head_clip = viewport.scroll.and_then(|scroll| {
@@ -697,11 +785,7 @@ impl Workspace {
                     .pixels(self.metrics)
                 })
             });
-            (
-                Some(viewport.panel.clone()),
-                Some(viewport.clip),
-                head_clip,
-            )
+            (Some(viewport.panel.clone()), Some(viewport.clip), head_clip)
         } else if matches!(
             space,
             CursorSpace::PluginManager
@@ -714,11 +798,6 @@ impl Workspace {
                     (Some(panel), Some(area.pixels(self.metrics)), field)
                 })
         } else {
-            let clip_metrics = if space == CursorSpace::HelpList {
-                HelpWindow::content_metrics(self.metrics)
-            } else {
-                self.metrics
-            };
             viewport.map_or((None, None, None), |(panel, rect, scroll, rows, _)| {
                 let (above, below) = scroll.wheel_row_insets(rect.h, rows);
                 let head_clip = (above + below > 0 || space == CursorSpace::HelpList).then(|| {
@@ -736,6 +815,18 @@ impl Workspace {
                 )
             })
         };
+        let (clip, head_clip) = pane.map_or((clip, head_clip), |key| {
+            let resize_width = !matches!(space, CursorSpace::Document(_))
+                || self.projects.active().editor.markdown_view_mode()
+                    != Some(MarkdownViewMode::Split);
+            let displayed_clip = |bounds| {
+                let bounds = self.animate_pane_bounds(key, bounds, resize_width, true);
+                self.layout_motion
+                    .pane(key)
+                    .map_or(bounds, |pane| bounds.intersect(&pane))
+            };
+            (clip.map(displayed_clip), head_clip.map(displayed_clip))
+        });
         if width > 1.
             && let (Some(cell), Some(panel)) = (text_cell, body.as_ref())
             && let Some(ink) =
@@ -759,6 +850,7 @@ impl Workspace {
             height,
         );
         self.cursor.update(cx, |cursor, cx| {
+            cursor.translate_layout(pane_delta, cx);
             let component = match space {
                 CursorSpace::Document(_)
                 | CursorSpace::FilePreviewText
@@ -775,14 +867,7 @@ impl Workspace {
                 _ => None,
             };
             cursor.set_theme_component(component, cx);
-            cursor.set_viewport(
-                body,
-                clip,
-                head_clip,
-                text_cell,
-                self.last_cursor_space != Some(space),
-                cx,
-            );
+            cursor.set_viewport(body, clip, head_clip, text_cell, space_changed, cx);
             cursor.set(
                 geometry,
                 visible && !self.sleep_hides_caret(),
@@ -793,6 +878,7 @@ impl Workspace {
             )
         });
         self.last_cursor_space = Some(space);
+        self.last_cursor_pane_origin = pane_origin;
         window.notify_text_input_changed(&self.focus_handle);
     }
 
@@ -804,6 +890,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Explorer opens files through this path to preserve its own scroll position.
+        self.flush_notifications(window, cx);
         self.sync_plugin_projects();
         self.sync_text_input(window, cx);
         self.resize_visible_terminals();
@@ -835,6 +922,7 @@ impl Workspace {
             self.advance_scrolling(inputs, cx);
         }
         self.refresh_panels(cx);
+        self.sync_pane_translations(cx);
         #[cfg(feature = "plugin-probe")]
         self.refresh_probe(cx);
         self.finish_scroll_frame(window, cx);
@@ -879,8 +967,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.layout_motion
+            .advance(self.scroll_epoch.elapsed().as_secs_f64());
+        self.sync_pane_translations(cx);
         self.advance_definition_hover_scroll();
-        if self.plugins.surface.native().is_some() && !self.modal_open() {
+        if self.native_overlay().is_some() && !self.modal_open() {
             self.advance_native_plugin(ScrollInput::Advance, ScrollInput::Advance, cx);
         } else if self.settings.is_some() {
             self.advance_settings(cx);
@@ -917,19 +1008,17 @@ impl Workspace {
             menu.scrolling()
         } else if let Some(history) = &self.command_window {
             let buffer = history.editor.buffer();
-            buffer.scroll.is_active() || buffer.columns.is_active()
+            buffer.scroll.is_active()
         } else if let Some(list) = &self.help.list {
             list.scroll.is_active()
         } else if let Some(session) = &self.file_picker {
-            session.focused_editor().is_some_and(|editor| {
-                let buffer = editor.buffer();
-                buffer.scroll.is_active() || buffer.columns.is_active()
-            })
-        } else if !self.plugins.open && self.plugins.surface.native().is_some() {
-            self.plugins
-                .surface
-                .native()
-                .is_some_and(|panel| panel.scrolling())
+            session.state.scrolling()
+                || session.focused_editor().is_some_and(|editor| {
+                    let buffer = editor.buffer();
+                    buffer.scroll.is_active()
+                })
+        } else if !self.plugins.open && self.native_overlay().is_some() {
+            self.native_overlay().is_some_and(|panel| panel.scrolling())
         } else if self.plugins.open {
             self.plugin_list_scrolling()
         } else if let Some(picker) = self.projects.start().and_then(|page| page.picker.as_ref()) {
@@ -943,9 +1032,9 @@ impl Workspace {
                 || project
                     .editor
                     .terminal()
-                    .is_some_and(|terminal| terminal.scroll().is_active())
+                    .is_some_and(|terminal| terminal.scrolling())
                 || project.editor.markdown_view_mode() != Some(MarkdownViewMode::Preview)
-                    && (buffer.scroll.is_active() || buffer.columns.is_active())
+                    && buffer.scroll.is_active()
                 || project
                     .editor
                     .markdown_scroll_active(self.active_editor_area())
@@ -955,6 +1044,8 @@ impl Workspace {
         };
         if self.scroll_scheduled
             || !(active
+                || self.layout_motion.is_active()
+                || self.image_previews_animating()
                 || (self.completion_scrolling() && self.completion_menu(window).is_some())
                 || self.definition_hover_scroll_active())
         {

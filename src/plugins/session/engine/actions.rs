@@ -5,6 +5,9 @@ use super::*;
 impl Engine {
     pub(super) fn action(&mut self, action: Action) {
         match action {
+            Action::HighlightSyntax { project, request, reply } => {
+                self.highlight_syntax(project, request, preview_syntax::Answer::Public(reply));
+            }
             Action::HighlightPreview {
                 project,
                 document,
@@ -48,6 +51,7 @@ impl Engine {
                 }
             }
             Action::InspectZip(path) => self.inspect(path, None, false),
+            Action::InstallZips { paths, reply } => self.install_zips(paths, reply),
             Action::InspectChosenZip(path) => self.inspect_chosen_zip(path),
             Action::InspectDevelopment(path) => self.inspect(path, None, true),
             Action::SetDeveloperSettings(namespace, settings)
@@ -128,14 +132,14 @@ impl Engine {
                     self.requests.file_writes.push(FileWrite { owner, ended });
                 }
             }
-            Action::Approve(token) => {
+            Action::Approve(token) if !self.installation.direct_active() => {
                 if self.installation.approve(token) {
                     self.view.review = None;
                     self.view.installing = true;
                     self.message("Waiting for plugin operations to finish…");
                 }
             }
-            Action::CancelInstall => {
+            Action::CancelInstall if !self.installation.direct_active() => {
                 if self.installation.cancel() {
                     self.view.review = None;
                     self.view.installing = false;
@@ -144,6 +148,7 @@ impl Engine {
             }
             Action::Uninstall(namespace)
                 if self.records.contains_key(&namespace)
+                    && !self.installation.direct_active()
                     && self.installation.mutating.is_none()
                     && self.installation.pending_change.is_none()
                     && self.installation.review.is_none()
@@ -154,7 +159,8 @@ impl Engine {
                 self.message("Waiting for plugin operations to finish…");
             }
             Action::SetEnabled(namespace, enabled)
-                if self.installation.mutating.is_none()
+                if !self.installation.direct_active()
+                    && self.installation.mutating.is_none()
                     && self.installation.pending_change.is_none() =>
             {
                 match self.store.set_enabled(&namespace, enabled) {
@@ -372,7 +378,9 @@ impl Engine {
                             if !document.read_only && document.on_change.as_deref() == Some(&action)
                                 && argument.get("document_id").and_then(serde_json::Value::as_str) == Some(document.id.as_str()))
                     });
-                    same_document_edit || surface.revision == surface_revision && panel.revision == panel_revision && panel.validated_action(&pane, &action)
+                    // A scroll callback may race a selection repaint, but must still name the exact loaded tail.
+                    let same_pagination = panel.validated_pagination(&pane, &action, &argument);
+                    same_document_edit || same_pagination || surface.revision == surface_revision && panel.revision == panel_revision && panel.validated_action(&pane, &action)
                 });
                 if available {
                     // These identities come from the displayed host pane, not guest-controlled arguments.

@@ -585,6 +585,10 @@ impl Workspace {
         let Some(close) = EditorClose::new(&self.projects, target) else {
             return false;
         };
+        // A rapid close can occur before the periodic draft checkpoint is due.
+        for buffer in &close.pending {
+            buffer.document(&self.projects).checkpoint_history();
+        }
         if forced {
             let mut close = close;
             close.resolve(Choice::DiscardAll, None, &mut self.projects);

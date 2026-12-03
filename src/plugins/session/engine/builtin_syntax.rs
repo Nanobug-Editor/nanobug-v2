@@ -1,11 +1,10 @@
-//! Schedule lexical Tree-sitter highlighting for visible editor documents.
+//! Route visible editor documents through the shared installed and built-in syntax service.
 
-use super::{Backoff, Engine, ResultEvent};
+use super::{Backoff, Engine};
 use crate::plugins::session::{DocumentSyntax, builtin_syntax_grammar};
 use nanobug_plugin_sdk::{
     DocumentSnapshot,
-    document_wire::MAX_DOCUMENT_BYTES,
-    language::{DocumentFeatures, HIGHLIGHT_QUERY_PREFIX, SyntaxQuery},
+    syntax::{MAX_TEXT_BYTES as MAX_DOCUMENT_BYTES, SyntaxRequest, SyntaxResponse, SyntaxStatus},
 };
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Instant};
 
@@ -15,18 +14,31 @@ pub(super) struct Stamp {
     project: u64,
     version: (u64, u64),
     path: PathBuf,
-    grammar: &'static str,
+    grammar: Option<&'static str>,
+    filetype: Option<String>,
+    context: (usize, usize),
 }
 
 impl Stamp {
+    /// Bind a unified response to the exact editor buffer that requested it.
+    pub(super) fn presentation(&self, response: SyntaxResponse) -> Option<DocumentSyntax> {
+        matches!(
+            response.status,
+            SyntaxStatus::Ready | SyntaxStatus::Unavailable
+        )
+        .then(|| DocumentSyntax {
+            grammar: self.grammar,
+            version: self.version,
+            path: self.path.clone(),
+            highlights: response.highlights,
+        })
+    }
     fn key(&self) -> (u64, u64) {
         (self.project, self.version.0)
     }
 
     fn matches(&self, syntax: &DocumentSyntax) -> bool {
-        self.version == syntax.version
-            && self.path == syntax.path
-            && syntax.grammar == Some(self.grammar)
+        self.version == syntax.version && self.path == syntax.path && syntax.grammar == self.grammar
     }
 }
 
@@ -35,30 +47,48 @@ impl Stamp {
 pub(super) struct State {
     pub(super) visible: Vec<Arc<DocumentSnapshot>>,
     running: bool,
+    context: (usize, usize),
     retries: BTreeMap<(u64, u64), (Stamp, Backoff)>,
     /// Give another visible pane a turn if the last request was superseded while typing.
     last_started: Option<(u64, u64)>,
 }
 
 impl Engine {
-    /// Select a bundled grammar for a named, bounded buffer in the active project.
+    /// Shared immutable registry/config snapshots change after provider lifecycle or settings updates.
+    fn syntax_context(&self) -> (usize, usize) {
+        (
+            Arc::as_ptr(&self.view.installed) as usize,
+            Arc::as_ptr(&self.view.configurations) as usize,
+        )
+    }
+    /// Capture a bounded buffer identity and its optional built-in grammar for the editor View.
     fn builtin_stamp(&self, project: u64, doc: &DocumentSnapshot) -> Option<Stamp> {
         if doc.text.len() > MAX_DOCUMENT_BYTES {
             return None;
         }
         let path = doc.path.as_ref()?;
         let grammar =
-            builtin_syntax_grammar(Some(path), self.document_filetype(project, doc.opening))?;
+            builtin_syntax_grammar(Some(path), self.document_filetype(project, doc.opening));
         Some(Stamp {
             project,
             version: (doc.opening, doc.revision),
             path: path.clone(),
             grammar,
+            filetype: self
+                .document_filetype(project, doc.opening)
+                .map(str::to_owned),
+            context: self.syntax_context(),
         })
     }
 
     /// Keep current results and coalesce incoming edits before choosing the next outstanding pane.
     pub(super) fn sync_builtin_syntax(&mut self) {
+        let context = self.syntax_context();
+        if self.builtin_syntax.context != context {
+            self.builtin_syntax.context = context;
+            self.view.builtin_syntax.clear();
+            self.changed = true;
+        }
         let mut desired = BTreeMap::new();
         if let Some(project) = self.active.and_then(|id| self.projects.get(&id)) {
             for doc in project.document.iter().chain(&self.builtin_syntax.visible) {
@@ -108,41 +138,24 @@ impl Engine {
         };
         let doc = Arc::clone(doc);
         let key = stamp.key();
-        let id = self.next();
-        let worker = Arc::clone(&self.syntax);
-        let finish = self.finish.clone();
-        if self.syntax_io.submit(move || {
-            let data = worker
-                .lock()
-                .unwrap()
-                .parse(
-                    id,
-                    stamp.grammar.into(),
-                    doc.as_ref().clone(),
-                    Some(HIGHLIGHT_QUERY_PREFIX.into()),
-                )
-                .ok()
-                .and_then(|value| serde_json::from_value::<SyntaxQuery>(value).ok())
-                .filter(|query| (query.opening, query.revision) == stamp.version)
-                .map(|query| DocumentSyntax {
-                    grammar: Some(stamp.grammar),
-                    version: stamp.version,
-                    path: stamp.path.clone(),
-                    highlights: DocumentFeatures::from_captures(&doc.text, query.captures)
-                        .highlights,
-                });
-            let _ = finish.send(ResultEvent::BuiltinSyntax(stamp, data));
-        }) {
-            self.builtin_syntax.running = true;
-            self.builtin_syntax.last_started = Some(key);
-        }
+        self.builtin_syntax.running = true;
+        self.builtin_syntax.last_started = Some(key);
+        let request = SyntaxRequest {
+            document: doc.as_ref().clone(),
+            filetype: stamp.filetype.clone(),
+        };
+        self.highlight_syntax(
+            Some(stamp.project),
+            request,
+            super::preview_syntax::Answer::Editor(self.finish.clone(), stamp),
+        );
     }
-
     /// Publish only if the exact snapshot still belongs to a visible pane.
     pub(super) fn finish_builtin_syntax(&mut self, stamp: Stamp, data: Option<DocumentSyntax>) {
         self.builtin_syntax.running = false;
         let key = stamp.key();
-        if self.active != Some(stamp.project)
+        if stamp.context != self.syntax_context()
+            || self.active != Some(stamp.project)
             || !self.projects.get(&stamp.project).is_some_and(|project| {
                 project
                     .document

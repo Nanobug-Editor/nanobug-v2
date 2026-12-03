@@ -1,5 +1,7 @@
 //! Filtered project history and the selected project's read-only directory preview.
 
+use crate::ui::components::grid_view::GridView;
+
 use crate::ui::components::grid_key_hints::GridKeyHints;
 use crate::ui::components::grid_list::GridList;
 use crate::ui::components::grid_text_field::{FieldLayout, GridTextField};
@@ -17,10 +19,7 @@ use crate::{
     },
 };
 use gpui::{KeyDownEvent, Pixels, Point};
-use nanobug::{
-    animation::scroll::{GridScroll, ScrollInput},
-    i18n,
-};
+use nanobug::{animation::scroll::ScrollInput, i18n};
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -196,9 +195,9 @@ pub(in crate::grid) struct ProjectPicker {
     /// Selection within the filtered list.
     selected: usize,
     /// First visible project when scrolling the filtered list.
-    list_scroll: GridScroll,
+    list_scroll: GridView,
     /// First visible entry in the selected directory preview.
-    preview_scroll: GridScroll,
+    preview_scroll: GridView,
 }
 
 impl ProjectPicker {
@@ -240,8 +239,8 @@ impl ProjectPicker {
             filter_focused: true,
             count: 0,
             selected: 0,
-            list_scroll: GridScroll::default(),
-            preview_scroll: GridScroll::default(),
+            list_scroll: GridView::default(),
+            preview_scroll: GridView::default(),
         }
     }
 
@@ -456,8 +455,8 @@ impl ProjectPicker {
             .filter_map(|(index, project)| project.search.contains(&query).then_some(index))
             .collect();
         self.selected = 0;
-        self.list_scroll = GridScroll::default();
-        self.preview_scroll = GridScroll::default();
+        self.list_scroll = GridView::default();
+        self.preview_scroll = GridView::default();
     }
 
     /// Move by a signed number of filtered projects, stopping at either end.
@@ -471,7 +470,7 @@ impl ProjectPicker {
         self.count = 0;
         if index < self.matches.len() && index != self.selected {
             self.selected = index;
-            self.preview_scroll = GridScroll::default();
+            self.preview_scroll = GridView::default();
         }
     }
 
@@ -490,7 +489,7 @@ impl ProjectPicker {
             self.selected,
             now,
         );
-        self.preview_scroll.track_rows(
+        self.preview_scroll.y_mut().track_rows(
             ScrollInput::Advance,
             None,
             preview_rows,
@@ -510,7 +509,7 @@ impl ProjectPicker {
                     w: area.w - 2,
                     h: layout.project_rows(),
                 },
-                self.list_scroll.fraction(),
+                self.list_scroll.y().fraction(),
             )
         });
         let preview = layout
@@ -524,7 +523,7 @@ impl ProjectPicker {
                         w: area.w - 2,
                         h: layout.preview_rows(),
                     },
-                    self.preview_scroll.fraction(),
+                    self.preview_scroll.y().fraction(),
                 )
             });
         [list, preview]
@@ -534,7 +533,7 @@ impl ProjectPicker {
         if self.filter_focused {
             0.
         } else {
-            self.list_scroll.fraction()
+            self.list_scroll.y().fraction()
         }
     }
     pub(in crate::grid) fn scrolling(&self) -> bool {
@@ -549,11 +548,12 @@ impl ProjectPicker {
         now: f64,
     ) {
         self.preview_scroll
+            .y_mut()
             .track_rows(ScrollInput::Wheel(offset), None, rows, count, now);
     }
 
     fn visible(&self, rows: usize) -> GridList {
-        GridList::scrolled(self.matches.len(), rows, self.list_scroll.position())
+        GridList::scrolled(self.matches.len(), rows, self.list_scroll.y().position())
     }
 
     /// Resolve a press in `layout` at `(x, y)` to a visible filtered project row.
@@ -636,7 +636,7 @@ impl ProjectPicker {
         let preview = preview_area.map(|(viewport, _)| {
             let rows = viewport.h;
             let count = preview.and_then(Result::ok).map_or(0, <[Entry]>::len);
-            let list = GridList::scrolled(count, rows, self.preview_scroll.position());
+            let list = GridList::scrolled(count, rows, self.preview_scroll.y().position());
             let mut frame = Frame::viewport(viewport.w, rows + 1, list.range().start);
             frame.hide_theme_background();
             self.draw_preview(&mut frame, viewport.w, list, preview, spacing);
@@ -812,7 +812,7 @@ fn pane_border(
 ) {
     let (title, slot) = pane_title(columns.len(), title, spacing);
     let title_columns = columns.start + slot.start..columns.start + slot.end;
-    frame.outline(
+    frame.outline_title(
         Rect {
             x: columns.start,
             y: 0,
@@ -821,7 +821,7 @@ fn pane_border(
         },
         color,
         OutlineStyle::Solid,
-        std::iter::once(title_hit_columns(title_columns.clone())),
+        title_columns.clone(),
     );
     frame.label(0, title_columns, &title, color, spacing);
 }
@@ -929,7 +929,7 @@ mod tests {
         picker.scroll_preview(1, entries.len(), 1, 0.);
         picker.track(1, 1, entries.len(), 1.);
         let spacing = spacing();
-        let list = GridList::scrolled(entries.len(), 1, picker.preview_scroll.position());
+        let list = GridList::scrolled(entries.len(), 1, picker.preview_scroll.y().position());
         let mut preview = Frame::new(9, 1);
         picker.draw_preview(&mut preview, 9, list, Some(Ok(&entries)), &spacing);
         let mut expected = Frame::new(9, 1);

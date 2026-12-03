@@ -1,6 +1,9 @@
 //! Settings dialog with a capability tree, typed form controls and a session-wide draft.
 
+use crate::ui::components::grid_view::GridView;
+
 mod caret;
+mod code;
 mod input;
 mod selector;
 mod view;
@@ -11,14 +14,10 @@ use crate::ui::components::{
 };
 use crate::{
     grid::render::{Metrics, Panel},
-    ui::{
-        components::grid_tree::{GridTree, TreeRoots},
-        ime::Composition,
-        mnemonic::Mnemonic,
-    },
+    ui::{components::grid_tree::GridTree, ime::Composition, mnemonic::Mnemonic},
 };
 use gpui::{App, AppContext, Entity};
-use nanobug::{animation::scroll::GridScroll, i18n};
+use nanobug::i18n;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -55,6 +54,8 @@ pub(in crate::grid) enum Kind {
     Text,
     /// 本机可执行文件字符串，带显式浏览与单次识别操作。
     Executable(nanobug::plugins::executable_setting::ExecutableSetting),
+    /// Multi-line JavaScript edited in the form's scrolling viewport.
+    Code,
     /// Optional RGB foreground with a live preview of the inherited theme color.
     Color {
         inherited: Option<u32>,
@@ -156,6 +157,25 @@ impl Form {
             })
             .collect()
     }
+
+    /// Update Reset's inherited target and refresh its displayed value only for a clean page.
+    fn refresh_default(&mut self, field_id: &str, value: Value, refresh_value: bool) -> bool {
+        let Some(index) = self
+            .page
+            .fields
+            .iter()
+            .position(|field| field.id == field_id)
+        else {
+            return false;
+        };
+        self.page.fields[index].default = value.clone();
+        if !refresh_value || self.draft != self.applied {
+            return false;
+        }
+        self.draft[index] = value.clone();
+        self.applied[index] = value;
+        true
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,6 +187,7 @@ enum Pane {
 /// Transient changes in a dropdown or text editor are committed to the form only on completion.
 enum Editor {
     Input { text: String, field: GridTextField },
+    Code { text: String, field: GridTextField },
     List { cursor: usize, value: Value },
 }
 
@@ -207,7 +228,6 @@ impl Node {
     /// Build shared rows from stable node indices, including asynchronously appended pages.
     fn visible_tree(nodes: &[Self], expanded: &HashSet<usize>) -> GridTree {
         GridTree::from_parents(
-            TreeRoots::Separate,
             nodes
                 .iter()
                 .enumerate()
@@ -258,12 +278,14 @@ pub(in crate::grid) struct Settings {
     /// 最近一次成功的显式检查结果，与错误颜色分开呈现。
     notice: String,
     pub(in crate::grid) composition: Composition,
-    tree_scroll: GridScroll,
-    form_scroll: GridScroll,
-    selector_scroll: GridScroll,
-    wheel_remainder: [f32; 3],
+    tree_scroll: GridView,
+    form_scroll: GridView,
+    selector_scroll: GridView,
+    /// The code body moves independently of its fixed border and the surrounding form.
+    code_scroll: GridView,
+    wheel_remainder: [f32; 4],
     reveal: bool,
-    panels: [Entity<Panel>; 5],
+    panels: [Entity<Panel>; 7],
 }
 
 impl Settings {
@@ -308,10 +330,11 @@ impl Settings {
             error: String::new(),
             notice: String::new(),
             composition: Composition::default(),
-            tree_scroll: GridScroll::default(),
-            form_scroll: GridScroll::default(),
-            selector_scroll: GridScroll::default(),
-            wheel_remainder: [0.; 3],
+            tree_scroll: GridView::default(),
+            form_scroll: GridView::default(),
+            selector_scroll: GridView::default(),
+            code_scroll: GridView::default(),
+            wheel_remainder: [0.; 4],
             reveal: true,
             panels: std::array::from_fn(|_| cx.new(|_| Panel::new(metrics))),
         }
@@ -410,6 +433,21 @@ impl Settings {
             form.draft[index] = value.clone();
         }
         form.applied[index] = value;
+    }
+
+    /// Refresh a parent's inherited default while preserving drafts, active editing and Cancel history.
+    pub(in crate::grid) fn refresh_inherited_default(
+        &mut self,
+        page_id: &str,
+        field_id: &str,
+        value: Value,
+        refresh_value: bool,
+    ) -> bool {
+        let Some(index) = self.forms.iter().position(|form| form.page.id == page_id) else {
+            return false;
+        };
+        let editing = self.page == index && self.editor.is_some();
+        self.forms[index].refresh_default(field_id, value, refresh_value && !editing)
     }
 
     /// Refresh inherited controls after applying a parent style, preserving independent drafts and Cancel history.
@@ -559,10 +597,60 @@ impl Settings {
 
     fn clear_editor(&mut self) {
         self.editor = None;
-        self.selector_scroll = GridScroll::default();
+        self.selector_scroll = GridView::default();
         self.wheel_remainder[2] = 0.;
         self.composition.clear();
         self.error.clear();
         self.notice.clear();
+    }
+}
+
+#[cfg(test)]
+mod inheritance_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn inherited_rule_template_refresh_preserves_drafts_and_cancel_snapshot() {
+        let mut form = Form::new(Page {
+            id: "rules.project.language".into(),
+            path: vec!["Rules".into()],
+            fields: vec![
+                Field {
+                    id: "mode".into(),
+                    label: "Mode".into(),
+                    kind: Kind::Text,
+                    value: json!("inherit"),
+                    default: json!("inherit"),
+                },
+                Field {
+                    id: "script".into(),
+                    label: "JavaScript".into(),
+                    kind: Kind::Code,
+                    value: json!("return true;"),
+                    default: json!("return true;"),
+                },
+            ],
+        });
+        assert!(form.refresh_default("script", json!("return false;"), true));
+        assert_eq!(form.draft[1], json!("return false;"));
+        assert_eq!(form.applied[1], json!("return false;"));
+        assert_eq!(form.page.fields[1].value, json!("return true;"));
+        assert!(form.changes(Action::Apply).is_empty());
+        assert_eq!(
+            form.changes(Action::Cancel),
+            vec![("script".into(), json!("return true;"))]
+        );
+
+        // Selecting a custom mode already pins the displayed code, even before editing its text.
+        form.draft[0] = json!("script");
+        assert!(!form.refresh_default("script", json!("return nb.exists('x');"), true));
+        assert_eq!(form.draft[1], json!("return false;"));
+        assert_eq!(form.applied[1], json!("return false;"));
+        assert_eq!(form.page.fields[1].default, json!("return nb.exists('x');"));
+        form.draft[1] = json!("// user draft\nreturn true;");
+        assert!(!form.refresh_default("script", json!("return true;"), true));
+        assert_eq!(form.draft[1], json!("// user draft\nreturn true;"));
+        assert_eq!(form.page.fields[1].value, json!("return true;"));
     }
 }

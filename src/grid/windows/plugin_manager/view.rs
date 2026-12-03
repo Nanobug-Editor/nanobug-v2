@@ -118,10 +118,9 @@ impl ManagerView<'_> {
         let mut end = None;
         for (index, label, columns) in tabs.visible() {
             if let Some(previous) = end {
-                frame.label(
+                frame.title_separator(
                     row,
-                    previous..columns.start,
-                    tabs.separator(),
+                    previous..previous + tabs.separator_columns(),
                     MUTED,
                     self.spacing,
                 );
@@ -442,7 +441,7 @@ impl ManagerView<'_> {
 
     /// Resolve visible row indices for drawing, caret placement and hit testing after list changes.
     pub(in crate::grid) fn plugin_list(&self, capacity: usize, count: usize) -> GridList {
-        GridList::scrolled(count, capacity, self.manager.list_scroll.position())
+        GridList::scrolled(count, capacity, self.manager.list_scroll.y().position())
     }
 
     /// Draw the prompt actions on `row`, starting at the same column used for mouse input.

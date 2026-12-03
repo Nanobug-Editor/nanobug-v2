@@ -121,7 +121,12 @@ impl Workspace {
             .editor_panels
             .all()
             .into_iter()
-            .chain([&self.manager_chrome, &self.manager_body, &self.footer_panel])
+            .chain([
+                &self.manager_chrome,
+                &self.manager_body,
+                &self.manager_pinned,
+                &self.footer_panel,
+            ])
             .chain(
                 self.inactive_editor_panels
                     .iter()

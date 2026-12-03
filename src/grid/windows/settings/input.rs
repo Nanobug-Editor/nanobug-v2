@@ -1,5 +1,7 @@
 //! Directory navigation and control editing share the same actions for pointer and keyboard.
 
+use crate::ui::components::grid_view::GridView;
+
 use super::*;
 use crate::{
     grid::render::{Metrics, Rect},
@@ -53,10 +55,19 @@ fn parse_input(kind: &Kind, text: &str) -> Option<Result<Value, String>> {
 impl Settings {
     /// Native text is accepted only while a value editor has focus.
     pub(in crate::grid) fn accepts_text(&self) -> bool {
-        matches!(self.editor, Some(Editor::Input { .. }))
+        matches!(
+            self.editor,
+            Some(Editor::Input { .. } | Editor::Code { .. })
+        )
     }
 
     pub(in crate::grid) fn insert_text(&mut self, insert: &str) {
+        if let Some(Editor::Code { text, field }) = &mut self.editor {
+            field.insert(text, &insert.replace("\r\n", "\n").replace('\r', "\n"));
+            self.composition.clear();
+            self.reveal = true;
+            return;
+        }
         if let Some(Editor::Input { text, field }) = &mut self.editor {
             if insert.contains(['\n', '\r']) {
                 self.error = i18n::text("settings.single_line").into();
@@ -82,6 +93,17 @@ impl Settings {
     pub(in crate::grid) fn key(&mut self, event: &KeyDownEvent, area: Rect) -> Option<Action> {
         let key = &event.keystroke;
         let raw = key.key.as_str();
+        if matches!(self.editor, Some(Editor::Code { .. })) {
+            if raw == "escape" {
+                self.clear_editor();
+            } else if raw == "enter" && (key.modifiers.control || key.modifiers.platform) {
+                self.finish_editor();
+            } else if let Some(Editor::Code { text, field }) = &mut self.editor {
+                code::edit(text, field, key);
+            }
+            self.reveal = true;
+            return None;
+        }
         if self.accepts_text() {
             if (key.modifiers.control
                 || key.modifiers.platform
@@ -227,6 +249,8 @@ impl Settings {
             self.page = index;
             self.row = 0;
             self.clear_editor();
+            self.code_scroll = GridView::default();
+            self.wheel_remainder[3] = 0.;
         }
         self.reveal = true;
     }
@@ -281,6 +305,16 @@ impl Settings {
                 field.place(&text, text.len(), true);
                 Some(Editor::Input { text, field })
             }
+            Kind::Code => {
+                let text = value
+                    .as_str()
+                    .unwrap_or_default()
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n");
+                let mut field = GridTextField::with_limit(128 * 1024);
+                field.place(&text, 0, false);
+                Some(Editor::Code { text, field })
+            }
         };
         self.error.clear();
         self.reveal = true;
@@ -324,6 +358,7 @@ impl Settings {
             (Editor::Input { text, .. }, kind) => {
                 return Some(parse_input(kind, text).unwrap_or_else(|| Ok(json!(text))));
             }
+            (Editor::Code { text, .. }, Kind::Code) => json!(text),
             (Editor::List { cursor, .. }, Kind::Select(choices)) => {
                 json!(choices.get(*cursor)?.id)
             }
@@ -403,7 +438,7 @@ impl Settings {
         if let Some(menu) = self.selector_layout(layout.body)
             && menu.contains(point, metrics)
         {
-            if let Some(item) = menu.hit(point, metrics, self.selector_scroll.position())
+            if let Some(item) = menu.hit(point, metrics, self.selector_scroll.y().position())
                 && let Some(Editor::List { cursor, .. }) = &mut self.editor
             {
                 *cursor = item;
@@ -422,7 +457,7 @@ impl Settings {
                 layout.tree.pixels(metrics),
                 point,
                 metrics.lh,
-                self.tree_scroll.position(),
+                self.tree_scroll.y().position(),
             ) {
                 self.pane = Pane::Tree;
                 if self.nodes[hit.id].branch {
@@ -434,6 +469,31 @@ impl Settings {
             return None;
         }
         if !layout.body.contains(col, row) {
+            return None;
+        }
+        if let Some((index, window)) = self.code_window(area)
+            && window.bounds().contains(col, row)
+        {
+            let body = window.body();
+            if self.row != index || !matches!(self.editor, Some(Editor::Code { .. })) {
+                if !self.finish_editor() {
+                    return None;
+                }
+                self.row = index;
+                self.pane = Pane::Form;
+                if body.contains(col, row) {
+                    self.start_editor();
+                }
+            }
+            if body.contains(col, row)
+                && self.composition.is_empty()
+                && let Some(Editor::Code { text, field }) = &mut self.editor
+            {
+                let line = view::hit_row(point, body, metrics, &self.code_scroll);
+                let x = f32::from(point.x - body.pixels(metrics).origin.x) / metrics.cw;
+                code::place(text, field, line, x, body.w, spacing);
+            }
+            self.reveal = true;
             return None;
         }
         let index = view::hit_row(point, layout.body, metrics, &self.form_scroll);
@@ -502,6 +562,10 @@ impl Settings {
             (2, menu.rows.h, self.choices().len())
         } else if tree.contains(col, row) {
             (0, tree.h, self.visible.len())
+        } else if let Some((index, window)) = self.code_window(area)
+            && window.bounds().contains(col, row)
+        {
+            (3, window.body().h, self.code_line_count(index))
         } else if body.contains(col, row) {
             (1, body.h, self.body_rows().len())
         } else {
@@ -514,15 +578,19 @@ impl Settings {
         let scroll = match side {
             0 => &mut self.tree_scroll,
             1 => &mut self.form_scroll,
-            _ => &mut self.selector_scroll,
+            2 => &mut self.selector_scroll,
+            _ => &mut self.code_scroll,
         };
-        scroll.track_rows(ScrollInput::Wheel(whole), None, height, count, now);
+        scroll
+            .y_mut()
+            .track_rows(ScrollInput::Wheel(whole), None, height, count, now);
     }
 
     pub(in crate::grid) fn scrolling(&self) -> bool {
         self.tree_scroll.is_active()
             || self.form_scroll.is_active()
             || self.selector_scroll.is_active()
+            || self.code_scroll.is_active()
     }
 
     /// Keep the focused row in view after navigation, advancing the selector within its own clip.
@@ -534,20 +602,29 @@ impl Settings {
             .iter()
             .position(|item| *item == view::BodyRow::Field(self.row))
             .unwrap_or(0);
-        let track = |scroll: &mut GridScroll, at: usize, height: usize, len: usize| {
+        let code = self.code_window(area).map(|(index, window)| {
+            (
+                self.code_caret_line()
+                    .unwrap_or(self.code_scroll.y().target()),
+                window.body().h,
+                self.code_line_count(index),
+            )
+        });
+        let track = |scroll: &mut GridView, at: usize, height: usize, len: usize| {
             let input = if self.reveal {
-                ScrollInput::Position(
-                    scroll
-                        .target()
-                        .clamp(at.saturating_sub(height.saturating_sub(1)), at),
-                )
+                ScrollInput::Reveal
             } else {
                 ScrollInput::Advance
             };
-            scroll.track_rows(input, None, height, len, now);
+            scroll
+                .y_mut()
+                .track_rows(input, self.reveal.then_some(at), height, len, now);
         };
         track(&mut self.tree_scroll, tree_at, tree.h, self.visible.len());
         track(&mut self.form_scroll, form_at, body.h, body_rows.len());
+        if let Some((at, height, count)) = code {
+            track(&mut self.code_scroll, at, height, count);
+        }
         if let Some(Editor::List { cursor, .. }) = self.editor {
             if let Some(menu) = self.selector_layout(body) {
                 let count = self.choices().len();
@@ -555,7 +632,7 @@ impl Settings {
             } else {
                 // The anchor may temporarily be offscreen. A manual form scroll keeps the
                 // selection intact, and a keyboard reveal resumes when the field comes into view.
-                self.selector_scroll.advance(now);
+                self.selector_scroll.y_mut().advance(now);
                 self.reveal &= self.form_scroll.is_active();
                 return;
             }

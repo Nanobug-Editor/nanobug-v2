@@ -5,10 +5,9 @@ mod tests;
 
 use super::{
     Workspace,
-    editor_splits::{DividerHit, PaneId},
-    layout::{
-        Focus, ShellWindow, near_corner_controls, pane_border_offsets, stacked_divider_bounds,
-    },
+    editor_splits::{DividerHit, PaneId, SplitAxis},
+    layout::{Focus, ShellWindow, near_corner_controls, pane_border_offsets},
+    layout_motion::PaneKey,
 };
 use crate::grid::render::Rect;
 use crate::grid::windows::editor::{EditorWindow, HeaderTarget, MarkdownPreview};
@@ -22,10 +21,19 @@ use nanobug::animation::scroll::ScrollInput;
 /// Divider that owns a pointer resize until the left button is released.
 #[derive(Clone, Copy)]
 pub(super) enum PaneResize {
-    /// Explorer divider and the correction from the mouse-down row to its seam.
-    Explorer(usize),
-    /// Split divider and the correction from the mouse-down row to its seam.
-    Editor(DividerHit, usize),
+    /// Explorer divider and the signed correction from the pressed cell to its seam.
+    Explorer(isize),
+    /// Split divider and the signed correction along its resize axis.
+    Editor(DividerHit, isize),
+}
+
+/// Apply the mouse-down `correction` to `cell` along `axis`, preserving the grab position.
+fn resize_cell(axis: SplitAxis, cell: (usize, usize), correction: isize) -> (usize, usize) {
+    let (x, y) = cell;
+    match axis {
+        SplitAxis::Columns => (x.saturating_add_signed(correction), y),
+        SplitAxis::Rows => (x, y.saturating_add_signed(correction)),
+    }
 }
 
 /// Tracks Markdown links in the final painted preview and the current left-button gesture.
@@ -94,7 +102,7 @@ impl Workspace {
         if self.modal_open() {
             return None;
         }
-        let (x, y) = self.metrics.cell(position);
+        let (x, y) = self.metrics.cell(self.pane_pointer_position(position));
         let (pane, area) = self.editor_at(x, y)?;
         let painted = self
             .markdown_pointer
@@ -103,9 +111,13 @@ impl Workspace {
             .find(|painted| painted.pane == pane)?;
         let editor = self.projects.active_project()?.editor_by_id(pane)?;
         if editor.vim().doc.opening != painted.document
-            || !editor
-                .markdown_preview_area(area)?
-                .pixels(self.metrics)
+            || !self
+                .animate_pane_bounds(
+                    PaneKey::Editor(pane),
+                    editor.markdown_preview_area(area)?.pixels(self.metrics),
+                    true,
+                    true,
+                )
                 .contains(&position)
             || painted
                 .blockers
@@ -181,6 +193,10 @@ impl Workspace {
         }
         if self.vim_menu.is_some() {
             self.click_vim_menu(event.position, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.file_history.window.is_some() && self.native_plugin_click(event, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -266,7 +282,36 @@ impl Workspace {
             return;
         }
         let (x, y) = self.metrics.cell(event.position);
-        if let Some((pane, target)) = self.editor_header_target(x, y) {
+        if let Some((divider, correction)) = self.editor_divider_at(event.position) {
+            self.pane_resize = Some(PaneResize::Editor(divider, correction));
+            self.set_controls_hover(None, cx);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if let Some((axis, seam)) = self.explorer_divider()
+            && self
+                .animated_divider_bounds(self.editor_dividers().len(), axis, seam)
+                .contains(&event.position)
+        {
+            let correction = match axis {
+                SplitAxis::Columns => seam.x as isize - x as isize,
+                SplitAxis::Rows => seam.y as isize - y as isize,
+            };
+            self.pane_resize = Some(PaneResize::Explorer(correction));
+            self.set_controls_hover(None, cx);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        let physical_position = event.position;
+        let mapped = MouseDownEvent {
+            position: self.pane_pointer_position(event.position),
+            ..event.clone()
+        };
+        let event = &mapped;
+        let (x, y) = self.metrics.cell(event.position);
+        if let Some((pane, target)) = self.editor_header_target(event.position) {
             match target {
                 HeaderTarget::Buffer(id) | HeaderTarget::Overflow(id) => {
                     if !self.focus_editor_pane(pane, window, cx) {
@@ -284,13 +329,6 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if let Some((divider, row_correction)) = self.editor_divider_at(event.position) {
-            self.pane_resize = Some(PaneResize::Editor(divider, row_correction));
-            self.set_controls_hover(None, cx);
-            cx.notify();
-            cx.stop_propagation();
-            return;
-        }
         let editor_hit = self.editor_at(x, y);
         let Some(project) = self.projects.active_project_mut() else {
             self.press_start_page(event, window, cx);
@@ -301,28 +339,7 @@ impl Workspace {
             .manager
             .as_mut()
             .and_then(|manager| manager.take_click());
-        let first = if project.editor_first {
-            self.layout.editor
-        } else {
-            self.layout.tree
-        };
-        let seam = Rect {
-            y: first.y + first.h,
-            h: 1,
-            ..first
-        };
-        if project.manager.is_some()
-            && project.hidden_pane.is_none()
-            && if project.stacked {
-                stacked_divider_bounds(seam, self.metrics).contains(&event.position)
-            } else {
-                y >= first.y
-                    && y < first.y + first.h
-                    && (x == first.x + first.w || x == first.x + first.w.saturating_sub(1))
-            }
-        {
-            self.pane_resize = Some(PaneResize::Explorer(seam.y.saturating_sub(y)));
-        } else if project.manager.is_some() && self.layout.tree.contains(x, y) {
+        if project.manager.is_some() && self.layout.tree.contains(x, y) {
             project.focus_pane(Focus::Manager);
             let manager = project.manager.as_mut().expect("visible Explorer");
             if let Some(selection) = manager.press(
@@ -335,7 +352,7 @@ impl Workspace {
                 if let Some(path) = selection.open {
                     self.open(path, window, cx);
                 }
-                self.update_layout(window);
+                self.update_layout(window, cx);
                 self.repaint(
                     [
                         ScrollInput::Advance,
@@ -353,11 +370,27 @@ impl Workspace {
                 self.sync(window, cx);
                 return;
             }
-            let body = EditorWindow::body(area);
-            if body.contains(x, y)
-                && let Some(terminal) = self.projects.active_mut().editor.terminal_mut()
-            {
-                terminal.click(x - body.x, y - body.y);
+            if let Some(terminal) = self.projects.active_mut().editor.terminal_mut() {
+                let viewport = EditorWindow::terminal_viewport(area);
+                let (column, row) = viewport.metrics(self.metrics).cell(event.position);
+                if viewport.cells.contains(column, row) {
+                    let metrics = viewport.metrics(self.metrics);
+                    let column = (f32::from(event.position.x - metrics.origin.x) / metrics.cw
+                        - viewport.cells.x as f32
+                        + terminal.columns().fraction())
+                    .floor()
+                    .max(0.) as usize;
+                    let row = (f32::from(event.position.y - metrics.origin.y) / metrics.lh
+                        - viewport.cells.y as f32
+                        + terminal.scroll().fraction())
+                    .floor()
+                    .max(0.) as usize;
+                    terminal.click(column, row);
+                }
+                self.sync(window, cx);
+                return;
+            }
+            if self.press_image_preview(event.position, area) {
                 self.sync(window, cx);
                 return;
             }
@@ -369,10 +402,10 @@ impl Workspace {
                 .is_some_and(|area| area.contains(x, y))
             {
                 if event.click_count == 1
-                    && let Some((document, destination)) = self.markdown_link_at(event.position)
+                    && let Some((document, destination)) = self.markdown_link_at(physical_position)
                 {
                     self.markdown_pointer.pressed =
-                        Some((document, destination.to_owned(), event.position));
+                        Some((document, destination.to_owned(), physical_position));
                 }
             } else {
                 self.projects.active_mut().editor.press(
@@ -389,18 +422,19 @@ impl Workspace {
         self.sync(window, cx);
     }
 
-    /// Identify a visible editor title entry at the same grid cells used to draw it.
-    fn editor_header_target(&self, x: usize, y: usize) -> Option<(PaneId, HeaderTarget)> {
-        let (pane, area) = self.editor_at(x, y)?;
-        if y != area.y {
-            return None;
-        }
-        self.projects
-            .active_project()?
-            .editor_by_id(pane)?
-            .header(area, &self.spacing, self.layout.visible_cols)
-            .target_at(x, y)
-            .map(|target| (pane, target))
+    /// Identify the editor title at pane-mapped `position`, following its painted border offsets.
+    fn editor_header_target(&self, position: Point<Pixels>) -> Option<(PaneId, HeaderTarget)> {
+        let project = self.projects.active_project()?;
+        let panes = self.workspace_pane_areas();
+        self.editor_rects().into_iter().find_map(|(pane, area)| {
+            let top = pane_border_offsets(area, &panes, self.metrics).0;
+            let position = position - gpui::point(px(0.), top);
+            project
+                .editor_by_id(pane)?
+                .header(area, &self.spacing, self.layout.visible_cols)
+                .target_at_position(position, self.metrics)
+                .map(|target| (pane, target))
+        })
     }
 
     /// Close the title under a middle-click, preserving Canvas input outside the title.
@@ -410,6 +444,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let physical_event = event;
+        let mapped = MouseDownEvent {
+            position: self.pane_pointer_position(event.position),
+            ..event.clone()
+        };
+        let event = &mapped;
         if self.settings.is_some() || self.vim_menu.is_some() {
             cx.stop_propagation();
             return;
@@ -433,7 +473,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.plugin_canvas_down(event) {
+        if self.plugin_canvas_down(physical_event) {
             cx.stop_propagation();
         }
     }
@@ -565,24 +605,11 @@ impl Workspace {
 
     /// Match file title cells after the same seam offset used to paint stacked panes.
     fn editor_title_at(&self, position: Point<Pixels>) -> Option<(PaneId, u64)> {
-        let project = self.projects.active_project()?;
-        let panes = self.workspace_pane_areas();
-        self.editor_rects().into_iter().find_map(|(pane, area)| {
-            let mut title = EditorWindow::grid_window(area).title().pixels(self.metrics);
-            title.origin.y += pane_border_offsets(area, &panes, self.metrics).0;
-            if !title.contains(&position) {
-                return None;
-            }
-            let (x, _) = self.metrics.cell(position);
-            let target = project
-                .editor_by_id(pane)?
-                .header(area, &self.spacing, self.layout.visible_cols)
-                .target_at(x, area.y)?;
-            match target {
-                HeaderTarget::Buffer(id) => Some((pane, id)),
-                HeaderTarget::Overflow(_) => None,
-            }
-        })
+        let (pane, target) = self.editor_header_target(position)?;
+        match target {
+            HeaderTarget::Buffer(id) => Some((pane, id)),
+            HeaderTarget::Overflow(_) => None,
+        }
     }
 
     /// Update close button hover from `event` or continue resizing or selection in `window`.
@@ -592,6 +619,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.drag_image_preview(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.settings.is_some() {
             return;
         }
@@ -614,10 +645,11 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if let Some(PaneResize::Editor(divider, row_correction)) = self.pane_resize {
+        if let Some(PaneResize::Editor(divider, correction)) = self.pane_resize {
             if event.pressed_button == Some(MouseButton::Left) && !self.modal_open() {
-                let (x, y) = self.metrics.cell(event.position);
-                if self.move_editor_divider(divider, x, y.saturating_add(row_correction)) {
+                let (x, y) =
+                    resize_cell(divider.axis, self.metrics.cell(event.position), correction);
+                if self.move_editor_divider(divider, x, y) {
                     self.sync(window, cx);
                 }
                 cx.stop_propagation();
@@ -651,17 +683,27 @@ impl Workspace {
             return;
         }
         let active_area = self.active_editor_area();
+        let content_position = if let Some(project) = self.projects.active_project()
+            && project.editor.is_dragging()
+        {
+            // Selection remains owned by the pressed editor even across another moving pane.
+            event.position - self.pane_translation(PaneKey::Editor(project.active_editor_id()))
+        } else {
+            self.pane_pointer_position(event.position)
+        };
         let Some(project) = self.projects.active_project_mut() else {
             return;
         };
         if !event.dragging() {
-            self.pane_resize = None;
+            if self.pane_resize.take().is_some() {
+                cx.notify();
+            }
             project.editor.stop_drag();
         }
-        if let Some(PaneResize::Explorer(row_correction)) = self.pane_resize {
+        if let Some(PaneResize::Explorer(correction)) = self.pane_resize {
             let (x, y) = self.metrics.cell(event.position);
             if project.stacked {
-                let first_rows = y.saturating_add(row_correction).saturating_sub(1);
+                let first_rows = y.saturating_add_signed(correction).saturating_sub(1);
                 let rows = self.layout.tree.h + self.layout.editor.h;
                 project.manager_height = Some(if project.editor_first {
                     rows.saturating_sub(first_rows)
@@ -669,6 +711,7 @@ impl Workspace {
                     first_rows
                 });
             } else {
+                let x = x.saturating_add_signed(correction);
                 project.sidebar = if project.editor_first {
                     self.layout.cols.saturating_sub(x + 1)
                 } else {
@@ -678,7 +721,7 @@ impl Workspace {
         } else if project.editor.is_dragging() {
             if !project
                 .editor
-                .drag(event.position, active_area, self.metrics, &self.spacing)
+                .drag(content_position, active_area, self.metrics, &self.spacing)
             {
                 return;
             }
@@ -706,16 +749,18 @@ impl Workspace {
             return;
         }
         let resize = self.pane_resize.take();
+        if resize.is_some() {
+            // Remove the captured cursor layer as soon as either kind of divider is released.
+            cx.notify();
+        }
         let mut native_drag = self
-            .plugins
-            .surface
-            .native_mut()
+            .native_overlay_mut()
             .is_some_and(|panel| panel.stop_drag())
             || self.end_plugin_field_drag()
             || resize.is_some();
-        if let Some(PaneResize::Editor(divider, row_correction)) = resize {
-            let (x, y) = self.metrics.cell(event.position);
-            if self.move_editor_divider(divider, x, y.saturating_add(row_correction)) {
+        if let Some(PaneResize::Editor(divider, correction)) = resize {
+            let (x, y) = resize_cell(divider.axis, self.metrics.cell(event.position), correction);
+            if self.move_editor_divider(divider, x, y) {
                 self.sync(window, cx);
             } else {
                 cx.notify();
@@ -800,8 +845,17 @@ impl Workspace {
         }
         self.cursor
             .update(cx, |cursor, cx| cursor.activity(window, cx));
+        let mapped = ScrollEvent {
+            position: self.pane_pointer_position(event.position),
+            ..event.clone()
+        };
+        let event = &mapped;
         let (x, y) = self.metrics.cell(event.position);
         let delta = event.delta.pixel_delta(px(self.metrics.cw));
+        if self.wheel_image_preview(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let horizontal = event.modifiers.shift || (delta.x != px(0.) && delta.y == px(0.));
         let preview_delta = event.delta.pixel_delta(px(self.metrics.lh)).y;
         if self.wheel_markdown_preview(event.position, preview_delta, horizontal, window, cx) {
@@ -888,7 +942,7 @@ impl Workspace {
     fn wheel_inactive_editor(
         &mut self,
         pane: PaneId,
-        area: crate::grid::render::Rect,
+        area: Rect,
         event: &ScrollEvent,
         horizontal: bool,
         window: &mut Window,

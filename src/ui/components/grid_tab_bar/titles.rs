@@ -8,21 +8,20 @@ pub(crate) struct TitleTabs<const N: usize> {
     captions: [&'static str; N],
     /// Painted columns in the containing frame.
     slots: [Range<usize>; N],
-    /// Pipe separator between visible captions, with optional whitespace.
-    separator: &'static str,
+    /// Width of the centered pipe's noninteractive slot between visible captions.
+    separator_columns: usize,
 }
 
 impl<const N: usize> TitleTabs<N> {
     /// Fit `captions` into the label `columns` with `spacing`. Leave a blank cell
-    /// outside each end of that range. A `compact` strip uses a bare pipe between tabs.
+    /// outside each end of that range. `compact` reserves one separator column instead of two.
     pub(crate) fn new(
         columns: Range<usize>,
         captions: [&'static str; N],
         compact: bool,
         spacing: &TextSpacing,
     ) -> Self {
-        let separator = if compact { "|" } else { " | " };
-        let gap = spacing.columns(separator);
+        let separator_columns = if compact { 1 } else { 2 };
         let mut start = columns.start;
         let slots = captions.map(|caption| {
             let available = columns.end.saturating_sub(start) * UNITS_PER_COLUMN;
@@ -32,20 +31,20 @@ impl<const N: usize> TitleTabs<N> {
                 .map_or(0, |cell| cell.end.div_ceil(UNITS_PER_COLUMN));
             let slot = start..start + width;
             if width > 0 {
-                start = (slot.end + gap).min(columns.end);
+                start = (slot.end + separator_columns).min(columns.end);
             }
             slot
         });
         Self {
             captions,
             slots,
-            separator,
+            separator_columns,
         }
     }
 
-    /// The text drawn between visible tabs.
-    pub(crate) fn separator(&self) -> &'static str {
-        self.separator
+    /// Grid width reserved for the centered pipe between visible tabs.
+    pub(crate) fn separator_columns(&self) -> usize {
+        self.separator_columns
     }
 
     /// Yield visible captions with their original index and measured columns.
@@ -59,11 +58,11 @@ impl<const N: usize> TitleTabs<N> {
             })
     }
 
-    /// Pointer columns of the tab at `index`, preserving the pipe as a divider.
+    /// Pointer columns of the tab at `index`, keeping the separator slot inert.
     pub(crate) fn hit_columns(&self, index: usize) -> Range<usize> {
         let slot = &self.slots[index];
         let mut hit = title_hit_columns(slot.clone());
-        if self.separator == "|" && !slot.is_empty() {
+        if !slot.is_empty() {
             if self.slots[..index].iter().any(|slot| !slot.is_empty()) {
                 hit.start = slot.start;
             }

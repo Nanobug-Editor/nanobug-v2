@@ -355,7 +355,7 @@ impl Workspace {
                 .expect("active command window")
                 .editor
                 .buffer();
-            self.follow_cursor_scroll(&buffer.scroll, dy, Some((&buffer.columns, dx)), cx);
+            self.follow_cursor_scroll(buffer.scroll.y(), dy, Some((buffer.scroll.x(), dx)), cx);
         }
         changed
     }

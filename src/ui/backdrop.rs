@@ -1,4 +1,4 @@
-//! Rasterize the workspace layers once for a popup's frosted backdrop.
+//! Rasterize retained workspace layers for a popup's transparent Gaussian backdrop.
 use crate::ui::icons::Icon;
 use gpui::{
     Bounds, DevicePixels, ObjectFit, Path, Pixels, PlatformTextSystem, Point, RenderGlyphParams,
@@ -11,17 +11,17 @@ use std::{collections::HashMap, sync::Arc};
 const BLUR_SIGMA: f32 = 4.5;
 /// Keep the cached texture small even on a large or high-DPI window.
 const MAX_RASTER_EDGE: f32 = 1280.;
-/// Opacity of the translucent wash using the shared window tint.
-const WASH_ALPHA: u8 = 54;
 /// Subpixel sample positions on both axes for each downsampled path pixel.
 const PATH_SAMPLES: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
 
-/// Coverage bitmap and its offset from a text glyph's baseline.
+/// Coverage bitmap, optional native emoji colors, and offset from a text glyph's baseline.
 struct Mask {
     /// Offset in raster pixels.
     origin: Point<DevicePixels>,
     /// Per-pixel alpha coverage.
     pixels: GrayImage,
+    /// Straight-alpha RGBA native emoji pixels; monochrome glyphs use the requested text color.
+    colors: Option<RgbaImage>,
 }
 
 /// Composes the existing grid's ink and fills into one transparent image.
@@ -91,8 +91,95 @@ impl<'a> BackdropRaster<'a> {
         }
     }
 
+    /// Blend colors from logical pixel-center `sample` inside `bounds` and pane `clip`.
+    pub(crate) fn sampled_fill(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+        sample: impl Fn(Point<f32>) -> u32,
+    ) {
+        let area = self.pixel_clip(bounds.intersect(&clip));
+        for y in area.top().0..area.bottom().0 {
+            for x in area.left().0..area.right().0 {
+                let at = point((x as f32 + 0.5) / self.scale, (y as f32 + 0.5) / self.scale);
+                self.pixels
+                    .get_pixel_mut(x as u32, y as u32)
+                    .blend(&Rgba(sample(at).to_be_bytes()));
+            }
+        }
+    }
+
+    /// Blend a rounded fill in logical `bounds` with `radius`, RGBA `color`, and pane `clip`.
+    pub(crate) fn rounded_fill(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        radius: Pixels,
+        clip: Bounds<Pixels>,
+        color: u32,
+    ) {
+        let area = self.pixel_clip(bounds.intersect(&clip));
+        let radius = f32::from(
+            radius
+                .min(bounds.size.width / 2.)
+                .min(bounds.size.height / 2.),
+        );
+        let mut source = color.to_be_bytes();
+        let alpha = f32::from(source[3]);
+        for y in area.top().0..area.bottom().0 {
+            for x in area.left().0..area.right().0 {
+                let at = point((x as f32 + 0.5) / self.scale, (y as f32 + 0.5) / self.scale);
+                source[3] =
+                    (alpha * (1. - rounded_exterior(at, bounds, radius, self.scale))).round() as u8;
+                self.pixels
+                    .get_pixel_mut(x as u32, y as u32)
+                    .blend(&Rgba(source));
+            }
+        }
+    }
+
+    /// Scale BGRA `image` pixels from `frame` into logical `bounds`, blending only inside `clip`.
+    /// Sampling uses premultiplied alpha so transparent source colors cannot tint image edges.
+    pub(crate) fn image(
+        &mut self,
+        image: &RenderImage,
+        frame: usize,
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+    ) {
+        let Some(bytes) = image.as_bytes(frame) else {
+            return;
+        };
+        let source = image.size(frame);
+        if source.width.0 <= 0 || source.height.0 <= 0 || bounds.is_empty() {
+            return;
+        }
+        let area = self.pixel_clip(bounds.intersect(&clip));
+        let scale_x = source.width.0 as f32 / f32::from(bounds.size.width);
+        let scale_y = source.height.0 as f32 / f32::from(bounds.size.height);
+        for y in area.top().0..area.bottom().0 {
+            let source_y =
+                ((y as f32 + 0.5) / self.scale - f32::from(bounds.top())) * scale_y - 0.5;
+            for x in area.left().0..area.right().0 {
+                let source_x =
+                    ((x as f32 + 0.5) / self.scale - f32::from(bounds.left())) * scale_x - 0.5;
+                let color = image_sample(bytes, source, source_x, source_y);
+                self.pixels.get_pixel_mut(x as u32, y as u32).blend(&color);
+            }
+        }
+    }
+
     /// Blend the tessellated `path` into the raster in RGBA `color`, within the panel `clip`.
     pub(crate) fn path(&mut self, path: &Path<Pixels>, clip: Bounds<Pixels>, color: u32) {
+        self.path_sampled(path, clip, |_| color);
+    }
+
+    /// Blend the tessellated `path` inside `clip`, sampling RGBA color at logical pixel centers.
+    pub(crate) fn path_sampled(
+        &mut self,
+        path: &Path<Pixels>,
+        clip: Bounds<Pixels>,
+        sample: impl Fn(Point<f32>) -> u32,
+    ) {
         let visible = self.pixel_clip(clip);
         let area = triangle_bounds(&[
             path.bounds
@@ -132,11 +219,15 @@ impl<'a> BackdropRaster<'a> {
                 }
             }
         }
-        let mut source = color.to_be_bytes();
-        let opacity = u32::from(source[3]);
         let samples = PATH_SAMPLES.len().pow(2) as u32;
         for (x, y, pixel) in coverage.enumerate_pixels() {
             if pixel[0] != 0 {
+                let at = point(
+                    (x as f32 + area.left().0 as f32 + 0.5) / self.scale,
+                    (y as f32 + area.top().0 as f32 + 0.5) / self.scale,
+                );
+                let mut source = sample(at).to_be_bytes();
+                let opacity = u32::from(source[3]);
                 source[3] = ((opacity * pixel[0].count_ones() + samples / 2) / samples) as u8;
                 self.pixels
                     .get_pixel_mut(x + area.left().0 as u32, y + area.top().0 as u32)
@@ -188,20 +279,27 @@ impl<'a> BackdropRaster<'a> {
         let mask = self.glyphs.entry(params.clone()).or_insert_with(|| {
             let bounds = self.text.glyph_raster_bounds(&params).ok()?;
             let (size, bytes) = self.text.rasterize_glyph(&params, bounds).ok()?;
-            let alpha = if params.is_emoji {
-                bytes
+            let (alpha, colors) = if params.is_emoji {
+                let alpha = bytes
                     .as_chunks::<4>()
                     .0
                     .iter()
                     .map(|pixel| pixel[3])
-                    .collect()
+                    .collect();
+                let mut colors =
+                    RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, bytes)?;
+                for pixel in colors.pixels_mut() {
+                    pixel.0.swap(0, 2); // Native color glyphs use straight-alpha BGRA, like images.
+                }
+                (alpha, Some(colors))
             } else {
-                bytes
+                (bytes, None)
             };
             let pixels = GrayImage::from_raw(size.width.0 as u32, size.height.0 as u32, alpha)?;
             Some(Mask {
                 origin: bounds.origin,
                 pixels,
+                colors,
             })
         });
         if let Some(mask) = mask {
@@ -215,7 +313,7 @@ impl<'a> BackdropRaster<'a> {
         let edge = (f32::from(bounds.size.width) * self.scale).round().max(1.) as i32;
         let image = self
             .icons
-            .entry(icon)
+            .entry(icon.clone())
             .or_insert_with(|| icon.rasterize(&self.svg, edge));
         let Some(image) = image else { return };
         let pixels = image
@@ -241,29 +339,22 @@ impl<'a> BackdropRaster<'a> {
         }
     }
 
-    /// Blur the workspace and return a GPUI image with a clear rounded `popup` of radius `radius`.
-    pub(crate) fn finish(
-        mut self,
-        popup: Bounds<Pixels>,
-        radius: f32,
-        background: u32,
-    ) -> Arc<RenderImage> {
+    /// Gaussian-blur the workspace ink without a tint or mask fill, leaving the rounded
+    /// `popup` of logical-pixel `radius` transparent for the dialog's own content.
+    pub(crate) fn finish(mut self, popup: Bounds<Pixels>, radius: f32) -> Arc<RenderImage> {
         for pixel in self.pixels.pixels_mut() {
             let alpha = u16::from(pixel[3]);
             for channel in &mut pixel.0[..3] {
                 *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
             }
         }
-        let mut blurred = imageops::fast_blur(&self.pixels, BLUR_SIGMA * self.scale);
-        let mut wash = background.to_be_bytes();
-        wash[3] = WASH_ALPHA;
+        let mut blurred = imageops::blur(&self.pixels, BLUR_SIGMA * self.scale);
         for (x, y, pixel) in blurred.enumerate_pixels_mut() {
             // Premultiplied color is zero at transparent pixels.
             let alpha = u16::from(pixel[3]).max(1);
             for channel in &mut pixel.0[..3] {
                 *channel = ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
             }
-            pixel.blend(&Rgba(wash));
             let at = point((x as f32 + 0.5) / self.scale, (y as f32 + 0.5) / self.scale);
             let outside = rounded_exterior(at, popup, radius, self.scale);
             pixel[3] = (f32::from(pixel[3]) * outside).round() as u8;
@@ -271,6 +362,44 @@ impl<'a> BackdropRaster<'a> {
         }
         Arc::new(RenderImage::new(vec![image::Frame::new(blurred)]))
     }
+}
+
+/// Bilinearly sample BGRA `bytes` of `dimensions` at source pixel-center coordinates `(x, y)`.
+fn image_sample(bytes: &[u8], dimensions: Size<DevicePixels>, x: f32, y: f32) -> Rgba<u8> {
+    let width = dimensions.width.0 as usize;
+    let height = dimensions.height.0 as usize;
+    let x = x.clamp(0., (width - 1) as f32);
+    let y = y.clamp(0., (height - 1) as f32);
+    let left = x.floor() as usize;
+    let top = y.floor() as usize;
+    let right = (left + 1).min(width - 1);
+    let bottom = (top + 1).min(height - 1);
+    let dx = x - left as f32;
+    let dy = y - top as f32;
+    let mut premultiplied = [0.; 4];
+    for (x, y, weight) in [
+        (left, top, (1. - dx) * (1. - dy)),
+        (right, top, dx * (1. - dy)),
+        (left, bottom, (1. - dx) * dy),
+        (right, bottom, dx * dy),
+    ] {
+        let pixel = &bytes[(y * width + x) * 4..][..4];
+        let alpha = f32::from(pixel[3]) * weight;
+        for channel in 0..3 {
+            premultiplied[channel] += f32::from(pixel[2 - channel]) * alpha;
+        }
+        premultiplied[3] += alpha;
+    }
+    let alpha = premultiplied[3];
+    if alpha <= 0. {
+        return Rgba([0; 4]);
+    }
+    Rgba([
+        (premultiplied[0] / alpha).round() as u8,
+        (premultiplied[1] / alpha).round() as u8,
+        (premultiplied[2] / alpha).round() as u8,
+        alpha.round() as u8,
+    ])
 }
 
 /// Round the bounds of nonempty `points` in raster space outward so thin strokes retain coverage.
@@ -334,6 +463,10 @@ fn stamp(
             let coverage = mask
                 .pixels
                 .get_pixel((x - origin.x.0) as u32, (y - origin.y.0) as u32)[0];
+            if let Some(colors) = &mask.colors {
+                let color = colors.get_pixel((x - origin.x.0) as u32, (y - origin.y.0) as u32);
+                rgba[..3].copy_from_slice(&color.0[..3]);
+            }
             rgba[3] = ((u16::from(coverage) * opacity + 127) / 255) as u8;
             if rgba[3] > 0 {
                 pixels.get_pixel_mut(x as u32, y as u32).blend(&Rgba(rgba));
@@ -355,6 +488,76 @@ fn rounded_exterior(at: Point<f32>, popup: Bounds<Pixels>, radius: f32, scale: f
 mod tests {
     use super::*;
     use gpui::{PathBuilder, px};
+
+    /// Colored glyph pixels retain their native palette while honoring text opacity and clipping.
+    #[test]
+    fn backdrop_emoji_keeps_native_color() {
+        let mut target = RgbaImage::new(4, 4);
+        let mask = Mask {
+            origin: point(DevicePixels(0), DevicePixels(0)),
+            pixels: GrayImage::from_pixel(2, 1, Luma([128])),
+            colors: Some(RgbaImage::from_pixel(2, 1, Rgba([12, 170, 240, 128]))),
+        };
+        stamp(
+            &mut target,
+            1.,
+            point(px(1.), px(1.)),
+            Bounds::new(
+                point(DevicePixels(1), DevicePixels(1)),
+                size(DevicePixels(1), DevicePixels(1)),
+            ),
+            &mask,
+            0xff000080,
+        );
+        for (actual, expected) in target.get_pixel(1, 1).0.into_iter().zip([12, 170, 240, 64]) {
+            assert!(actual.abs_diff(expected) <= 1);
+        }
+        assert_eq!(target.get_pixel(2, 1).0, [0; 4]);
+    }
+
+    /// Retained image snapshots select the visible frame, scale it, clip it, and blend BGRA alpha.
+    #[test]
+    fn backdrop_image_preserves_frame_colors_clip_and_alpha() {
+        let text = gpui::NoopTextSystem::new();
+        let mut raster = BackdropRaster::new(
+            size(px(16.), px(16.)),
+            &text,
+            SvgRenderer::new(Arc::new(())),
+        );
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(16.), px(16.)));
+        raster.fill(viewport, 0x0000ffff);
+        let image = RenderImage::new(vec![
+            image::Frame::new(RgbaImage::from_pixel(1, 1, Rgba([0, 255, 0, 255]))),
+            image::Frame::new(RgbaImage::from_pixel(1, 1, Rgba([0, 0, 255, 128]))),
+        ]);
+        let bounds = Bounds::new(point(px(4.), px(4.)), size(px(8.), px(8.)));
+        let clip = Bounds::new(point(px(6.), px(0.)), size(px(4.), px(16.)));
+        raster.image(&image, 1, bounds, clip);
+        let blended = raster.pixels.get_pixel(3, 3).0;
+        assert!(blended[0].abs_diff(128) <= 1 && blended[2].abs_diff(127) <= 1);
+        assert_eq!(blended[1], 0);
+        assert!(blended[3].abs_diff(255) <= 1);
+        assert_eq!(raster.pixels.get_pixel(4, 5).0, blended);
+        for (x, y) in [(2, 3), (5, 3), (3, 1), (3, 6)] {
+            assert_eq!(raster.pixels.get_pixel(x, y).0, [0, 0, 255, 255]);
+        }
+        raster.image(&image, 2, viewport, viewport);
+        assert_eq!(raster.pixels.get_pixel(3, 3).0, blended);
+    }
+
+    /// Transparent source RGB must not bleed into the interpolated visible edge.
+    #[test]
+    fn backdrop_image_sampling_keeps_transparent_edges_colorless() {
+        let bytes = [0, 0, 255, 255, 255, 0, 0, 0];
+        assert_eq!(
+            image_sample(&bytes, size(DevicePixels(2), DevicePixels(1)), 0.5, 0.).0,
+            [255, 0, 0, 128]
+        );
+        assert_eq!(
+            image_sample(&bytes, size(DevicePixels(2), DevicePixels(1)), 1., 0.).0,
+            [0, 0, 0, 0]
+        );
+    }
 
     /// Downsample tessellated outlines without seams or blending beyond the panel clip.
     #[test]
@@ -381,7 +584,67 @@ mod tests {
         assert_eq!(raster.pixels.get_pixel(5, 2)[3], 0);
     }
 
-    /// The mask spreads ink, leaves the popup clear and covers the space outside its round corners.
+    /// Empty workspace pixels stay transparent instead of acquiring a window-colored wash.
+    #[test]
+    fn gaussian_backdrop_keeps_empty_pixels_transparent() {
+        let text = gpui::NoopTextSystem::new();
+        let raster = BackdropRaster::new(
+            size(px(100.), px(100.)),
+            &text,
+            SvgRenderer::new(Arc::new(())),
+        );
+        let popup = Bounds::new(point(px(28.), px(28.)), size(px(44.), px(44.)));
+        let image = raster.finish(popup, 12.);
+        assert!(
+            image
+                .as_bytes(0)
+                .unwrap()
+                .iter()
+                .all(|&channel| channel == 0)
+        );
+    }
+
+    /// Premultiplied filtering spreads alpha without darkening translucent colored edges.
+    #[test]
+    fn gaussian_backdrop_spreads_ink_and_preserves_its_color() {
+        let text = gpui::NoopTextSystem::new();
+        let mut raster = BackdropRaster::new(
+            size(px(100.), px(100.)),
+            &text,
+            SvgRenderer::new(Arc::new(())),
+        );
+        raster.fill(
+            Bounds::new(point(px(20.), px(20.)), size(px(12.), px(12.))),
+            0x00ffff80,
+        );
+        let popup = Bounds::new(point(px(60.), px(60.)), size(px(30.), px(30.)));
+        let image = raster.finish(popup, 6.);
+        let pixels = image.as_bytes(0).unwrap();
+        let alpha = |x: usize, y: usize| pixels[(y * 50 + x) * 4 + 3];
+        assert!(
+            alpha(9, 12) > 0,
+            "ink must reach outside the original rectangle"
+        );
+        assert!(alpha(12, 12) > alpha(9, 12));
+        assert!(
+            alpha(12, 12) < 128,
+            "the small pattern must soften at its center too"
+        );
+        assert_eq!(
+            alpha(1, 1),
+            0,
+            "distant empty space must remain transparent"
+        );
+        for pixel in pixels.chunks_exact(4).filter(|pixel| pixel[3] > 0) {
+            assert_eq!(
+                &pixel[..3],
+                &[255, 255, 0],
+                "the cyan ink retains its BGRA color at every alpha"
+            );
+        }
+    }
+
+    /// The rounded opening clears actual ink while leaving its exterior corners visible.
     #[test]
     fn blurred_backdrop_keeps_the_rounded_popup_clear() {
         let text = gpui::NoopTextSystem::new();
@@ -391,15 +654,16 @@ mod tests {
             SvgRenderer::new(Arc::new(())),
         );
         raster.fill(
-            Bounds::new(point(px(19.), px(8.)), size(px(2.), px(4.))),
-            0xffffffff,
+            Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.))),
+            0x3691dbff,
         );
         let popup = Bounds::new(point(px(28.), px(28.)), size(px(44.), px(44.)));
-        let image = raster.finish(popup, 12., crate::ui::theme::Style::default().background());
+        let image = raster.finish(popup, 12.);
         let pixels = image.as_bytes(0).unwrap();
         let alpha = |x: usize, y: usize| pixels[(y * 50 + x) * 4 + 3];
-        assert!(alpha(11, 4) > WASH_ALPHA);
+        assert_eq!(alpha(11, 4), 255);
         assert_eq!(alpha(25, 25), 0);
-        assert!(alpha(14, 14) >= WASH_ALPHA);
+        assert_eq!(alpha(25, 14), 0);
+        assert_eq!(alpha(14, 14), 255);
     }
 }

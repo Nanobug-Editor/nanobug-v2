@@ -9,9 +9,9 @@ use crate::{
     ui::{
         components::{
             grid_file_row::{FileRowState, GridFileRow},
+            grid_tree::TreeViewport,
             grid_window::GridWindow,
         },
-        file_icons::EntryIcon,
         theme::{GOLD, ThemeComponent},
     },
 };
@@ -20,10 +20,12 @@ use std::path::Path;
 
 /// File-manager frames and the optional cross-pane filename preview.
 pub(in crate::grid) struct ManagerFrames {
-    /// Border, title and project-root row.
+    /// Fixed border and window title.
     pub chrome: Frame,
-    /// Scrollable file rows.
+    /// Tree rows outside the sticky strip, positioned in whole-tree scroll coordinates.
     pub body: Frame,
+    /// Sticky tree rows drawn in a separate fixed strip using GridTree's positions.
+    pub pinned: Frame,
     /// Selected filename painted above adjacent content when it overflows.
     pub preview: Option<(Rect, Frame)>,
 }
@@ -40,7 +42,8 @@ mod tests {
     fn overflowing_name_uses_the_same_tint_as_the_selected_tree_row() -> anyhow::Result<()> {
         let project = tempfile::tempdir()?;
         std::fs::write(project.path().join("Markdown-Preview-Notices.txt"), "")?;
-        let manager = ManagerWindow::new(project.path().into());
+        let mut manager = ManagerWindow::new(project.path().into());
+        assert!(manager.select_path(&project.path().join("Markdown-Preview-Notices.txt")));
         let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
         let context = WindowFrame {
             area: Rect {
@@ -64,21 +67,45 @@ mod tests {
         assert_eq!(preview.cell_paint_at(0, edge - 1).background, 0);
         assert_eq!(
             preview.cell_paint_at(0, edge).background,
-            frames.body.cell_paint_at(0, tree.w - 1).background,
+            frames
+                .body
+                .cell_paint_at(area.y - tree.y, tree.w - 1)
+                .background,
         );
         Ok(())
     }
 }
 
 impl ManagerWindow {
-    /// Lay out Explorer in `area`, reserving one fixed interior row for the project root.
+    /// Lay out Explorer in `area`; GridTree divides its body into fixed and scrolling rows.
     pub(in crate::grid) fn grid_window(area: Rect) -> GridWindow {
-        GridWindow::new(area, 1, 0)
+        GridWindow::new(area, 0, 0)
     }
 
-    /// Return the file rows inside `area`, excluding the title, root path and pane border.
+    /// Return the tree viewport inside `area`, excluding the title and pane border.
     pub(in crate::grid) fn body(area: Rect) -> Rect {
         Self::grid_window(area).body()
+    }
+
+    /// Sample sticky and scrolling row positions inside pane `area` at the current animation time.
+    pub(in crate::grid) fn viewport(&self, area: Rect) -> TreeViewport<'_> {
+        self.tree
+            .visible
+            .viewport(self.scroll.y().position(), Self::body(area).h)
+    }
+
+    /// Return the fixed strip and scrolling clip inside pane `area`, in grid cells.
+    pub(in crate::grid) fn content_areas(&self, area: Rect) -> [Rect; 2] {
+        let body = Self::body(area);
+        let pinned = self.viewport(area).pinned_count();
+        [
+            Rect { h: pinned, ..body },
+            Rect {
+                y: body.y + pinned,
+                h: body.h.saturating_sub(pinned),
+                ..body
+            },
+        ]
     }
 
     /// Build the pane in `context`, highlighting `active_file` and expanding selected names within `cols`.
@@ -92,12 +119,12 @@ impl ManagerWindow {
             .tree
             .root
             .file_name()
-            .unwrap_or_default()
+            .unwrap_or(self.tree.root.as_os_str())
             .to_string_lossy();
         let modal_open = context.modal_open;
         let window = Self::grid_window(context.area);
         let tree_rect = window.body();
-        let mut tree = Frame::grid_window(
+        let tree = Frame::grid_window(
             window,
             ThemeComponent::Explorer,
             context.selected,
@@ -105,81 +132,84 @@ impl ManagerWindow {
                 Some(frame.label(0, slot, i18n::text("manager.title"), ink, context.spacing))
             },
         );
-        let header = window.header();
-        if header.h > 0 && header.w > 0 {
-            let row = header.y - window.bounds().y;
-            let root_icon_column = 2;
-            let root_name_column = root_icon_column + 2;
-            tree.icon(
-                root_icon_column,
-                row,
-                EntryIcon::root(&self.tree.root).image(),
-            );
-            tree.label(
-                row,
-                root_name_column..context.area.w.saturating_sub(2),
-                &format!("{project_name}/"),
-                GOLD,
-                context.spacing,
-            );
-        }
-        let first = self.scroll.first_cell();
+        let first = self.scroll.y().first_cell();
         let mut tree_body = Frame::viewport(tree_rect.w, tree_rect.h + 1, first);
         tree_body.set_theme_component(ThemeComponent::ExplorerTree);
+        let viewport = self.viewport(context.area);
+        let mut pinned = Frame::new(tree_rect.w, viewport.pinned_count());
+        pinned.set_theme_component(ThemeComponent::ExplorerTree);
         let mut tree_name_preview = None;
         let tree_focused = context.selected;
-        for (y, row) in self.tree.visible.visible_rows(first, tree_rect.h) {
-            let entry = &self.tree.entries[row.id()];
-            let x = (row.control_column() + 2).min(tree_rect.w.saturating_sub(5));
-            let selected = row.id() == self.tree.selected;
-            let mut file = GridFileRow::new(
-                &entry.path,
-                entry.directory,
-                self.tree.expanded.contains(&entry.path),
-                0..tree_rect.w,
-            );
-            file.name_columns = x..tree_rect.w.saturating_sub(1);
-            file.state = if selected {
-                FileRowState::selection(!modal_open)
-            } else if !modal_open && !entry.directory && active_file == Some(entry.path.as_path()) {
-                FileRowState::ActiveFile
-            } else {
-                FileRowState::Normal
-            };
-            file.mark = self.tree.marked.contains(&entry.path).then_some(0);
-            tree_body.tree_row_guides(y, &row, file.icon_column());
-            let left = tree_rect.x + x;
-            let available = cols.saturating_sub(left + 1);
-            let overflow = (selected && tree_focused).then_some(available);
-            if let Some(expanded) = tree_body.file_row(y, &file, context.spacing, overflow) {
-                let width = (context.spacing.columns(&expanded) + 1).min(available);
-                let mut frame = Frame::new(width, 1);
-                frame.set_theme_component(ThemeComponent::ExplorerTree);
-                // The tree row supplies the background under the beginning of the label.
-                let extension_start = tree_rect.w - x;
-                frame.exclude_theme_background(Rect {
-                    w: extension_start,
-                    h: 1,
-                    ..Rect::default()
-                });
-                if let Some(tint) = file.state.tint() {
-                    frame.tint(0, extension_start, width, tint);
+        let rows = viewport
+            .pinned_rows()
+            .map(|(y, row)| (true, y, row))
+            .chain(viewport.scrolling_rows().map(|(y, row)| (false, y, row)));
+        for (fixed, y, row) in rows {
+            let tree_body = if fixed { &mut pinned } else { &mut tree_body };
+            let slot = row.content_columns(tree_rect.w.saturating_sub(1), 6);
+            tree_body.tree_row(y, &row, slot, |tree_body, slot| {
+                let entry = &self.tree.entries[row.id()];
+                let selected = row.id() == self.tree.selected;
+                if entry.path == self.tree.root {
+                    if selected && let Some(tint) = FileRowState::selection(!modal_open).tint() {
+                        tree_body.tint(y, 0, tree_rect.w, tint);
+                    }
+                    tree_body.label(y, slot, &project_name, GOLD, context.spacing);
+                    return;
                 }
-                frame.label(0, 0..width, &expanded, file.ink(), context.spacing);
-                tree_name_preview = Some((
-                    Rect {
-                        x: left,
-                        y: tree_rect.y + y,
-                        w: width,
+                let x = (slot.start + 2).min(slot.end);
+                let mut file = GridFileRow::new(
+                    &entry.path,
+                    entry.directory,
+                    self.tree.expanded.contains(&entry.path),
+                    0..tree_rect.w,
+                );
+                file.name_columns = x..slot.end;
+                file.state = if selected {
+                    FileRowState::selection(!modal_open)
+                } else if !modal_open
+                    && !entry.directory
+                    && active_file == Some(entry.path.as_path())
+                {
+                    FileRowState::ActiveFile
+                } else {
+                    FileRowState::Normal
+                };
+                file.mark = self.tree.marked.contains(&entry.path).then_some(0);
+                let left = tree_rect.x + x;
+                let available = cols.saturating_sub(left + 1);
+                let overflow = (selected && tree_focused && !fixed).then_some(available);
+                if let Some(expanded) = tree_body.file_row(y, &file, context.spacing, overflow) {
+                    let width = (context.spacing.columns(&expanded) + 1).min(available);
+                    let mut frame = Frame::new(width, 1);
+                    frame.set_theme_component(ThemeComponent::ExplorerTree);
+                    // The tree row supplies the background under the beginning of the label.
+                    let extension_start = tree_rect.w - x;
+                    frame.exclude_theme_background(Rect {
+                        w: extension_start,
                         h: 1,
-                    },
-                    frame,
-                ));
-            }
+                        ..Rect::default()
+                    });
+                    if let Some(tint) = file.state.tint() {
+                        frame.tint(0, extension_start, width, tint);
+                    }
+                    frame.label(0, 0..width, &expanded, file.ink(), context.spacing);
+                    tree_name_preview = Some((
+                        Rect {
+                            x: left,
+                            y: tree_rect.y + y,
+                            w: width,
+                            h: 1,
+                        },
+                        frame,
+                    ));
+                }
+            });
         }
         ManagerFrames {
             chrome: tree,
             body: tree_body,
+            pinned,
             preview: tree_name_preview,
         }
     }

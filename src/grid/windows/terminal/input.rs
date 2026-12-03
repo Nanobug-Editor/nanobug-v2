@@ -1,16 +1,16 @@
 //! Route Neovim's terminal escape keys, review motions and VT input to their owners.
 
-use super::{Events, Terminal};
+use super::{Events, Terminal, view::text_point};
 use crate::ui::keys::normal_character;
 use alacritty_terminal::{
     grid::{Dimensions, Scroll},
     index::{Column, Line, Point, Side},
     selection::{Selection, SelectionType},
-    term::{Term, TermMode},
+    term::{Term, TermMode, cell::LineLength},
     vi_mode::{ViModeCursor, ViMotion},
 };
 use gpui::{Keystroke, Modifiers};
-use nanobug::vim::SequenceHint;
+use nanobug::vim::{RegisterKind, SequenceHint};
 
 /// Result of handling a native terminal key.
 pub(in crate::grid) enum KeyResult {
@@ -20,12 +20,22 @@ pub(in crate::grid) enum KeyResult {
     Consume,
     /// Delegate an Ex prompt to the normal editor's parser.
     Command,
-    /// Copy the selected terminal text to the system clipboard.
-    Copy(String),
+    /// Run a search or character-find motion in the buffer's ordinary Vim model.
+    Search { key: char, count: Option<usize> },
+    /// Copy terminal text to the clipboard and preserve its shape for Vim puts.
+    Copy(String, RegisterKind),
     /// Paste native clipboard text into the terminal.
     Paste,
     /// Remove an exited terminal buffer.
     Close,
+}
+
+/// How a Normal-mode motion delimits the range copied by `y`.
+#[derive(Clone, Copy)]
+enum MotionRange {
+    Exclusive,
+    Inclusive,
+    Lines,
 }
 
 impl Terminal {
@@ -51,35 +61,44 @@ impl Terminal {
         }
     }
 
-    /// Suppress review prefixes when focus moves to another buffer or native surface.
+    /// Discard partial terminal commands without changing the current input mode.
     pub(in crate::grid) fn clear_prefix(&mut self) {
         self.escape = false;
         self.goto = false;
         self.count = None;
-        self.once = false;
+        self.yank = None;
     }
 
-    /// Return to Terminal mode after the delegated Normal command completed.
-    pub(in crate::grid) fn finish_normal(&mut self) {
+    /// Return whether finishing a temporary Normal command resumed live input.
+    pub(in crate::grid) fn finish_normal(&mut self) -> bool {
         if std::mem::take(&mut self.once) {
             self.set_input(true);
+            return self.accepts_text();
         }
+        false
     }
 
     /// Consume a standalone Normal count for the shared Ctrl+w parser.
     pub(in crate::grid) fn take_window_count(&mut self) -> Option<Option<usize>> {
-        (!self.goto && !self.accepts_text()).then(|| self.count.take())
+        (!self.goto && self.yank.is_none() && !self.accepts_text()).then(|| self.count.take())
     }
 
     /// Enter Terminal-Normal mode and stop positioning around the live PTY cursor.
     pub(in crate::grid) fn enter_normal(&mut self) {
         self.escape = false;
-        self.set_input(false);
+        self.once = false;
+        if self.input {
+            self.set_input(false);
+            let session = self.session.clone();
+            let term = session.screen.lock();
+            self.goto_review(&term, term.grid().cursor.point);
+        }
     }
 
     /// Enter live Terminal input mode and move the viewport to the child.
     pub(in crate::grid) fn enter_input(&mut self) {
         self.clear_prefix();
+        self.once = false;
         self.set_input(true);
     }
 
@@ -91,8 +110,12 @@ impl Terminal {
         self.normal_key(key)
     }
 
-    /// Consume the Ctrl+backslash prefix and send all other terminal keys to the child.
+    /// Handle the editor's mode switches and send other input keys to the child.
     fn input_key(&mut self, key: &Keystroke) -> KeyResult {
+        if key.key == "escape" && key.modifiers == Modifiers::default() {
+            self.enter_normal();
+            return KeyResult::Consume;
+        }
         let ctrl = key.modifiers
             == (Modifiers {
                 control: true,
@@ -100,8 +123,8 @@ impl Terminal {
             });
         if std::mem::take(&mut self.escape) {
             if ctrl && matches!(key.key.as_str(), "n" | "o") {
+                self.enter_normal();
                 self.once = key.key == "o";
-                self.set_input(false);
                 return KeyResult::Consume;
             }
         } else if ctrl && key.key == "\\" {
@@ -145,10 +168,30 @@ impl Terminal {
             self.count = Some((self.count.unwrap_or(0) * 10 + usize::from(*b - b'0')).min(9999));
             return KeyResult::Consume;
         }
-        let count = self.count.take();
-        let n = count.unwrap_or(1);
         let goto = std::mem::take(&mut self.goto);
         if !goto {
+            if ch.as_deref() == Some("g") {
+                self.goto = true;
+                return KeyResult::Consume;
+            }
+            if self.yank.is_none() && self.selection.is_none() && ch.as_deref() == Some("y") {
+                self.yank = Some(self.count.take());
+                return KeyResult::Consume;
+            }
+        }
+        let yank = self.yank.take();
+        let count = match (yank.flatten(), self.count.take()) {
+            (Some(first), Some(second)) => Some((first * second).min(9999)),
+            (first, second) => first.or(second),
+        };
+        let n = count.unwrap_or(1);
+        if !goto && yank.is_none() {
+            if let Some(
+                key @ ('/' | '?' | 'n' | 'N' | '*' | '#' | 'f' | 'F' | 't' | 'T' | ';' | ','),
+            ) = ch.as_deref().and_then(|text| text.chars().next())
+            {
+                return KeyResult::Search { key, count };
+            }
             if matches!(ch.as_deref(), Some("i" | "I" | "a" | "A")) {
                 if self.exited() {
                     return KeyResult::Close;
@@ -159,18 +202,15 @@ impl Terminal {
             if ch.as_deref() == Some(":") {
                 return KeyResult::Command;
             }
-            if ch.as_deref() == Some("g") {
-                self.goto = true;
-                self.count = count;
-                return KeyResult::Consume;
-            }
         }
         let mut copied = None;
         {
             let session = self.session.clone();
             let mut term = session.screen.lock();
             self.sync_review(&term);
-            if goto && ch.as_deref() == Some("g") || ch.as_deref() == Some("G") {
+            let origin = self.review_point(&term);
+            let mut range = None;
+            if (goto && ch.as_deref() == Some("g")) || (!goto && ch.as_deref() == Some("G")) {
                 let top = term.topmost_line();
                 let bottom = term.bottommost_line();
                 let line = count.map_or(if goto { top } else { bottom }, |count| {
@@ -178,36 +218,45 @@ impl Terminal {
                 });
                 self.goto_review(&term, Point::new(line, Column(0)));
                 self.motion_review(&mut term, ViMotion::FirstOccupied);
-            } else if !goto {
-                let motion = match (ctrl, normal) {
-                    (false, "h" | "left" | "backspace") | (true, "h") => Some(ViMotion::Left),
-                    (false, "j" | "down") | (true, "n") => Some(ViMotion::Down),
-                    (false, "k" | "up") | (true, "p") => Some(ViMotion::Up),
-                    (false, "l" | "right") => Some(ViMotion::Right),
-                    (false, "0" | "home") => Some(ViMotion::First),
-                    (false, "$" | "end") => Some(ViMotion::Last),
-                    (false, "^") => Some(ViMotion::FirstOccupied),
-                    (false, "w") => Some(ViMotion::SemanticRight),
-                    (false, "b") => Some(ViMotion::SemanticLeft),
-                    (false, "e") => Some(ViMotion::SemanticRightEnd),
-                    (false, "W") => Some(ViMotion::WordRight),
-                    (false, "B") => Some(ViMotion::WordLeft),
-                    (false, "E") => Some(ViMotion::WordRightEnd),
-                    (false, "H") => Some(ViMotion::High),
-                    (false, "M") => Some(ViMotion::Middle),
-                    (false, "L") => Some(ViMotion::Low),
-                    (false, "%") => Some(ViMotion::Bracket),
-                    (false, "{") => Some(ViMotion::ParagraphUp),
-                    (false, "}") => Some(ViMotion::ParagraphDown),
-                    _ => None,
-                };
-                if let Some(motion) =
-                    motion.filter(|_| !key.modifiers.modified() || ctrl || ch.is_some())
+                range = Some(MotionRange::Lines);
+            } else if !goto && yank.is_some() && ch.as_deref() == Some("y") {
+                if let Some(last) =
+                    text_point(&term, Point::new(term.bottommost_line(), Column(0)), false)
                 {
-                    for _ in 0..n {
-                        self.motion_review(&mut term, motion);
+                    let mut end = term.line_search_right(origin);
+                    for _ in 1..n {
+                        if end.line >= last.line {
+                            break;
+                        }
+                        end = term.line_search_right(Point::new(end.line + 1, Column(0)));
                     }
-                } else {
+                    let mut selection = Selection::new(SelectionType::Lines, origin, Side::Left);
+                    selection.update(end, Side::Right);
+                    copied = copy_selection(&mut term, selection);
+                }
+            } else {
+                let motion = review_motion(goto, ctrl, normal)
+                    .filter(|_| !key.modifiers.modified() || ctrl || ch.is_some());
+                if let Some((motion, kind)) = motion {
+                    range = Some(kind);
+                    for step in 1..=n {
+                        let before = self.review_point(&term);
+                        let target = self.motion_review(&mut term, motion);
+                        // Vim's final operator-w stops at the end of the word's logical line.
+                        if step == n
+                            && yank.is_some()
+                            && matches!(motion, ViMotion::SemanticRight | ViMotion::WordRight)
+                        {
+                            let edge = term.line_search_right(before);
+                            if target.line > edge.line
+                                || target.column >= term.grid()[target.line].line_length()
+                            {
+                                self.goto_review(&term, edge);
+                                range = Some(MotionRange::Inclusive);
+                            }
+                        }
+                    }
+                } else if !goto && yank.is_none() {
                     let page = self.view_rows(&term);
                     let scroll = match (ctrl, raw) {
                         (true, "b") | (false, "pageup") => Some(page),
@@ -230,7 +279,13 @@ impl Terminal {
                         };
                         let point = self.review_point(&term);
                         self.selection = match self.selection.take() {
+                            _ if term.grid()[point.line].line_length().0 == 0 => None,
                             Some(previous) if previous.ty == ty => None,
+                            Some(mut previous) => {
+                                previous.ty = ty;
+                                previous.include_all();
+                                Some(previous)
+                            }
                             _ => {
                                 let mut selection = Selection::new(ty, point, Side::Left);
                                 selection.include_all();
@@ -238,41 +293,75 @@ impl Terminal {
                             }
                         };
                     } else if ch.as_deref() == Some("y") {
-                        term.selection = self.selection.take();
-                        copied = term.selection_to_string();
-                        term.selection = None;
+                        if let Some(selection) = self.selection.take()
+                            && let Some(span) = selection.to_range(&term)
+                        {
+                            copied = copy_selection(&mut term, selection);
+                            self.goto_review(&term, span.start);
+                        }
                     } else if self.exited() && plain && raw == "enter" {
                         return KeyResult::Close;
                     }
                 }
             }
+            if (yank.is_some() || ch.as_deref() == Some("Y"))
+                && let Some(range) = range
+                && term.grid()[origin.line].line_length().0 != 0
+            {
+                let end = self.review_point(&term);
+                let ty = if matches!(range, MotionRange::Lines) {
+                    SelectionType::Lines
+                } else {
+                    SelectionType::Simple
+                };
+                let mut selection = Selection::new(ty, origin.min(end), Side::Left);
+                let side = if matches!(range, MotionRange::Exclusive) {
+                    Side::Left
+                } else {
+                    Side::Right
+                };
+                selection.update(origin.max(end), side);
+                copied = copy_selection(&mut term, selection);
+                self.goto_review(&term, origin);
+            }
         }
         self.finish_normal();
-        copied.map_or(KeyResult::Consume, KeyResult::Copy)
+        copied.unwrap_or(KeyResult::Consume)
     }
 
-    /// Apply `motion` to this review cursor while borrowing cell traversal from `term`.
-    fn motion_review(&mut self, term: &mut Term<Events>, motion: ViMotion) {
+    /// Apply `motion` and return its grid destination before clamping it to visible text.
+    fn motion_review(&mut self, term: &mut Term<Events>, motion: ViMotion) -> Point {
+        let vertical = matches!(motion, ViMotion::Up | ViMotion::Down);
+        let desired = self
+            .review_column
+            .unwrap_or_else(|| self.review_point(term).column);
         let (point, motion) = match motion {
             ViMotion::High | ViMotion::Middle | ViMotion::Low => {
                 let height = self.view_rows(term);
                 let first = self.target_top(term);
+                let (high, low) = self.review_cursor_rows(term);
                 let row = match motion {
-                    ViMotion::High => first,
-                    ViMotion::Middle => first + (height - 1) / 2,
-                    _ => first + height - 1,
+                    ViMotion::High => high,
+                    ViMotion::Middle => term.topmost_line() + (first + (height - 1) / 2) as i32,
+                    _ => low,
                 };
-                (
-                    Point::new(term.topmost_line() + row as i32, Column(0)),
-                    ViMotion::FirstOccupied,
-                )
+                (Point::new(row, Column(0)), ViMotion::FirstOccupied)
             }
             motion => (self.review_point(term), motion),
         };
-        let point = ViModeCursor::new(point).motion(term, motion).point;
+        let mut point = ViModeCursor::new(point).motion(term, motion).point;
+        if vertical {
+            point.column = desired;
+        }
         // Alacritty's motion updates its own grid offset. Nanobug scrolls each view independently.
         term.grid_mut().scroll_display(Scroll::Bottom);
         self.goto_review(term, point);
+        if vertical {
+            self.review_column = Some(desired);
+        } else if matches!(motion, ViMotion::Last) {
+            self.review_column = Some(Column(usize::MAX));
+        }
+        point
     }
 
     /// Move the review caret to a clicked cell in the visible terminal.
@@ -281,11 +370,68 @@ impl Terminal {
         let session = self.session.clone();
         let term = session.screen.lock();
         self.sync_review(&term);
-        let first = term.topmost_line() + self.scroll.first_cell() as i32;
+        let first = term.topmost_line() + self.scroll.y().first_cell() as i32;
         let row = Line((first.0 + row as i32).min(term.bottommost_line().0));
-        let column = Column(self.left.saturating_add(column).min(term.last_column().0));
+        let column = Column(
+            self.scroll
+                .x()
+                .first_cell()
+                .saturating_add(column)
+                .min(term.last_column().0),
+        );
         self.goto_review(&term, Point::new(row, column));
     }
+}
+
+/// Map review keys to Alacritty grid motions and Vim's corresponding yank range.
+fn review_motion(goto: bool, ctrl: bool, key: &str) -> Option<(ViMotion, MotionRange)> {
+    use MotionRange::{Exclusive, Inclusive, Lines};
+    use ViMotion::*;
+    if goto {
+        return match (ctrl, key) {
+            (false, "e") => Some((SemanticLeftEnd, Inclusive)),
+            (false, "E") => Some((WordLeftEnd, Inclusive)),
+            _ => None,
+        };
+    }
+    Some(match (ctrl, key) {
+        (false, "h" | "left" | "backspace") | (true, "h") => (Left, Exclusive),
+        (false, "j" | "down") | (true, "n") => (Down, Lines),
+        (false, "k" | "up") | (true, "p") => (Up, Lines),
+        (false, "l" | "right") => (Right, Exclusive),
+        (false, "0" | "home") => (First, Exclusive),
+        (false, "$" | "end" | "Y") => (Last, Inclusive),
+        (false, "^") => (FirstOccupied, Exclusive),
+        (false, "w") => (SemanticRight, Exclusive),
+        (false, "b") => (SemanticLeft, Exclusive),
+        (false, "e") => (SemanticRightEnd, Inclusive),
+        (false, "W") => (WordRight, Exclusive),
+        (false, "B") => (WordLeft, Exclusive),
+        (false, "E") => (WordRightEnd, Inclusive),
+        (false, "H") => (High, Lines),
+        (false, "M") => (Middle, Lines),
+        (false, "L") => (Low, Lines),
+        (false, "%") => (Bracket, Inclusive),
+        (false, "{") => (ParagraphUp, Exclusive),
+        (false, "}") => (ParagraphDown, Exclusive),
+        _ => return None,
+    })
+}
+
+/// Extract a view's selection without leaking it into the shared emulator or other views.
+fn copy_selection(term: &mut Term<Events>, selection: Selection) -> Option<KeyResult> {
+    let kind = match selection.ty {
+        SelectionType::Lines => RegisterKind::Line,
+        SelectionType::Block => {
+            let range = selection.to_range(term)?;
+            RegisterKind::Block(range.end.column.0 - range.start.column.0 + 1)
+        }
+        _ => RegisterKind::Character,
+    };
+    let previous = term.selection.replace(selection);
+    let text = term.selection_to_string();
+    term.selection = previous;
+    text.map(|text| KeyResult::Copy(text, kind))
 }
 
 /// Translate a native non-text `key` into terminal bytes for the current VT `mode`.

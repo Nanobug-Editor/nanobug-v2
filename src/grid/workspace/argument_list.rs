@@ -241,6 +241,10 @@ impl Workspace {
                     project.status = i18n::text("vim_bracket.no_arguments").into();
                     return;
                 };
+                if !self.allow_file_open(first) {
+                    return;
+                }
+                let project = self.projects.active_mut();
                 // Load before replacing the list so a bad first path leaves it intact.
                 match project.jump_file(first, false, now, |doc| Some(doc.cursor)) {
                     Ok(_) => {
@@ -367,6 +371,10 @@ impl Workspace {
             .into();
             return;
         };
+        if !self.allow_file_open(&file) {
+            return;
+        }
+        let project = self.projects.active_mut();
         if let Err(error) = project.jump_file(&file, false, now, |doc| Some(doc.cursor)) {
             project.status = format!("{error:#}");
             return;

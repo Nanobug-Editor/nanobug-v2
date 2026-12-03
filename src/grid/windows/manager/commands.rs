@@ -42,6 +42,10 @@ impl ManagerWindow {
                 &[("error", &format_args!("{error:#}"))],
             ));
         }
+        if let Some(warning) = self.transfers.take_history_warning() {
+            message.push_str(" · ");
+            message.push_str(&warning);
+        }
         (changes_applied, message)
     }
 }

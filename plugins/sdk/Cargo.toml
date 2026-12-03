@@ -5,8 +5,10 @@ edition = "2024"
 publish = false
 
 [dependencies]
+nanobug-comparison = { path = "../../crates/comparison" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+roxmltree = "0.20"
 
 [[example]]
 name = "workspace-panel"
@@ -18,4 +20,8 @@ crate-type = ["cdylib"]
 
 [[example]]
 name = "canvas-delta"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "syntax-client"
 crate-type = ["cdylib"]

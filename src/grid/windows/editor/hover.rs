@@ -1,5 +1,7 @@
 //! Fit rendered Markdown documentation next to the editor caret.
 
+use crate::ui::components::grid_view::GridView;
+
 use super::{
     EditorWindow,
     markdown::{MarkdownSnippet, PreviewLayout},
@@ -16,7 +18,7 @@ use gpui::{
     AnyElement, App, Bounds, IntoElement, Pixels, Point, Styled, Window, canvas, fill, point, px,
     rgb, rgba, size,
 };
-use nanobug::{animation::scroll::GridScroll, i18n, vim::Mode};
+use nanobug::{i18n, vim::Mode};
 use std::{cell::Cell, rc::Rc};
 
 /// Leave a quarter of a text row above the body and below the footer for the outline.
@@ -113,7 +115,7 @@ impl EditorWindow {
         metrics: Metrics,
         spacing: &TextSpacing,
         details: &DefinitionHoverContent,
-        scroll: &GridScroll,
+        scroll: &GridView,
         window: &Window,
         cx: &App,
     ) -> Option<DefinitionHoverPopup> {
@@ -174,8 +176,8 @@ impl EditorWindow {
                 size(body_width, body_height),
             ),
             scroll_limit,
-            position: scroll.position().min(last_first_row as f32),
-            target: scroll.target().min(last_first_row),
+            position: scroll.y().position().min(last_first_row as f32),
+            target: scroll.y().target().min(last_first_row),
             columns,
             hint,
         })

@@ -282,7 +282,7 @@ impl StartPage {
         );
         for (index, item) in ACTIONS.iter().enumerate() {
             let row = MENU_TOP + index * MENU_STEP;
-            frame.icon(0, row, item.icon);
+            frame.icon(0, row, item.icon.clone());
             let caption = format!(
                 "{:width$}{}",
                 "",

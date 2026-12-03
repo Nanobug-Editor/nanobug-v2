@@ -150,6 +150,18 @@ impl Cursor {
         }
     }
 
+    /// Rebase the cursor and its effects by the pane's pixel `delta` through `cx`,
+    /// retaining the current scroll state and letting the next caret update schedule drawing.
+    pub(in crate::grid) fn translate_layout(&mut self, delta: Vec2, cx: &mut Context<Self>) {
+        if delta == Vec2::default() {
+            return;
+        }
+        self.motion.advance(self.epoch.elapsed().as_secs_f64());
+        self.motion.translate(delta);
+        self.publish_waves(cx);
+        cx.notify();
+    }
+
     /// Follow the viewport's pixel `delta` and `velocity` through `cx` while it scrolls or settles.
     pub fn follow_scroll(
         &mut self,

@@ -2,6 +2,7 @@
 
 use super::package::{ApprovedRuleFile, ApprovedRulePaths, DirectoryId, hash_bytes};
 use super::safe_path::PinnedPath;
+use crate::filesystem::normalized_path;
 use anyhow::{Context, Result, ensure};
 use nanobug_plugin_sdk::{DocumentSnapshot, Permission, Query, document_wire::MAX_DOCUMENT_BYTES};
 use serde_json::{Value, json};
@@ -184,32 +185,6 @@ impl std::fmt::Display for RuleFileChanged {
 }
 
 impl std::error::Error for RuleFileChanged {}
-
-/// Map ordinary and verbatim drive and UNC names to the same lexical spelling.
-fn normalized_path(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        use std::path::Prefix;
-        let mut parts = path.components();
-        if let Some(Component::Prefix(prefix)) = parts.next() {
-            let mut normal = match prefix.kind() {
-                Prefix::VerbatimDisk(drive) => PathBuf::from(format!("{}:\\", char::from(drive))),
-                Prefix::VerbatimUNC(host, share) => {
-                    let mut normal = std::ffi::OsString::from("\\\\");
-                    normal.push(host);
-                    normal.push("\\");
-                    normal.push(share);
-                    normal.push("\\");
-                    PathBuf::from(normal)
-                }
-                _ => return path.components().collect(),
-            };
-            normal.extend(parts.filter(|part| *part != Component::RootDir));
-            return normal;
-        }
-    }
-    path.components().collect()
-}
 
 /// Reject scope escapes before querying the disk or contacting a share.
 fn rule_path(root: &Path, input: &str, approved: Option<&ApprovedRuleFile>) -> Result<PathBuf> {

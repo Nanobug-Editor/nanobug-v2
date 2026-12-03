@@ -1,5 +1,5 @@
 //! Shared paste transactions, with a private holding area for undone copies.
-use super::PathChange;
+use super::{PathChange, HistoryOperation, OperationHistory};
 use crate::i18n;
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
@@ -50,6 +50,8 @@ impl PasteItem {
 
 /// One complete paste, with its staging directory kept alive for undo and redo.
 struct Paste {
+    /// History scope at the original paste, retained when later undo runs from another directory.
+    history: Option<OperationHistory>,
     /// Items in this transaction, with descendants of selected directories already deduplicated.
     items: Vec<PasteItem>,
     /// Owns the private storage for a copy. Cut transactions need no staged data.
@@ -59,6 +61,19 @@ struct Paste {
 }
 
 impl Paste {
+    /// Describe only visible effects of `forward`; private copy storage never becomes a history path.
+    fn history_operations(&self, forward: bool) -> Vec<HistoryOperation> {
+        self.items.iter().map(|item| {
+            if self.stage.is_some() {
+                if forward { HistoryOperation::Create(item.after.clone()) }
+                else { HistoryOperation::Delete(item.after.clone()) }
+            } else {
+                let (from, to) = item.paths(forward);
+                HistoryOperation::Move { from: from.clone(), to: to.clone() }
+            }
+        }).collect()
+    }
+
     /// Move the complete paste `forward` or back, rolling back any partial move.
     /// `verify` checks replayed data again after moving it to detect edits during replay.
     fn apply(&mut self, forward: bool, verify: bool) -> Result<Vec<PathChange>> {
@@ -155,6 +170,10 @@ impl Paste {
 /// In-process filesystem clipboard and the ten most recent paste actions.
 #[derive(Default)]
 pub struct FileTransfers {
+    /// Optional durable recorder supplied by the owning project or browser.
+    history: Option<OperationHistory>,
+    /// A publication failure after successful disk changes; callers must still reconcile those changes.
+    history_warning: Option<String>,
     /// Kind and deduplicated absolute paths captured by the most recent copy or cut.
     clipboard: Option<(TransferKind, Vec<PathBuf>)>,
     /// Completed pastes in chronological order.
@@ -164,6 +183,15 @@ pub struct FileTransfers {
 }
 
 impl FileTransfers {
+    /// Attach caller-owned durable `history`; disabling it preserves the existing transfer behavior.
+    pub fn set_history(&mut self, history: Option<OperationHistory>) { self.history = history; }
+
+    /// Current recorder for other filesystem actions sharing this browser's context.
+    pub fn history(&self) -> Option<&OperationHistory> { self.history.as_ref() }
+
+    /// Consume one warning without reporting an already completed transfer as failed.
+    pub fn take_history_warning(&mut self) -> Option<String> { self.history_warning.take() }
+
     /// Capture `marked` paths for `kind`, letting a selected parent stand for its descendants.
     pub fn capture(&mut self, marked: &HashSet<PathBuf>, kind: TransferKind) -> Result<usize> {
         ensure!(!marked.is_empty(), i18n::text("manager.mark_first"));
@@ -290,11 +318,17 @@ impl FileTransfers {
             });
         }
         let mut paste = Paste {
+            history: self.history.clone(),
             items,
             stage,
             cross_volume,
         };
+        let history = self.history.as_ref().map(|history| history.prepare(&paste.history_operations(true),
+            if *kind == TransferKind::Copy { "复制文件" } else { "移动文件" })).transpose()?;
         let changes = paste.apply(true, false)?;
+        if let Some(history) = history && let Err(error) = history.finish_all() {
+            self.history_warning = Some(format!("{error:#}"));
+        }
         if *kind == TransferKind::Cut {
             self.clipboard = None;
         }
@@ -339,7 +373,13 @@ impl FileTransfers {
             from.pop();
             bail!(i18n::text("manager.pasted_items_changed"));
         }
+        let recorder = self.history.as_ref().and_then(|current| paste.history.as_ref().or(Some(current)));
+        let history = recorder.map(|history| history.prepare(&paste.history_operations(redo),
+            if redo { "重做文件操作" } else { "撤销文件操作" })).transpose()?;
         let changes = paste.apply(redo, true)?;
+        if let Some(history) = history && let Err(error) = history.finish_all() {
+            self.history_warning = Some(format!("{error:#}"));
+        }
         to.push(from.pop().expect("applied paste"));
         Ok(changes)
     }

@@ -85,7 +85,7 @@ impl Settings {
             .position(|r| *r == view::BodyRow::Field(self.row))?;
         SelectorLayout::at(
             body,
-            field as f32 - self.form_scroll.position(),
+            field as f32 - self.form_scroll.y().position(),
             self.choices().len(),
         )
     }
@@ -115,7 +115,7 @@ impl Settings {
         let mut items = Frame::new(layout.rows.w, layout.rows.h + 1);
         items.hide_theme_background();
         let multi = matches!(self.field().map(|f| &f.kind), Some(Kind::Multi(_)));
-        let rows = layout.list(self.selector_scroll.position()).range();
+        let rows = layout.list(self.selector_scroll.y().position()).range();
         let first = rows.start;
         for (y, choice) in self.choices()[rows].iter().enumerate() {
             let selected = if multi {
@@ -165,7 +165,7 @@ impl Settings {
                 GridLayer::scrolled_bounds(
                     &self.panels[4],
                     layout.bounds(layout.rows, metrics),
-                    self.selector_scroll.fraction(),
+                    self.selector_scroll.y().fraction(),
                     metrics.lh,
                 ),
             ],

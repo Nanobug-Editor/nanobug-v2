@@ -26,14 +26,7 @@ impl Workspace {
                 history.editor.composition_mut().clear();
             }
             self.plugins.composition.clear();
-            if let Some(editor) = self
-                .plugins
-                .surface
-                .native_mut()
-                .and_then(|panel| panel.editor_mut())
-            {
-                editor.composition_mut().clear();
-            }
+            if let Some(editor) = self.native_overlay_mut().and_then(|panel| panel.editor_mut()) { editor.composition_mut().clear(); }
             if let Some(project) = self.projects.active_project_mut() {
                 project.editor.composition_mut().clear();
             }
@@ -68,6 +61,10 @@ impl Workspace {
         if self.vim_menu.is_some() {
             return None;
         }
+        if !self.plugins.open && self.native_overlay_focused() && self.native_overlay().is_some() {
+            return self.native_overlay().and_then(|panel| panel.editor())
+                .filter(|editor| editor.vim().accepts_text()).map(|editor| editor.composition());
+        }
         if self.terminal_keys_active() {
             return self
                 .accepts_native_text()
@@ -81,13 +78,8 @@ impl Workspace {
                 .then_some(history.editor.composition());
         }
         if self.plugins.owns_input() {
-            if !self.plugins.open
-                && let Some(panel) = self.plugins.surface.native()
-            {
-                return panel
-                    .editor()
-                    .filter(|editor| editor.vim().accepts_text())
-                    .map(|editor| editor.composition());
+            if !self.plugins.open && let Some(panel) = self.plugins.surface.native() {
+                return panel.editor().filter(|editor| editor.vim().accepts_text()).map(|editor| editor.composition());
             }
             return self
                 .plugins
@@ -136,6 +128,10 @@ impl Workspace {
         if self.vim_menu.is_some() {
             return None;
         }
+        if !self.plugins.open && self.native_overlay_focused() && self.native_overlay().is_some() {
+            return self.native_overlay_mut().and_then(|panel| panel.editor_mut())
+                .filter(|editor| editor.vim().accepts_text()).map(|editor| editor.composition_mut());
+        }
         if self.terminal_keys_active() {
             return self
                 .accepts_native_text()
@@ -150,13 +146,7 @@ impl Workspace {
         }
         if self.plugins.owns_input() {
             if !self.plugins.open && self.plugins.surface.native().is_some() {
-                return self
-                    .plugins
-                    .surface
-                    .native_mut()?
-                    .editor_mut()
-                    .filter(|editor| editor.vim().accepts_text())
-                    .map(|editor| editor.composition_mut());
+                return self.plugins.surface.native_mut()?.editor_mut().filter(|editor| editor.vim().accepts_text()).map(|editor| editor.composition_mut());
             }
             return self
                 .plugins
@@ -207,6 +197,9 @@ impl Workspace {
         if self.vim_menu.is_some() {
             return false;
         }
+        if !self.plugins.open && self.native_overlay_focused() && self.native_overlay().is_some() {
+            return self.native_overlay().is_some_and(|panel| panel.accepts_text());
+        }
         if self.terminal_keys_active() {
             return self
                 .projects
@@ -242,6 +235,8 @@ impl Workspace {
             self.projects.active_project().is_some_and(|project| {
                 project.focus == Focus::Editor
                     && project.editor.markdown_view_mode() != Some(MarkdownViewMode::Preview)
+                    && (!project.editor.is_image()
+                        || project.editor.vim().mode == nanobug::vim::Mode::Command)
                     && project.editor.vim().accepts_text()
             })
         }
@@ -350,7 +345,7 @@ impl EntityInputHandler for Workspace {
         }
     }
 
-    /// Anchor OS candidate UI to the logical input point, independently of visual interpolation.
+    /// Anchor OS candidate UI to the input point, following a normal pane's layout translation.
     fn bounds_for_range(
         &mut self,
         _: Range<usize>,
@@ -358,6 +353,8 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        use super::{layout_motion::PaneKey, viewport::CursorSpace};
+
         if let Some(settings) = &self.settings {
             if !settings.accepts_text() {
                 return None;
@@ -368,10 +365,10 @@ impl EntityInputHandler for Workspace {
                 size(px(self.metrics.cw), px(self.metrics.lh)),
             ));
         }
-        if let Some(bounds) = self.canvas_input_caret_bounds() {
+        if self.file_history.window.is_none() && let Some(bounds) = self.canvas_input_caret_bounds() {
             return Some(bounds);
         }
-        if !self.plugins.owns_input()
+        if !self.native_overlay_focused() && !self.plugins.owns_input()
             && self.file_picker.is_none()
             && let (Some(page), Some(layout)) = (self.projects.start(), self.start_layout())
         {
@@ -382,9 +379,23 @@ impl EntityInputHandler for Workspace {
                 size(px(metrics.cw * width), px(metrics.lh)),
             ));
         }
-        let (x, y, width, _, _) = self.caret();
+        let (x, y, width, insert, _) = self.caret();
+        let mut origin = self.metrics.at(x, y);
+        if insert {
+            let pane = match self.cursor_space() {
+                CursorSpace::Manager => Some(PaneKey::Manager),
+                CursorSpace::Document(_) => self
+                    .projects
+                    .active_project()
+                    .map(|project| PaneKey::Editor(project.active_editor_id())),
+                _ => None,
+            };
+            if let Some(pane) = pane {
+                origin += self.pane_translation(pane);
+            }
+        }
         Some(Bounds::new(
-            self.metrics.at(x, y),
+            origin,
             size(px(self.metrics.cw * width), px(self.metrics.lh)),
         ))
     }

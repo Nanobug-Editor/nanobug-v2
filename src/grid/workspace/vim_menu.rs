@@ -111,7 +111,9 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        let (x, y) = self.metrics.cell(event.position);
+        let (x, y) = self
+            .metrics
+            .cell(self.pane_pointer_position(event.position));
         if !self.modal_open()
             && EditorWindow::body(self.active_editor_area()).contains(x, y)
             && self

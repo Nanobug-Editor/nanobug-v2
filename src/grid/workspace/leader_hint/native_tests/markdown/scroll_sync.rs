@@ -277,14 +277,14 @@ fn assert_preview_lands_smoothly(
             editor.track_markdown_preview(ScrollInput::Position(target), start);
             ensure!(editor.markdown_scroll_active(area));
             for frame in 1..=120 {
-                let before = editor.buffer().scroll.position();
+                let before = editor.buffer().scroll.y().position();
                 editor.advance_markdown_preview(
                     &workspace.markdown_cache,
                     area,
                     start + f64::from(frame) / 120.,
                 );
                 if !editor.markdown_scroll_active(area) {
-                    let after = editor.buffer().scroll.position();
+                    let after = editor.buffer().scroll.y().position();
                     ensure!(
                         (after - before).abs() < 0.1,
                         "source viewport jumped from {before} to {after} on the last frame"
@@ -344,7 +344,7 @@ fn position(handle: WindowHandle<Workspace>, app: &mut AsyncApp) -> Result<Scrol
                 .context("project Explorer")?
                 .scroll();
             Ok(ScrollPosition {
-                source: buffer.scroll.position(),
+                source: buffer.scroll.y().position(),
                 preview: editor
                     .markdown_preview_scroll_position()
                     .context("Markdown scroll position")?,

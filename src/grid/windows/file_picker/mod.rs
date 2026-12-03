@@ -10,8 +10,10 @@ pub(in crate::grid) use view::PickerLayout;
 use super::{Shortcut, ShortcutKeys::Fixed};
 use crate::ui::components::grid_file_row::{display_path, file_name};
 use crate::ui::components::grid_text_field::GridTextField;
+use crate::ui::components::grid_view::GridView;
 use crate::ui::{ime::Composition, mnemonic::Mnemonic};
 use anyhow::{Context, Result, ensure};
+use nanobug::animation::scroll::ScrollInput;
 use nanobug::i18n;
 use std::{
     borrow::Cow,
@@ -350,10 +352,10 @@ pub(in crate::grid) struct FilePicker {
     pub visible: Vec<usize>,
     /// Index within the filtered list.
     pub selected: usize,
-    /// First visible middle-column row.
-    pub first: usize,
-    /// First visible row in the right column.
-    pub preview_first: usize,
+    /// Independent parent, current-directory and preview viewports.
+    pub views: [GridView; 3],
+    /// Last workspace animation timestamp used by intervening wheel commands.
+    scroll_time: f64,
     /// Marked paths, retained across directory changes.
     pub marked: HashSet<PathBuf>,
     /// Active text prompt, when present.
@@ -395,7 +397,7 @@ impl FilePicker {
             self.search.clear();
         }
         self.selected = 0;
-        self.first = 0;
+        self.views[1].y_mut().snap(0, self.scroll_time);
         self.refilter(preferred.as_deref());
     }
 
@@ -514,17 +516,65 @@ impl FilePicker {
         true
     }
 
-    /// Keep the selected row in height rows and clamp after filtering or resize.
-    pub fn reveal(&mut self, height: usize) {
-        self.first = self
-            .first
-            .min(self.selected)
-            .min(self.visible.len().saturating_sub(height));
-        self.first = self.first.max(
-            self.selected
-                .saturating_add(1)
-                .saturating_sub(height.max(1)),
+    /// Advance each column at workspace `now`; only the current list follows its selection.
+    pub fn advance(&mut self, layout: PickerLayout, now: f64) {
+        self.scroll_time = now;
+        let parent_count = self
+            .listing
+            .as_ref()
+            .map_or(0, |listing| listing.parent.len());
+        let parent = self.listing.as_ref().and_then(|listing| {
+            let path = listing.directory.as_deref()?;
+            listing
+                .parent
+                .iter()
+                .position(|entry| same_row(&entry.path, path))
+        });
+        self.views[0].y_mut().track_rows(
+            ScrollInput::Reveal,
+            parent,
+            layout.parent.h,
+            parent_count,
+            now,
         );
+        self.views[1].y_mut().track_rows(
+            ScrollInput::Reveal,
+            Some(self.selected),
+            layout.current.h,
+            self.visible.len(),
+            now,
+        );
+        self.scroll_preview(0, layout.preview.h);
+    }
+
+    /// Whether any browsing column needs another smooth-scroll frame.
+    pub fn scrolling(&self) -> bool {
+        self.views.iter().any(GridView::is_active)
+    }
+
+    /// Follow the selected file in the parent strip beside a focused editor preview.
+    pub fn advance_file_parent(&mut self, layout: PickerLayout, now: f64) {
+        self.scroll_time = now;
+        let count = self
+            .listing
+            .as_ref()
+            .map_or(0, |listing| listing.entries.len());
+        let selected = self.visible.get(self.selected).copied();
+        self.views[0].y_mut().track_rows(
+            ScrollInput::Reveal,
+            selected,
+            layout.parent.h,
+            count,
+            now,
+        );
+        for view in &mut self.views[1..] {
+            view.y_mut().advance(now);
+        }
+    }
+
+    /// Reset the preview when its source file or delete-confirmation list changes.
+    pub fn reset_preview_scroll(&mut self) {
+        self.views[2].y_mut().snap(0, self.scroll_time);
     }
 
     /// Scroll the right pane by rows within the available preview.
@@ -533,10 +583,14 @@ impl FilePicker {
             .delete
             .as_ref()
             .map_or_else(|| self.preview.rows(), |delete| delete.paths.len());
-        self.preview_first = self
-            .preview_first
-            .saturating_add_signed(rows)
-            .min(total.saturating_sub(height));
+        let input = if rows == 0 {
+            ScrollInput::Advance
+        } else {
+            ScrollInput::Wheel(rows)
+        };
+        self.views[2]
+            .y_mut()
+            .track_rows(input, None, height, total, self.scroll_time);
     }
 }
 

@@ -3,13 +3,14 @@
 use super::EditorWindow;
 use crate::ui::components::grid_tab_bar::{GridTabBar, TabAlign, TabGrowth, TabKind, TabOptions};
 use crate::{
-    grid::render::{Frame, Rect, SHORTCUT_SEPARATOR},
+    grid::render::{BORDER_TITLE_SHIFT, Frame, Metrics, Rect},
     ui::{
         file_icons::EntryIcon,
-        text::TextSpacing,
+        text::{TextSpacing, UNITS_PER_COLUMN},
         theme::{ACCENT, MUTED, TEXT},
     },
 };
+use gpui::{Pixels, Point, point, px};
 use nanobug::i18n;
 use std::{ops::Range, path::Path};
 
@@ -17,6 +18,8 @@ use std::{ops::Range, path::Path};
 const ICON_COLUMNS: usize = 2;
 /// Blank columns beside each file label that also accept clicks.
 const LABEL_HIT_PADDING: usize = 1;
+/// Two columns hold a centered pipe without the footer separator's wider whitespace.
+const SEPARATOR_COLUMNS: usize = 2;
 /// Suffix for an edited buffer.
 const MODIFIED: &str = " [+]";
 
@@ -124,6 +127,49 @@ impl EditorWindow {
 }
 
 impl EditorHeader {
+    /// Resolve window-local `position` using `metrics`, undoing the painted title offset before rounding.
+    /// The caller removes any vertical pane-border offset; icon and label padding share the same target.
+    pub(in crate::grid) fn target_at_position(
+        &self,
+        position: Point<Pixels>,
+        metrics: Metrics,
+    ) -> Option<HeaderTarget> {
+        if !self.title.pixels(metrics).contains(&position) {
+            return None;
+        }
+        let shift = BORDER_TITLE_SHIFT as f32 * metrics.cw / UNITS_PER_COLUMN as f32;
+        let position = position - point(px(shift), px(0.));
+        let column = f32::from(position.x - self.title.pixels(metrics).left()) / metrics.cw;
+        for (index, segment) in self.buffers.iter().enumerate() {
+            if segment.hit.is_some()
+                || column < segment.columns.start as f32
+                || column >= segment.columns.end as f32
+            {
+                continue;
+            }
+            // Blank space belongs to the neighboring tab; only the pipe's thin stroke stays inert.
+            let center = (segment.columns.start + segment.columns.end) as f32 * 0.5;
+            let distance = (column - center) * metrics.cw;
+            let half_stroke = (metrics.font_size * 0.06).max(1.);
+            let neighbor = if distance < -half_stroke {
+                index.checked_sub(1)
+            } else if distance > half_stroke {
+                Some(index + 1)
+            } else {
+                None
+            };
+            return neighbor.and_then(|index| {
+                self.buffers
+                    .get(index)?
+                    .hit
+                    .as_ref()
+                    .map(|(target, _)| *target)
+            });
+        }
+        let (x, y) = metrics.cell(position);
+        self.target_at(x, y)
+    }
+
     /// Return the action for the screen-relative title cell (`x`, `y`), including label padding.
     pub(in crate::grid) fn target_at(&self, x: usize, y: usize) -> Option<HeaderTarget> {
         if !self.title.contains(x, y) {
@@ -139,18 +185,16 @@ impl EditorHeader {
     /// Draw the fitted labels into `frame` using `spacing`, returning the end column for the border gap.
     pub(super) fn paint(&self, frame: &mut Frame, spacing: &TextSpacing) -> Option<usize> {
         for item in &self.buffers {
+            if item.hit.is_none() {
+                frame.title_separator(0, item.columns.clone(), MUTED, spacing);
+                continue;
+            }
             let mut columns = item.columns.clone();
             if let Some(icon) = item.icon {
                 frame.icon(columns.start, 0, icon.image());
                 columns.start += ICON_COLUMNS;
             }
-            let color = if item.active {
-                ACCENT
-            } else if item.hit.is_some() {
-                TEXT
-            } else {
-                MUTED
-            };
+            let color = if item.active { ACCENT } else { TEXT };
             frame.label(0, columns, &item.label, color, spacing);
         }
         self.buffers.last().map(|item| item.columns.end)
@@ -173,14 +217,13 @@ fn fit_buffers(
     }
     let active = entries.iter().position(|item| item.active).unwrap_or(0);
     let widths: Vec<_> = entries.iter().map(|item| item.width(spacing)).collect();
-    let separator = spacing.columns(SHORTCUT_SEPARATOR);
     let bar = GridTabBar::fit(
         entries.len(),
         |index| widths[index],
         active,
         columns,
         TabOptions {
-            gap: separator,
+            gap: SEPARATOR_COLUMNS,
             hit_padding: LABEL_HIT_PADDING,
             minimum: 1 + usize::from(entries[active].icon.is_some()) * ICON_COLUMNS,
             growth: TabGrowth::Narrowest,
@@ -192,7 +235,7 @@ fn fit_buffers(
         .map(|slot| {
             let columns = slot.columns;
             let (label, target, icon, active) = match slot.kind {
-                TabKind::Gap => (SHORTCUT_SEPARATOR.to_owned(), None, None, false),
+                TabKind::Gap => (String::new(), None, None, false),
                 TabKind::Before { count, target } => (
                     format!("{count}← "),
                     Some(HeaderTarget::Overflow(entries[target].id)),
@@ -292,7 +335,7 @@ mod tests {
         assert_eq!(header.target_at(11, 8), None);
     }
 
-    /// Each clickable label includes the adjacent blank cell up to the separator or border.
+    /// Outer padding accepts clicks while the full centered separator slot stays inert.
     #[test]
     fn header_hits_padding_but_leaves_the_separator_inert() {
         let entries = [buffer(1, "a.rs", true), buffer(2, "b.rs", false)];
@@ -305,14 +348,83 @@ mod tests {
             },
             buffers: fit_buffers(entries.into_iter(), 3..27, &spacing()),
         };
-        for x in [7, 8, 14] {
+        for x in [7, 8, 13] {
             assert_eq!(header.target_at(x, 7), Some(HeaderTarget::Buffer(1)));
         }
-        for x in [16, 17, 23] {
+        for x in [16, 17, 22] {
             assert_eq!(header.target_at(x, 7), Some(HeaderTarget::Buffer(2)));
         }
-        for x in [6, 15, 24] {
+        for x in [6, 14, 15, 23] {
             assert_eq!(header.target_at(x, 7), None);
+        }
+        let metrics = Metrics {
+            cw: 9.,
+            lh: 22.,
+            font_size: 16.,
+            origin: point(px(5.), px(7.)),
+        };
+        for segment in &header.buffers {
+            for column in segment.columns.clone() {
+                for fraction in [0.01, 0.49, 0.51, 0.99] {
+                    let position = metrics.at(
+                        (header.title.x + column) as f32 - 0.5 + fraction,
+                        header.title.y as f32 + 0.5,
+                    );
+                    if segment.hit.is_some() {
+                        assert_eq!(
+                            header.target_at_position(position, metrics),
+                            segment.hit.as_ref().map(|(target, _)| *target)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Separator whitespace selects its adjacent tab while the pipe itself has no action.
+    #[test]
+    fn header_separator_whitespace_selects_adjacent_tabs() {
+        let header = EditorHeader {
+            title: Rect {
+                x: 5,
+                y: 7,
+                w: 30,
+                h: 1,
+            },
+            buffers: fit_buffers(
+                [buffer(1, "a.rs", true), buffer(2, "b.rs", false)].into_iter(),
+                3..27,
+                &spacing(),
+            ),
+        };
+        let metrics = Metrics {
+            cw: 9.,
+            lh: 22.,
+            font_size: 16.,
+            origin: point(px(5.), px(7.)),
+        };
+        let gap = header
+            .buffers
+            .iter()
+            .find(|segment| segment.hit.is_none())
+            .unwrap();
+        let center = (gap.columns.start + gap.columns.end) as f32 * 0.5;
+        for (offset, target) in [
+            (-0.75, Some(HeaderTarget::Buffer(1))),
+            (-0.25, Some(HeaderTarget::Buffer(1))),
+            (0., None),
+            (0.25, Some(HeaderTarget::Buffer(2))),
+            (0.75, Some(HeaderTarget::Buffer(2))),
+        ] {
+            let position = metrics.at(
+                header.title.x as f32 + center - 0.5 + offset,
+                header.title.y as f32 + 0.5,
+            );
+            assert_eq!(
+                header.target_at_position(position, metrics),
+                target,
+                "separator offset {offset}"
+            );
         }
     }
 

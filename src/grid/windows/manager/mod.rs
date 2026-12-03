@@ -14,8 +14,8 @@ pub(in crate::grid) use session::ExplorerSnapshot;
 
 use super::PathChange;
 
+use crate::ui::components::grid_view::GridView;
 use gpui::Task;
-use nanobug::animation::scroll::GridScroll;
 use std::path::PathBuf;
 pub(in crate::grid) use tree::{Entry, Explorer};
 
@@ -26,7 +26,7 @@ pub(in crate::grid) struct ManagerWindow {
     /// Clipboard and undo history for filesystem pastes.
     transfers: FileTransfers,
     /// Continuous vertical viewport position.
-    scroll: GridScroll,
+    scroll: GridView,
     /// Repeat count accumulated before a tree motion.
     count: usize,
     /// Delayed standalone undo, canceled when a second prefix key arrives.
@@ -36,12 +36,20 @@ pub(in crate::grid) struct ManagerWindow {
 }
 
 impl ManagerWindow {
+    /// Attach durable file-operation `history` without transferring ownership of Explorer state.
+    pub(in crate::grid) fn set_file_history(
+        &mut self,
+        history: Option<nanobug::filesystem::OperationHistory>,
+    ) {
+        self.transfers.set_history(history);
+    }
+
     /// Read the initial tree for `project`, with an empty clipboard and transfer history.
     pub(in crate::grid) fn new(project: PathBuf) -> Self {
         Self {
             tree: Explorer::new(project),
             transfers: FileTransfers::default(),
-            scroll: GridScroll::default(),
+            scroll: GridView::default(),
             count: 0,
             paste_timer: None,
             click: None,

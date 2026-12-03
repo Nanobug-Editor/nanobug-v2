@@ -4,7 +4,7 @@ use super::{
     Workspace,
     editor_close::CloseTarget,
     editor_splits::{DividerHit, PaneId, SplitAxis},
-    layout::{Focus, stacked_divider_bounds},
+    layout::Focus,
     projects::SplitDocument,
 };
 use crate::grid::render::Rect;
@@ -66,25 +66,32 @@ impl Workspace {
             })
     }
 
-    /// Identify the divider at `position` and the row correction when it is grabbed above its seam.
-    pub(super) fn editor_divider_at(&self, position: Point<Pixels>) -> Option<(DividerHit, usize)> {
+    /// Identify the divider at `position` and the signed cell correction along its resize axis.
+    pub(super) fn editor_divider_at(&self, position: Point<Pixels>) -> Option<(DividerHit, isize)> {
         let (x, y) = self.metrics.cell(position);
-        let (axis, row) = self.editor_dividers().into_iter().find_map(|(axis, gap)| {
-            if axis == SplitAxis::Rows {
-                stacked_divider_bounds(gap, self.metrics)
+        let (axis, gap) = self
+            .editor_dividers()
+            .into_iter()
+            .enumerate()
+            .find(|(index, (axis, gap))| {
+                self.animated_divider_bounds(*index, *axis, *gap)
                     .contains(&position)
-                    .then_some((axis, gap.y))
-            } else {
-                gap.contains(x, y).then_some((axis, y))
-            }
-        })?;
+            })?
+            .1;
         let hit = self.projects.active_project()?.splits().divider_at(
             self.visible_editor_region(),
             axis,
-            x,
-            row,
+            gap.x,
+            gap.y,
         )?;
-        Some((hit, row.saturating_sub(y)))
+        Some((
+            hit,
+            if axis == SplitAxis::Rows {
+                gap.y as isize - y as isize
+            } else {
+                gap.x as isize - x as isize
+            },
+        ))
     }
 
     /// Move the captured `divider` to the relevant coordinate of grid cell (`x`, `y`).
@@ -153,7 +160,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(project) = self.projects.active_project() else {
+        let Some(_) = self.projects.active_project() else {
             return;
         };
         if self.modal_open() {
@@ -166,6 +173,10 @@ impl Workspace {
             ));
             return;
         };
+        if !self.allow_file_open(&path) {
+            return;
+        }
+        let project = self.projects.active();
         if self.ex_tab_insertion().is_some() {
             self.open_editor_split_at(
                 true,
@@ -246,6 +257,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.modal_open() || self.projects.active_project().is_none() {
+            return;
+        }
+        if !self.allow_split_file_open(&source) {
             return;
         }
         self.finish_editor_input(window, cx);

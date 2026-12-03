@@ -202,7 +202,7 @@ mod tests {
         expected.text(0, 0, "Hi", 0x123456, 2);
         expected.text(2, 0, " 1", 0x234567, 2);
         expected.text(4, 0, "!", WARNING_TEXT, 1);
-        expected.right_aligned_icon(5, 0, FOLD_ARROW, 56);
+        expected.right_aligned_icon(5, 0, FOLD_ARROW.clone(), 56);
         expected.text(2, 1, " 1", MUTED, 2);
         for row in 2..5 {
             expected.text(3, row, "~", MUTED, 1);

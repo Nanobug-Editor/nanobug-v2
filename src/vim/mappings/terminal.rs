@@ -3,12 +3,15 @@
 use super::{
     KEY_LIMIT, ModeGroup, PendingMappingHint, RECURSION_LIMIT, Register, Vim, mapping_key,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
-/// One literal PTY key or an Ex command produced by terminal-mode mapping expansion.
+/// An expanded terminal key, an Ex command, or a physical chord released for normal dispatch.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TerminalStroke {
     Key(String),
     Command(String),
+    /// A physical chord released by a failed or timed-out prefix keeps its default workspace binding.
+    UnmappedChord(String),
 }
 
 const GROUPS: [Option<ModeGroup>; 2] = [Some(ModeGroup::Terminal), None];
@@ -154,7 +157,14 @@ impl Vim {
                 );
                 keys = &keys[used..];
             } else {
-                expansion.strokes.push(TerminalStroke::Key(key.clone()));
+                // Committed text is one grapheme. Only original physical chords go back through
+                // workspace shortcuts; keys produced by a mapping keep their literal PTY meaning.
+                let stroke = if depth == 0 && key.graphemes(true).nth(1).is_some() {
+                    TerminalStroke::UnmappedChord(key.clone())
+                } else {
+                    TerminalStroke::Key(key.clone())
+                };
+                expansion.strokes.push(stroke);
                 keys = tail;
             }
         }

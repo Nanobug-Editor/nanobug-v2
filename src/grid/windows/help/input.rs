@@ -123,13 +123,15 @@ impl HelpWindow {
         };
         list.cancel_navigation();
         let local = f32::from(position.y - metrics.origin.y) / metrics.lh - body.y as f32;
-        let row = (local + list.scroll.position()).floor() as usize;
+        let row = (local + list.scroll.y().position()).floor() as usize;
         if row >= list.len() {
             return false;
         }
         list.finish_filter(false, now);
         list.selected = row;
-        list.scroll.snap(row.saturating_sub(y - body.y), now);
+        list.scroll
+            .y_mut()
+            .snap(row.saturating_sub(y - body.y), now);
         true
     }
 }

@@ -26,7 +26,7 @@ impl ManagerWindow {
             Self::body(area).pixels(metrics),
             event.position,
             metrics.lh,
-            self.scroll.position(),
+            self.scroll.y().position(),
         )?;
         let entry = &self.tree.entries[hit.id];
         let activate = event.click_count == 2 && first_click.as_ref() == Some(&entry.path);
@@ -34,7 +34,9 @@ impl ManagerWindow {
             self.click = Some(entry.path.clone());
         }
         self.tree.selected = hit.id;
-        self.scroll.snap(hit.aligned_first, now);
+        if !hit.pinned {
+            self.scroll.y_mut().snap(hit.aligned_first, now);
+        }
         let open = if activate { self.tree.activate() } else { None };
         Some(ManagerSelection { open })
     }
@@ -80,13 +82,23 @@ mod tests {
                 .open
         };
         assert!(click(&mut manager, 0, 1).is_none());
+        assert_eq!(
+            manager.tree.entries[manager.tree.selected].path,
+            project.path()
+        );
+        assert_eq!(manager.tree.visible.len(), 2);
+        assert!(click(&mut manager, 0, 2).is_none());
         assert_eq!(manager.tree.visible.len(), 1);
+        assert!(click(&mut manager, 0, 1).is_none());
         assert!(click(&mut manager, 0, 2).is_none());
         assert_eq!(manager.tree.visible.len(), 2);
-        assert!(click(&mut manager, 0, 1).is_none());
-        assert!(click(&mut manager, 1, 2).is_none());
         assert!(click(&mut manager, 1, 1).is_none());
-        assert_eq!(click(&mut manager, 1, 2), Some(file));
+        assert!(click(&mut manager, 1, 2).is_none());
+        assert_eq!(manager.tree.visible.len(), 3);
+        assert!(click(&mut manager, 1, 1).is_none());
+        assert!(click(&mut manager, 2, 2).is_none());
+        assert!(click(&mut manager, 2, 1).is_none());
+        assert_eq!(click(&mut manager, 2, 2), Some(file));
         Ok(())
     }
 }

@@ -2,8 +2,13 @@
 mod anchor;
 mod folds;
 mod history;
+mod image;
+mod local_history;
 mod mark_modifiers;
 mod recovery;
+
+/// Largest supported on-disk text document or historical text restoration, in bytes.
+pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 mod shared;
 mod signs;
 
@@ -13,6 +18,7 @@ use anyhow::{Context, Result, bail};
 use folds::Folds;
 pub(crate) use folds::{FoldChange, FoldEdge, FoldLevel};
 use history::{History, Snapshot};
+pub use image::is_image_path;
 pub(crate) use mark_modifiers::MarkEdit;
 pub use mark_modifiers::{MarkModifiers, current_mark_modifiers, with_mark_modifiers};
 pub use recovery::RecoveryDraft;
@@ -85,6 +91,8 @@ pub struct Document {
 pub struct DocumentContent {
     /// Absolute save path; None identifies an untitled buffer.
     pub path: Option<PathBuf>,
+    /// Image identity whose bytes are owned by the preview, never by the text model.
+    image: bool,
     /// Text with LF internal newlines and original tabs retained.
     pub text: String,
     /// Starting byte of every line, including a final empty line after LF.
@@ -111,6 +119,10 @@ pub struct DocumentContent {
     noticed_disk_version: Option<DiskVersion>,
     /// Bounded chronological history and the active undo/redo branch.
     history: History,
+    /// Optional local-history producer shared by all live views, never serialized into undo.
+    history_context: Option<Arc<local_history::HistoryContext>>,
+    /// Exact last loaded or saved disk bytes, retaining mixed line endings for history.
+    history_baseline: Option<Arc<Vec<u8>>>,
 }
 
 /// Allocate an ID for either an independent buffer or an additional view of one.
@@ -135,6 +147,7 @@ impl Document {
         let opening = next_opening();
         let content = Arc::new(DocumentContent {
             path: None,
+            image: false,
             text: text.into(),
             starts: line_starts(text),
             revision: 0,
@@ -148,6 +161,8 @@ impl Document {
             disk_version: None,
             noticed_disk_version: None,
             history: History::default(),
+            history_context: None,
+            history_baseline: None,
         });
         Self {
             opening,
@@ -159,13 +174,14 @@ impl Document {
         }
     }
 
-    /// Open `path` as UTF-8, or prepare a named empty buffer if it does not exist yet.
+    /// Open `path` as UTF-8 or an image placeholder; missing files retain their named type.
     pub fn open(path: &Path) -> Result<Self> {
         let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let mut doc = Self::new("");
                 doc.path = Some(path.to_path_buf());
+                doc.image = is_image_path(path);
                 doc.disk_version = Some(DiskVersion::Missing);
                 doc.publish_content();
                 return Ok(doc);
@@ -178,7 +194,10 @@ impl Document {
                 &[("path", &path.display())]
             ));
         }
-        if metadata.len() > 16 * 1024 * 1024 {
+        if is_image_path(path) {
+            return Ok(Self::image_placeholder(fs::canonicalize(path)?));
+        }
+        if metadata.len() > MAX_FILE_BYTES as u64 {
             bail!(i18n::text("document.file_too_large"));
         }
         let bytes = fs::read(path)
@@ -186,13 +205,17 @@ impl Document {
         Self::from_file_bytes(fs::canonicalize(path)?, bytes)
     }
 
-    /// Open already checked UTF-8 bytes while preserving the original on-disk encoding.
+    /// Open checked text bytes with their encoding, or retain an image path without text decoding.
     pub(crate) fn from_file_bytes(path: PathBuf, bytes: Vec<u8>) -> Result<Self> {
+        if is_image_path(&path) {
+            return Ok(Self::image_placeholder(path));
+        }
         let version = DiskVersion::Saved {
             length: bytes.len() as u64,
             digest: Sha256::digest(&bytes).into(),
         };
         let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
+        let history_baseline = Arc::new(bytes.clone());
         let text = String::from_utf8(bytes).context(i18n::text("document.requires_utf8"))?;
         if text.contains('\0') {
             bail!(i18n::text("document.binary_file"));
@@ -204,6 +227,7 @@ impl Document {
         doc.crlf = crlf;
         doc.bom = bom;
         doc.disk_version = Some(version);
+        doc.history_baseline = Some(history_baseline);
         doc.publish_content();
         Ok(doc)
     }
@@ -276,13 +300,16 @@ impl Document {
         doc
     }
 
-    /// Inherit the filename, encoding and disk baseline from `source`.
+    /// Inherit the filename, file kind, encoding and disk baseline from `source`.
     fn copy_file_state(&mut self, source: &Self) {
         self.path.clone_from(&source.path);
+        self.image = source.image;
         self.crlf = source.crlf;
         self.bom = source.bom;
         self.disk_version = source.disk_version;
         self.noticed_disk_version = source.noticed_disk_version;
+        self.history_context = source.history_context.clone();
+        self.history_baseline = source.history_baseline.clone();
         self.set_tabstop(source.tabstop());
     }
 
@@ -294,6 +321,7 @@ impl Document {
             (self.crlf, self.bom) = self.content.file_format();
             self.path = path;
             self.disk_version = self.path.as_ref().map(|_| DiskVersion::Missing);
+            self.history_baseline = None;
             self.history.forget_recovery_files();
             self.noticed_disk_version = None;
             self.relocate_anchors();
@@ -328,11 +356,19 @@ impl Document {
     /// Reread this buffer's file without replacing its Session identity or clearing undo.
     pub fn reload_file(&mut self) -> Result<()> {
         self.refresh_shared();
+        if self.is_image() {
+            return self.reload_image_placeholder();
+        }
         let path = self
             .path
             .as_deref()
             .context(i18n::text("document.missing_filename"))?;
         let fresh = Self::open(path)?;
+        if fresh.is_image() {
+            self.replace_file_contents(fresh);
+            return Ok(());
+        }
+        self.history_before_reload();
         let (row, column) = self.location(self.cursor);
         if self.text != fresh.text {
             self.replace(0..self.text.len(), &fresh.text, true);
@@ -340,12 +376,14 @@ impl Document {
         self.saved = fresh.saved.clone();
         self.saved_revision = Some(self.revision);
         self.disk_version = fresh.disk_version;
+        self.history_baseline = fresh.history_baseline.clone();
         self.history.set_recovery_file(None);
         self.crlf = fresh.crlf;
         self.bom = fresh.bom;
         self.noticed_disk_version = None;
         self.cursor = self.offset(row, column);
         self.publish_content();
+        self.history_after_reload();
         Ok(())
     }
 
@@ -353,12 +391,16 @@ impl Document {
     pub fn unload_file_contents(&mut self) {
         let mut unloaded = Self::new("");
         unloaded.set_ex_filename(self.path.clone());
+        unloaded.image = self.image;
         self.shared.signs.clear();
         self.replace_file_contents(unloaded);
     }
 
     /// Load an unloaded buffer from disk without recording an initial undo operation.
     pub fn load_file_contents(&mut self) -> Result<()> {
+        if self.is_image() {
+            return self.reload_image_placeholder();
+        }
         let path = self
             .path
             .as_deref()
@@ -371,7 +413,9 @@ impl Document {
     fn replace_file_contents(&mut self, fresh: Self) {
         let revision = self.revision + 1;
         let save_generation = self.save_generation;
+        let history_context = self.history_context.clone();
         self.content = fresh.content;
+        self.history_context = history_context;
         self.save_generation = save_generation;
         self.revision = revision;
         self.saved_revision = Some(revision);
@@ -515,8 +559,11 @@ impl Document {
         content.history.checkpoint(&content.text, cursor);
     }
 
-    /// Replace valid byte `range` with `text`; optionally start a new undo transaction.
+    /// Replace valid byte `range` with `text`, optionally checkpointing; image previews reject edits.
     pub fn replace(&mut self, range: Range<usize>, text: &str, checkpoint: bool) {
+        if self.is_image() {
+            return;
+        }
         let marks = MarkEdit::new(self, range.clone(), text.len(), None);
         self.replace_tracking_marks(range, text, checkpoint, &marks);
     }
@@ -529,6 +576,9 @@ impl Document {
         checkpoint: bool,
         marks: &MarkEdit,
     ) {
+        if self.is_image() {
+            return;
+        }
         if self.text[range.clone()] == *text {
             return;
         }
@@ -617,12 +667,14 @@ impl Document {
     /// Save this buffer's retained undo history in the local archive at `path`.
     pub fn write_undo_file(&mut self, path: &Path, force: bool) -> Result<()> {
         self.refresh_shared();
+        self.content.require_text()?;
         self.history.write_file(&self.text, path, force)
     }
 
     /// Replace the retained undo history from `path` after matching the live text.
     pub fn read_undo_file(&mut self, path: &Path) -> Result<()> {
         self.refresh_shared();
+        self.content.require_text()?;
         let recovery = self.history.recovery_file();
         self.history = History::read_file(&self.text, path)?;
         self.history.set_recovery_file(recovery);
@@ -668,7 +720,9 @@ impl Document {
     pub fn write_copy(&self, destination: &Path, overwrite: bool) -> Result<()> {
         let content = self.shared.latest().unwrap_or_else(|| self.content.clone());
         let path = write_destination(destination, !overwrite)?;
+        self.history_before_write(&path);
         write_contents(&content, &path, None, !overwrite)?;
+        self.record_history(&path, &content.encoded_file_bytes(), crate::file_history::HistorySource::Saved);
         Ok(())
     }
 
@@ -691,7 +745,9 @@ impl Document {
         {
             bail!(i18n::text("document.disk_changed"));
         }
+        self.history_before_write(&path);
         let written = write_contents(&self.content, &path, expected, exclusive)?;
+        let history_written_bytes = Arc::new(self.content.encoded_file_bytes());
         let new_path = Some(fs::canonicalize(&path).unwrap_or(path));
         let path_changed = self.path != new_path;
         self.path = new_path;
@@ -701,6 +757,7 @@ impl Document {
         self.history.mark_saved();
         self.save_generation += 1;
         self.disk_version = Some(written);
+        self.history_baseline = Some(history_written_bytes.clone());
         (self.crlf, self.bom) = self.content.file_format();
         if path_changed {
             self.history.forget_recovery_files();
@@ -709,6 +766,9 @@ impl Document {
         }
         self.noticed_disk_version = None;
         self.publish_content();
+        if let Some(path) = &self.path {
+            self.record_history(path, &history_written_bytes, crate::file_history::HistorySource::Saved);
+        }
         Ok(())
     }
 }
@@ -729,6 +789,7 @@ fn write_contents(
     expected: Option<DiskVersion>,
     exclusive: bool,
 ) -> Result<DiskVersion> {
+    content.require_text()?;
     static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
     let parent = path
         .parent()

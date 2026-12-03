@@ -147,12 +147,12 @@ fn help_tab_targets_follow_localized_title_widths() {
     assert_eq!(left.top(), area.pixels(metrics).top());
     assert_eq!(
         left.size.width,
-        px((spacing.columns(list.window_title()) + 2) as f32 * metrics.cw)
+        px((spacing.columns(list.window_title()) + 1) as f32 * metrics.cw)
     );
-    assert_eq!(right.left() - left.right(), px(metrics.cw));
+    assert_eq!(right.left() - left.right(), px(2. * metrics.cw));
     assert_eq!(
         right.size.width,
-        px((spacing.columns(i18n::text("help.global_title")) + 2) as f32 * metrics.cw)
+        px((spacing.columns(i18n::text("help.global_title")) + 1) as f32 * metrics.cw)
     );
     let close = area.corner_controls(false).unwrap().close.pixels(metrics);
     assert!(right.right() < close.left());
@@ -164,7 +164,7 @@ fn help_tab_targets_follow_localized_title_widths() {
     let [(_, hidden), (_, remaining)] = list.tab_targets(area, metrics, &spacing, true);
     assert!(hidden.is_empty());
     assert_eq!(remaining.left(), left.left());
-    assert_eq!(remaining.size.width, right.size.width);
+    assert_eq!(remaining.size.width, right.size.width + px(metrics.cw));
 }
 
 /// Closing a title removes its keyboard target and the last title requests a popup close.
@@ -231,11 +231,11 @@ fn search_covers_the_last_visible_row_without_scrolling() {
     assert_eq!(list.selected, height - 1);
 
     press(&mut list, "/", height - 1, 0.);
-    assert_eq!(list.scroll.target(), 0);
-    assert_eq!(list.scroll.position(), 0.);
+    assert_eq!(list.scroll.y().target(), 0);
+    assert_eq!(list.scroll.y().position(), 0.);
     press(&mut list, "escape", height, 0.);
     assert_eq!(list.selected, height - 1);
-    assert_eq!(list.scroll.position(), 0.);
+    assert_eq!(list.scroll.y().position(), 0.);
 }
 
 /// Page keys move the selection by the visible row count, then reveal it smoothly.
@@ -246,11 +246,11 @@ fn page_keys_use_the_editors_row_distance() {
     list.track(ScrollInput::Advance, height, 0.);
     press(&mut list, "pagedown", height, 0.);
     assert_eq!(list.selected, 8);
-    assert_eq!(list.scroll.target(), 4);
+    assert_eq!(list.scroll.y().target(), 4);
     list.track(ScrollInput::Advance, height, 0.03);
-    assert!(list.scroll.fraction() > 0.);
+    assert!(list.scroll.y().fraction() > 0.);
     list.track(ScrollInput::Advance, height, 0.5);
-    assert_eq!(list.scroll.position(), 4.);
+    assert_eq!(list.scroll.y().position(), 4.);
     press(&mut list, "pageup", height, 0.5);
     assert_eq!(list.selected, 0);
 }
@@ -302,11 +302,11 @@ fn counted_motion_reveals_the_selection_with_editor_margins() {
         press(&mut list, key, height, 0.);
     }
     assert_eq!(list.selected, 12);
-    assert_eq!(list.scroll.target() + height - 4, list.selected);
+    assert_eq!(list.scroll.y().target() + height - 4, list.selected);
     list.track(ScrollInput::Advance, height, 0.5);
     for key in ["7", "k"] {
         press(&mut list, key, height, 0.5);
     }
     assert_eq!(list.selected, 5);
-    assert_eq!(list.scroll.target() + 3, list.selected);
+    assert_eq!(list.scroll.y().target() + 3, list.selected);
 }

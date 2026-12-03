@@ -1,179 +1,366 @@
-//! Syntax-only guest execution for transient panes, outside project document and LSP state.
-
+//! Unified, bounded syntax-only execution for host views and plugin-supplied virtual documents.
 use super::*;
 use crate::plugins::{
     package::Provider,
     session::{DocumentSyntax, PreviewSyntaxError},
 };
-use nanobug_plugin_sdk::{Output, language::Highlight, sql};
+use nanobug_plugin_sdk::{
+    Output,
+    language::Highlight,
+    sql,
+    syntax::{SyntaxRequest, SyntaxResponse, SyntaxStatus},
+};
 
-/// One serial worker reuses compiled modules while every snapshot gets a fresh guest instance.
+mod cache;
+
+/// One bounded lane reuses compiled guests and content caches; parsers never attach an LSP.
 #[derive(Default)]
 pub(super) struct PreviewSyntax {
     worker: Option<Worker>,
+    parser: Syntax,
+    cache: cache::Cache,
 }
 
-/// Immutable authorization and input captured before the background request is queued.
+/// Immutable matching provider and configuration captured on the supervisor thread.
 struct ProviderInput {
     record: Arc<Installed>,
     module: String,
     wasm: String,
     settings: BTreeMap<String, serde_json::Value>,
     dialect: Option<String>,
+    explicit: bool,
 }
 
-type Answer = async_channel::Sender<Result<Option<DocumentSyntax>, PreviewSyntaxError>>;
+/// Completion adapters all share provider resolution, scheduling and result validation.
+pub(super) enum Answer {
+    Public(async_channel::Sender<SyntaxResponse>),
+    Preview(
+        async_channel::Sender<Result<Option<DocumentSyntax>, PreviewSyntaxError>>,
+        PathBuf,
+    ),
+    Service(mpsc::Sender<ResultEvent>, Key, u64, u32),
+    Awaited(mpsc::Sender<ResultEvent>, language::Pending),
+    Editor(mpsc::Sender<ResultEvent>, builtin_syntax::Stamp),
+}
+impl Answer {
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::Public(r) => r.is_closed(),
+            Self::Preview(r, _) => r.is_closed(),
+            _ => false,
+        }
+    }
+    fn send(self, response: SyntaxResponse) {
+        match self {
+            Self::Editor(finish, stamp) => {
+                let data = stamp.presentation(response);
+                let _ = finish.send(ResultEvent::BuiltinSyntax(stamp, data));
+            }
+            Self::Service(finish, key, generation, token) => {
+                let value = serde_json::to_value(response).map_err(|e| e.to_string());
+                let _ = finish.send(ResultEvent::Service(
+                    key,
+                    generation,
+                    ServiceResult { token, value },
+                ));
+            }
+            Self::Awaited(finish, pending) => {
+                let value = serde_json::to_value(response).map_err(|e| e.to_string());
+                let _ = finish.send(ResultEvent::LanguageService(pending, value));
+            }
+            Self::Public(reply) => {
+                let _ = reply.try_send(response);
+            }
+            Self::Preview(reply, path) => {
+                let value = match response.status {
+                    SyntaxStatus::Ready => Ok(Some(DocumentSyntax {
+                        grammar: None,
+                        path,
+                        version: (response.opening, response.revision),
+                        highlights: response.highlights,
+                    })),
+                    SyntaxStatus::Unavailable => Ok(None),
+                    SyntaxStatus::Busy => Err(PreviewSyntaxError::Busy),
+                    _ => {
+                        Err(PreviewSyntaxError::Failed(response.message.unwrap_or_else(
+                            || format!("Syntax: {:?}", response.status),
+                        )))
+                    }
+                };
+                let _ = reply.try_send(value);
+            }
+        }
+    }
+}
 
 impl Engine {
-    /// Select installed document providers without activating rules or project language servers.
+    /// Compatibility entry; all native callers can migrate without changing provider semantics.
     pub(super) fn highlight_preview(
         &mut self,
         project: u64,
         document: DocumentSnapshot,
+        reply: async_channel::Sender<Result<Option<DocumentSyntax>, PreviewSyntaxError>>,
+    ) {
+        let path = document.path.clone().unwrap_or_default();
+        self.highlight_syntax(
+            Some(project),
+            SyntaxRequest {
+                document,
+                filetype: None,
+            },
+            Answer::Preview(reply, path),
+        );
+    }
+
+    /// Resolve installed providers independent of activation rules and capture settings once.
+    pub(super) fn highlight_syntax(
+        &mut self,
+        project: Option<u64>,
+        request: SyntaxRequest,
         reply: Answer,
     ) {
-        if !self.enabled || !self.projects.contains_key(&project) || document.path.is_none() {
-            let _ = reply.try_send(Ok(None));
-            return;
-        }
-        if document.text.len() > MAX_DOC {
-            let _ = reply.try_send(Err(PreviewSyntaxError::Failed(
-                "Preview exceeds the document size limit".into(),
-            )));
+        if !request.valid() {
+            let mut response = SyntaxResponse::empty(&request.document, SyntaxStatus::TooLarge);
+            response.message = Some("Syntax source exceeds its text or metadata budget".into());
+            reply.send(response);
             return;
         }
         let mut providers = Vec::new();
-        for (namespace, record) in &self.records {
-            if !record.enabled
-                || !record.grants.contains(&Permission::ReadDocument)
-                || self
-                    .store
-                    .compatibility()
-                    .check(&record.release.manifest)
-                    .is_err()
-            {
-                continue;
-            }
-            for module in &record.release.manifest.modules {
-                if !module.provides.contains(&Provider::Document)
-                    || !module.accepts_document(document.path.as_deref())
+        if self.enabled {
+            for (namespace, record) in &self.records {
+                if !record.enabled
+                    || !record.grants.contains(&Permission::ReadDocument)
+                    || self
+                        .store
+                        .compatibility()
+                        .check(&record.release.manifest)
+                        .is_err()
                 {
                     continue;
                 }
-                let Some(wasm) = module.wasm.as_ref() else {
-                    continue;
-                };
-                let dialect = (record.release.manifest.id == sql::PACKAGE_ID).then(|| {
-                    document
-                        .path
-                        .as_ref()
-                        .and_then(|path| path.extension())
-                        .and_then(|extension| extension.to_str())
-                        .and_then(sql::dedicated)
-                        .map(|dialect| dialect.id)
-                        .or_else(|| self.sql_dialects.project_preference(project))
-                        .unwrap_or(sql::GENERIC)
-                        .to_owned()
-                });
-                providers.push(ProviderInput {
-                    record: Arc::clone(record),
-                    module: module.id.clone(),
-                    wasm: wasm.clone(),
-                    settings: self
-                        .config
-                        .settings(project, namespace, &record.release.manifest),
-                    dialect,
-                });
+                for module in &record.release.manifest.modules {
+                    let explicit = module.provides.contains(&Provider::Syntax);
+                    if !(explicit || module.provides.contains(&Provider::Document))
+                        || !module.accepts_filetype(
+                            request.document.path.as_deref(),
+                            request.filetype.as_deref(),
+                        )
+                    {
+                        continue;
+                    }
+                    let Some(wasm) = &module.wasm else {
+                        continue;
+                    };
+                    let dialect = (record.release.manifest.id == sql::PACKAGE_ID).then(|| {
+                        request
+                            .document
+                            .path
+                            .as_ref()
+                            .and_then(|p| p.extension())
+                            .and_then(|e| e.to_str())
+                            .and_then(sql::dedicated)
+                            .map(|d| d.id)
+                            .or_else(|| {
+                                project.and_then(|p| self.sql_dialects.project_preference(p))
+                            })
+                            .unwrap_or(sql::GENERIC)
+                            .to_owned()
+                    });
+                    providers.push(ProviderInput {
+                        record: Arc::clone(record),
+                        module: module.id.clone(),
+                        wasm: wasm.clone(),
+                        settings: self.config.settings(
+                            project.unwrap_or(0),
+                            namespace,
+                            &record.release.manifest,
+                        ),
+                        dialect,
+                        explicit,
+                    });
+                }
             }
         }
-        if providers.is_empty() {
-            let _ = reply.try_send(Ok(None));
-            return;
-        }
+        // Explicit syntax providers precede legacy Document providers; namespace/module order breaks ties.
+        providers.sort_by_key(|p| !p.explicit);
         let id = self.next();
-        let syntax = Arc::clone(&self.syntax);
         let preview = Arc::clone(&self.preview_syntax);
         let store = self.store.clone();
-        let busy = reply.clone();
+        // Own the reply in a cell so queue rejection can return Busy without an unbounded relay thread.
+        let job = Arc::new(Mutex::new(Some((request, reply))));
+        let queued = Arc::clone(&job);
         if !self.preview_syntax_io.submit(move || {
+            let (request, reply) = queued.lock().unwrap().take().expect("syntax job");
             if reply.is_closed() {
                 return;
             }
-            let result = preview
+            let response = preview
                 .lock()
                 .unwrap()
-                .highlight(id, &store, &syntax, providers, document, &reply)
-                .map_err(|error| PreviewSyntaxError::Failed(format!("{error:#}")));
-            let _ = reply.try_send(result);
+                .highlight(id, &store, providers, request, &reply);
+            reply.send(response);
         }) {
-            let _ = busy.try_send(Err(PreviewSyntaxError::Busy));
+            let (request, reply) = job.lock().unwrap().take().expect("rejected syntax job");
+            reply.send(SyntaxResponse::empty(&request.document, SyntaxStatus::Busy));
         }
     }
 }
 
 impl PreviewSyntax {
-    /// Run only the provider's presentation exchange; other output never reaches the session.
+    /// Cache theme-independent spans by source and provider configuration, never caller version IDs.
     fn highlight(
         &mut self,
         mut id: u64,
         store: &InstallStore,
-        syntax: &Mutex<Syntax>,
         providers: Vec<ProviderInput>,
-        document: DocumentSnapshot,
+        request: SyntaxRequest,
         reply: &Answer,
-    ) -> anyhow::Result<Option<DocumentSyntax>> {
-        let deadline = Instant::now() + PREPARE_TIMEOUT;
+    ) -> SyntaxResponse {
+        // The compatibility API retains its installed-provider-only contract.
+        let include_builtins = !matches!(reply, Answer::Preview(..));
+        let key = cache::key(&request, &providers, include_builtins);
+        if let Some(mut response) = self.cache.get(store.root(), &key) {
+            response.opening = request.document.opening;
+            response.revision = request.document.revision;
+            if response.highlights.iter().all(|s| {
+                s.range.start < s.range.end
+                    && request.document.text.is_char_boundary(s.range.start)
+                    && request.document.text.is_char_boundary(s.range.end)
+            }) && response
+                .highlights
+                .windows(2)
+                .all(|pair| pair[0].range.end <= pair[1].range.start)
+            {
+                return response;
+            }
+        }
+        let mut response = SyntaxResponse::empty(&request.document, SyntaxStatus::Unavailable);
         let mut failure = None;
+        let deadline = Instant::now() + PREPARE_TIMEOUT;
+        // Parser identities are host-generated, so untrusted caller IDs cannot alias cached parse trees.
+        let mut document = request.document.clone();
+        document.opening = id;
+        document.revision = 0;
         for provider in providers {
-            anyhow::ensure!(!reply.is_closed(), "Preview request was cancelled");
-            anyhow::ensure!(
-                Instant::now() < deadline,
-                "Preview syntax request timed out"
+            if reply.is_closed() {
+                return response;
+            }
+            let name = format!(
+                "{}:{}",
+                provider.record.release.manifest.identity().namespace(),
+                provider.module
             );
-            let result =
-                self.provider(&mut id, store, syntax, provider, &document, deadline, reply);
-            // Close also clears the runtime's document cache; never retain one pane's bytes in
-            // another guest instance. A broken or late pipe is discarded before the next job.
+            let mut parser = std::mem::take(&mut self.parser);
+            let result = self.provider(
+                &mut id,
+                store,
+                &mut parser,
+                provider,
+                &document,
+                request.filetype.clone(),
+                deadline,
+                reply,
+            );
+            self.parser = parser;
             if self.close(&mut id).is_err()
-                || self.worker.as_ref().is_some_and(|worker| {
-                    worker
-                        .private_bytes()
-                        .is_some_and(|bytes| bytes > RUNTIME_PRIVATE_LIMIT)
-                })
+                || self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|w| w.private_bytes().is_some_and(|n| n > RUNTIME_PRIVATE_LIMIT))
             {
                 self.worker.take();
             }
             match result {
-                Ok(Some(mut highlights)) => {
-                    language::validate_highlights(&mut highlights, &document.text);
-                    return Ok(Some(DocumentSyntax {
-                        grammar: None,
-                        version: (document.opening, document.revision),
-                        path: document.path.clone().expect("preview path was checked"),
-                        highlights,
-                    }));
+                Ok(Some((spans, truncated))) => {
+                    response.status = SyntaxStatus::Ready;
+                    response.provider = Some(name);
+                    response.highlights = spans;
+                    response.truncated = truncated;
+                    break;
                 }
                 Ok(None) => {}
-                Err(error) => failure = Some(error),
+                Err(error) => failure = Some(format!("{error:#}")),
             }
         }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(None),
+        if include_builtins && response.status != SyntaxStatus::Ready && !reply.is_closed() {
+            let markdown = request.filetype.as_deref().map_or_else(
+                || {
+                    document
+                        .path
+                        .as_deref()
+                        .is_some_and(crate::syntax::markdown::is_markdown)
+                },
+                |t| matches!(t, "markdown" | "md"),
+            );
+            if markdown {
+                response.highlights = crate::syntax::markdown::parse(&document.text).spans;
+                response.provider = Some("builtin:markdown".into());
+                response.status = SyntaxStatus::Ready;
+            } else if let Some(grammar) = crate::plugins::session::builtin_syntax_grammar(
+                document.path.as_deref(),
+                request.filetype.as_deref(),
+            ) {
+                match self
+                    .parser
+                    .parse(
+                        id,
+                        grammar.into(),
+                        document.clone(),
+                        Some(nanobug_plugin_sdk::language::HIGHLIGHT_QUERY_PREFIX.into()),
+                    )
+                    .and_then(|value| {
+                        Ok(serde_json::from_value::<
+                            nanobug_plugin_sdk::language::SyntaxQuery,
+                        >(value)?)
+                    }) {
+                    Ok(query) => {
+                        response.truncated = !query.complete;
+                        response.highlights =
+                            nanobug_plugin_sdk::language::DocumentFeatures::from_captures(
+                                &document.text,
+                                query.captures,
+                            )
+                            .highlights;
+                        response.status = SyntaxStatus::Ready;
+                        response.provider = Some(format!("builtin:{grammar}"));
+                    }
+                    Err(error) => failure = Some(format!("{error:#}")),
+                }
+            }
         }
+        if response.status == SyntaxStatus::Ready {
+            response.truncated |=
+                response.highlights.len() > nanobug_plugin_sdk::syntax::MAX_HIGHLIGHTS;
+            response
+                .highlights
+                .truncate(nanobug_plugin_sdk::syntax::MAX_HIGHLIGHTS);
+            response.highlights.retain(|s| {
+                s.range.start < s.range.end
+                    && document.text.is_char_boundary(s.range.start)
+                    && document.text.is_char_boundary(s.range.end)
+            });
+            response.highlights = Highlight::flatten(response.highlights);
+            if failure.is_none() {
+                self.cache.put(store.root(), key, &response);
+            }
+        } else if let Some(error) = failure {
+            response.status = SyntaxStatus::Failed;
+            response.message = Some(error);
+        }
+        response
     }
-
     /// A guest may await only parsing/querying its captured snapshot, at most eight times.
     fn provider(
         &mut self,
         id: &mut u64,
         store: &InstallStore,
-        syntax: &Mutex<Syntax>,
+        syntax: &mut Syntax,
         provider: ProviderInput,
         document: &DocumentSnapshot,
+        filetype: Option<String>,
         deadline: Instant,
         reply: &Answer,
-    ) -> anyhow::Result<Option<Vec<Highlight>>> {
+    ) -> anyhow::Result<Option<(Vec<Highlight>, bool)>> {
         let wasm = store.verified_asset(&provider.record.release, &provider.wasm)?;
         if self.worker.is_none() {
             self.worker = Some(Worker::start(
@@ -187,14 +374,18 @@ impl PreviewSyntax {
             module: provider.module,
         };
         let mut input = Input {
+            syntax_highlighting: true,
             event: PluginEvent::Open,
             document: Some(document.clone()),
-            document_filetype: None,
+            document_filetype: filetype,
             document_sql_dialect: provider.dialect,
             settings: provider.settings,
             draft: String::new(),
             viewport: None,
             canvas_sync: None,
+            ui_state_enabled: false,
+            ui_state: None,
+            native_panel_contract: None,
             open_documents: Vec::new(),
         };
         *id = id.wrapping_add(1);
@@ -211,6 +402,7 @@ impl PreviewSyntax {
             deadline,
         )?;
         let mut changed = false;
+        let mut truncated = false;
         for _ in 0..8 {
             anyhow::ensure!(!reply.is_closed(), "Preview request was cancelled");
             if output.await_service {
@@ -230,10 +422,14 @@ impl PreviewSyntax {
                 );
                 *id = id.wrapping_add(1);
                 let value = syntax
-                    .lock()
-                    .unwrap()
                     .parse(*id, language, document.clone(), query)
                     .map_err(|error| format!("{error:#}"));
+                truncated |= value
+                    .as_ref()
+                    .ok()
+                    .and_then(|v| v.get("complete"))
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(false);
                 input.event = PluginEvent::ServiceResult {
                     result: ServiceResult {
                         token: service.token,
@@ -241,7 +437,7 @@ impl PreviewSyntax {
                     },
                 };
             } else if let Some(features) = output.document_features {
-                return Ok(Some(features.highlights));
+                return Ok(Some((features.highlights, truncated)));
             } else if !changed {
                 // Some existing providers reserve Open for initialization and color on change.
                 changed = true;

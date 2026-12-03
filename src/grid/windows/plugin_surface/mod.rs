@@ -1,7 +1,7 @@
 //! Host-owned state, input layout and drawing for plugin-provided windows.
 
 pub(in crate::grid) mod canvas;
-pub(in crate::grid) mod native;
+pub(in crate::grid) use super::native_panel as native;
 pub(in crate::grid) mod native_field;
 mod view;
 
@@ -44,11 +44,20 @@ impl SurfaceSnapshot {
     }
 }
 
+/// A retained native window's host navigation, scoped by the surrounding project Session.
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub(in crate::grid) struct NativeWindowSnapshot {
+    owner: SurfaceSnapshot,
+    navigation: native::NativePanelSnapshot,
+}
+
 /// Preserve confirmed text and its layout while the plugin publishes replacement scenes.
 #[derive(Default)]
 pub(in crate::grid) struct SurfaceWindow {
     /// Native pane state retained independently for each live project/module owner.
     native_panels: BTreeMap<Key, native::NativePanel>,
+    /// Cold navigation awaiting the corresponding plugin's first complete native frame.
+    pending_native: BTreeMap<Key, native::NativePanelSnapshot>,
     /// Session instance supplying the retained plugin window.
     pub(in crate::grid) key: Option<Key>,
     /// Whether input is routed to the plugin's editable field.
@@ -72,6 +81,7 @@ impl SurfaceWindow {
     pub(in crate::grid) fn clear_attachment(&mut self) {
         *self = Self {
             native_panels: std::mem::take(&mut self.native_panels),
+            pending_native: std::mem::take(&mut self.pending_native),
             viewport_id: self.viewport_id,
             ..Self::default()
         };
@@ -99,12 +109,44 @@ impl SurfaceWindow {
             return;
         };
         if let Some(frame) = &surface.frame.panel {
-            self.native_panels
-                .entry(key)
-                .and_modify(|panel| panel.sync(frame, surface.generation, &surface.draft))
-                .or_insert_with(|| {
-                    native::NativePanel::new(frame, surface.generation, &surface.draft)
-                });
+            match self.native_panels.entry(key.clone()) {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().sync(frame, surface.generation, &surface.draft);
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let mut panel = native::NativePanel::new(frame, surface.generation, &surface.draft);
+                    if let Some(snapshot) = self.pending_native.remove(&key) {
+                        panel.restore_navigation(snapshot);
+                    }
+                    entry.insert(panel);
+                }
+            }
+        }
+    }
+
+    /// Capture inactive as well as attached windows so closing a popup does not erase its position.
+    pub(in crate::grid) fn native_project_snapshot(&self, project: u64) -> Vec<NativeWindowSnapshot> {
+        let mut snapshots = self.pending_native.iter()
+            .filter(|(key, _)| key.instance.project == project)
+            .map(|(key, navigation)| (key.clone(), navigation.clone()))
+            .collect::<BTreeMap<_, _>>();
+        snapshots.extend(self.native_panels.iter()
+            .filter(|(key, _)| key.instance.project == project)
+            .map(|(key, panel)| (key.clone(), panel.navigation_snapshot())));
+        snapshots.into_iter().take(64).map(|(key, navigation)| NativeWindowSnapshot {
+            owner: SurfaceSnapshot::new(&key, false), navigation,
+        }).collect()
+    }
+
+    /// Stage cold-start navigation without replacing newer in-memory UI state on project switches.
+    pub(in crate::grid) fn restore_native_project(
+        &mut self, project: u64, snapshots: Vec<NativeWindowSnapshot>,
+    ) {
+        for snapshot in snapshots.into_iter().take(64) {
+            let key = snapshot.owner.key(project);
+            if !self.native_panels.contains_key(&key) {
+                self.pending_native.entry(key).or_insert(snapshot.navigation);
+            }
         }
     }
 
@@ -133,6 +175,38 @@ mod native_lifecycle_tests {
         panel::{Content, Layout, Pane, Panel, TextDocument},
     };
     use std::sync::Arc;
+
+    #[test]
+    fn closed_native_navigation_survives_project_reopen_without_storing_contents() {
+        let key = Key { namespace: "fixture".into(), instance: Instance { project: 1, module: "main".into() } };
+        let frame: Panel = serde_json::from_value(serde_json::json!({
+            "id":"history", "focus":"diff", "layout":{"type":"pane","id":"diff"},
+            "panes":[{"id":"diff","title":"Diff","content":{"type":"text","document":{
+                "id":"snapshot-a", "revision":2, "text":"private text\nnext", "read_only":true
+            }}}]
+        })).unwrap();
+        let surface = Surface { generation: 1, revision: 1, drawing: None, draft: String::new(),
+            frame: Arc::new(GridSurface { panel: Some(frame), ..Default::default() }) };
+        let mut window = SurfaceWindow::default();
+        window.attach(key.clone(), &surface, true);
+        window.native_mut().unwrap().editor_mut().unwrap().jump_to(14);
+        let cursor = window.native().unwrap().editor().unwrap().vim().doc.cursor;
+        window.clear_attachment();
+        let saved = serde_json::to_string(&window.native_project_snapshot(1)).unwrap();
+        assert!(!saved.contains("private text"));
+        assert!(window.native_project_snapshot(2).is_empty());
+        let mut restored = SurfaceWindow::default();
+        restored.restore_native_project(2, serde_json::from_str(&saved).unwrap());
+        assert_eq!(restored.native_project_snapshot(2).len(), 1, "not-yet-opened navigation survives another save");
+        let mut new_key = key;
+        new_key.instance.project = 2;
+        restored.attach(new_key.clone(), &surface, true);
+        assert_eq!(restored.native().unwrap().editor().unwrap().vim().doc.cursor, cursor);
+        restored.native_mut().unwrap().editor_mut().unwrap().jump_to(0);
+        restored.restore_native_project(2, serde_json::from_str(&saved).unwrap());
+        restored.attach(new_key, &surface, true);
+        assert_eq!(restored.native().unwrap().editor().unwrap().vim().doc.cursor, 0, "live navigation wins over the saved snapshot");
+    }
 
     /// A close retains same-owner editing, whereas removing the owner releases its documents.
     #[test]

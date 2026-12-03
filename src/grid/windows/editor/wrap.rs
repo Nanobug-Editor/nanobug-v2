@@ -83,8 +83,8 @@ pub(in crate::grid) struct VisualRows<'a> {
 impl EditorWindow {
     /// Whether soft wrapping applies to the editable view of the active buffer.
     pub(super) fn wraps_source(&self) -> bool {
-        if self.native_presentation.is_some() {
-            return false;
+        if let Some(presentation) = &self.native_presentation {
+            return presentation.soft_wrap;
         }
         let markdown = self.markdown_view_mode();
         markdown != Some(MarkdownViewMode::Preview)

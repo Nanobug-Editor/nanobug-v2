@@ -9,7 +9,7 @@ use std::{
 
 /// Paste geometry of a register's contents.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Kind {
+pub enum Kind {
     /// Insert text at the caret.
     #[default]
     Character,
@@ -165,6 +165,11 @@ impl Register {
     /// Return the revision of the most recent yank.
     pub fn yank_revision(&self) -> u64 {
         self.yank_revision
+    }
+
+    /// Publish a host surface's yank to the unnamed and zero registers with its paste geometry.
+    pub fn yank(&mut self, text: String, kind: Kind) {
+        self.write(None, Contents { text, kind }, true);
     }
 
     /// Read `name`, defaulting to the unnamed register.

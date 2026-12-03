@@ -8,7 +8,7 @@ use crate::grid::render::Rect;
 use nanobug::document::Document;
 use std::{fs, path::Path};
 
-/// Both windows start inside the border, with one additional fixed root row in the file manager.
+/// Both windows start scrolling directly inside the border; the manager includes its root node.
 #[test]
 fn editor_and_manager_keep_their_first_scrollable_row() {
     let area = Rect {
@@ -24,18 +24,11 @@ fn editor_and_manager_keep_their_first_scrollable_row() {
         h: 6,
     };
     assert_eq!(EditorWindow::body(area), editor_body);
-    assert_eq!(
-        ManagerWindow::body(area),
-        Rect {
-            y: 9,
-            h: 5,
-            ..editor_body
-        }
-    );
+    assert_eq!(ManagerWindow::body(area), editor_body);
 
     let short = Rect { h: 3, ..area };
     assert_eq!(EditorWindow::body(short).h, 1);
-    assert_eq!(ManagerWindow::body(short).h, 0);
+    assert_eq!(ManagerWindow::body(short).h, 1);
 }
 
 /// Select a manager entry by `path`, avoiding assumptions about filesystem enumeration order.
@@ -107,7 +100,7 @@ fn manager_navigation_reports_the_selected_file_to_the_workspace() {
         fs::write(project.path().join(name), name).unwrap();
     }
     let mut manager = ManagerWindow::new(project.path().to_path_buf());
-    manager.key("2", None).unwrap();
+    manager.key("3", None).unwrap();
     manager.key("j", None).unwrap();
     let (_, command) = manager.key("enter", None).unwrap();
     let ManagerCommand::Open(path) = command else {

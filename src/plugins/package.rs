@@ -153,6 +153,10 @@ pub enum Provider {
     Hover,
     /// Receive document changes and supply highlighting, folds and outline entries.
     Document,
+    /// Supply syntax-only colors independent of project activation and language servers.
+    Syntax,
+    /// Describe a native read-only file view hosted in an ordinary editor tab.
+    Preview,
 }
 
 /// Static command metadata can be displayed without starting a plugin.
@@ -393,6 +397,13 @@ impl Manifest {
                 "Document presentation requires a WASM module with document access"
             );
             ensure!(
+                !module.provides.contains(&Provider::Preview)
+                    || module.wasm.is_some()
+                        && !module.document_extensions.is_empty()
+                        && self.permissions.contains(&Permission::ReadDocument),
+                "File preview requires a WASM module, document extensions and document access"
+            );
+            ensure!(
                 !module.rust_analyzer
                     || module.wasm.is_some()
                         && module.document_extensions == BTreeSet::from(["rs".into()])
@@ -534,13 +545,9 @@ impl Manifest {
             ensure!(valid_id(key), "Invalid setting ID: {key}");
             if let Some(executable) = &setting.executable {
                 ensure!(
-                    !setting.secret
-                        && setting.default.is_string()
+                    !setting.secret && setting.default.is_string()
                         && self.permissions.contains(&Permission::RunTool)
-                        && self
-                            .tools
-                            .values()
-                            .any(|tool| tool.path_setting.as_ref() == Some(key)),
+                        && self.tools.values().any(|tool| tool.path_setting.as_ref() == Some(key)),
                     "Executable settings require a declared native tool and run_tool permission"
                 );
                 executable.check_declaration()?;
@@ -577,13 +584,9 @@ impl HostCompatibility {
             version: Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version"),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             experiments: {
-                let mut contracts = BTreeMap::from([(
-                    "native_panel".into(),
-                    nanobug_plugin_sdk::panel::CONTRACT.into(),
-                )]);
-                if development {
-                    contracts.insert("ui".into(), UI_CONTRACT.into());
-                }
+                let mut contracts = BTreeMap::from([("native_panel".into(), nanobug_plugin_sdk::panel::CONTRACT.into())]);
+                contracts.insert("ui_state".into(), nanobug_plugin_sdk::ui_state::CONTRACT.into());
+                if development { contracts.insert("ui".into(), UI_CONTRACT.into()); }
                 contracts
             },
         }
@@ -761,7 +764,7 @@ impl InstallStore {
     }
 
     /// Locate state data for the session, including references to the OS credential store.
-    pub(super) fn state_root(&self) -> &Path {
+    pub fn state_root(&self) -> &Path {
         self.state_root.as_path()
     }
 
@@ -1752,6 +1755,8 @@ mod tests {
             ("native-panel-2026-12-01-1", true, true, true),
             ("native-panel-2026-12-01-2", true, true, false),
             ("native-panel-2026-12-01-3", true, false, false),
+            ("native-panel-2026-12-02-1", true, false, false),
+            ("native-panel-2026-12-02-2", true, false, false),
             ("native-panel-unknown", false, false, false),
         ] {
             let manifest: Manifest = toml::from_str(&format!(

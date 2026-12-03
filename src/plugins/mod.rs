@@ -8,6 +8,7 @@ pub mod executable_setting;
 pub mod file_operations;
 pub mod package;
 mod pipe;
+pub mod preview;
 mod project_settings;
 mod query;
 mod safe_path;

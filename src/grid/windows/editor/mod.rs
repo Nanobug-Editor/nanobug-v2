@@ -9,6 +9,7 @@ mod directory;
 mod ex_matches;
 mod header;
 mod hover;
+pub(in crate::grid) mod image;
 mod input;
 mod jumplist;
 mod markdown;
@@ -72,6 +73,11 @@ pub(in crate::grid) struct EditorWindow {
     horizontal_wheel: f32,
     /// 原生插件提供的行对齐、行号槽和差异标记，独立于可编辑文档。
     native_presentation: Option<native_presentation::NativePresentation>,
+    /// Installation history and optional fixed project scope; absent scope follows file parents.
+    file_history: Option<(
+        std::sync::Arc<nanobug::file_history::HistoryStore>,
+        Option<std::path::PathBuf>,
+    )>,
 }
 
 impl EditorWindow {
@@ -112,6 +118,7 @@ impl EditorWindow {
             dragging: None,
             horizontal_wheel: 0.,
             native_presentation: None,
+            file_history: None,
         }
     }
 
@@ -137,6 +144,15 @@ impl EditorWindow {
 
     /// Attach `buffer` to this pane's jump history and Session file marks before retention.
     fn push_buffer(&mut self, mut buffer: Buffer) {
+        if buffer.supports_shared_view() {
+            if let Some((store, scope)) = &self.file_history {
+                if let Some(scope) = scope {
+                    buffer.vim.doc.attach_history(store.clone(), scope.clone());
+                } else {
+                    buffer.vim.doc.attach_standalone_history(store.clone());
+                }
+            }
+        }
         buffer.vim.set_jump_history(self.jump_history.clone());
         self.register.initialize_buffer_options(&mut buffer.vim);
         if buffer.supports_shared_view() {

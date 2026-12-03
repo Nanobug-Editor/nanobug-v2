@@ -91,7 +91,13 @@ impl Engine {
             Vec::new()
         };
         let canvas_sync = self.canvas_sync_for(key, &event);
+        let ui_state = matches!(event, PluginEvent::Open).then(|| self.restore_ui_state(key)).flatten();
         Some(Input {
+            syntax_highlighting: matches!(&event, PluginEvent::ServiceResult { result }
+                if result.value.as_ref().ok().is_some_and(|value|
+                    value.get("highlights").is_some_and(serde_json::Value::is_array)
+                    && value.get("opening").is_some_and(serde_json::Value::is_u64)
+                    && value.get("status").is_some_and(serde_json::Value::is_string))),
             event,
             document,
             document_filetype,
@@ -100,7 +106,12 @@ impl Engine {
             draft,
             viewport: self.layouts.get(key).copied(),
             canvas_sync,
+            native_panel_contract: record.release.manifest.experiments.get("native_panel")
+                .filter(|contract| nanobug_plugin_sdk::panel::supports_large_documents(contract))
+                .cloned(),
             open_documents,
+            ui_state_enabled: self.ui_state_enabled(key),
+            ui_state,
         })
     }
 
@@ -230,6 +241,7 @@ impl Engine {
                 PluginEvent::Format { path, .. } => path.clone(),
                 _ => None,
             };
+            let syntax_reply = input.syntax_highlighting;
             worker.post(Request::Call {
                 id,
                 instance: key.instance.clone(),
@@ -253,6 +265,7 @@ impl Engine {
                     deadline: Instant::now() + timeout,
                     started: Instant::now(),
                     kind,
+                    syntax_reply,
                     reply: reply.clone(),
                     credential_read: credential.filter(|_| kind == CallKind::CredentialReply),
                 },
@@ -342,6 +355,10 @@ impl Engine {
                 }
             }
             self.log(namespace, &message);
+        }
+        if call.kind == CallKind::Preview {
+            self.file_preview_reply(runtime, call, reply);
+            return;
         }
         if call.kind == CallKind::PeerService && Instant::now() >= call.deadline {
             if let Some(reply) = call.reply {
@@ -551,7 +568,12 @@ impl Engine {
                 if output.await_service {
                     let request = (output.services.len() == 1)
                         .then(|| output.services.pop().expect("one service"));
-                    if !call.kind.is_service()
+                    // A file/tool reply can feed the syntax service; a syntax reply cannot recurse.
+                    let syntax_followup = !call.syntax_reply
+                        && request.as_ref().is_some_and(|request| {
+                            matches!(&request.operation, Service::HighlightSyntax { .. })
+                        });
+                    if (!call.kind.is_service() || syntax_followup)
                         && !rejected_settings
                         && live.settings_error.is_none()
                         && let Some(request) = request
@@ -591,16 +613,15 @@ impl Engine {
                     self.publish_presentation(&key, runtime.generation, call.version, features);
                 }
                 if call.kind != CallKind::User {
-                    if let Some(panel) = output
-                        .surface
-                        .as_mut()
-                        .and_then(|surface| surface.panel.as_mut())
-                    {
-                        panel.open_file = None;
-                    }
+                    if let Some(panel) = output.surface.as_mut().and_then(|surface| surface.panel.as_mut()) { panel.open_file = None; }
                 }
                 let surface = output.surface.take();
                 let delta = output.canvas_delta.take();
+                if live.module.interactive && !rejected_settings
+                    && !self.installation.ready_candidates.contains(namespace)
+                {
+                    self.record_ui_state(&key, std::mem::take(&mut output.ui_state));
+                }
                 if live.module.interactive && (!rejected_settings || live.module.settings_ui) {
                     match (surface, delta) {
                         (Some(frame), None)
@@ -618,8 +639,16 @@ impl Engine {
                         _ => {}
                     }
                 }
-                if !call.kind.is_service() && !rejected_settings {
-                    for request in std::mem::take(&mut output.services).into_iter().take(4) {
+                if !rejected_settings {
+                    for request in std::mem::take(&mut output.services)
+                        .into_iter()
+                        .filter(|request| {
+                            !call.kind.is_service()
+                                || (!call.syntax_reply
+                                    && matches!(&request.operation, Service::HighlightSyntax { .. }))
+                        })
+                        .take(4)
+                    {
                         self.service(
                             key.clone(),
                             runtime.generation,
@@ -629,16 +658,8 @@ impl Engine {
                     }
                 }
                 if let Some(edit) = output.draft_edit.take() {
-                    let opted_in = self.records.get(&key.namespace).is_some_and(|record| {
-                        record
-                            .release
-                            .manifest
-                            .experiments
-                            .contains_key("native_panel")
-                    });
-                    if opted_in
-                        && self.draft_for(&key).map(String::as_str).unwrap_or("") == edit.expected
-                    {
+                    let opted_in = self.records.get(&key.namespace).is_some_and(|record| record.release.manifest.experiments.contains_key("native_panel"));
+                    if opted_in && self.draft_for(&key).map(String::as_str).unwrap_or("") == edit.expected {
                         self.set_draft(key.clone(), edit.text);
                     }
                 }

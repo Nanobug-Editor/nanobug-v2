@@ -13,9 +13,10 @@ impl EditorWindow {
     /// Return the current source viewport position when it participates in scroll binding.
     pub(in crate::grid) fn scrollbind_target(&self) -> Option<usize> {
         (self.window_options().scrollbind
+            && !self.is_image()
             && self.terminal().is_none()
             && self.markdown_view_mode() != Some(MarkdownViewMode::Preview))
-        .then(|| self.buffer().scroll.target())
+        .then(|| self.buffer().scroll.y().target())
     }
 
     /// On focus, bring peers back from a bound position this shorter viewport cannot reach.
@@ -59,7 +60,7 @@ impl EditorWindow {
             now,
         );
         let buffer = &mut self.buffers[self.active];
-        buffer.bound_scroll = Some((buffer.scroll.target(), requested));
+        buffer.bound_scroll = Some((buffer.scroll.y().target(), requested));
     }
 
     /// Track the row and column `inputs` inside `area` at animation time `now`.
@@ -77,8 +78,14 @@ impl EditorWindow {
             self.buffers[self.active].bound_scroll = None;
         }
         let text = self.text_area(area);
-        if let Some(terminal) = self.terminal_mut() {
-            return terminal.track_view(text, rows, now);
+        let buffer = &mut self.buffers[self.active];
+        if let Some(image) = &mut buffer.image {
+            image.advance(now);
+            return (false, 0., 0.);
+        }
+        if let Some(terminal) = &mut buffer.terminal {
+            terminal.follow_search(&buffer.vim);
+            return terminal.track_view(text, [rows, columns], now);
         }
         let markdown = self.markdown_view_mode();
         if markdown == Some(MarkdownViewMode::Preview) {
@@ -87,12 +94,15 @@ impl EditorWindow {
         if text.w > 0 && self.wraps_source() {
             return self.track_wrapped_view(text, area, spacing, rows, now);
         }
+        self.buffers[self.active]
+            .scroll
+            .set_scroll_x(crate::ui::components::grid_view::ScrollMode::Auto, now);
         if self.native_presentation.is_some() {
             return self.track_native_view(text, focused, spacing, [rows, columns], now);
         }
         let source_request = match rows {
             ScrollInput::Wheel(delta) if self.source_follows_markdown_preview(area) => {
-                let top = self.buffer().scroll.target();
+                let top = self.buffer().scroll.y().target();
                 let maximum = self.vim().doc.display_rows().saturating_sub(text.h.max(1));
                 top.saturating_add_signed(delta).min(maximum) != top
             }
@@ -121,18 +131,24 @@ impl EditorWindow {
         if buffer.wraps.borrow().is_some() {
             let rows = buffer.retained_visual_rows();
             let line = rows
-                .row(buffer.scroll.target().min(rows.len().saturating_sub(1)))
+                .row(buffer.scroll.y().target().min(rows.len().saturating_sub(1)))
                 .map_or(0, |row| row.line);
-            buffer.scroll.snap(buffer.vim.doc.display_row(line), now);
+            buffer
+                .scroll
+                .y_mut()
+                .snap(buffer.vim.doc.display_row(line), now);
             buffer.wraps.get_mut().take();
         }
-        let before = (buffer.scroll.first_cell(), buffer.columns.first_cell());
+        let before = (
+            buffer.scroll.y().first_cell(),
+            buffer.scroll.x().first_cell(),
+        );
         let row = (!matches!(buffer.vim.mode, Mode::Command | Mode::Search))
             .then(|| buffer.vim.doc.display_row(buffer.cursor_row()));
         let (next, mut row_delta) = if preview_leads {
             (row, 0.)
         } else {
-            buffer.scroll.track_rows_with_margin(
+            buffer.scroll.y_mut().track_rows_with_margin(
                 rows,
                 row,
                 text.h,
@@ -152,6 +168,7 @@ impl EditorWindow {
                 // Retarget the viewport after the wheel moved out of a search-open fold.
                 row_delta = buffer
                     .scroll
+                    .y_mut()
                     .track_rows_with_margin(
                         ScrollInput::Reveal,
                         Some(caret),
@@ -174,8 +191,8 @@ impl EditorWindow {
         let extent = match columns {
             ScrollInput::Wheel(_) => {
                 // Keep long visible lines pannable when the caret is on a short line.
-                let first = buffer.scroll.first_cell();
-                let last = first + text.h + usize::from(buffer.scroll.fraction() > 0.);
+                let first = buffer.scroll.y().first_cell();
+                let last = first + text.h + usize::from(buffer.scroll.y().fraction() > 0.);
                 (first..last.min(buffer.vim.doc.display_rows()))
                     .map(|row| buffer.vim.doc.document_row(row))
                     .map(|row| {
@@ -193,9 +210,13 @@ impl EditorWindow {
             _ => None,
         };
         let column_delta = buffer
-            .columns
+            .scroll
+            .x_mut()
             .track_columns(columns, caret, text.w, extent, now);
-        let after = (buffer.scroll.first_cell(), buffer.columns.first_cell());
+        let after = (
+            buffer.scroll.y().first_cell(),
+            buffer.scroll.x().first_cell(),
+        );
         (moved || before != after, row_delta, column_delta)
     }
 
@@ -219,7 +240,7 @@ impl EditorWindow {
             let map = buffer.measure_visual_rows(text.w, spacing, composition);
             let reflow = !old.same_geometry(&map);
             let anchor = old
-                .row(buffer.scroll.target().min(old.len().saturating_sub(1)))
+                .row(buffer.scroll.y().target().min(old.len().saturating_sub(1)))
                 .map_or(0, |top| {
                     let byte = restored_byte
                         .or_else(|| top.segment.map(|segment| segment.bytes.start))
@@ -231,19 +252,19 @@ impl EditorWindow {
             (reflow, anchor, row, caret, map.len())
         };
         if reflow || restored_byte.is_some() {
-            if anchor != buffer.scroll.target() {
-                buffer.scroll.snap(anchor, now);
+            if anchor != buffer.scroll.y().target() {
+                buffer.scroll.y_mut().snap(anchor, now);
             }
             buffer.markdown.source_sync_pending |= preview_leads;
         }
-        let before = buffer.scroll.first_cell();
-        let column_before = buffer.columns.position();
-        if column_before != 0. || buffer.columns.target() != 0 {
-            buffer.columns.snap(0, now);
-        }
+        let before = buffer.scroll.y().first_cell();
+        let column_before = buffer.scroll.x().position();
+        buffer
+            .scroll
+            .set_scroll_x(crate::ui::components::grid_view::ScrollMode::None, now);
         let moves_source = match input {
             ScrollInput::Wheel(delta) => {
-                let top = buffer.scroll.target();
+                let top = buffer.scroll.y().target();
                 top.saturating_add_signed(delta)
                     .min(total.saturating_sub(text.h.max(1)))
                     != top
@@ -266,6 +287,7 @@ impl EditorWindow {
         let tracked = (!matches!(buffer.vim.mode, Mode::Command | Mode::Search)).then_some(row);
         let (next, mut row_delta) = buffer
             .scroll
+            .y_mut()
             .track_rows_with_margin(input, tracked, text.h, total, now, margin);
         if let Some(next) = next.filter(|&next| next != row) {
             let map = buffer.measure_visual_rows(text.w, spacing, composition);
@@ -280,6 +302,7 @@ impl EditorWindow {
                     let next_total = map.len();
                     row_delta += buffer
                         .scroll
+                        .y_mut()
                         .track_rows_with_margin(
                             ScrollInput::Reveal,
                             Some(caret),
@@ -294,7 +317,7 @@ impl EditorWindow {
             }
         }
         (
-            reflow || before != buffer.scroll.first_cell(),
+            reflow || before != buffer.scroll.y().first_cell(),
             row_delta,
             -column_before,
         )
@@ -309,16 +332,25 @@ impl EditorWindow {
         text: &Entity<Panel>,
     ) -> [GridLayer; 2] {
         let buffer = &self.buffers[self.active];
+        if let Some(terminal) = &buffer.terminal {
+            let viewport = Self::terminal_viewport(area);
+            let mut layer = GridLayer::scrolled(
+                text,
+                viewport.cells,
+                terminal.scroll().fraction(),
+                viewport.metrics(metrics),
+            );
+            layer.bounds.origin.x -= px(terminal.columns().fraction() * metrics.cw);
+            layer.bounds.size.width += px(metrics.cw);
+            return [
+                GridLayer::scrolled(numbers, Rect::default(), 0., metrics),
+                layer,
+            ];
+        }
         let body = self.text_area(area);
         let source = self.source_body(area);
         let gutter = self.gutter_area(area);
-        if let Some(terminal) = &buffer.terminal {
-            return [
-                GridLayer::scrolled(numbers, gutter, 0., metrics),
-                GridLayer::scrolled(text, body, terminal.scroll().fraction(), metrics),
-            ];
-        }
-        let fraction = buffer.scroll.fraction();
+        let fraction = buffer.scroll.y().fraction();
         let mut text = GridLayer::scrolled(text, body, fraction, metrics);
         if body.w > 0 {
             // Leave half the divider-side gap clear beside the tint, including the rule itself.
@@ -352,24 +384,29 @@ impl EditorWindow {
         area: Rect,
         spacing: &TextSpacing,
     ) -> (f32, f32, f32, bool, bool) {
-        let buffer = &self.buffers[self.active];
-        let body = self.text_area(area);
-        if let Some(terminal) = &buffer.terminal {
-            return terminal.caret(body);
+        if self.is_image() {
+            return (0., 0., 1., false, false);
         }
+        let buffer = &self.buffers[self.active];
+        if let Some(terminal) = &buffer.terminal {
+            let viewport = Self::terminal_viewport(area);
+            let (x, y, width, insert, visible) = terminal.caret(viewport.cells);
+            return (x + viewport.offset_x, y, width, insert, visible);
+        }
+        let body = self.text_area(area);
         let rows = self.visual_rows(body.w, spacing);
         let (row, span) = buffer.visual_caret(&rows, spacing, &self.composition.text);
         let left = if rows.is_wrapped() {
             0.
         } else {
-            buffer.columns.position()
+            buffer.scroll.x().position()
         };
         let x = span.start as f32 / UNITS_PER_COLUMN as f32 - left;
         let mut width = (span.len() as f32 / UNITS_PER_COLUMN as f32).min(body.w.max(1) as f32);
         if rows.is_wrapped() && buffer.vim.mode.is_insert() {
             width = width.min((body.w as f32 - x).max(0.));
         }
-        let y = body.y as f32 + row as f32 - buffer.scroll.position();
+        let y = body.y as f32 + row as f32 - buffer.scroll.y().position();
         (
             body.x as f32 + x,
             y,

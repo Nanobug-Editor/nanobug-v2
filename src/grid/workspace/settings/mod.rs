@@ -8,6 +8,7 @@ mod executable_native_tests;
 #[cfg(all(test, windows))]
 mod native_tests;
 mod plugins;
+mod rules;
 mod transaction;
 pub(super) use core::CoreBaseline;
 pub(super) use cursor::{CursorBaseline, saved_cursor_effect};
@@ -17,7 +18,7 @@ use crate::grid::{
     render::Rect,
     windows::settings::{Action, Settings},
 };
-use gpui::{App, Context, KeyDownEvent, Pixels, Point, ScrollEvent, Window, px};
+use gpui::{App, ClipboardItem, Context, KeyDownEvent, Pixels, Point, ScrollEvent, Window, px};
 
 impl Workspace {
     /// Size the foreground dialog against the visible grid, including when the window is narrow.
@@ -77,9 +78,18 @@ impl Workspace {
             if !settings.composition.is_empty() {
                 return;
             }
-            if (key.modifiers.control || key.modifiers.platform) && key.key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    settings.insert_text(&text);
+            if (key.modifiers.control || key.modifiers.platform)
+                && matches!(key.key.as_str(), "c" | "x" | "v")
+            {
+                if key.key == "v" {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        settings.insert_text(&text);
+                    }
+                } else if let Some(text) = settings.selected_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                    if key.key == "x" {
+                        settings.cut_selection();
+                    }
                 }
                 self.repaint_settings(window, cx);
                 cx.stop_propagation();
@@ -201,7 +211,7 @@ impl Workspace {
         let settings = self.settings.as_ref().unwrap();
         if self.last_cursor_space == Some(CursorSpace::Settings(settings.cursor_region())) {
             let viewport = settings.cursor_viewport(area);
-            self.follow_cursor_scroll(viewport.scroll, before - viewport.origin_y(), None, cx);
+            self.follow_cursor_scroll(viewport.scroll.y(), before - viewport.origin_y(), None, cx);
         }
     }
 

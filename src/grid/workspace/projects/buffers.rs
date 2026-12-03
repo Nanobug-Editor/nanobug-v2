@@ -16,6 +16,39 @@ pub(super) struct DetachedBuffer {
 }
 
 impl Project {
+    /// Attach installation `store` to visible, inactive and unloaded Session buffers.
+    pub(in crate::grid::workspace) fn attach_file_history(
+        &mut self,
+        store: std::sync::Arc<nanobug::file_history::HistoryStore>,
+    ) {
+        let scope = self.manager.as_ref().map(|_| self.root.clone());
+        self.editor
+            .attach_file_history(store.clone(), scope.clone());
+        for editor in self.inactive_editors.values_mut() {
+            editor.attach_file_history(store.clone(), scope.clone());
+        }
+        for buffer in self.detached_buffers.values_mut() {
+            if buffer.view.supports_shared_view() {
+                if let Some(scope) = &scope {
+                    buffer
+                        .view
+                        .vim
+                        .doc
+                        .attach_history(store.clone(), scope.clone());
+                } else {
+                    buffer.view.vim.doc.attach_standalone_history(store.clone());
+                }
+            }
+        }
+    }
+
+    /// Consume one failure from any retained file buffer for a passive workspace toast.
+    pub(in crate::grid::workspace) fn take_file_history_error(&self) -> Option<String> {
+        self.session_buffer_entries()
+            .values()
+            .find_map(|buffer| buffer.vim.doc.take_history_error())
+    }
+
     /// Forward a committed preferences page to every retained editor and hidden buffer.
     pub(in crate::grid::workspace) fn follow_vim_preferences(
         &mut self,
@@ -76,7 +109,7 @@ impl Project {
             .filter(|entry| !entry.loaded)
         {
             if entry.view.vim.doc.path.is_some() {
-                entry.view.vim.doc.load_file_contents()?;
+                entry.view.load_file_contents()?;
             }
             if let Some(line) = entry.initial_line.take() {
                 let doc = &mut entry.view.vim.doc;
@@ -165,7 +198,7 @@ impl Project {
             .editor_by_id(pane)
             .into_iter()
             .flat_map(EditorWindow::buffers)
-            .filter(|buffer| buffer.supports_shared_view())
+            .filter(|buffer| buffer.supports_file_view())
             .map(|buffer| (buffer.vim.doc.buffer_number(), buffer.shared_view()))
             .collect::<Vec<_>>();
         for (number, view) in views {
@@ -186,7 +219,7 @@ impl Project {
             return;
         };
         let buffer = &self.editor.buffers()[index];
-        if buffer.supports_shared_view() {
+        if buffer.supports_file_view() {
             let number = buffer.vim.doc.buffer_number();
             let view = self.editor.take_buffer(index);
             self.detached_buffers.insert(
@@ -210,13 +243,13 @@ impl Project {
     ) -> bool {
         let Some(mut view) = self
             .session_buffer(number)
-            .filter(|view| view.supports_shared_view())
+            .filter(|view| view.supports_file_view())
             .map(Buffer::shared_view)
         else {
             return self.remove_session_buffer(number, now);
         };
         self.remove_session_buffer(number, now);
-        view.vim.doc.unload_file_contents();
+        view.unload_file_contents();
         self.detached_buffers.insert(
             number,
             DetachedBuffer {
@@ -469,7 +502,7 @@ fn shared_view<'a>(
         .flat_map(EditorWindow::buffers)
         .find(|buffer| {
             let doc = &buffer.vim.doc;
-            buffer.supports_shared_view()
+            buffer.supports_file_view()
                 && (opening == Some(doc.opening)
                     || opening == Some(doc.buffer_number())
                     || path.is_some_and(|path| doc.path.as_deref() == Some(path)))
@@ -481,6 +514,47 @@ fn shared_view<'a>(
 mod tests {
     use super::*;
     use nanobug::vim::Action;
+
+    /// Lazy file labels, detached buffers and pane reuse all retain image identity and Ex number.
+    #[test]
+    fn image_buffers_survive_listing_detaching_unloading_and_reopening() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("image.png");
+        let bytes = b"\x89PNG\0\xffnot text";
+        std::fs::write(&path, bytes)?;
+        let path = path.canonicalize()?;
+        let mut project = Project::new(directory.path().to_owned(), None);
+        let initial = project.editor.buffer().id;
+        let number = project.list_unloaded_file(path.clone(), None);
+        assert!(project.select_session_buffer(number, 0.));
+        assert!(project.editor.is_image());
+        assert!(project.editor.vim().is_read_only());
+        assert_eq!(project.editor.vim().doc.buffer_number(), number);
+        assert!(!project.editor.buffer().supports_shared_view());
+        assert!(project.editor.buffer().supports_file_view());
+        let view = project.shared_file_view(&path).expect("shared image file");
+        assert!(view.vim.doc.is_image());
+        assert_eq!(view.vim.doc.buffer_number(), number);
+        let active = project.editor.buffer().id;
+        project.editor.select_buffer(initial, 0.);
+        project.detach_active_label(active, 0.);
+        assert!(project.select_session_buffer(number, 0.));
+        assert!(project.editor.is_image());
+        assert!(project.unload_session_buffer(number, 0.));
+        assert!(!project.session_buffer_loaded(number));
+        assert!(project.select_session_buffer(number, 0.));
+        assert!(project.editor.is_image());
+        assert!(project.editor.vim().is_read_only());
+        assert_eq!(project.editor.vim().doc.buffer_number(), number);
+        assert!(
+            project
+                .editor
+                .save(project.editor.active_index(), None, false)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(path)?, bytes);
+        Ok(())
+    }
 
     /// Keep a listed file lazy, retain its hidden draft, and reopen it from disk after unloading.
     #[test]

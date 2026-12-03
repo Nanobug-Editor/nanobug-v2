@@ -5,15 +5,30 @@ use crate::grid::windows::plugin_surface::native::NativeSyntaxStamp;
 use gpui::{Task, Window};
 use nanobug::plugins::{
     package::Installed,
-    session::{ConfigScope, ConfigView, DocumentSyntax, Key, PreviewSyntaxError},
+    session::{ConfigScope, ConfigView, DocumentSyntax, Key},
 };
+use nanobug_plugin_sdk::syntax::{SyntaxRequest, SyntaxResponse, SyntaxStatus};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+/// The actual window owner is part of cancellation identity, independent of its pane names.
+#[derive(Clone, PartialEq, Eq)]
+enum Owner {
+    Plugin(Key),
+    History(u64),
+}
+impl Owner {
+    fn project(&self) -> u64 {
+        match self {
+            Self::Plugin(key) => key.instance.project,
+            Self::History(id) => *id,
+        }
+    }
+}
 /// Published package/configuration identities invalidate colors without per-frame serialization.
 #[derive(Clone)]
 struct Source {
     /// Native panel owner, including the project whose settings apply.
-    owner: Key,
+    owner: Owner,
     /// Immutable installation snapshot, replaced after enable, uninstall, update or rollback.
     installed: Arc<Vec<Installed>>,
     /// Applied settings and explicit module choices used by the language provider.
@@ -26,12 +41,11 @@ impl Source {
     /// Check that this request still belongs to the attached panel and current provider settings.
     fn current(&self, workspace: &Workspace) -> bool {
         let plugins = &workspace.plugins;
-        plugins.surface.key.as_ref() == Some(&self.owner)
-            && plugins.active == Some(self.owner.instance.project)
+        workspace.native_syntax_owner().as_ref() == Some(&self.owner)
             && plugins.session.is_some()
             && Arc::ptr_eq(&self.installed, &plugins.view.installed)
             && Arc::ptr_eq(&self.configurations, &plugins.view.configurations)
-            && self.sql_dialect.as_ref() == plugins.sql_dialects.get(&self.owner.instance.project)
+            && self.sql_dialect.as_ref() == plugins.sql_dialects.get(&self.owner.project())
     }
 }
 
@@ -48,6 +62,7 @@ struct Pending {
 pub(super) struct State {
     /// Prevent a callback from a closed/reopened panel matching a reused pane name.
     epoch: u64,
+    warned: std::collections::BTreeSet<String>,
     /// Provider context shared by this batch of panes.
     source: Option<Source>,
     /// Current requests indexed by pane identity.
@@ -55,13 +70,27 @@ pub(super) struct State {
 }
 
 impl Workspace {
+    /// One scheduler serves plugin panels and built-in history comparisons.
+    fn native_syntax_owner(&self) -> Option<Owner> {
+        if self.file_history.window.is_some() {
+            Some(Owner::History(self.projects.active().plugin_scope))
+        } else {
+            self.plugins
+                .surface
+                .key
+                .clone()
+                .filter(|key| self.plugins.active == Some(key.instance.project))
+                .map(Owner::Plugin)
+        }
+    }
     /// Cancel preview work and clear current colors when their native owner is dismissed.
     pub(super) fn clear_native_preview_syntax(&mut self) {
         let state = &mut self.plugins.native_syntax;
         state.epoch = state.epoch.wrapping_add(1);
         state.source = None;
         state.pending.clear();
-        if let Some(panel) = self.plugins.surface.native_mut() {
+        state.warned.clear();
+        if let Some(panel) = self.native_overlay_mut() {
             for stamp in panel.syntax_stamps() {
                 panel.apply_syntax(&stamp.pane, None);
             }
@@ -74,13 +103,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(owner) = self.plugins.surface.key.clone().filter(|key| {
-            self.plugins.active == Some(key.instance.project) && self.plugins.session.is_some()
-        }) else {
+        let Some(owner) = self
+            .native_syntax_owner()
+            .filter(|_| self.plugins.session.is_some())
+        else {
             self.clear_native_preview_syntax();
             return;
         };
-        let Some(panel) = self.plugins.surface.native() else {
+        let Some(panel) = self.native_overlay() else {
             self.clear_native_preview_syntax();
             return;
         };
@@ -94,11 +124,7 @@ impl Workspace {
         {
             self.clear_native_preview_syntax();
             self.plugins.native_syntax.source = Some(Source {
-                sql_dialect: self
-                    .plugins
-                    .sql_dialects
-                    .get(&owner.instance.project)
-                    .cloned(),
+                sql_dialect: self.plugins.sql_dialects.get(&owner.project()).cloned(),
                 owner,
                 installed: Arc::clone(&self.plugins.view.installed),
                 configurations: Arc::clone(&self.plugins.view.configurations),
@@ -120,7 +146,7 @@ impl Workspace {
             if self.plugins.native_syntax.pending.contains_key(&stamp.pane) {
                 continue;
             }
-            if let Some(panel) = self.plugins.surface.native_mut() {
+            if let Some(panel) = self.native_overlay_mut() {
                 panel.apply_syntax(&stamp.pane, None);
             }
             let requested = stamp.clone();
@@ -144,29 +170,82 @@ impl Workspace {
                         return;
                     };
                     let result = receiver.recv().await;
-                    if let Ok(Ok(data)) = result {
-                        let _ = cx.update(|_, cx| {
-                            let _ = view.update(cx, |workspace, cx| {
-                                if workspace.plugins.native_syntax.epoch == epoch
-                                    && source.current(workspace)
-                                    && let Some(panel) = workspace.plugins.surface.native_mut()
-                                    && panel.syntax_stamps().contains(&requested)
-                                    && panel.apply_syntax(&requested.pane, data.map(Arc::new))
-                                {
+                    let Ok(response) = result else {
+                        return;
+                    };
+                    let status = response.status.clone();
+                    let done = matches!(
+                        status,
+                        SyntaxStatus::Ready | SyntaxStatus::Unavailable | SyntaxStatus::TooLarge
+                    );
+                    let notice = match status {
+                        SyntaxStatus::Unavailable => Some("没有可用的语法高亮提供者".to_owned()),
+                        SyntaxStatus::TooLarge => {
+                            Some("文件超过语法高亮预算，仍可浏览差异".to_owned())
+                        }
+                        SyntaxStatus::Failed if failures == 2 => {
+                            Some("语法高亮暂时失败，将在后台重试".to_owned())
+                        }
+                        SyntaxStatus::Ready if response.truncated => {
+                            Some("语法高亮达到处理预算，部分内容使用普通文字".to_owned())
+                        }
+                        _ => None,
+                    };
+                    let _ = cx.update(|window, cx| {
+                        let _ = view.update(cx, |workspace, cx| {
+                            if workspace.plugins.native_syntax.epoch != epoch
+                                || !source.current(workspace)
+                                || !workspace
+                                    .native_overlay()
+                                    .is_some_and(|panel| panel.syntax_stamps().contains(&requested))
+                            {
+                                return;
+                            }
+                            if status == SyntaxStatus::Ready {
+                                let data = Arc::new(DocumentSyntax {
+                                    grammar: None,
+                                    path: requested.path.clone(),
+                                    version: requested.version,
+                                    highlights: response.highlights,
+                                });
+                                if let Some(panel) = workspace.native_overlay_mut() {
+                                    panel.apply_syntax(&requested.pane, Some(data));
+                                }
+                                cx.notify();
+                            }
+                            if let Some(message) = notice {
+                                let key = format!(
+                                    "{:?}:{:?}:{}",
+                                    requested.path.extension(),
+                                    requested.filetype,
+                                    message
+                                );
+                                if workspace.plugins.native_syntax.warned.insert(key) {
+                                    match &source.owner {
+                                        Owner::Plugin(key) => {
+                                            workspace.warn_native_panel(key.clone(), message)
+                                        }
+                                        Owner::History(_) => {
+                                            workspace.warn_file_history(message, window, cx)
+                                        }
+                                    }
                                     cx.notify();
                                 }
-                            });
+                            }
                         });
+                    });
+                    if done {
                         return;
                     }
-                    if !matches!(result, Ok(Err(PreviewSyntaxError::Busy))) {
+                    if status != SyntaxStatus::Busy {
                         failures += 1;
-                        if failures >= 3 {
-                            return;
-                        }
+                    }
+                    if failures >= 3 {
+                        delay = Duration::from_secs(10);
                     }
                     cx.background_executor().timer(delay).await;
-                    delay = (delay * 2).min(Duration::from_secs(2));
+                    delay =
+                        (delay * 2).min(Duration::from_secs(if failures >= 3 { 10 } else { 2 }));
                 }
             });
             self.plugins
@@ -182,22 +261,37 @@ impl Workspace {
         epoch: u64,
         source: &Source,
         stamp: &NativeSyntaxStamp,
-    ) -> Option<async_channel::Receiver<Result<Option<DocumentSyntax>, PreviewSyntaxError>>> {
+    ) -> Option<async_channel::Receiver<SyntaxResponse>> {
         if self.plugins.native_syntax.epoch != epoch || !source.current(self) {
             return None;
         }
-        let panel = self.plugins.surface.native()?;
+        let panel = self.native_overlay()?;
         if !panel.syntax_stamps().contains(stamp) {
             return None;
         }
-        let document = panel.syntax_document(&stamp.pane)?;
         let (reply, receiver) = async_channel::bounded(1);
-        if let Err(error) = self.plugins.session.as_ref()?.highlight_preview(
-            source.owner.instance.project,
-            document.as_ref().clone(),
+        if stamp.bytes > nanobug_plugin_sdk::syntax::MAX_TEXT_BYTES {
+            let document = nanobug_plugin_sdk::DocumentSnapshot {
+                path: None,
+                opening: stamp.version.0,
+                revision: stamp.version.1,
+                text: String::new(),
+            };
+            let _ = reply.try_send(SyntaxResponse::empty(&document, SyntaxStatus::TooLarge));
+            return Some(receiver);
+        }
+        let document = panel.syntax_document(&stamp.pane)?;
+        if let Err(error) = self.plugins.session.as_ref()?.highlight_syntax(
+            Some(source.owner.project()),
+            SyntaxRequest {
+                document: document.as_ref().clone(),
+                filetype: stamp.filetype.clone(),
+            },
             reply.clone(),
         ) {
-            let _ = reply.try_send(Err(PreviewSyntaxError::Failed(error.to_string())));
+            let mut response = SyntaxResponse::empty(&document, SyntaxStatus::Failed);
+            response.message = Some(error.to_string());
+            let _ = reply.try_send(response);
         }
         Some(receiver)
     }

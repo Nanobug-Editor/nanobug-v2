@@ -59,6 +59,9 @@ struct PageSnapshot {
     layout: PageLayout,
     /// Nested split structure and focused editor.
     splits: EditorSplits,
+    /// Last bottom-terminal text height; older session files use adaptive sizing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    terminal_rows: Option<usize>,
 }
 
 /// Explicit Session exports carry their original root and retain exact Nanobug layout.
@@ -171,6 +174,7 @@ impl ProjectSnapshot {
                     page.layout
                 },
                 splits: Self::persistent_splits(project, page),
+                terminal_rows: page.terminal_rows,
             })
             .collect();
         let editors = pages
@@ -283,6 +287,7 @@ impl ProjectSnapshot {
                 editor_zoomed: false,
                 preview: None,
                 terminal_panel: None,
+                terminal_rows: page.terminal_rows,
                 directory: Default::default(),
             })
             .collect();

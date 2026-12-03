@@ -4,6 +4,7 @@
 mod components;
 mod cursor;
 mod geometry;
+mod graph;
 mod layer;
 mod outline;
 mod pane_geometry;
@@ -45,6 +46,8 @@ pub(in crate::grid) const SHORTCUT_SEPARATOR: &str = " | ";
 
 /// Corner and horizontal rule cells between each side and its padded label.
 const BORDER_LABEL_INSET: usize = 2;
+/// Horizontal offset of standard left-aligned border titles, in text spacing units.
+pub(in crate::grid) const BORDER_TITLE_SHIFT: isize = -(UNITS_PER_COLUMN as isize / 2);
 /// Logical pixels between a key's visible path and its footer caption.
 const KEY_HINT_GAP: f32 = 4.;
 /// Center `hints` within `columns` and return their hit ranges using `cell_width` and `spacing`.
@@ -299,6 +302,8 @@ fn write_grapheme(cells: &mut [Cell], grapheme: &str, mut paint: impl FnMut(&Cel
 struct RowIcon {
     /// Logical column from which the SVG is positioned.
     column: usize,
+    /// Horizontal adjustment in text spacing units, independent of the hit grid.
+    offset_x: isize,
     /// Logical row used to center the icon vertically.
     row: usize,
     /// SVG drawn at the cell anchor.
@@ -327,6 +332,7 @@ impl RowIcon {
     /// Return the icon's slot at panel `origin`, centered in its row using `metrics`.
     /// Right-aligned icons use the raster dimensions at device `scale` to avoid a second fit.
     fn bounds(&self, origin: Point<Pixels>, metrics: Metrics, scale: f32) -> Bounds<Pixels> {
+        let origin = origin + point(metrics.spacing_px(self.offset_x), px(0.));
         let anchor = origin
             + point(
                 px(self.column as f32 * metrics.cw),
@@ -436,6 +442,8 @@ pub struct Frame {
     icons: Vec<RowIcon>,
     /// Guides and rules painted over the row tints, before the icons.
     guides: Vec<GuideSegment>,
+    /// Colored topology paths sharing the list's viewport and fractional scrolling transform.
+    graphs: Vec<graph::GraphPrimitive>,
     /// Tapered badge edges painted over row tints.
     chevrons: Vec<RowChevron>,
     /// Path outlines whose geometry stays independent of the shaped rows.
@@ -495,6 +503,7 @@ impl Frame {
             first_row,
             icons: Vec::new(),
             guides: Vec::new(),
+            graphs: Vec::new(),
             chevrons: Vec::new(),
             outlines: Vec::new(),
             title_columns: 0..0,
@@ -587,6 +596,39 @@ impl Frame {
         spacing: &TextSpacing,
     ) -> usize {
         self.styled_label(y, slot, text, color, spacing, LabelStyle::Text)
+    }
+
+    /// Center a title divider in `columns` on `row`, using `color` and measured `spacing`.
+    pub(in crate::grid) fn title_separator(
+        &mut self,
+        row: usize,
+        columns: Range<usize>,
+        color: u32,
+        spacing: &TextSpacing,
+    ) {
+        self.styled_title_separator(row, columns, color, spacing, LabelStyle::Text);
+    }
+
+    /// Paint a centered divider with `style`; `row`, `columns`, `color` and `spacing`
+    /// use the same grid and font measurements as the adjacent titles.
+    pub(in crate::grid) fn styled_title_separator(
+        &mut self,
+        row: usize,
+        columns: Range<usize>,
+        color: u32,
+        spacing: &TextSpacing,
+        style: LabelStyle,
+    ) {
+        if columns.is_empty() || row >= self.labels.len() {
+            return;
+        }
+        let count = self.labels[row].len();
+        let width = columns.len() * UNITS_PER_COLUMN;
+        self.styled_label(row, columns, "|", color, spacing, style);
+        if self.labels[row].len() > count {
+            let label = self.labels[row].last_mut().expect("retained divider");
+            label.x += width.saturating_sub(label.width()) / 2;
+        }
     }
 
     /// Retain `text` with `color` and `style` inside `slot` on row `y`.
@@ -824,6 +866,7 @@ impl Frame {
     pub fn icon(&mut self, column: usize, row: usize, icon: Icon) {
         self.icons.push(RowIcon {
             column,
+            offset_x: 0,
             row,
             icon,
             placement: IconPlacement::Default,
@@ -841,6 +884,7 @@ impl Frame {
     ) {
         self.icons.push(RowIcon {
             column,
+            offset_x: 0,
             row,
             icon,
             placement: IconPlacement::RightAligned(percent),
@@ -855,7 +899,8 @@ impl Frame {
         key: KeyIcon,
         offset: f32,
     ) {
-        self.image(column, row, key.image, key.canvas(offset));
+        let canvas = key.canvas(offset);
+        self.image(column, row, key.image, canvas);
     }
 
     /// Paint `icon` in a custom `canvas` relative to the left edge of `column` and midpoint of `row`.
@@ -868,6 +913,7 @@ impl Frame {
     ) {
         self.icons.push(RowIcon {
             column,
+            offset_x: 0,
             row,
             icon,
             placement: IconPlacement::Custom(canvas),
@@ -882,10 +928,11 @@ impl Frame {
         spacing: &TextSpacing,
         hints: [(KeyIcon, &str); N],
     ) {
-        let slots = key_hint_slots(self.rows[row].cells.len(), cell_width, spacing, hints);
+        let slots = key_hint_slots(self.rows[row].cells.len(), cell_width, spacing, hints.clone());
         for ((key, caption), slot) in hints.into_iter().zip(slots) {
             let start = slot.start + key.columns(cell_width, KEY_HINT_GAP);
-            self.key_icon(start, row, key, -key.visible_width - KEY_HINT_GAP);
+            let offset = -key.visible_width - KEY_HINT_GAP;
+            self.key_icon(start, row, key, offset);
             self.styled_label(
                 row,
                 start..slot.end,
@@ -898,7 +945,7 @@ impl Frame {
     }
 
     /// Add a trunk at `column` and `row`. `continues` makes it reach the next row.
-    /// `branch_before` adds a horizontal arm that stops before the given icon column.
+    /// `branch_before` adds a horizontal arm that stops before the given content column.
     fn tree_guide(
         &mut self,
         column: usize,
@@ -914,10 +961,10 @@ impl Frame {
             to: (x, middle + usize::from(continues)),
             rule: None,
         });
-        if let Some(icon_column) = branch_before {
+        if let Some(content_column) = branch_before {
             self.guides.push(GuideSegment {
                 from: (x, middle),
-                to: ((x + 2).min(icon_column * 2), middle),
+                to: ((x + 2).min(content_column * 2), middle),
                 rule: None,
             });
         }
@@ -967,6 +1014,8 @@ impl Frame {
     }
 
     /// Draw the focused or inactive outline and optional corner controls, leaving a gap for a visible title.
+    /// `active` selects the ink; `show_controls` and `include_help` select the corner controls.
+    /// `draw_title` paints local columns in that ink and returns the occupied right edge, if any.
     fn draw_border(
         &mut self,
         active: bool,
@@ -987,23 +1036,27 @@ impl Frame {
             .then(|| area.corner_controls(include_help))
             .flatten();
         let columns = area.border_title_columns(controls.as_ref());
-        let mut gaps = EdgeGaps::new();
         let start = columns.start;
+        let mut title = 0..0;
         if !columns.is_empty()
             && let Some(end) = draw_title(self, columns, color)
             && end > start
         {
             self.title_columns = title_hit_columns(start..end);
-            gaps.push(self.title_columns.clone());
+            title = start..end;
         }
+        self.outline_title(area, color, OutlineStyle::Solid, title);
         if let Some(controls) = controls {
             let area = controls.area();
-            gaps.push(area.x..area.x + area.w);
+            self.outlines
+                .last_mut()
+                .expect("visible window outline")
+                .top
+                .push(area.x..area.x + area.w);
             if let Some(help) = controls.help {
                 self.text(help.x + help.w / 2, 0, "?", GOLD, 1);
             }
         }
-        self.outline(area, color, OutlineStyle::Solid, gaps);
     }
 
     /// Draw a titled grid section within `area` in `color`.
@@ -1019,14 +1072,63 @@ impl Frame {
         }
         let local = area.border_title_columns(None);
         let columns = area.x + local.start..area.x + local.end;
-        let gap = (!columns.is_empty())
+        let title = (!columns.is_empty())
             .then(|| {
                 let start = columns.start;
                 let end = draw_title(self, columns);
-                title_hit_columns(start..end)
+                start..end
             })
-            .filter(|gap| !gap.is_empty());
-        self.outline(area, color, OutlineStyle::Solid, gap);
+            .unwrap_or(0..0);
+        self.outline_title(area, color, OutlineStyle::Solid, title);
+    }
+
+    /// Draw a `style` border around `area` in `color`, padding measured `title` columns
+    /// to match tab separators. An empty title leaves the top edge continuous.
+    pub(in crate::grid) fn outline_title(
+        &mut self,
+        area: Rect,
+        color: u32,
+        style: OutlineStyle,
+        title: Range<usize>,
+    ) {
+        if area.w < 2 || area.h < 2 {
+            return;
+        }
+        self.outline(area, color, style, []);
+        // The whole opening moves one column right: the old 1.5-column padding
+        // becomes one column, so its content advances by only half a column.
+        let has_start = self.labels.get(area.y).is_some_and(|labels| {
+            labels
+                .iter()
+                .any(|label| label.x == title.start * UNITS_PER_COLUMN)
+        }) || self
+            .icons
+            .iter()
+            .any(|icon| icon.row == area.y && icon.column == title.start);
+        let shift =
+            if title.start == area.x + BORDER_LABEL_INSET + 2 && !title.is_empty() && has_start {
+                BORDER_TITLE_SHIFT
+            } else {
+                0
+            };
+        if shift != 0 {
+            for label in self.labels.get_mut(area.y).into_iter().flatten() {
+                if (title.start * UNITS_PER_COLUMN..title.end * UNITS_PER_COLUMN).contains(&label.x)
+                {
+                    label.x = label.x.saturating_add_signed(shift);
+                }
+            }
+            for icon in &mut self.icons {
+                if icon.row == area.y && title.contains(&icon.column) {
+                    icon.offset_x += shift;
+                }
+            }
+        }
+        self.outlines
+            .last_mut()
+            .expect("visible outline")
+            .title_shift = shift;
+        self.outlines.last_mut().expect("visible outline").title = title;
     }
 
     /// Retain a stroke for `area` in `color` and `style`, skipping `gaps` in frame-local top columns.
@@ -1043,6 +1145,8 @@ impl Frame {
                 color,
                 style,
                 top: gaps.into_iter().collect(),
+                title: 0..0,
+                title_shift: 0,
                 bottom: EdgeGaps::new(),
                 top_offset: px(0.),
                 bottom_offset: px(0.),
@@ -1108,12 +1212,7 @@ impl Frame {
         }
         let start = (width - heading) / 2;
         self.title_columns = title_hit_columns(start..start + heading);
-        self.outline(
-            area,
-            border,
-            OutlineStyle::Solid,
-            Some(self.title_columns.clone()),
-        );
+        self.outline_title(area, border, OutlineStyle::Solid, start..start + heading);
         self.icon(start, 0, icon);
         self.label(
             0,
@@ -1148,7 +1247,8 @@ mod message_tests {
             let outline = &frame.outlines[0];
             assert_eq!(outline.color, border);
             assert_eq!(outline.style, OutlineStyle::Solid);
-            assert_eq!(outline.top.as_slice(), Some(4..6 + heading).as_slice());
+            assert_eq!(outline.title, 5..5 + heading);
+            assert!(outline.top.is_empty());
             assert!(frame.rows.iter().all(|row| {
                 row.cells
                     .iter()

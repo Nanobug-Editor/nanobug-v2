@@ -1,6 +1,6 @@
 //! Optional cached backdrop for a dialog over retained window content.
 
-use crate::ui::{backdrop::BackdropRaster, theme::style};
+use crate::ui::backdrop::BackdropRaster;
 use gpui::{
     AnyElement, App, Bounds, Corners, IntoElement, Pixels, PlatformTextSystem, RenderImage, Size,
     Styled, Window, canvas, point, px,
@@ -25,6 +25,8 @@ struct CachedBackdrop {
     viewport: Size<Pixels>,
     /// Rounded dialog bounds reserved in the image.
     outline: Bounds<Pixels>,
+    /// Visible source content, positions and device scale used for this snapshot.
+    source_revision: u64,
     /// Whether the image still reflects the window's appearance.
     valid: bool,
     /// Downsampled, blurred workspace texture.
@@ -63,6 +65,7 @@ impl DialogBackdrop {
     pub(crate) fn element(
         &mut self,
         outline: Bounds<Pixels>,
+        source_revision: u64,
         glyphs: &dyn PlatformTextSystem,
         window: &mut Window,
         cx: &App,
@@ -70,14 +73,18 @@ impl DialogBackdrop {
     ) -> AnyElement {
         let viewport = window.viewport_size();
         if !self.cached.as_ref().is_some_and(|backdrop| {
-            backdrop.valid && backdrop.viewport == viewport && backdrop.outline == outline
+            backdrop.valid
+                && backdrop.viewport == viewport
+                && backdrop.outline == outline
+                && backdrop.source_revision == source_revision
         }) {
             let mut raster = BackdropRaster::new(viewport, glyphs, cx.svg_renderer());
             stamp(&mut raster, window);
-            let image = raster.finish(outline, CORNER_RADIUS, style(cx).background());
+            let image = raster.finish(outline, CORNER_RADIUS);
             if let Some(previous) = self.cached.replace(CachedBackdrop {
                 viewport,
                 outline,
+                source_revision,
                 valid: true,
                 image,
             }) {

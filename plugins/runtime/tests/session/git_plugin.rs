@@ -10,17 +10,12 @@ use std::{collections::BTreeMap, process::Command};
 pub(super) fn git(root: &Path, args: &[&str]) -> String {
     let mut command = Command::new("git");
     command.current_dir(root).args(args);
-    #[cfg(windows)]
-    {
+    #[cfg(windows)] {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
     let output = command.output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
@@ -29,61 +24,27 @@ pub(super) fn action(session: &Session, key: &Key, pane: &str, action: &str, arg
     let view = session.view();
     let surface = &view.surfaces[key];
     let panel = surface.frame.panel.as_ref().unwrap();
-    session
-        .send(Action::PanelAction {
-            key: key.clone(),
-            generation: surface.generation,
-            surface_revision: surface.revision,
-            panel_id: panel.id.clone(),
-            panel_revision: panel.revision,
-            pane: pane.into(),
-            action: action.into(),
-            argument,
-        })
-        .unwrap();
+    session.send(Action::PanelAction { key: key.clone(), generation: surface.generation, surface_revision: surface.revision,
+        panel_id: panel.id.clone(), panel_revision: panel.revision, pane: pane.into(), action: action.into(), argument }).unwrap();
 }
 
 /// Wait for a committed native view rather than sleeping for an assumed worker duration.
 pub(super) fn panel(session: &Session, key: &Key, predicate: impl Fn(&Panel) -> bool) -> Arc<View> {
-    wait(session, |view| {
-        view.surfaces
-            .get(key)
-            .and_then(|surface| surface.frame.panel.as_ref())
-            .is_some_and(&predicate)
-    })
+    wait(session, |view| view.surfaces.get(key).and_then(|surface| surface.frame.panel.as_ref()).is_some_and(&predicate))
 }
 
 /// Configure the declared executable through the same atomic setting write used by Apply.
 pub(super) fn configure(session: &Session, namespace: &str) {
-    let record = session
-        .view()
-        .installed
-        .iter()
-        .find(|record| record.release.manifest.identity().namespace() == namespace)
-        .unwrap()
-        .clone();
+    let record = session.view().installed.iter().find(|record| record.release.manifest.identity().namespace() == namespace).unwrap().clone();
     let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .map(|directory| directory.join(if cfg!(windows) { "git.exe" } else { "git" }))
-        .find(|path| path.is_file())
-        .unwrap();
+        .find(|path| path.is_file()).unwrap();
     let (reply, result) = async_channel::bounded(1);
-    session
-        .send(Action::WriteSettings(
-            SettingsWrite::Manifest {
-                namespace: namespace.into(),
-                digest: record.release.digest.clone(),
-                scope: ConfigScope::AllProjects,
-                owner_was_absent: true,
-                fields: vec![SettingPatch {
-                    id: "git-path".into(),
-                    before: BTreeMap::new(),
-                    after: BTreeMap::from([("git-path".into(), json!(executable))]),
-                    restore_snapshot: false,
-                }],
-            },
-            reply,
-        ))
-        .unwrap();
+    session.send(Action::WriteSettings(SettingsWrite::Manifest {
+        namespace: namespace.into(), digest: record.release.digest.clone(), scope: ConfigScope::AllProjects,
+        owner_was_absent: true, fields: vec![SettingPatch { id: "git-path".into(), before: BTreeMap::new(),
+            after: BTreeMap::from([("git-path".into(), json!(executable))]), restore_snapshot: false }],
+    }, reply)).unwrap();
     result.recv_blocking().unwrap().unwrap();
 }
 
@@ -95,10 +56,7 @@ fn installed_git_plugin_reads_references_history_and_diff() {
     let project = project(temp.path(), 1);
     git(&project.root, &["init", "-b", "main"]);
     git(&project.root, &["config", "user.name", "集成测试"]);
-    git(
-        &project.root,
-        &["config", "user.email", "git@example.invalid"],
-    );
+    git(&project.root, &["config", "user.email", "git@example.invalid"]);
     fs::write(project.root.join("中文 文件.txt"), "before\n").unwrap();
     git(&project.root, &["add", "."]);
     git(&project.root, &["commit", "-m", "初始提交"]);
@@ -108,90 +66,52 @@ fn installed_git_plugin_reads_references_history_and_diff() {
     let head = git(&project.root, &["rev-parse", "HEAD"]);
     let session = session(&temp.path().join("profile"), false);
     session.projects(Some(1), vec![project.clone()]);
-    let archive =
-        PathBuf::from(std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").expect("select built Git ZIP"));
-    let namespace = install(&session, archive, "0.1.0");
+    let namespace = super::git_loading::install_current_git(&session);
     configure(&session, &namespace);
     session.send(Action::SetProjectExecution(1, true)).unwrap();
-    let key = Key {
-        namespace: namespace.clone(),
-        instance: Instance {
-            project: 1,
-            module: "git".into(),
-        },
-    };
-    wait(&session, |view| {
-        view.modules.get(&key) == Some(&State::Ready)
-            && view.project_execution.get(&1) == Some(&true)
-    });
-    session
-        .send(Action::Invoke {
-            key: key.clone(),
-            event: PluginEvent::Command {
-                id: "open".into(),
-                argument: Value::Null,
-            },
-            reply: None,
-            timeout: Duration::from_secs(2),
-        })
-        .unwrap();
-    let view = panel(&session, &key, |panel| {
-        panel.panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "refs/heads/main" && row.current)))
-    });
+    let key = Key { namespace: namespace.clone(), instance: Instance { project: 1, module: "git".into() } };
+    wait(&session, |view| view.modules.get(&key) == Some(&State::Ready) && view.project_execution.get(&1) == Some(&true));
+    session.send(Action::Invoke { key: key.clone(), event: PluginEvent::Command { id: "open".into(), argument: Value::Null }, reply: None, timeout: Duration::from_secs(2) }).unwrap();
+    let view = panel(&session, &key, |panel| panel.panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "refs/heads/main" && row.current))));
     let native = view.surfaces[&key].frame.panel.as_ref().unwrap();
     let local = native.panes.iter().find(|pane| pane.id == "local").unwrap();
     if let Content::List { rows, selected, .. } = &local.content {
         assert_eq!(selected.as_deref(), Some("refs/heads/main"));
-        assert!(
-            rows.iter()
-                .any(|row| row.depth == 2 && row.id == "refs/heads/feat/xiaoming/v1.0.8")
-        );
-    } else {
-        panic!("native branch tree expected");
-    }
-    action(
-        &session,
-        &key,
-        "local",
-        "select",
-        json!({"id":"refs/heads/feat/xiaoming/v1.0.8"}),
-    );
-    panel(&session, &key, |panel| {
-        panel.panes.iter().any(|pane| matches!(&pane.content, Content::List { selected, .. } if selected.as_deref() == Some("refs/heads/feat/xiaoming/v1.0.8")))
-    });
-    assert_eq!(
-        git(&project.root, &["symbolic-ref", "HEAD"]),
-        "refs/heads/main"
-    );
-    action(
-        &session,
-        &key,
-        "local",
-        "enter-reference",
-        json!({"id":"refs/heads/feat/xiaoming/v1.0.8"}),
-    );
-    panel(&session, &key, |panel| {
-        panel.panes.iter().any(|pane| {
-            pane.id == "history"
-                && matches!(&pane.content, Content::List { rows, .. } if rows.len() == 2)
-        })
-    });
+        assert!(rows.iter().any(|row| row.depth == 2 && row.id == "refs/heads/feat/xiaoming/v1.0.8"));
+    } else { panic!("native branch tree expected"); }
+    action(&session, &key, "local", "select", json!({"id":"refs/heads/feat/xiaoming/v1.0.8"}));
+    panel(&session, &key, |panel| panel.panes.iter().any(|pane| matches!(&pane.content, Content::List { selected, .. } if selected.as_deref() == Some("refs/heads/feat/xiaoming/v1.0.8"))));
+    assert_eq!(git(&project.root, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    let previous_revision = session.view().surfaces[&key].frame.panel.as_ref().unwrap().revision;
+    action(&session, &key, "local", "enter-reference", json!({"id":"refs/heads/feat/xiaoming/v1.0.8"}));
+    // The default branch already has the same two commits: wait for the newly entered branch frame.
+    panel(&session, &key, |panel| panel.revision > previous_revision && panel.focus.as_deref() == Some("history")
+        && panel.panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content, Content::List { rows, .. } if rows.len() == 2)));
     action(&session, &key, "history", "open-commit", json!({"id":head}));
-    panel(&session, &key, |panel| {
-        panel.panes.iter().any(|pane| pane.id == "files")
-    });
-    action(
-        &session,
-        &key,
-        "files",
-        "open-file",
-        json!({"id":"中文 文件.txt"}),
-    );
-    let view = panel(&session, &key, |panel| {
-        panel.panes.iter().any(|pane| pane.id == "new" && matches!(&pane.content, Content::Text { document } if document.text == "after\nextra\n"))
-    });
+    panel(&session, &key, |panel| panel.focus.as_deref() == Some("files")
+        && panel.panes.iter().any(|pane| pane.id == "new" && matches!(&pane.content, Content::Text { document } if document.text == "after\nextra\n")));
+    action(&session, &key, "files", "open-file", json!({"id":"中文 文件.txt"}));
+    let view = panel(&session, &key, |panel| panel.focus.as_deref() == Some("new")
+        && panel.panes.iter().any(|pane| pane.id == "new" && matches!(&pane.content, Content::Text { document } if document.text == "after\nextra\n")));
     let native = view.surfaces[&key].frame.panel.as_ref().unwrap();
     assert!(native.panes.iter().any(|pane| pane.id == "old" && matches!(&pane.content, Content::Text { document } if document.text == "before\n" && document.read_only)));
+    action(&session, &key, "new", "menu", json!({}));
+    panel(&session, &key, |panel| panel.menu.is_some());
+    action(&session, &key, "@menu", "close-menu", Value::Null);
+    panel(&session, &key, |panel| panel.menu.is_none());
+    action(&session, &key, "@panel", "escape", json!({"focus":"new"}));
+    panel(&session, &key, |panel| panel.focus.as_deref() == Some("files")
+        && panel.panes.iter().any(|pane| pane.id == "files" && matches!(&pane.content, Content::List { selected, .. }
+            if selected.as_deref() == Some("中文 文件.txt"))));
+    action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
+    panel(&session, &key, |panel| panel.focus.as_deref() == Some("history")
+        && !panel.panes.iter().any(|pane| pane.id == "files")
+        && panel.panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content, Content::List { selected, .. }
+            if selected.as_deref() == Some(head.as_str()))));
+    action(&session, &key, "@panel", "escape", json!({"focus":"history"}));
+    panel(&session, &key, |panel| !panel.closed && panel.focus.as_deref() == Some("local")
+        && panel.panes.iter().any(|pane| pane.id == "local" && matches!(&pane.content, Content::List { selected, .. }
+            if selected.as_deref() == Some("refs/heads/feat/xiaoming/v1.0.8"))));
     assert_eq!(git(&project.root, &["rev-parse", "HEAD"]), head);
 }
 
@@ -203,93 +123,33 @@ fn installed_git_plugin_commits_selection_and_clears_only_successful_draft() {
     let project = project(temp.path(), 1);
     git(&project.root, &["init", "-b", "main"]);
     git(&project.root, &["config", "user.name", "Selection Test"]);
-    git(
-        &project.root,
-        &["config", "user.email", "selection@example.invalid"],
-    );
-    for file in ["chosen.txt", "unchecked.txt"] {
-        fs::write(project.root.join(file), "old\n").unwrap();
-    }
+    git(&project.root, &["config", "user.email", "selection@example.invalid"]);
+    for file in ["chosen.txt", "unchecked.txt"] { fs::write(project.root.join(file), "old\n").unwrap(); }
     git(&project.root, &["add", "."]);
     git(&project.root, &["commit", "-m", "base"]);
-    for file in ["chosen.txt", "unchecked.txt"] {
-        fs::write(project.root.join(file), "changed\n").unwrap();
-    }
+    for file in ["chosen.txt", "unchecked.txt"] { fs::write(project.root.join(file), "changed\n").unwrap(); }
     git(&project.root, &["add", "unchecked.txt"]);
     let session = session(&temp.path().join("profile"), false);
     session.projects(Some(1), vec![project.clone()]);
-    let namespace = install(
-        &session,
-        PathBuf::from(std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").unwrap()),
-        "0.1.0",
-    );
+    let namespace = super::git_loading::install_current_git(&session);
     configure(&session, &namespace);
     session.send(Action::SetProjectExecution(1, true)).unwrap();
-    let key = Key {
-        namespace,
-        instance: Instance {
-            project: 1,
-            module: "git".into(),
-        },
-    };
-    wait(&session, |view| {
-        view.modules.get(&key) == Some(&State::Ready)
-            && view.project_execution.get(&1) == Some(&true)
-    });
-    session
-        .send(Action::Invoke {
-            key: key.clone(),
-            event: PluginEvent::Command {
-                id: "open".into(),
-                argument: Value::Null,
-            },
-            reply: None,
-            timeout: Duration::from_secs(2),
-        })
-        .unwrap();
-    panel(&session, &key, |panel| {
-        panel.panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.current)))
-    });
-    session
-        .send(Action::SetDraft(key.clone(), "只提交所选文件".into()))
-        .unwrap();
-    action(
-        &session,
-        &key,
-        "local",
-        "section",
-        json!({"section":"commit"}),
-    );
-    let view = panel(&session, &key, |panel| {
-        panel.panes.iter().any(|pane| pane.id == "work-files")
-    });
+    let key = Key { namespace, instance: Instance { project: 1, module: "git".into() } };
+    wait(&session, |view| view.modules.get(&key) == Some(&State::Ready) && view.project_execution.get(&1) == Some(&true));
+    session.send(Action::Invoke { key: key.clone(), event: PluginEvent::Command { id: "open".into(), argument: Value::Null }, reply: None, timeout: Duration::from_secs(2) }).unwrap();
+    panel(&session, &key, |panel| panel.panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.current))));
+    session.send(Action::SetDraft(key.clone(), "只提交所选文件".into())).unwrap();
+    action(&session, &key, "local", "section", json!({"section":"commit"}));
+    let view = panel(&session, &key, |panel| panel.panes.iter().any(|pane| pane.id == "work-files"));
     let native = view.surfaces[&key].frame.panel.as_ref().unwrap();
     assert!(native.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && item.disabled))));
-    action(
-        &session,
-        &key,
-        "work-files",
-        "check-file",
-        json!({"id":"unstaged:chosen.txt"}),
-    );
-    panel(&session, &key, |panel| {
-        panel.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && !item.disabled)))
-    });
+    action(&session, &key, "work-files", "check-file", json!({"id":"unstaged:chosen.txt"}));
+    panel(&session, &key, |panel| panel.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && !item.disabled))));
     action(&session, &key, "commit-buttons", "commit", Value::Null);
-    wait(&session, |view| {
-        view.surfaces
-            .get(&key)
-            .is_some_and(|surface| surface.draft.is_empty())
-    });
+    wait(&session, |view| view.surfaces.get(&key).is_some_and(|surface| surface.draft.is_empty()));
     assert_eq!(git(&project.root, &["show", "HEAD:chosen.txt"]), "changed");
     assert_eq!(git(&project.root, &["show", "HEAD:unchecked.txt"]), "old");
-    assert_eq!(
-        git(&project.root, &["diff", "--cached", "--name-only"]),
-        "unchecked.txt"
-    );
-    assert_eq!(
-        fs::read_to_string(project.root.join("unchecked.txt")).unwrap(),
-        "changed\n"
-    );
+    assert_eq!(git(&project.root, &["diff", "--cached", "--name-only"]), "unchecked.txt");
+    assert_eq!(fs::read_to_string(project.root.join("unchecked.txt")).unwrap(), "changed\n");
     assert_eq!(git(&project.root, &["rev-list", "--count", "HEAD"]), "2");
 }

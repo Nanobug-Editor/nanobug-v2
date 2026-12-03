@@ -163,7 +163,14 @@ fn preview_highlighting_uses_installed_provider_without_activation_or_lsp() {
             .all(|state| *state == State::Unmatched)
     );
     assert!(view.language_servers.is_empty() && view.document_presentations.is_empty());
-    assert!(view.builtin_syntax.is_empty() && view.surfaces.is_empty());
+    // The ordinary Markdown document can now use the shared built-in service;
+    // a preview must never publish its private snapshot into the editor View.
+    assert!(
+        view.builtin_syntax
+            .values()
+            .all(|syntax| { syntax.path == root.join("README.md") && syntax.version == (1, 1) })
+    );
+    assert!(view.surfaces.is_empty());
     assert!(!view.message.contains("preview output"));
 
     // The reusable worker must create a new guest and execute its query again for another pane.

@@ -1,7 +1,13 @@
 //! Process startup: resolve the initial project, register assets and open the native workspace.
 
+mod plugin_install;
+mod startup;
+
+#[cfg(test)]
+pub(crate) use startup::prepare as prepare_startup_for_test;
+
 use crate::{
-    grid::{Workspace, WorkspaceTabs},
+    grid::Workspace,
     ui::{
         icons::IconCache,
         theme::{AppearanceSettings, GridFont},
@@ -45,6 +51,9 @@ pub(crate) fn set_exit_code(code: i32) {
 pub(crate) fn run() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").into());
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = plugin_install::run_if_requested(&args, &cwd) {
+        std::process::exit(code);
+    }
     let restart = take_restart(&mut args);
     let mut plugins = match nanobug::plugins::session::Options::take(&mut args, &cwd) {
         Ok(options) => options,
@@ -70,18 +79,12 @@ pub(crate) fn run() {
     let restore_sessions = !plugins.isolated();
     #[cfg(feature = "plugin-probe")]
     let restore_sessions = restore_sessions && probe.is_none();
+    let startup_plugins = plugins.clone();
     // The initial documents and Explorer rows use no native window state.
     let projects = std::thread::spawn(move || {
         crate::ui::theme::load_for_editor();
-        if let Some(restart) = restart {
-            WorkspaceTabs::restore_restart(restart, restore_sessions)
-        } else {
-            let paths = args.into_iter().map(|path| cwd.join(path)).collect();
-            (
-                WorkspaceTabs::with_project_sessions(paths, restore_sessions),
-                None,
-            )
-        }
+        let paths = args.into_iter().map(|path| cwd.join(path)).collect();
+        startup::prepare(paths, restart, restore_sessions, &startup_plugins)
     });
     #[cfg(windows)]
     let platform: std::rc::Rc<dyn gpui::Platform> = std::rc::Rc::new(
@@ -144,7 +147,8 @@ pub(crate) fn run() {
         cx.set_global(IconCache::default());
         let geometry_path = restore_sessions.then(|| settings::path().ok()).flatten();
         let (bounds, display_id) = window_geometry::startup(geometry_path.as_deref(), cx);
-        let (projects, startup) = projects.join().expect("startup project preparation");
+        let (projects, startup, blocked_files) =
+            projects.join().expect("startup project preparation");
         let workspace = cx
             .open_window(
                 WindowOptions {
@@ -166,7 +170,7 @@ pub(crate) fn run() {
                         probe.milestone("fonts_registered");
                     }
                     cx.new(|cx| {
-                        let workspace = Workspace::new(
+                        let mut workspace = Workspace::new(
                             projects,
                             glyphs,
                             appearance,
@@ -178,6 +182,9 @@ pub(crate) fn run() {
                             probe,
                         )
                         .with_window_geometry_path(geometry_path);
+                        for path in blocked_files {
+                            workspace.warn_file_open(&path);
+                        }
                         if let Some(trace) = &plugin_trace {
                             trace.mark("workspace_ready", serde_json::Value::Null);
                         }

@@ -32,4 +32,8 @@ let destination = bar.slots.iter()
 
 快捷键帮助和插件页签还可用同模块的 `TitleTabs::new(columns, captions, compact, spacing)` 排列固定标题。用 `visible()` 绘制并用 `tab_at(column)` 命中，空标题保留其索引。
 
+窗口标题采用两列分隔槽，紧凑标题采用一列。用 `separator_columns()` 获取槽宽，并交给 `Frame::title_separator` 居中绘制 `|`，不要用带左右空格的普通文本替代。编辑区文件标签也使用两列分隔槽。分隔槽全部保持不可点击，整组标题最外侧各保留一列可点击留白；底部快捷提示和工作区项目栏沿用各自的分隔规则。
+
 [组件入口](../../src/ui/components/grid_tab_bar/mod.rs) · [编辑区](../../src/grid/windows/editor/header.rs) · [项目标题栏](../../src/grid/workspace/tabs.rs) · [编号页](../../src/grid/workspace/tabs/pages.rs)
+
+编辑区文件标题的原生鼠标命中使用 `EditorHeader::target_at_position`：分隔槽内竖线左侧空白归左侧文件，右侧空白归右侧文件，仅竖线的细窄区域无动作。此判断在像素坐标下完成，不能使用整列 `hit` 范围排除整个分隔槽；左键切换和中键关闭共用此规则。

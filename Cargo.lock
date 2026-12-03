@@ -733,6 +733,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstr"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2231,6 +2240,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gix-imara-diff"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23347fa4a29a440eebf045d0bc21da465c0dc70434c2a4bcdfcc658f16c9e27e"
+dependencies = [
+ "bstr",
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "gl_generator"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3641,6 +3660,7 @@ dependencies = [
  "async-channel",
  "dirs",
  "ego-tree",
+ "embed-resource",
  "encoding_rs",
  "futures-channel",
  "gpui-pre",
@@ -3654,6 +3674,7 @@ dependencies = [
  "keyring-core",
  "libc",
  "lyon_path",
+ "nanobug-comparison",
  "nanobug-plugin-sdk",
  "nanobug-probe-wire",
  "objc2-core-foundation",
@@ -3663,6 +3684,7 @@ dependencies = [
  "pulldown-cmark",
  "raw-window-handle",
  "regex",
+ "resvg",
  "roxmltree 0.20.0",
  "rustix",
  "rustybuzz",
@@ -3677,6 +3699,7 @@ dependencies = [
  "spellbook",
  "sqlformat",
  "tempfile",
+ "time",
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "trash",
@@ -3693,6 +3716,16 @@ dependencies = [
  "zbus",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "nanobug-comparison"
+version = "0.1.0"
+dependencies = [
+ "gix-imara-diff",
+ "serde",
+ "sha2 0.10.9",
+ "similar",
 ]
 
 [[package]]
@@ -3739,6 +3772,8 @@ dependencies = [
 name = "nanobug-plugin-sdk"
 version = "1.0.0"
 dependencies = [
+ "nanobug-comparison",
+ "roxmltree 0.20.0",
  "serde",
  "serde_json",
 ]
@@ -3938,6 +3973,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
 dependencies = [
  "hermit-abi",
+ "libc",
+]
+
+[[package]]
+name = "num_threads"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
+dependencies = [
  "libc",
 ]
 
@@ -5763,6 +5807,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
+
+[[package]]
 name = "simplecss"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6187,7 +6237,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
+ "libc",
  "num-conv",
+ "num_threads",
  "powerfmt",
  "serde_core",
  "time-core",

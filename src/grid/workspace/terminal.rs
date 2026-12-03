@@ -1,16 +1,16 @@
 //! Connect the retained terminal buffer to native keys, clipboard, IME and PTY events.
 
-use super::{Workspace, keyboard::PendingPrefix, layout::Focus, projects::SplitDocument};
+use super::{Workspace, keyboard::mapping_fallback_event, layout::Focus, projects::SplitDocument};
 use crate::grid::render::Rect;
 use crate::grid::windows::{
     editor::EditorWindow,
     terminal::{KeyResult, Terminal},
 };
 use alacritty_terminal::event::Event;
-use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Modifiers, Window};
+use gpui::{ClipboardItem, Context, KeyDownEvent, Modifiers, Window};
 use nanobug::{
     i18n,
-    vim::{Action, Mode, PendingMappingHint, SequenceHint, TerminalStroke},
+    vim::{Action, Mode, PendingMappingHint, RegisterKind, SequenceHint, TerminalStroke},
 };
 use std::path::PathBuf;
 use unicode_segmentation::UnicodeSegmentation;
@@ -38,7 +38,7 @@ impl Workspace {
                 return;
             }
         }
-        let area = EditorWindow::body(self.active_editor_area());
+        let area = EditorWindow::terminal_viewport(self.active_editor_area()).cells;
         let directory = self.ex_current_dir().to_owned();
         let number = match self.start_terminal_session(directory, command, area, window, cx) {
             Ok(number) => number,
@@ -136,7 +136,7 @@ impl Workspace {
             let reveal_editor = project.hidden_pane == Some(Focus::Editor);
             if reveal_editor {
                 project.hidden_pane = None;
-                self.update_layout(window);
+                self.update_layout(window, cx);
             }
             if let Err(error) = self.open_terminal_panel(now, window, cx) {
                 if reveal_editor {
@@ -170,7 +170,7 @@ impl Workspace {
             None => self.start_terminal_session(
                 project.root.clone(),
                 None,
-                EditorWindow::body(bounds),
+                EditorWindow::terminal_viewport(bounds).cells,
                 window,
                 cx,
             )?,
@@ -218,6 +218,7 @@ impl Workspace {
     /// Return the terminal when the active editor, rather than a popup or Ex prompt, owns keys.
     pub(super) fn terminal_keys_active(&self) -> bool {
         !self.modal_open()
+            && self.file_history.window.is_none()
             && self.projects.active_project().is_some_and(|project| {
                 project.focus == Focus::Editor
                     && project.editor.terminal().is_some()
@@ -233,8 +234,8 @@ impl Workspace {
         self.projects.active().editor.terminal()?.sequence_hint()
     }
 
-    /// Return the current terminal input layer when it can receive a mapped sequence.
-    fn mapped_terminal_editor(&self) -> Option<&EditorWindow> {
+    /// Return the focused editor while its terminal accepts live input.
+    pub(super) fn terminal_input_editor(&self) -> Option<&EditorWindow> {
         if !self.terminal_keys_active() {
             return None;
         }
@@ -244,24 +245,26 @@ impl Workspace {
 
     /// Identify the terminal prefix using the ordinary workspace mapping timer.
     pub(super) fn terminal_mapping_token(&self) -> Option<(u64, u64)> {
-        self.mapped_terminal_editor()?
-            .vim()
-            .terminal_mapping_token()
+        self.terminal_input_editor()?.vim().terminal_mapping_token()
     }
 
     /// Show reachable terminal mappings in the same localized 150 ms popup as other modes.
     pub(super) fn terminal_mapping_hint(&self) -> Option<PendingMappingHint> {
-        let editor = self.mapped_terminal_editor()?;
+        let editor = self.terminal_input_editor()?;
         editor.vim().terminal_mapping_hint(editor.register())
     }
 
     /// Resume this editor's child input after its single temporary Normal command.
-    pub(super) fn finish_terminal_normal(&mut self) {
-        if let Some(project) = self.projects.active_project_mut()
-            && !project.editor.vim().accepts_text()
-            && let Some(term) = project.editor.terminal_mut()
+    pub(super) fn finish_terminal_normal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal_keys_active()
+            && self
+                .projects
+                .active_mut()
+                .editor
+                .terminal_mut()
+                .is_some_and(Terminal::finish_normal)
         {
-            term.finish_normal();
+            self.sync(window, cx);
         }
     }
 
@@ -274,7 +277,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if pasted {
-            self.finish_terminal_mapping(window, cx);
+            if let Some((opening, _)) = self.terminal_mapping_token() {
+                self.finish_terminal_mapping(window, cx);
+                if self
+                    .terminal_input_editor()
+                    .is_none_or(|editor| editor.vim().doc.opening != opening)
+                {
+                    return;
+                }
+            }
             if let Some(terminal) = self
                 .projects
                 .active_project_mut()
@@ -284,7 +295,7 @@ impl Workspace {
             }
             return;
         }
-        let Some(editor) = self.mapped_terminal_editor() else {
+        let Some(editor) = self.terminal_input_editor() else {
             return;
         };
         if !editor.vim().has_terminal_mappings(editor.register()) {
@@ -299,7 +310,7 @@ impl Workspace {
         let opening = editor.vim().doc.opening;
         for key in text.graphemes(true) {
             if self
-                .mapped_terminal_editor()
+                .terminal_input_editor()
                 .is_none_or(|editor| editor.vim().doc.opening != opening)
             {
                 break;
@@ -349,7 +360,7 @@ impl Workspace {
         true
     }
 
-    /// Deliver literal mapped keys or <Cmd> to the originating terminal view.
+    /// Run mapping output in its original terminal and return unmatched chords to the workspace.
     fn deliver_terminal_strokes(
         &mut self,
         opening: u64,
@@ -361,12 +372,16 @@ impl Workspace {
             let Some(editor) = self
                 .projects
                 .active_project_mut()
+                .filter(|project| project.focus == Focus::Editor)
                 .map(|project| &mut project.editor)
                 .filter(|editor| editor.vim().doc.opening == opening)
             else {
                 return;
             };
             match stroke {
+                TerminalStroke::UnmappedChord(key) => {
+                    self.dispatch_workspace_key(&mapping_fallback_event(&key), window, cx);
+                }
                 TerminalStroke::Command(command) => {
                     self.run_vim(
                         |vim, register| vim.execute_ex_line(&command, register),
@@ -378,11 +393,9 @@ impl Workspace {
                     let Some(terminal) = editor.terminal_mut() else {
                         return;
                     };
-                    match terminal.key(&native_terminal_stroke(&text)) {
+                    match terminal.key(&mapping_fallback_event(&text).keystroke) {
                         KeyResult::Text => terminal.commit(&text, false),
-                        KeyResult::Copy(text) => {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text))
-                        }
+                        KeyResult::Copy(text, kind) => self.copy_terminal_selection(text, kind, cx),
                         KeyResult::Paste => {
                             if let Some(text) =
                                 cx.read_from_clipboard().and_then(|item| item.text())
@@ -393,12 +406,56 @@ impl Workspace {
                         KeyResult::Command => {
                             self.run_vim(|vim, register| vim.key(":", register), window, cx)
                         }
+                        KeyResult::Search { key, count } => {
+                            self.search_terminal(key, count, window, cx)
+                        }
                         KeyResult::Close => return,
                         KeyResult::Consume => {}
                     }
                 }
             }
         }
+    }
+
+    /// Use the standard Vim prompt, history and motion rules to search the focused terminal.
+    fn search_terminal(
+        &mut self,
+        key: char,
+        count: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.projects
+            .active_mut()
+            .editor
+            .prepare_terminal_search(key);
+        self.run_vim(
+            |vim, register| {
+                if let Some(count) = count {
+                    for digit in count.to_string().chars() {
+                        vim.key(&digit.to_string(), register);
+                    }
+                }
+                vim.key(&key.to_string(), register)
+            },
+            window,
+            cx,
+        );
+        self.finish_terminal_normal(window, cx);
+    }
+
+    /// Make a terminal yank available to ordinary Vim puts and native clipboard pastes.
+    fn copy_terminal_selection(
+        &mut self,
+        text: String,
+        kind: RegisterKind,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        self.projects.active_mut().editor.edit(|_, register| {
+            register.yank(text, kind);
+            Action::None
+        });
     }
 
     /// Intercept a terminal's `event`, retaining native text handling when requested by the PTY.
@@ -412,31 +469,12 @@ impl Workspace {
         if !self.terminal_keys_active() {
             return None;
         }
-        let input = self.projects.active().editor.terminal()?.accepts_text();
-        // Physical nontext keys can map immediately. Printable keys reach the matcher only
-        // after native composition commits, just like other insert-style input surfaces.
-        if input
-            && let Some(key) = EditorWindow::mapping_key_token(&event.keystroke, true)
-            && self.apply_terminal_mapping_key(key, window, cx)
-        {
-            self.sync(window, cx);
-            return Some(true);
-        }
-        if self.terminal_panel_key(event, window, cx) {
-            return Some(true);
-        }
-        if !input && self.dispatch_window_key(event, window, cx) {
-            if !matches!(self.prefix, Some(PendingPrefix::Window(_))) {
-                self.finish_terminal_normal();
-                self.sync(window, cx);
-            }
-            return Some(true);
-        }
         let project = self.projects.active_mut();
         match project.editor.terminal_mut()?.key(&event.keystroke) {
             KeyResult::Text => return Some(false),
             KeyResult::Command => return None,
-            KeyResult::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            KeyResult::Search { key, count } => self.search_terminal(key, count, window, cx),
+            KeyResult::Copy(text, kind) => self.copy_terminal_selection(text, kind, cx),
             KeyResult::Paste => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     project.editor.composition_mut().clear();
@@ -455,30 +493,22 @@ impl Workspace {
         self.sync(window, cx);
         Some(true)
     }
-}
 
-/// Convert a modal key token back to the physical form understood by the PTY encoder.
-fn native_terminal_stroke(mut token: &str) -> Keystroke {
-    let mut modifiers = Modifiers::default();
-    while let Some((modifier, tail)) = token.split_once('+') {
-        match modifier {
-            "Ctrl" => modifiers.control = true,
-            "Alt" => modifiers.alt = true,
-            "Shift" => modifiers.shift = true,
-            _ => break,
+    /// Give explicit terminal mappings first use of physical chords. Printable input maps on IME commit.
+    pub(super) fn terminal_mapping_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.terminal_input_editor().is_some()
+            && let Some(key) = EditorWindow::mapping_key_token(&event.keystroke, true)
+            && self.apply_terminal_mapping_key(key, window, cx)
+        {
+            self.sync(window, cx);
+            return true;
         }
-        token = tail;
-    }
-    let key_char = (token.graphemes(true).count() == 1).then(|| token.to_owned());
-    modifiers.shift |= token.len() == 1 && token.as_bytes()[0].is_ascii_uppercase();
-    Keystroke {
-        key: if token == " " {
-            "space".into()
-        } else {
-            token.to_ascii_lowercase()
-        },
-        key_char,
-        modifiers,
+        false
     }
 }
 
@@ -487,7 +517,7 @@ mod tests {
     use super::*;
     use crate::grid::workspace::native_test;
     use anyhow::{Context as _, Result, ensure};
-    use gpui::{AppContext, EntityInputHandler, Keystroke};
+    use gpui::{AppContext, EntityInputHandler, Keystroke, MouseButton, MouseDownEvent};
     use nanobug::plugins::session::Options;
     use std::{
         fs,
@@ -534,7 +564,7 @@ mod tests {
         fs::create_dir(&root)?;
         fs::write(root.join("README.md"), "first file\n")?;
         fs::write(root.join("notes.txt"), "second file\n")?;
-        let reported_rows = root.join("terminal-rows.txt");
+        let reported_size = root.join("terminal-size.txt");
         let options = Options::take(&mut vec!["--no-plugins".into()], temporary.path())?;
         native_test::run_async(
             root,
@@ -547,8 +577,9 @@ mod tests {
                 app.background_executor()
                     .timer(Duration::from_millis(60))
                     .await;
-                let (buffer, other) = app.update(|app| {
-                    handle.update(app, |workspace, window, cx| -> Result<_> {
+                let (buffer, other, columns) =
+                    app.update(|app| {
+                        handle.update(app, |workspace, window, cx| -> Result<_> {
                         workspace.sync(window, cx);
                         ex(workspace, "vsplit notes.txt", window, cx)?;
                         let original = workspace.editor_rects();
@@ -571,10 +602,36 @@ mod tests {
                         let bottom = workspace.active_editor_area();
                         ensure!(bottom.x == editor.x && bottom.w == editor.w);
                         ensure!(bottom.y + bottom.h == editor.y + editor.h);
-                        let rows = EditorWindow::body(bottom).h;
+                        let body = EditorWindow::body(bottom);
+                        let text = project.editor.text_area(bottom);
+                        ensure!(text.w + 1 == body.w, "both margins together use one column");
+                        let mut cropped = workspace.layout;
+                        cropped.visible_cols = body.x + 5;
                         ensure!(
-                            rows == 8,
-                            "expected 8 text rows inside the border, got {rows}"
+                            cropped.visible_region(text).w == 4,
+                            "the PTY only counts whole visible columns"
+                        );
+                        let [_, layer] = project.editor.content_layers(
+                            bottom,
+                            workspace.metrics,
+                            &workspace.editor_panels.numbers,
+                            &workspace.editor_panels.text,
+                        );
+                        let clip = layer.clip.context("terminal text clip")?;
+                        let interior = body.pixels(workspace.metrics);
+                        for gap in [
+                            clip.left() - interior.left(),
+                            interior.right() - clip.right(),
+                        ] {
+                            ensure!(
+                                (f32::from(gap) / workspace.metrics.cw - 0.5).abs() < 0.001,
+                                "each side of the terminal text needs half a cell of padding"
+                            );
+                        }
+                        let rows = body.h;
+                        ensure!(
+                            rows == (EditorWindow::body(editor).h / 3).clamp(4, 12),
+                            "initial terminal height should follow the available rows, got {rows}"
                         );
                         ensure!(workspace.layout.tree == explorer && explorer.h > bottom.h);
                         let rects = workspace.editor_rects();
@@ -598,12 +655,49 @@ mod tests {
                             .find(|(id, _)| *id != source)
                             .context("other file")?
                             .0;
-                        let report_height = concat!(
+                        press(workspace, "escape", window, cx)?;
+                        ex(workspace, "resize 1", window, cx)?;
+                        ensure!(EditorWindow::body(workspace.active_editor_area()).h == 2);
+                        press(workspace, "ctrl-/", window, cx)?;
+                        let mut restored =
+                            crate::grid::workspace::projects::WorkspaceTabs::new(Vec::new());
+                        restored.restore_ex_session(
+                            &workspace.projects.active().ex_session_snapshot()?,
+                        )?;
+                        let compact = Rect { h: 8, ..editor };
+                        let bounds = restored.active().terminal_panel_bounds(compact)
+                            .context("small remembered terminal fits below the editors")?;
+                        ensure!(EditorWindow::body(bounds).h == 2);
+                        press(workspace, "ctrl-/", window, cx)?;
+                        ensure!(EditorWindow::body(workspace.active_editor_area()).h == 2);
+                        press(workspace, "escape", window, cx)?;
+                        ex(workspace, "resize 99", window, cx)?;
+                        ensure!(EditorWindow::body(workspace.active_editor_area()).h > 12);
+                        ex(workspace, "resize 3", window, cx)?;
+                        ensure!(EditorWindow::body(workspace.active_editor_area()).h == 3);
+                        let edge = workspace.active_editor_area();
+                        let divider = workspace
+                            .projects
+                            .active()
+                            .splits()
+                            .divider_at(
+                                editor,
+                                crate::grid::workspace::editor_splits::SplitAxis::Rows,
+                                edge.x,
+                                edge.y,
+                            )
+                            .context("terminal divider")?;
+                        ensure!(workspace.move_editor_divider(divider, edge.x, edge.y - 13));
+                        workspace.sync(window, cx);
+                        ensure!(EditorWindow::body(workspace.active_editor_area()).h == 16);
+                        press(workspace, "i", window, cx)?;
+                        let report_size = concat!(
                             "powershell.exe -NoProfile -Command \"",
-                            "[IO.File]::WriteAllText('terminal-rows.txt',",
-                            "[Console]::WindowHeight.ToString())\"",
+                            "[Console]::Write(('terminal output' + [Environment]::NewLine) * 30); ",
+                            "[IO.File]::WriteAllText('terminal-size.txt',",
+                            "('{0}x{1}' -f [Console]::WindowWidth, [Console]::WindowHeight))\"",
                         );
-                        workspace.replace_text_in_range(None, report_height, window, cx);
+                        workspace.replace_text_in_range(None, report_size, window, cx);
                         press(workspace, "enter", window, cx)?;
                         workspace.replace_and_mark_text_in_range(
                             None,
@@ -623,21 +717,35 @@ mod tests {
                         ensure!(project.terminal(buffer).is_some_and(|term| !term.exited()));
                         ensure!(!workspace.accepts_text_input(window, cx));
                         ensure!(workspace.marked_text_range(window, cx).is_none());
-                        Ok((buffer, other))
+                        Ok((buffer, other, text.w))
                     })
-                })??;
+                    })??;
 
                 let deadline = Instant::now() + Duration::from_secs(10);
                 loop {
-                    if let Ok(text) = fs::read_to_string(&reported_rows)
-                        && let Ok(rows) = text.trim().parse::<usize>()
+                    if let Ok(size) = fs::read_to_string(&reported_size)
+                        && !size.is_empty()
                     {
-                        ensure!(rows == 8, "the Windows console reported {rows} text rows");
-                        break;
+                        ensure!(
+                            size == format!("{columns}x16"),
+                            "the Windows console reported {size}"
+                        );
+                        let scrolled = app.update(|app| {
+                            handle.update(app, |workspace, _, _| {
+                                workspace
+                                    .projects
+                                    .active()
+                                    .terminal(buffer)
+                                    .is_some_and(|term| term.line_count() >= 30)
+                            })
+                        })?;
+                        if scrolled {
+                            break;
+                        }
                     }
                     ensure!(
                         Instant::now() < deadline,
-                        "the hidden shell did not report its height"
+                        "the hidden shell did not report its height and produce scrollback"
                     );
                     app.background_executor()
                         .timer(Duration::from_millis(25))
@@ -650,6 +758,7 @@ mod tests {
                         ensure!(
                             workspace.projects.active().editor.vim().doc.buffer_number() == buffer
                         );
+                        ensure!(EditorWindow::body(workspace.active_editor_area()).h == 16);
                         ensure!(workspace.accepts_text_input(window, cx));
                         let panel = workspace.projects.active().active_editor_id();
                         ensure!(workspace.focus_editor_pane(other, window, cx));
@@ -665,12 +774,205 @@ mod tests {
                         );
                         press(workspace, "ctrl-/", window, cx)?;
                         ensure!(workspace.projects.active().focus == Focus::Manager);
+
+                        let area = workspace.visible_editor_region();
+                        let mut restored =
+                            crate::grid::workspace::projects::WorkspaceTabs::new(Vec::new());
+                        restored.restore_ex_session(
+                            &workspace.projects.active().ex_session_snapshot()?,
+                        )?;
+                        let bounds = restored
+                            .active()
+                            .terminal_panel_bounds(area)
+                            .context("restored panel height")?;
+                        ensure!(EditorWindow::body(bounds).h == 16);
+                        press(workspace, "ctrl-/", window, cx)?;
+                        press(workspace, "escape", window, cx)?;
+                        ex(workspace, "close", window, cx)?;
+                        ensure!(workspace.editor_rects().len() == 2);
+                        press(workspace, "ctrl-/", window, cx)?;
+                        ensure!(EditorWindow::body(workspace.active_editor_area()).h == 16);
                         Ok(())
                     })
                 })??;
                 Ok(())
             },
         )
+    }
+
+    /// Route workspace navigation from both input and review in a real bottom terminal.
+    #[test]
+    #[ignore = "requires Windows DirectWrite and ConPTY"]
+    fn native_terminal_honors_workspace_shortcuts() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("project");
+        fs::create_dir(&root)?;
+        fs::write(root.join("README.md"), "editor pane\n")?;
+        let options = Options::take(&mut vec!["--no-plugins".into()], temporary.path())?;
+        native_test::run_async(
+            root,
+            options,
+            |workspace| workspace.projects.active_mut().focus_pane(Focus::Editor),
+            async move |handle, app| {
+                app.update_window(handle.into(), |_, window, _| {
+                    window.resize(gpui::size(gpui::px(960.), gpui::px(800.)));
+                })?;
+                app.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                app.update(|app| handle.update(app, check_terminal_workspace_shortcuts))?
+            },
+        )
+    }
+
+    /// Exercise the real dispatcher with a bottom terminal, then with the same buffer in a split.
+    fn check_terminal_workspace_shortcuts(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Result<()> {
+        workspace.sync(window, cx);
+        let file = workspace.projects.active().active_editor_id();
+        press(workspace, "ctrl-/", window, cx)?;
+        let terminal = workspace.projects.active().active_editor_id();
+        ensure!(
+            file != terminal && workspace.accepts_native_text(),
+            "open bottom terminal in input mode: {}",
+            workspace.projects.active().status
+        );
+        let number = workspace.projects.active().editor.vim().doc.buffer_number();
+        for key in ["space", "\\", "ctrl-j", "ctrl-l"] {
+            press(workspace, key, window, cx)?;
+            ensure!(
+                workspace.prefix.is_none()
+                    && workspace.accepts_native_text()
+                    && workspace.projects.active().active_editor_id() == terminal,
+                "{key} at the bottom-right edge"
+            );
+        }
+        let height = EditorWindow::body(workspace.active_editor_area()).h;
+        press(workspace, "ctrl-down", window, cx)?;
+        ensure!(EditorWindow::body(workspace.active_editor_area()).h == height - 2);
+        press(workspace, "ctrl-up", window, cx)?;
+        ensure!(
+            EditorWindow::body(workspace.active_editor_area()).h == height
+                && workspace.accepts_native_text()
+        );
+
+        press(workspace, "f5", window, cx)?;
+        ensure!(workspace.projects.active().status == i18n::text("workspace.project_refreshed"));
+        press(workspace, "f6", window, cx)?;
+        let effect = workspace.projects.active().status.clone();
+        press(workspace, "shift-f6", window, cx)?;
+        ensure!(workspace.projects.active().status != effect && workspace.accepts_native_text());
+        press(workspace, "f7", window, cx)?;
+        ensure!(workspace.projects.active().status == i18n::text("cursor.config_reloaded"));
+        for keys in [&["f5"][..], &["space", "escape"][..]] {
+            press(workspace, "ctrl-\\", window, cx)?;
+            press(workspace, "ctrl-o", window, cx)?;
+            ensure!(!workspace.accepts_native_text());
+            for key in keys {
+                press(workspace, key, window, cx)?;
+            }
+            ensure!(
+                workspace.accepts_native_text(),
+                "resume terminal input after one workspace command {keys:?}"
+            );
+        }
+        workspace.replace_and_mark_text_in_range(None, "zhong", Some(5..5), window, cx);
+        press(workspace, "ctrl-k", window, cx)?;
+        ensure!(
+            workspace.projects.active().active_editor_id() == file,
+            "Ctrl+k from the terminal input must focus the editor above"
+        );
+        ensure!(workspace.marked_text_range(window, cx).is_none());
+        press(workspace, "ctrl-j", window, cx)?;
+        ensure!(workspace.projects.active().active_editor_id() == terminal);
+        press(workspace, "escape", window, cx)?;
+        press(workspace, "ctrl-h", window, cx)?;
+        ensure!(workspace.projects.active().focus == Focus::Manager);
+        press(workspace, "ctrl-l", window, cx)?;
+        ensure!(
+            workspace.projects.active().focus == Focus::Editor
+                && workspace.projects.active().active_editor_id() == terminal
+        );
+
+        press(workspace, "ctrl-k", window, cx)?;
+        ex(workspace, "rightbelow vsplit", window, cx)?;
+        let right = workspace.projects.active().active_editor_id();
+        press(workspace, "ctrl-h", window, cx)?;
+        ensure!(workspace.projects.active().active_editor_id() == file);
+        ex(workspace, &format!("buffer {number}"), window, cx)?;
+        ensure!(workspace.projects.active().editor.terminal().is_some());
+        for (key, destination) in [("ctrl-l", right), ("ctrl-j", terminal)] {
+            press(workspace, "i", window, cx)?;
+            press(workspace, key, window, cx)?;
+            ensure!(
+                workspace.projects.active().active_editor_id() == destination,
+                "{key} from a terminal split"
+            );
+            ensure!(workspace.focus_editor_pane(file, window, cx));
+        }
+
+        press(workspace, "escape", window, cx)?;
+        press(workspace, "space", window, cx)?;
+        press(workspace, "?", window, cx)?;
+        ensure!(
+            workspace.help.is_open(),
+            "terminal Normal mode uses the workspace leader"
+        );
+        press(workspace, "escape", window, cx)?;
+        for key in ["space", "p", "a"] {
+            press(workspace, key, window, cx)?;
+        }
+        ensure!(workspace.projects.start().is_some() && workspace.projects.len() == 2);
+        press(workspace, "alt-h", window, cx)?;
+        ensure!(workspace.projects.active().editor.terminal().is_some());
+        press(workspace, "i", window, cx)?;
+        press(workspace, "alt-l", window, cx)?;
+        ensure!(
+            workspace.projects.start().is_some(),
+            "Alt+l must switch tabs from terminal input"
+        );
+        press(workspace, "alt-k", window, cx)?;
+        press(workspace, "ctrl-alt-end", window, cx)?;
+        ensure!(
+            workspace.projects.selected == 1
+                && workspace.projects.active().editor.terminal().is_some()
+        );
+        press(workspace, "ctrl-alt-h", window, cx)?;
+        ensure!(workspace.projects.selected == 0);
+
+        press(workspace, "escape", window, cx)?;
+        ex(workspace, "tnoremap xx <Esc>", window, cx)?;
+        press(workspace, "i", window, cx)?;
+        workspace.replace_text_in_range(None, "x", window, cx);
+        ensure!(workspace.terminal_mapping_hint().is_some());
+        press(workspace, "ctrl-l", window, cx)?;
+        ensure!(
+            workspace.projects.active().active_editor_id() == right,
+            "an unmatched terminal mapping prefix must release the workspace shortcut"
+        );
+        press(workspace, "ctrl-h", window, cx)?;
+        ex(workspace, "tnoremap <C-l>z <Esc>", window, cx)?;
+        press(workspace, "i", window, cx)?;
+        press(workspace, "ctrl-l", window, cx)?;
+        ensure!(workspace.terminal_mapping_hint().is_some());
+        workspace.replace_text_in_range(None, "z", window, cx);
+        ensure!(
+            workspace.projects.active().active_editor_id() == file
+                && !workspace.accepts_native_text(),
+            "an explicit terminal mapping takes precedence when completed"
+        );
+        press(workspace, "i", window, cx)?;
+        press(workspace, "ctrl-l", window, cx)?;
+        ensure!(workspace.terminal_mapping_hint().is_some());
+        workspace.finish_terminal_mapping(window, cx);
+        ensure!(
+            workspace.projects.active().active_editor_id() == right,
+            "a timed-out mapping must replay a held workspace chord"
+        );
+        Ok(())
     }
 
     /// Match native terminal chords and committed text using the ordinary hint and timeout state.
@@ -692,9 +994,8 @@ mod tests {
                         ex(workspace, "tmap <F8> <Cmd>set ignorecase<CR>", window, cx)?;
                         ex(workspace, r"tnoremap jj <C-\><C-n>", window, cx)?;
                         ex(workspace, "terminal pause", window, cx)?;
-                        press(workspace, "i", window, cx)?;
                         ensure!(
-                            workspace.mapped_terminal_editor().is_some(),
+                            workspace.terminal_input_editor().is_some(),
                             "Terminal input before mapping"
                         );
                         press(workspace, "f8", window, cx)?;
@@ -706,14 +1007,14 @@ mod tests {
                         ensure!(hint.prefix == "j" && hint.continuations[0].keys == "j");
                         ensure!(workspace.mapping_timer.is_some());
                         workspace.replace_text_in_range(None, "j", window, cx);
-                        ensure!(workspace.mapped_terminal_editor().is_none());
+                        ensure!(workspace.terminal_input_editor().is_none());
                         ensure!(workspace.terminal_mapping_hint().is_none());
                         ex(workspace, "tunmap jj", window, cx)?;
                         ex(workspace, "tmapclear", window, cx)?;
                         press(workspace, "i", window, cx)?;
                         workspace.replace_text_in_range(None, "jj", window, cx);
                         ensure!(
-                            workspace.mapped_terminal_editor().is_some(),
+                            workspace.terminal_input_editor().is_some(),
                             "Terminal input after removing mappings"
                         );
                         ensure!(workspace.terminal_mapping_hint().is_none());
@@ -760,6 +1061,7 @@ mod tests {
                         let original = project.active_editor_id();
                         let number = project.editor.vim().doc.buffer_number();
                         ensure!(original != source && project.terminal(number).is_some());
+                        press(workspace, "escape", window, cx)?;
                         ex(workspace, &format!("sbuffer {number}"), window, cx)?;
                         let project = workspace.projects.active();
                         let mirror = project.active_editor_id();
@@ -768,6 +1070,7 @@ mod tests {
                         );
                         ensure!(project.editor.vim().doc.buffer_number() == number);
                         ensure!(project.editor.terminal().is_some());
+                        press(workspace, "escape", window, cx)?;
                         let now = workspace.scroll_epoch.elapsed().as_secs_f64();
                         workspace
                             .projects
@@ -839,7 +1142,7 @@ mod tests {
                             .projects
                             .active_mut()
                             .focus_editor_by_id(preview, now);
-                        press(workspace, "i", window, cx)?;
+                        ensure!(workspace.accepts_text_input(window, cx));
                         workspace.replace_text_in_range(None, "preview input", window, cx);
                         press(workspace, "enter", window, cx)?;
                         press(workspace, "ctrl-\\", window, cx)?;
@@ -905,6 +1208,14 @@ mod tests {
         let project = temp.path().join("project");
         fs::create_dir(&project)?;
         fs::write(project.join("README.txt"), "retained source\n")?;
+        let script = project.join("terminal-history.cmd");
+        fs::write(
+            &script,
+            concat!(
+                "@echo off\r\nfor /L %%i in (1,1,50) do echo HISTORY%%i\r\n",
+                "set /p T=NANO_READY\r\necho NANO_DONE\r\npause\r\n",
+            ),
+        )?;
         let options = Options::take(
             &mut vec![
                 "--no-plugins".into(),
@@ -925,22 +1236,49 @@ mod tests {
                 app.background_executor()
                     .timer(Duration::from_millis(60))
                     .await;
-                app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
-                    workspace.sync(window, cx);
-                    press(workspace, "ctrl-w", window, cx)?;
-                    press(workspace, "v", window, cx)?;
-                    ensure!(workspace.projects.active().split_count() == 2);
-                    press(workspace, ":", window, cx)?;
-                    workspace.replace_text_in_range(None,
-                        "terminal for /L %i in (1,1,50) do @echo HISTORY%i & echo NANO_READY & set /p T= & echo NANO_DONE & pause",
-                        window, cx,
-                    );
-                    press(workspace, "enter", window, cx)?;
-                    ensure!(workspace.projects.active().editor.terminal().is_some(),
-                        "{:?}", workspace.projects.active().status);
-                    ensure!(!workspace.accepts_text_input(window, cx));
-                    Ok(())
-                }))??;
+                app.update(|app| {
+                    handle.update(app, |workspace, window, cx| -> Result<()> {
+                        workspace.sync(window, cx);
+                        press(workspace, "ctrl-w", window, cx)?;
+                        press(workspace, "v", window, cx)?;
+                        ensure!(workspace.projects.active().split_count() == 2);
+                        press(workspace, ":", window, cx)?;
+                        workspace.replace_text_in_range(
+                            None,
+                            &format!("terminal \"{}\"", script.display()),
+                            window,
+                            cx,
+                        );
+                        press(workspace, "enter", window, cx)?;
+                        ensure!(
+                            workspace.projects.active().editor.terminal().is_some(),
+                            "{:?}",
+                            workspace.projects.active().status
+                        );
+                        ensure!(
+                            workspace.accepts_text_input(window, cx),
+                            "a new :terminal must accept input"
+                        );
+                        ensure!(
+                            workspace.caret().3,
+                            "a live terminal uses the insertion beam"
+                        );
+                        workspace.replace_and_mark_text_in_range(
+                            None,
+                            "zhong",
+                            Some(5..5),
+                            window,
+                            cx,
+                        );
+                        press(workspace, "escape", window, cx)?;
+                        ensure!(!workspace.accepts_text_input(window, cx));
+                        ensure!(
+                            !workspace.caret().3
+                                && workspace.marked_text_range(window, cx).is_none()
+                        );
+                        Ok(())
+                    })
+                })??;
                 for marker in ["NANO_READY", "NANO_DONE"] {
                     let deadline = Instant::now() + Duration::from_secs(8);
                     loop {
@@ -968,6 +1306,79 @@ mod tests {
                     app.update(|app| {
                         handle.update(app, |workspace, window, cx| -> Result<()> {
                             let pane = workspace.projects.active().active_editor_id();
+                            press(workspace, "i", window, cx)?;
+                            let area = workspace.active_editor_area();
+                            let body = EditorWindow::body(area);
+                            let start = body.x as f32 + 0.5;
+                            let (_, y, ..) = workspace.caret();
+                            let after_prompt = start + marker.len() as f32;
+                            let anchor = workspace
+                                .bounds_for_range(0..0, gpui::Bounds::default(), window, cx)
+                                .context("terminal input method anchor")?;
+                            ensure!(
+                                anchor.origin == workspace.metrics.at(after_prompt, y),
+                                "the input anchor follows the padded prompt"
+                            );
+                            // Select the fourth character of the prompt after clicking each margin.
+                            for (column, margin) in [
+                                (start - 0.25, true),
+                                ((body.x + body.w) as f32 - 0.25, true),
+                                (start + 3.75, false),
+                            ] {
+                                let position = workspace.metrics.at(column, y + 0.5);
+                                workspace.mouse_down(
+                                    &MouseDownEvent {
+                                        position,
+                                        button: MouseButton::Left,
+                                        click_count: 1,
+                                        ..Default::default()
+                                    },
+                                    window,
+                                    cx,
+                                );
+                                ensure!(
+                                    workspace.accepts_native_text() == margin,
+                                    "click in terminal column {column}"
+                                );
+                            }
+                            press(workspace, "y", window, cx)?;
+                            press(workspace, "shift-4", window, cx)?;
+                            let copied = &workspace.projects.active().editor.register().text;
+                            ensure!(
+                                copied == "O_READY",
+                                "clicking NANO_READY at column four copied {copied:?}"
+                            );
+                            press(workspace, "g", window, cx)?;
+                            press(workspace, "g", window, cx)?;
+                            press(workspace, "/", window, cx)?;
+                            ensure!(
+                                workspace.projects.active().editor.vim().mode == Mode::Search,
+                                "slash should open the regular search prompt for terminal output"
+                            );
+                            workspace.replace_text_in_range(None, "^HISTORY4[01]$", window, cx);
+                            press(workspace, "enter", window, cx)?;
+                            for (repeat, expected) in [
+                                (None, "HISTORY40"),
+                                (Some("n"), "HISTORY41"),
+                                (Some("shift-n"), "HISTORY40"),
+                            ] {
+                                if let Some(key) = repeat {
+                                    press(workspace, key, window, cx)?;
+                                }
+                                press(workspace, "y", window, cx)?;
+                                press(workspace, "shift-4", window, cx)?;
+                                let register = workspace.projects.active().editor.register();
+                                ensure!(
+                                    register.text == expected,
+                                    "search {repeat:?} should yank {expected}, found {:?}",
+                                    register.text
+                                );
+                            }
+                            press(workspace, "f", window, cx)?;
+                            workspace.replace_text_in_range(None, "R", window, cx);
+                            press(workspace, "y", window, cx)?;
+                            press(workspace, "shift-4", window, cx)?;
+                            ensure!(workspace.projects.active().editor.register().text == "RY40");
                             press(workspace, "i", window, cx)?;
                             ensure!(workspace.accepts_text_input(window, cx));
                             press(workspace, "ctrl-\\", window, cx)?;

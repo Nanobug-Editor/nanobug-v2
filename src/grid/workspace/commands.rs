@@ -24,6 +24,9 @@ impl Workspace {
     /// Open `path` in the current project or in its own standalone tab.
     pub(super) fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let path = path.canonicalize().unwrap_or(path);
+        if !self.allow_file_open(&path) {
+            return;
+        }
         if !self
             .projects
             .active_project()
@@ -57,6 +60,9 @@ impl Workspace {
         require_file: bool,
         resolve: impl FnOnce(&nanobug::document::Document) -> Option<usize>,
     ) -> anyhow::Result<bool> {
+        if !self.allow_file_open(path) {
+            return Ok(false);
+        }
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         let visited = self
             .projects
@@ -157,6 +163,12 @@ impl Workspace {
                 column,
                 linewise,
             } => {
+                if path
+                    .as_deref()
+                    .is_some_and(|path| !self.allow_file_open(path))
+                {
+                    return;
+                }
                 let now = self.scroll_epoch.elapsed().as_secs_f64();
                 match self.projects.active_mut().jump_file_mark(
                     name,
@@ -560,6 +572,12 @@ impl Workspace {
             self.file_operand(file)
                 .unwrap_or_else(|| self.ex_current_dir().join(file.replace("\\ ", " ")))
         });
+        if path
+            .as_deref()
+            .is_some_and(|path| !self.allow_file_open(path))
+        {
+            return;
+        }
         let project = self.projects.active_mut();
         match project.open_page(path, now) {
             Ok(()) => {

@@ -86,6 +86,7 @@ impl Document {
         if !self.modified() {
             return false;
         }
+        self.checkpoint_history();
         let saved = self.saved.clone();
         let replacement = self.anchor_replacement(&saved);
         let signs = self.sign_replacement(&saved);

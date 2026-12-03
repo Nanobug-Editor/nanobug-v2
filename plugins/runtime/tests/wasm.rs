@@ -111,6 +111,7 @@ fn instance(module: &str) -> Instance {
 /// Wrap the requested event without unrelated editor state or capabilities.
 fn input(event: PluginEvent) -> Input {
     Input {
+        syntax_highlighting: false,
         event,
         document: None,
         document_filetype: None,
@@ -119,6 +120,9 @@ fn input(event: PluginEvent) -> Input {
         draft: String::new(),
         viewport: None,
         canvas_sync: None,
+        ui_state_enabled: false,
+        ui_state: None,
+        native_panel_contract: None,
         open_documents: vec![],
     }
 }
@@ -251,4 +255,170 @@ fn interactive_service_results_still_have_a_finite_work_allowance() {
     let mut worker = Worker::start();
     worker.open("data", &wasm);
     assert_fuel_exhausted(worker.call("data", service_result()));
+}
+
+/// A fixed response isolates protocol limits from guest serialization work and memory growth.
+fn fixed_output_fixture(path: &Path, output: &Output, declared_length: Option<usize>) {
+    let bytes = serde_json::to_vec(output).unwrap();
+    let length = declared_length.unwrap_or(bytes.len());
+    let escaped: String = bytes.iter().map(|byte| format!("\\{byte:02x}")).collect();
+    let source = format!(
+        r#"(module
+        (memory (export "memory") 64)
+        (data (i32.const 0) "{escaped}")
+        (func (export "nb_alloc") (param i32) (result i32) i32.const 2097152)
+        (func (export "nb_free") (param i32 i32))
+        (func (export "nb_run") (param i32 i32) (result i64) i64.const {length}))"#
+    );
+    std::fs::write(path, wat::parse_str(source).unwrap()).unwrap();
+}
+
+/// Ordinary calls keep their prior envelope even though native data callbacks have a larger one.
+#[test]
+fn ordinary_input_and_output_limits_remain_bounded() {
+    let temp = tempfile::tempdir().unwrap();
+    let small = temp.path().join("small.wasm");
+    let mut response = Output {
+        surface: Some(GridSurface {
+            title: "initial".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    fixed_output_fixture(&small, &response, None);
+    let mut worker = Worker::start();
+    worker.open("small", &small);
+    let payload = "x".repeat(nanobug_plugin_sdk::MAX_ORDINARY_MESSAGE);
+    let rejected = worker.call(
+        "small",
+        PluginEvent::Ui {
+            action: "large".into(),
+            argument: json!(&payload),
+        },
+    );
+    assert!(
+        matches!(rejected, Reply::Error { message, .. } if message.contains("input exceeds message limit"))
+    );
+    let rejected = worker.call(
+            "small",
+            PluginEvent::ServiceResult {
+                result: ServiceResult {
+                    token: 1,
+                    value: Ok(json!(&payload)),
+                },
+            },
+        );
+    assert!(matches!(rejected, Reply::Error { message, .. } if message.contains("input exceeds message limit")));
+    let mut native = input(PluginEvent::ServiceResult {
+        result: ServiceResult { token: 1, value: Ok(json!(&payload)) },
+    });
+    native.native_panel_contract = Some(nanobug_plugin_sdk::panel::CONTRACT.into());
+    assert_title(worker.request(Request::Call {
+        id: 4, instance: instance("small"), input: Box::new(native), interactive: true,
+    }), "initial");
+
+    response.surface.as_mut().unwrap().title =
+        "x".repeat(nanobug_plugin_sdk::MAX_ORDINARY_MESSAGE / 2);
+    let large = temp.path().join("large-ordinary.wasm");
+    fixed_output_fixture(&large, &response, None);
+    let rejected = worker.request(Request::Open {
+        id: 3,
+        instance: instance("large-ordinary"),
+        wasm: large,
+        input: Box::new(input(PluginEvent::Open)),
+        interactive: true,
+    });
+    assert!(
+        matches!(rejected, Reply::Error { message, .. } if message.contains("ordinary WASM response exceeds its limit"))
+    );
+}
+
+/// Only native-panel responses can cross the ordinary output limit, with a finite native ceiling.
+#[test]
+fn native_panel_output_has_its_own_finite_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let output: Output = serde_json::from_value(json!({"surface":{"panel":{
+        "id":"large", "layout":{"type":"pane","id":"text"},
+        "panes":[{"id":"text","title":"Text","content":{"type":"label","text":"x".repeat(600 * 1024)}}]
+    }}})).unwrap();
+    let wasm = temp.path().join("native.wasm");
+    fixed_output_fixture(&wasm, &output, None);
+    let mut worker = Worker::start();
+    for (module, contract) in [
+        ("no-contract", None),
+        ("old-contract", Some(nanobug_plugin_sdk::panel::FOOTER_CONTRACT.into())),
+    ] {
+        let mut ordinary = input(PluginEvent::Open);
+        ordinary.native_panel_contract = contract;
+        let rejected = worker.request(Request::Open {
+            id: 1, instance: instance(module), wasm: wasm.clone(),
+            input: Box::new(ordinary), interactive: true,
+        });
+        assert!(matches!(rejected, Reply::Error { message, .. } if message.contains("ordinary WASM response exceeds its limit")));
+    }
+    let mut native = input(PluginEvent::Open);
+    native.native_panel_contract = Some(nanobug_plugin_sdk::panel::CONTRACT.into());
+    let accepted = worker.request(Request::Open {
+        id: 1,
+        instance: instance("native"),
+        wasm,
+        input: Box::new(native.clone()),
+        interactive: true,
+    });
+    assert!(
+        matches!(accepted, Reply::Result { output, .. } if output.surface.as_ref().is_some_and(|surface| surface.panel.is_some()))
+    );
+    let oversized = temp.path().join("oversized-native.wasm");
+    fixed_output_fixture(
+        &oversized,
+        &Output::default(),
+        Some(nanobug_plugin_sdk::MAX_NATIVE_PANEL_OUTPUT + 1),
+    );
+    let rejected = worker.request(Request::Open {
+        id: 2,
+        instance: instance("oversized-native"),
+        wasm: oversized,
+        input: Box::new(native),
+        interactive: true,
+    });
+    assert!(
+        matches!(rejected, Reply::Error { message, .. } if message.contains("invalid WASM response"))
+    );
+}
+
+/// A valid native panel cannot lend its allowance to ordinary service replies or messages.
+#[test]
+fn native_panel_cannot_hide_oversized_ordinary_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut output: Output = serde_json::from_value(json!({"surface":{"panel":{
+        "id":"valid", "layout":{"type":"pane","id":"text"},
+        "panes":[{"id":"text","title":"Text","content":{"type":"label","text":"small"}}]
+    }}})).unwrap();
+    let mut native = input(PluginEvent::Open);
+    native.native_panel_contract = Some(nanobug_plugin_sdk::panel::CONTRACT.into());
+    let mut worker = Worker::start();
+    for module in ["service-value", "message"] {
+        if module == "service-value" {
+            output.service_value = Some(json!("x".repeat(600 * 1024)));
+        } else {
+            output.service_value = None;
+            output.message = "x".repeat(600 * 1024);
+        }
+        let wasm = temp.path().join(format!("{module}.wasm"));
+        fixed_output_fixture(&wasm, &output, None);
+        let rejected = worker.request(Request::Open {
+            id: 1, instance: instance(module), wasm,
+            input: Box::new(native.clone()), interactive: true,
+        });
+        assert!(matches!(rejected, Reply::Error { message, .. } if message.contains("ordinary WASM response exceeds its limit")));
+    }
+    output.message.clear();
+    output.surface.as_mut().unwrap().panel.as_mut().unwrap().panes.clear();
+    let wasm = temp.path().join("invalid-panel.wasm");
+    fixed_output_fixture(&wasm, &output, None);
+    let rejected = worker.request(Request::Open {
+        id: 1, instance: instance("invalid-panel"), wasm,
+        input: Box::new(native), interactive: true,
+    });
+    assert!(matches!(rejected, Reply::Error { message, .. } if message.contains("1–64 panes")));
 }

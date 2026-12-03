@@ -64,6 +64,15 @@ impl RecoveryDraft {
 }
 
 impl DocumentContent {
+    /// Encode this immutable content snapshot without observing later shared edits.
+    pub(super) fn encoded_file_bytes(&self) -> Vec<u8> {
+        let (crlf, bom) = self.file_format();
+        let (prefix, text) = file_encoding(&self.text, crlf, bom);
+        let mut bytes = Vec::with_capacity(prefix.len() + text.len());
+        bytes.extend_from_slice(prefix);
+        bytes.extend_from_slice(text.as_bytes());
+        bytes
+    }
     /// Return the expected disk version of the active draft or the normally loaded file.
     pub(super) fn expected_disk_version(&self) -> Option<DiskVersion> {
         self.history
@@ -86,6 +95,36 @@ impl DocumentContent {
 }
 
 impl Document {
+    /// Encode the latest shared text with its effective UTF-8 BOM and LF/CRLF format.
+    pub fn file_bytes(&self) -> Vec<u8> {
+        let content = self.shared.latest().unwrap_or_else(|| self.content.clone());
+        content.encoded_file_bytes()
+    }
+
+    /// Restore exact historical `bytes` into a named text buffer as one unsaved undo step.
+    /// The caller preserves a rollback checkpoint and verifies its preview's document version.
+    pub fn restore_history_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        self.refresh_shared();
+        self.content.require_text()?;
+        ensure!(self.path.is_some(), i18n::text("document.missing_filename"));
+        ensure!(
+            bytes.len() <= super::MAX_FILE_BYTES,
+            i18n::text("document.file_too_large")
+        );
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| anyhow::anyhow!(i18n::text("document.requires_utf8")))?;
+        ensure!(!text.contains('\0'), i18n::text("document.binary_file"));
+        let mut draft = self.recovery_draft();
+        draft.bom = text.starts_with('\u{feff}');
+        draft.crlf = text.contains("\r\n");
+        draft.text = text
+            .strip_prefix('\u{feff}')
+            .unwrap_or(text)
+            .replace("\r\n", "\n");
+        draft.cursor = Some(0);
+        self.recover_draft(&draft)
+    }
+
     /// Read the latest shared revision, filename and dirty state for background collection.
     pub fn recovery_state(&self) -> (u64, Option<PathBuf>, bool) {
         let content = self.shared.latest().unwrap_or_else(|| self.content.clone());
@@ -112,6 +151,7 @@ impl Document {
     /// The caller checks whether replacing any pending edits is allowed.
     pub fn recover_draft(&mut self, draft: &RecoveryDraft) -> Result<()> {
         self.refresh_shared();
+        self.content.require_text()?;
         let same_file = self.path == draft.path
             || self
                 .path

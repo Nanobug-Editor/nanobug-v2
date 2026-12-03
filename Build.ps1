@@ -1,5 +1,10 @@
-﻿# Build the Windows editor and package its portable release.
-param([ValidateSet('sql')][string]$Plugin)
+﻿# Build the portable Windows release and optionally its x64 installer.
+[CmdletBinding(DefaultParameterSetName = 'Editor')]
+param(
+    [Parameter(ParameterSetName = 'Plugin', Position = 0)]
+    [ValidateSet('sql')][string]$Plugin,
+    [Parameter(ParameterSetName = 'Editor')][switch]$Installer
+)
 
 $ErrorActionPreference = 'Stop'
 $restartEditor = $false
@@ -47,8 +52,43 @@ try {
         Write-Output $sqlArchive
         return
     }
-    cargo build --release --locked --offline -p nanobug -p nanobug-plugin-runtime
-    if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
+    # An explicit target applies the static CRT to the binaries and their native dependencies,
+    # while build scripts and procedural macros keep the host toolchain's normal linkage.
+    $targetDir = Join-Path $PSScriptRoot 'target'
+    if ($Installer) {
+        $releaseTarget = 'x86_64-pc-windows-msvc'
+        $compiler = @(
+            (Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+            (Join-Path $targetDir 'packaging-tools/inno-setup/ISCC.exe')
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+        if (!$compiler) { throw 'Install Inno Setup 6.5 or later and make ISCC.exe available to build the installer.' }
+        $metadata = cargo metadata --locked --offline --no-deps --format-version 1 | ConvertFrom-Json
+        $appVersion = ($metadata.packages | Where-Object name -eq 'nanobug').version
+        if ($LASTEXITCODE -ne 0 -or !$appVersion) { throw 'Could not read the Nanobug package version.' }
+    } else {
+        $releaseTarget = rustc --print host-tuple
+        if ($LASTEXITCODE -ne 0 -or !$releaseTarget) { throw 'Could not determine the Windows build target.' }
+    }
+    $releaseDir = Join-Path $targetDir "$releaseTarget/release"
+    $staticCrt = '-Ctarget-feature=+crt-static'
+    $priorEncodedFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    $priorFlags = $env:RUSTFLAGS
+    try {
+        # Cargo gives these environment overrides priority over target-specific rustflags.
+        if ($null -ne $priorEncodedFlags) {
+            $env:CARGO_ENCODED_RUSTFLAGS = (@($priorEncodedFlags, $staticCrt) -ne '') -join [char]31
+        } elseif ($null -ne $priorFlags) {
+            $env:RUSTFLAGS = "$priorFlags $staticCrt".TrimStart()
+        }
+        cargo build --release --locked --offline --target $releaseTarget --target-dir $targetDir `
+            --config "target.$releaseTarget.rustflags=['$staticCrt']" -p nanobug -p nanobug-plugin-runtime
+        if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
+    } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $priorEncodedFlags
+        $env:RUSTFLAGS = $priorFlags
+    }
     $outputPath = Join-Path $PSScriptRoot 'dist'
     New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
     $versionId = [Guid]::NewGuid().ToString('N')
@@ -61,11 +101,17 @@ try {
     $noticesStage = Join-Path $stagePath 'THIRD-PARTY-NOTICES.md'
     $archiveStage = Join-Path $stagePath 'Nanobug-Windows-Preview.zip'
     $releaseFiles = @($stagedPath, $runtimeStage, $launcherStage, $noticesStage)
+    $packageOutputs = @($launcherStage, $noticesStage, $archiveStage)
+    if ($Installer) {
+        $installerBaseName = 'Nanobug-Windows-Setup-x64'
+        $installerStage = Join-Path $stagePath "$installerBaseName.exe"
+        $packageOutputs += $installerStage
+    }
 
     New-Item -ItemType Directory -Path $stagePath | Out-Null
     try {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'target\release\nanobug.exe') -Destination $stagedPath
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'target\release\nanobug-plugin-runtime.exe') -Destination $runtimeStage
+        Copy-Item -LiteralPath (Join-Path $releaseDir 'nanobug.exe') -Destination $stagedPath
+        Copy-Item -LiteralPath (Join-Path $releaseDir 'nanobug-plugin-runtime.exe') -Destination $runtimeStage
         $launcher = "@echo off`r`nstart `"`" `"%~dp0Nanobug.exe`"`r`n"
         Set-Content -LiteralPath $launcherStage -Value $launcher -Encoding ascii
 
@@ -90,6 +136,13 @@ try {
 
         # Package the staged files so earlier builds in dist cannot enter the ZIP.
         Compress-Archive -LiteralPath $releaseFiles -DestinationPath $archiveStage
+        if ($Installer) {
+            $manifest = Join-Path $PSScriptRoot 'packaging/windows/installer.iss'
+            & $compiler /Q "/DAppVersion=$appVersion" "/DPayloadDir=$stagePath" "/O$stagePath" "/F$installerBaseName" $manifest
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $installerStage -PathType Leaf)) {
+                throw 'Windows installer build failed.'
+            }
+        }
 
         # Use the normal window close path so the editor can resolve unsaved changes before the swap.
         $sessionId = (Get-Process -Id $PID).SessionId
@@ -135,7 +188,7 @@ try {
             }
             throw
         }
-        foreach ($file in @($launcherStage, $noticesStage, $archiveStage)) {
+        foreach ($file in $packageOutputs) {
             Move-Item -LiteralPath $file -Destination $outputPath -Force
         }
 
@@ -148,7 +201,7 @@ try {
             }
         }
     } finally {
-        foreach ($file in ($releaseFiles + $archiveStage)) {
+        foreach ($file in (@($stagedPath, $runtimeStage) + $packageOutputs)) {
             if (Test-Path -LiteralPath $file -PathType Leaf) {
                 Remove-Item -LiteralPath $file
             }
@@ -180,3 +233,4 @@ try {
     }
 }
 Write-Output $targetPath
+if ($Installer) { Write-Output (Join-Path $outputPath "$installerBaseName.exe") }

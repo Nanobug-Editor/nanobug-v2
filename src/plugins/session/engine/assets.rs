@@ -75,6 +75,7 @@ impl Engine {
                     deadline: Instant::now() + PREPARE_TIMEOUT,
                     started: Instant::now(),
                     kind: CallKind::Open,
+                    syntax_reply: false,
                     reply: None,
                     credential_read: None,
                 },

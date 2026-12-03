@@ -8,14 +8,16 @@ use super::parser::{
     Markdown,
 };
 use crate::ui::{
+    backdrop::BackdropRaster,
     text::chinese_base,
     theme::{GRID_CHINESE_FONT, MUTED, Style, TEXT, ThemeComponent, style},
 };
 use anchors::Anchors;
 use gpui::{
     AnyElement, App, Bounds, ContentMask, Corners, Font, FontWeight, Hsla, IntoElement, Pixels,
-    Point, RenderImage, Size, StrikethroughStyle, Styled, TextAlign, TextRun, UnderlineStyle,
-    Window, WindowTextSystem, WrappedLine, canvas, fill, point, px, rgb, rgba, size,
+    Point, RenderGlyphParams, RenderImage, Size, StrikethroughStyle, Styled, TextAlign, TextRun,
+    UnderlineStyle, Window, WindowTextSystem, WrappedLine, canvas, fill, point, px, rgb, rgba,
+    size, underline_y_offset,
 };
 pub(super) use images::image_revision;
 use images::{ImageState, Images};
@@ -201,6 +203,56 @@ impl PreviewLayout {
         self.viewport_element(viewport, viewport, offset, false)
     }
 
+    /// Stamp visible retained content into `raster` at `viewport` and scroll `offset`.
+    /// `cx` supplies the same editor component background as native painting.
+    pub(super) fn stamp_backdrop(
+        &self,
+        raster: &mut BackdropRaster<'_>,
+        viewport: Bounds<Pixels>,
+        offset: Pixels,
+        cx: &App,
+    ) {
+        if viewport.is_empty() {
+            return;
+        }
+        if let Some(background) = style(cx)
+            .for_component(ThemeComponent::Editor)
+            .component_background()
+        {
+            raster.fill(viewport, background);
+        }
+        let origin = viewport.origin - point(px(0.), offset);
+        let top = viewport.top() - origin.y;
+        let bottom = viewport.bottom() - origin.y;
+        for decoration in &self.decorations {
+            if decoration.bounds.top() < bottom && decoration.bounds.bottom() > top {
+                raster.rounded_fill(
+                    translated(decoration.bounds, origin),
+                    decoration.radius,
+                    viewport,
+                    backdrop_color(decoration.color),
+                );
+            }
+        }
+        for picture in &self.images {
+            raster.image(
+                &picture.image,
+                0,
+                translated(picture.bounds, origin),
+                viewport,
+            );
+        }
+        let first = self.text.partition_point(|line| line.last_bottom <= top);
+        for line in self.text[first..]
+            .iter()
+            .take_while(|line| line.bounds.top() < bottom)
+        {
+            if line.bounds.bottom() > top {
+                line.stamp_backdrop(raster, origin, viewport);
+            }
+        }
+    }
+
     /// Paint retained shapes in `viewport` at vertical `offset`, within `clip`.
     /// With `paint_background`, apply the editor component's background inside the viewport.
     fn viewport_element(
@@ -334,6 +386,8 @@ struct TextLine {
     last_bottom: Pixels,
     /// Layout and decorations created by the native shaper.
     line: WrappedLine,
+    /// Original byte-indexed colors and decorations, retained because WrappedLine hides them.
+    styles: Vec<TextRun>,
     /// Height of each visual line.
     line_height: Pixels,
     /// Alignment within the available width, including per-column table alignment.
@@ -343,6 +397,133 @@ struct TextLine {
 }
 
 impl TextLine {
+    /// Stamp the existing glyph layout relative to `origin`, clipped to `clip` and this text cell.
+    fn stamp_backdrop(
+        &self,
+        raster: &mut BackdropRaster<'_>,
+        origin: Point<Pixels>,
+        clip: Bounds<Pixels>,
+    ) {
+        let bounds = translated(self.bounds, origin);
+        let clip = bounds.intersect(&clip);
+        if clip.is_empty() || self.styles.is_empty() {
+            return;
+        }
+        let layout = &self.line.unwrapped_layout;
+        let baseline = (self.line_height - layout.ascent - layout.descent) / 2. + layout.ascent;
+        let underline_y = underline_y_offset(self.line_height, layout.ascent, layout.descent);
+        let strike_y = (layout.ascent * 0.5 + baseline) * 0.5;
+        let wraps = self.line.wrap_boundaries();
+        let wrap_x = |index: usize| {
+            let wrap = &wraps[index];
+            layout.runs[wrap.run_ix].glyphs[wrap.glyph_ix].position.x
+        };
+        let mut row = 0;
+        let mut style_index = 0;
+        let mut style_end = self.styles[0].len;
+        let mut glyphs = Vec::new();
+        for (run_index, run) in layout.runs.iter().enumerate() {
+            for (glyph_index, glyph) in run.glyphs.iter().enumerate() {
+                if wraps
+                    .get(row)
+                    .is_some_and(|wrap| wrap.run_ix == run_index && wrap.glyph_ix == glyph_index)
+                {
+                    row += 1;
+                }
+                while glyph.index >= style_end && style_index + 1 < self.styles.len() {
+                    style_index += 1;
+                    style_end += self.styles[style_index].len;
+                }
+                let left = if row == 0 { px(0.) } else { wrap_x(row - 1) };
+                let right = if row == wraps.len() {
+                    layout.width
+                } else {
+                    wrap_x(row)
+                };
+                let space = bounds.size.width - (right - left);
+                let align = match self.align {
+                    TextAlign::Left => px(0.),
+                    TextAlign::Center => space / 2.,
+                    TextAlign::Right => space,
+                };
+                let position = bounds.origin
+                    + point(
+                        glyph.position.x - left + align,
+                        self.line_height * row as f32,
+                    );
+                let next_x = run
+                    .glyphs
+                    .get(glyph_index + 1)
+                    .or_else(|| {
+                        layout.runs[run_index + 1..]
+                            .iter()
+                            .find_map(|run| run.glyphs.first())
+                    })
+                    .map_or(layout.width, |next| next.position.x);
+                let width = (next_x.min(right) - glyph.position.x).max(px(0.));
+                if position.y < clip.bottom() && position.y + self.line_height > clip.top() {
+                    glyphs.push((
+                        run.font_id,
+                        glyph,
+                        position,
+                        width,
+                        &self.styles[style_index],
+                    ));
+                }
+            }
+        }
+        // Paint all inline backgrounds first, as native WrappedLine does, preserving glyph overhang.
+        for (_, _, position, width, style) in &glyphs {
+            if let Some(color) = style.background_color {
+                raster.fill(
+                    Bounds::new(*position, size(*width, self.line_height)).intersect(&clip),
+                    backdrop_color(color),
+                );
+            }
+        }
+        for (font_id, glyph, position, width, style) in glyphs {
+            raster.glyph(
+                position + point(px(0.), baseline + glyph.position.y),
+                RenderGlyphParams {
+                    font_id,
+                    glyph_id: glyph.id,
+                    font_size: layout.font_size,
+                    subpixel_variant: point(0, 0),
+                    scale_factor: 1.,
+                    is_emoji: glyph.is_emoji,
+                    subpixel_rendering: false,
+                    dilation: 0,
+                },
+                backdrop_color(style.color),
+                clip,
+            );
+            for (decoration, y) in [
+                (
+                    style
+                        .underline
+                        .as_ref()
+                        .map(|style| (style.thickness, style.color)),
+                    underline_y,
+                ),
+                (
+                    style
+                        .strikethrough
+                        .as_ref()
+                        .map(|style| (style.thickness, style.color)),
+                    strike_y,
+                ),
+            ] {
+                if let Some((thickness, color)) = decoration {
+                    raster.fill(
+                        Bounds::new(position + point(px(0.), y), size(width, thickness))
+                            .intersect(&clip),
+                        backdrop_color(color.unwrap_or(style.color)),
+                    );
+                }
+            }
+        }
+    }
+
     /// Paint the shaped line relative to `origin`, intersecting the pane `clip` and cell bounds.
     fn paint(
         &self,
@@ -1042,6 +1223,7 @@ impl LayoutBuilder<'_> {
                 bounds: column.bounds(y, bottom),
                 last_bottom: bottom,
                 line: shaped,
+                styles: line.runs,
                 line_height: type_style.line_height,
                 align: type_style.align,
                 links: line.links,
@@ -1075,6 +1257,11 @@ impl LayoutBuilder<'_> {
             radius,
         });
     }
+}
+
+/// Convert a retained native `color` to the backdrop raster's straight-alpha RGBA representation.
+fn backdrop_color(color: Hsla) -> u32 {
+    gpui::Rgba::from(color).into()
 }
 
 /// Use the declared dimensions in `requested`, deriving an omitted side from the `natural` ratio.

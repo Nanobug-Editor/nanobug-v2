@@ -1,0 +1,491 @@
+//! Retained native grid/editor drawing and pointer geometry.
+use super::*;
+use crate::grid::render::pane_border_offsets;
+use crate::ui::{components::grid_file_row::FileRowState, theme::ThemeComponent};
+impl NativePanel {
+    /// Fixed headings from the actual retained chrome layer, excluding scrolling row labels.
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn rendered_header_labels(
+        &self,
+        pane: &str,
+        cx: &App,
+    ) -> Option<Vec<String>> {
+        let area = self.areas.get(pane)?;
+        let content = self.content_area(pane)?;
+        Some(
+            self.panes
+                .get(pane)?
+                .layers
+                .as_ref()?
+                .chrome
+                .read(cx)
+                .row_labels(content.y - area.y),
+        )
+    }
+
+    /// Observe the actual retained list labels in native rendering regressions without changing state.
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn rendered_row_labels(
+        &self,
+        pane: &str,
+        row: usize,
+        cx: &App,
+    ) -> Option<Vec<String>> {
+        Some(
+            self.panes
+                .get(pane)?
+                .layers
+                .as_ref()?
+                .text
+                .read(cx)
+                .row_labels(row),
+        )
+    }
+
+    /// Paint each native component into retained, independently clipped grid layers.
+    pub(in crate::grid) fn layers(
+        &mut self,
+        metrics: Metrics,
+        spacing: &TextSpacing,
+        mappings: &InputMappings,
+        cx: &mut App,
+    ) -> Vec<GridLayer> {
+        let mut result = Vec::new();
+        let mut name_preview = None;
+        let modal = self.menu_open();
+        let right = self
+            .areas
+            .values()
+            .map(|area| area.x + area.w)
+            .max()
+            .unwrap_or(0)
+            .saturating_sub(1);
+        let bordered_areas = self.bordered_areas();
+        let focused_frame = self.focused_frame();
+        self.frame_layers.truncate(self.frames.len());
+        for (index, container) in self.frames.iter().enumerate() {
+            if self.frame_layers.len() == index {
+                self.frame_layers
+                    .push(cx.new(|_| RenderPanel::new(metrics)));
+            }
+            let area = container.area;
+            if area.w == 0 || area.h == 0 {
+                continue;
+            }
+            let selected = !modal && focused_frame == Some(index);
+            let mut chrome = Frame::new(area.w, area.h);
+            chrome.border(&container.title, selected, false, spacing);
+            let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
+            chrome.offset_pane_borders(top, bottom);
+            let layer = &self.frame_layers[index];
+            layer.update(cx, |panel, cx| panel.set(chrome, cx));
+            result.push(GridLayer {
+                panel: layer.clone(),
+                bounds: area.pixels(metrics),
+                clip: None,
+            });
+        }
+        self.graph_bridge_layers.truncate(self.graph_bridges.len());
+        for (index, bridge) in self.graph_bridges.iter().enumerate() {
+            if self.graph_bridge_layers.len() == index {
+                self.graph_bridge_layers
+                    .push(cx.new(|_| RenderPanel::new(metrics)));
+            }
+            let frame = bridge.frame();
+            let layer = &self.graph_bridge_layers[index];
+            layer.update(cx, |panel, cx| panel.set(frame, cx));
+            result.push(GridLayer {
+                panel: layer.clone(),
+                bounds: bridge.area.pixels(metrics),
+                clip: None,
+            });
+        }
+        for pane in &self.frame.panes {
+            let Some(area) = self
+                .areas
+                .get(&pane.id)
+                .copied()
+                .filter(|area| area.w > 0 && area.h > 0)
+            else {
+                continue;
+            };
+            let inline = self.inline.contains(&pane.id);
+            let content = self.content_area(&pane.id).unwrap_or_default();
+            let body = self.body_area(&pane.id).unwrap_or_default();
+            let editor_area = self.editor_area(&pane.id).unwrap_or(area);
+            let state = self.panes.get_mut(&pane.id).unwrap();
+            let list_rows = match &pane.content {
+                Content::List { rows, .. } => Some(state.visible_rows(rows)),
+                _ => None,
+            };
+            // Only visible graph geometry reserves width; include the partial row while scrolling.
+            let lanes = state.fixed_graph_lanes.unwrap_or_else(|| {
+                let visible = body.h + usize::from(state.scroll.y().fraction() > 0.);
+                super::graph::occupied_lanes(
+                    list_rows
+                        .unwrap_or(&[])
+                        .iter()
+                        .skip(state.scroll.y().first_cell())
+                        .take(visible),
+                )
+            });
+            let layers = state.layers.get_or_insert_with(|| EditorLayers {
+                chrome: cx.new(|_| RenderPanel::new(metrics)),
+                numbers: cx.new(|_| RenderPanel::new(metrics)),
+                text: cx.new(|_| RenderPanel::new(metrics)),
+            });
+            let selected = pane.id == self.focus && !modal;
+            // Reference lists may retain their browsing context without a second cursor or active border.
+            let row_selected =
+                selected || (!modal && self.frame.retained_selections.contains(&pane.id));
+            if let Content::Buttons { items } = &pane.content {
+                let mut frame = Frame::new(area.w, area.h);
+                for slot in buttons(items).trailing(0..area.w, 0..area.h, 1, spacing) {
+                    frame.button(
+                        slot.row,
+                        &slot,
+                        if items[slot.action].disabled {
+                            MUTED
+                        } else {
+                            TEXT
+                        },
+                        spacing,
+                    );
+                }
+                layers.chrome.update(cx, |panel, cx| panel.set(frame, cx));
+                result.push(GridLayer {
+                    panel: layers.chrome.clone(),
+                    bounds: area.pixels(metrics),
+                    clip: None,
+                });
+                continue;
+            }
+            if area.h > 1
+                && let Some(editor) = &mut state.editor
+            {
+                editor.set_input_mappings(mappings.clone());
+                let mut frames = editor.frames(
+                    WindowFrame {
+                        area: editor_area,
+                        selected,
+                        modal_open: modal,
+                        controls_hovered: false,
+                        spacing,
+                    },
+                    editor_area.x + editor_area.w,
+                    mappings,
+                );
+                frames.chrome = Frame::new(area.w, area.h);
+                frames.chrome.border(&pane.title, selected, false, spacing);
+                let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
+                frames.chrome.offset_pane_borders(top, bottom);
+                layers
+                    .chrome
+                    .update(cx, |panel, cx| panel.set(frames.chrome, cx));
+                layers
+                    .numbers
+                    .update(cx, |panel, cx| panel.set(frames.numbers, cx));
+                layers
+                    .text
+                    .update(cx, |panel, cx| panel.set(frames.text, cx));
+                result.push(GridLayer {
+                    panel: layers.chrome.clone(),
+                    bounds: area.pixels(metrics),
+                    clip: None,
+                });
+                result.extend(editor.content_layers(
+                    editor_area,
+                    metrics,
+                    &layers.numbers,
+                    &layers.text,
+                ));
+                continue;
+            }
+            let mut chrome = Frame::new(area.w, area.h);
+            if !inline
+                && area.h <= 2
+                && let Content::Label { text } = &pane.content
+            {
+                for (row, line) in text.lines().take(area.h).enumerate() {
+                    chrome.label(row, 1..area.w.saturating_sub(1), line, TEXT, spacing);
+                }
+            } else if !inline && area.h == 1 {
+                chrome.styled_label(
+                    0,
+                    0..area.w,
+                    &pane.title,
+                    if selected { GOLD } else { TEXT },
+                    spacing,
+                    LabelStyle::Text,
+                );
+            } else if !inline {
+                chrome.border(&pane.title, selected, false, spacing);
+            }
+            if (inline || area.h > 2)
+                && content.h > 0
+                && let Content::List { header, .. } = &pane.content
+            {
+                for (column, slot) in header
+                    .iter()
+                    .zip(super::layout::list_slots(header, content.w, lanes).columns)
+                {
+                    let left = content.x - area.x;
+                    chrome.label(
+                        content.y - area.y,
+                        left + slot.start..left + slot.end,
+                        &column.text,
+                        TEXT,
+                        spacing,
+                    );
+                }
+            }
+            let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
+            chrome.offset_pane_borders(top, bottom);
+            layers.chrome.update(cx, |panel, cx| panel.set(chrome, cx));
+            result.push(GridLayer {
+                panel: layers.chrome.clone(),
+                bounds: area.pixels(metrics),
+                clip: None,
+            });
+            if !inline && area.h <= 2 || body.w == 0 || body.h == 0 {
+                continue;
+            }
+            let first = state.scroll.y().first_cell();
+            let mut frame = Frame::viewport(body.w, body.h + 1, first);
+            match &pane.content {
+                Content::List { .. } => {
+                    let rows = list_rows.unwrap();
+                    // All lists share Explorer's selection palette; tables keep the window material.
+                    frame.set_theme_component(ThemeComponent::ExplorerTree);
+                    if state.tree.is_none() {
+                        frame.hide_theme_background();
+                    }
+                    let mut tree_rows = state
+                        .tree
+                        .as_ref()
+                        .map(|tree| tree.visible_rows(first, body.h));
+                    for (offset, row) in rows.iter().skip(first).take(body.h + 1).enumerate() {
+                        if let Some((_, tree_row)) = tree_rows.as_mut().and_then(Iterator::next) {
+                            if selected
+                                && state.selected.as_ref() == Some(&row.id)
+                                && let Some((columns, preview)) = file_tree::name_preview(
+                                    body.w,
+                                    right.saturating_sub(body.x),
+                                    row,
+                                    &tree_row,
+                                    spacing,
+                                )
+                            {
+                                let area = Rect {
+                                    x: body.x + columns.start,
+                                    y: body.y + offset,
+                                    w: columns.len(),
+                                    h: 1,
+                                };
+                                let mut bounds = area.pixels(metrics);
+                                bounds.origin.y -=
+                                    gpui::px(state.scroll.y().fraction() * metrics.lh);
+                                let viewport = body.pixels(metrics);
+                                let clip = bounds.intersect(&gpui::Bounds::from_corners(
+                                    gpui::point(bounds.left(), viewport.top()),
+                                    gpui::point(bounds.right(), viewport.bottom()),
+                                ));
+                                if !clip.is_empty() {
+                                    name_preview = Some((bounds, clip, preview));
+                                }
+                            }
+                            list_tree::paint_row(
+                                &mut frame,
+                                offset,
+                                body.w,
+                                row,
+                                &tree_row,
+                                (row_selected && state.selected.as_ref() == Some(&row.id))
+                                    .then_some(true),
+                                spacing,
+                                row.svg_icon
+                                    .as_ref()
+                                    .and_then(|key| self.frame.svg_icons.get(key))
+                                    .map(String::as_str),
+                            );
+                            continue;
+                        }
+                        if row_selected
+                            && state.selected.as_ref() == Some(&row.id)
+                            && let Some(tint) = FileRowState::selection(true).tint()
+                        {
+                            frame.tint(offset, 0, body.w, tint);
+                        }
+                        let prefix = format!(
+                            "{}{}{}{}",
+                            "  ".repeat(row.depth),
+                            row.expanded
+                                .map_or("", |open| if open { "▾ " } else { "▸ " }),
+                            row.checked
+                                .map_or("", |checked| if checked { "[x] " } else { "[ ] " }),
+                            if row.current { "● " } else { "" }
+                        );
+                        let style = if row.disabled {
+                            LabelStyle::Dimmed
+                        } else {
+                            LabelStyle::Text
+                        };
+                        let slots = super::layout::list_slots(&row.columns, body.w, lanes);
+                        if let Some(graph) = state
+                            .local_graph
+                            .as_ref()
+                            .and_then(|rows| rows.get(first + offset))
+                        {
+                            super::graph::paint_local(
+                                &mut frame,
+                                offset,
+                                slots.graph.clone(),
+                                graph,
+                            );
+                        } else if let Some(graph) = &row.graph {
+                            super::graph::paint(&mut frame, offset, slots.graph.clone(), graph);
+                        }
+                        if row.columns.is_empty() {
+                            frame.styled_label(
+                                offset,
+                                slots.text_start..body.w,
+                                &format!("{prefix}{}", row.text),
+                                TEXT,
+                                spacing,
+                                style,
+                            );
+                        } else {
+                            for (index, (column, slot)) in
+                                row.columns.iter().zip(slots.columns).enumerate()
+                            {
+                                let text = if index == 0 {
+                                    format!("{prefix}{}", column.text)
+                                } else {
+                                    column.text.clone()
+                                };
+                                let text = spacing.ellipsize(&text, slot.len());
+                                frame.styled_label(offset, slot, &text, TEXT, spacing, style);
+                            }
+                        }
+                    }
+                }
+                Content::Label { text } => {
+                    for (row, line) in text.lines().skip(first).take(body.h + 1).enumerate() {
+                        frame.label(row, 0..body.w, line, TEXT, spacing);
+                    }
+                }
+                Content::Text { .. } | Content::Buttons { .. } => {}
+            }
+            layers.text.update(cx, |panel, cx| panel.set(frame, cx));
+            result.push(GridLayer::scrolled(
+                &layers.text,
+                body,
+                state.scroll.y().fraction(),
+                metrics,
+            ));
+        }
+        if let Some((bounds, clip, frame)) = name_preview {
+            // Expose the same window material beneath the extension as Explorer does;
+            // otherwise transparent selection tints leave neighboring code visible through names.
+            result = result
+                .into_iter()
+                .flat_map(|layer| {
+                    crate::grid::render::exposed_regions(layer.clip.unwrap_or(layer.bounds), clip)
+                        .into_iter()
+                        .filter(|region| !region.is_empty())
+                        .map(move |region| GridLayer {
+                            panel: layer.panel.clone(),
+                            bounds: layer.bounds,
+                            clip: Some(region),
+                        })
+                })
+                .collect();
+            let panel = self
+                .tree_name_preview
+                .get_or_insert_with(|| cx.new(|_| RenderPanel::new(metrics)));
+            panel.update(cx, |panel, cx| panel.set(frame, cx));
+            result.push(GridLayer {
+                panel: panel.clone(),
+                bounds,
+                clip: Some(clip),
+            });
+        }
+        if modal {
+            let area = self.menu_area();
+            let menu = self.frame.menu.as_ref().unwrap();
+            let mut frame = Frame::new(area.w, area.h);
+            for row in 0..area.h {
+                frame.tint(row, 0, area.w, style(cx).panel());
+            }
+            frame.border(&menu.title, true, false, spacing);
+            let body = self.menu_body_area();
+            let first = self.menu_scroll.y().first_cell();
+            let mut content = Frame::viewport(body.w, body.h + 1, first);
+            content.set_theme_component(ThemeComponent::ExplorerTree);
+            content.hide_theme_background();
+            for row in 0..body.h + 1 {
+                content.tint(row, 0, body.w, style(cx).panel());
+            }
+            for (offset, (index, item)) in menu
+                .items
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(body.h + 1)
+                .enumerate()
+            {
+                if index == self.menu_selected
+                    && let Some(tint) = FileRowState::selection(true).tint()
+                {
+                    content.tint(offset, 0, body.w, tint);
+                }
+                let row = BorrowedButtonRow::new([(index, BorrowedMnemonic::parse(&item.label))]);
+                for slot in row.slots(1..body.w.saturating_sub(1), ButtonAlign::Start, 1, spacing) {
+                    content.button(
+                        offset,
+                        &slot,
+                        if item.disabled { MUTED } else { TEXT },
+                        spacing,
+                    );
+                }
+            }
+            let panel = self
+                .menu_panel
+                .get_or_insert_with(|| cx.new(|_| RenderPanel::new(metrics)));
+            panel.update(cx, |panel, cx| panel.set(frame, cx));
+            result.push(GridLayer {
+                panel: panel.clone(),
+                bounds: area.pixels(metrics),
+                clip: None,
+            });
+            let panel = self
+                .menu_text_panel
+                .get_or_insert_with(|| cx.new(|_| RenderPanel::new(metrics)));
+            panel.update(cx, |panel, cx| panel.set(content, cx));
+            result.push(GridLayer::scrolled(
+                panel,
+                body,
+                self.menu_scroll.y().fraction(),
+                metrics,
+            ));
+        }
+        // Retained glyphs and their workspace-anchored clips must use the same current
+        // grid metrics as these layer bounds, including after zoom and client resizing.
+        for layer in &result {
+            layer
+                .panel
+                .update(cx, |panel, cx| panel.set_appearance(metrics, cx));
+        }
+        result
+    }
+}
+
+/// Parse once per input or paint using the same component as ordinary native buttons.
+pub(super) fn buttons(items: &[MenuItem]) -> BorrowedButtonRow<'_, usize> {
+    BorrowedButtonRow::new(
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (index, BorrowedMnemonic::parse(&item.label))),
+    )
+}

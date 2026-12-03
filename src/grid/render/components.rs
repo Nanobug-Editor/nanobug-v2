@@ -82,7 +82,7 @@ impl Frame {
         }
         let icon = row.icon_column();
         if row.columns.contains(&icon) {
-            self.icon(icon, y, row.icon);
+            self.icon(icon, y, row.icon.clone());
         }
         match row.label(spacing, overflow_width) {
             FileRowLabel::Inline(name) => {
@@ -93,11 +93,19 @@ impl Frame {
         }
     }
 
-    /// Draw tree connectors up to the actual icon or disclosure column of the row.
-    pub(in crate::grid) fn tree_row_guides(&mut self, y: usize, row: &TreeRow<'_>, control: usize) {
-        row.guides(control, |column, continues, arm| {
+    /// Draw `row`'s connectors on frame row `y`, then call the custom `content` painter in
+    /// `columns`. The slot owns its icons, text and state; return its result `R` unchanged.
+    pub(in crate::grid) fn tree_row<R>(
+        &mut self,
+        y: usize,
+        row: &TreeRow<'_>,
+        columns: Range<usize>,
+        content: impl FnOnce(&mut Self, Range<usize>) -> R,
+    ) -> R {
+        row.guides(columns.start, |column, continues, arm| {
             self.tree_guide(column, y, continues, arm)
         });
+        content(self, columns)
     }
 
     /// Paint `toast` using the measured `spacing`, returning its placed frame within `viewport`.
@@ -159,6 +167,40 @@ mod tests {
     use crate::ui::{components::grid_file_row::FileRowState, theme::CURRENT};
     use gpui::{FontId, NoopTextSystem};
     use std::{path::Path, sync::Arc};
+
+    /// Text-only slots draw no implicit file content, and connectors never enter the slot.
+    #[test]
+    fn tree_slots_accept_custom_content_and_leave_root_rows_unconnected() {
+        use crate::ui::components::grid_tree::GridTree;
+
+        let tree = GridTree::from_preorder([(10, 0), (20, 1), (30, 0)]);
+        let mut frame = Frame::new(12, 3);
+        let mut slots = Vec::new();
+        for (y, row) in tree.visible_rows(0, 3) {
+            let columns = row.content_columns(12, 4);
+            let id = frame.tree_row(y, &row, columns, |frame, slot| {
+                slots.push(slot.clone());
+                frame.text(slot.start, y, "[x]", TEXT, slot.len());
+                row.id()
+            });
+            assert_eq!(id, [10, 20, 30][y]);
+        }
+        assert_eq!(slots, [1..12, 3..12, 1..12]);
+        assert!(frame.icons.is_empty());
+        assert!(frame.labels.iter().all(Vec::is_empty));
+        assert_eq!(frame.rows[0].cells[1].text, "[");
+        assert_eq!(frame.rows[1].cells[3].text, "[");
+        assert_eq!(frame.rows[2].cells[1].text, "[");
+        assert_eq!(frame.guides.len(), 2);
+        assert!(frame.guides.iter().all(|guide| {
+            guide.from.1 >= 2 && guide.to.1 < 4 && guide.to.0 <= slots[1].start * 2
+        }));
+
+        let mut narrow = Frame::new(0, 1);
+        let (_, row) = tree.visible_rows(1, 1).next().unwrap();
+        let slot = narrow.tree_row(0, &row, row.content_columns(0, 4), |_, slot| slot);
+        assert!(slot.is_empty() && narrow.guides.is_empty());
+    }
 
     /// Marks, tints and elided names stay within one picker column; an overflow paints the name only once.
     #[test]

@@ -7,6 +7,270 @@ use crate::ui::{
 };
 use std::sync::Arc;
 
+/// Every visible file icon, including its left edge, belongs to the tab painted underneath it.
+#[test]
+fn editor_title_icon_clicks_follow_painted_bounds() {
+    use crate::grid::windows::{
+        WindowFrame,
+        editor::{EditorWindow, HeaderTarget},
+    };
+    use nanobug::{document::Document, vim::InputMappings};
+    let document = |name: &str| {
+        let mut doc = Document::new("");
+        doc.path = Some(name.into());
+        doc
+    };
+    let mut editor = EditorWindow::new(document("需求总结.md"));
+    editor.retain_document(document("keys.rs"));
+    let area = Rect {
+        x: 5,
+        y: 2,
+        w: 80,
+        h: 12,
+    };
+    let ids: Vec<_> = editor.visible_buffers().map(|buffer| buffer.id).collect();
+    for zoom in [1., 1.25, 1.75] {
+        let metrics = Metrics {
+            cw: 9. * zoom,
+            lh: 22. * zoom,
+            font_size: 16. * zoom,
+            origin: point(px(5.), px(7.)),
+        };
+        let spacing = TextSpacing::new(
+            Arc::new(gpui::NoopTextSystem::new()),
+            FontId(0),
+            metrics.font_size,
+            metrics.cw,
+        );
+        let chrome = editor
+            .frames(
+                WindowFrame {
+                    area,
+                    selected: true,
+                    modal_open: false,
+                    controls_hovered: false,
+                    spacing: &spacing,
+                },
+                100,
+                &InputMappings::default(),
+            )
+            .chrome;
+        let header = editor.header(area, &spacing, 100);
+        assert_eq!(chrome.icons.len(), ids.len());
+        for scale in [1., 1.5, 2.] {
+            for (icon, &id) in chrome.icons.iter().zip(&ids) {
+                let bounds = icon.bounds(area.pixels(metrics).origin, metrics, scale);
+                for x in [
+                    bounds.left() + px(1. / scale),
+                    bounds.center().x,
+                    bounds.right() - px(1. / scale),
+                ] {
+                    let position = point(x, bounds.center().y);
+                    assert_eq!(
+                        header.target_at_position(position, metrics),
+                        Some(HeaderTarget::Buffer(id)),
+                        "icon at {position:?}, zoom={zoom}, scale={scale}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Identical frames reuse a backdrop snapshot, while text and decoration changes invalidate it.
+#[test]
+fn backdrop_revision_tracks_retained_content_without_cache_preparation() {
+    let panel = Panel::new(Metrics {
+        cw: 8.,
+        lh: 20.,
+        font_size: 16.,
+        origin: Point::default(),
+    });
+    assert_eq!(panel.backdrop_revision(), 0);
+    let mut frame = Frame::new(8, 2);
+    frame.text(0, 0, "before", TEXT, 8);
+    panel.data.borrow_mut().set_frame(frame.clone());
+    let initial = panel.backdrop_revision();
+    assert!(initial > 0);
+    assert!(!panel.data.borrow_mut().set_frame(frame.clone()));
+    assert_eq!(panel.backdrop_revision(), initial);
+
+    let glyphs = Arc::new(gpui::NoopTextSystem::new());
+    let text_system = WindowTextSystem::new(Arc::new(gpui::TextSystem::new(glyphs)));
+    panel.data.borrow_mut().prepare_row(0, &text_system);
+    assert_eq!(panel.backdrop_revision(), initial);
+
+    frame.text(0, 0, "after", TEXT, 8);
+    panel.data.borrow_mut().set_frame(frame.clone());
+    let text_revision = panel.backdrop_revision();
+    assert!(text_revision > initial);
+    frame.tree_guide(1, 1, false, Some(2));
+    panel.data.borrow_mut().set_frame(frame.clone());
+    let decoration_revision = panel.backdrop_revision();
+    assert!(decoration_revision > text_revision);
+    assert!(!panel.data.borrow_mut().set_frame(frame));
+    assert_eq!(panel.backdrop_revision(), decoration_revision);
+}
+
+/// Backdrop geometry and resolved style invalidate snapshots even when retained text is unchanged.
+#[test]
+fn backdrop_revision_tracks_appearance_and_clip_translation() {
+    let metrics = Metrics {
+        cw: 8.,
+        lh: 20.,
+        font_size: 16.,
+        origin: Point::default(),
+    };
+    let panel = Panel::new(metrics);
+    let mut data = panel.data.borrow_mut();
+    let style = Style::default();
+    assert!(!data.set_appearance(metrics, style));
+    assert!(!data.set_layout_translation(Point::default()));
+    assert_eq!(data.backdrop_revision, 0);
+
+    let mut changed_style = style;
+    changed_style.light = !changed_style.light;
+    assert!(data.set_style(changed_style));
+    let palette_revision = data.backdrop_revision;
+    assert!(palette_revision > 0);
+    assert!(!data.set_style(changed_style));
+    assert_eq!(data.backdrop_revision, palette_revision);
+
+    let changed_metrics = Metrics { cw: 9., ..metrics };
+    assert!(data.set_appearance(changed_metrics, changed_style));
+    let geometry_revision = data.backdrop_revision;
+    assert!(geometry_revision > palette_revision);
+    assert!(!data.set_appearance(changed_metrics, changed_style));
+    assert_eq!(data.backdrop_revision, geometry_revision);
+
+    let offset = point(px(1.5), px(-3.));
+    assert!(data.set_layout_translation(offset));
+    let clip_revision = data.backdrop_revision;
+    assert!(clip_revision > geometry_revision);
+    assert!(!data.set_layout_translation(offset));
+    assert_eq!(data.backdrop_revision, clip_revision);
+    assert!(data.set_layout_translation(Point::default()));
+    assert!(data.backdrop_revision > clip_revision);
+}
+
+/// Resizing moves only the full chrome's right and bottom edges, keeping nested strokes fixed.
+#[test]
+fn pane_outline_follows_pixel_size_without_stretching_inner_geometry() {
+    use super::super::outline::OutlineStyle;
+    use gpui::size;
+
+    let metrics = Metrics {
+        cw: 8.,
+        lh: 20.,
+        font_size: 16.,
+        origin: point(px(13.25), px(7.5)),
+    };
+    let panel = Panel::new(metrics);
+    let mut data = panel.data.borrow_mut();
+    let mut frame = Frame::new(20, 8);
+    frame.outline(
+        Rect {
+            x: 0,
+            y: 0,
+            w: 20,
+            h: 8,
+        },
+        TEXT,
+        OutlineStyle::Solid,
+        [],
+    );
+    frame.offset_pane_borders(px(-2.5), px(3.));
+    frame.outline(
+        Rect {
+            x: 2,
+            y: 2,
+            w: 6,
+            h: 4,
+        },
+        TEXT,
+        OutlineStyle::Dashed,
+        [],
+    );
+    data.set_frame(frame);
+    let original = data.frame_area().pixels(metrics);
+    let path_bounds = |index: usize, bounds: Bounds<Pixels>| {
+        let outline = &data.frame.outlines[index];
+        outline
+            .path(
+                bounds.origin,
+                metrics,
+                None,
+                data.outline_pixel_size(outline, bounds),
+            )
+            .expect("visible outline")
+            .bounds
+    };
+    let outer = path_bounds(0, original);
+    let inner = path_bounds(1, original);
+    for delta in [size(px(33.5), px(-22.75)), size(px(-19.25), px(31.5))] {
+        let resized = Bounds::new(
+            original.origin,
+            size(
+                original.size.width + delta.width,
+                original.size.height + delta.height,
+            ),
+        );
+        let changed = path_bounds(0, resized);
+        assert_eq!(changed.origin, outer.origin);
+        assert!((changed.right() - outer.right() - delta.width).abs() < px(0.01));
+        assert!((changed.bottom() - outer.bottom() - delta.height).abs() < px(0.01));
+        assert_eq!(path_bounds(1, resized), inner);
+    }
+}
+
+/// Chrome backgrounds keep the same four insets while their viewport grows or shrinks.
+#[test]
+fn pane_background_hole_preserves_insets_and_handles_tiny_sizes() {
+    use super::super::outline::OutlineStyle;
+    use gpui::size;
+
+    let metrics = Metrics {
+        cw: 8.,
+        lh: 20.,
+        font_size: 16.,
+        origin: point(px(11.5), px(9.25)),
+    };
+    let panel = Panel::new(metrics);
+    let mut data = panel.data.borrow_mut();
+    let mut frame = Frame::new(20, 8);
+    frame.outline(
+        Rect {
+            x: 0,
+            y: 0,
+            w: 20,
+            h: 8,
+        },
+        TEXT,
+        OutlineStyle::Solid,
+        [],
+    );
+    data.set_frame(frame);
+    let interior = Rect {
+        x: 1,
+        y: 1,
+        w: 18,
+        h: 6,
+    };
+    for pixels in [size(px(193.5), px(137.25)), size(px(140.75), px(191.5))] {
+        let bounds = Bounds::new(metrics.origin, pixels);
+        let hole = data.background_interior(interior, bounds);
+        assert_eq!(hole.origin - bounds.origin, point(px(8.), px(20.)));
+        assert_eq!(
+            bounds.bottom_right() - hole.bottom_right(),
+            point(px(8.), px(20.))
+        );
+    }
+    let tiny = Bounds::new(metrics.origin, size(px(10.), px(30.)));
+    let hole = data.background_interior(interior, tiny);
+    assert_eq!(hole.size, size(px(0.), px(0.)));
+    assert_eq!(exposed_regions(tiny, hole)[0], tiny);
+}
+
 /// Keyboard SVG ink is sized in logical pixels and centered at common Windows scale factors.
 #[test]
 fn keyboard_icons_use_visible_path_heights() {
@@ -32,7 +296,7 @@ fn keyboard_icons_use_visible_path_heights() {
         (KeyIcon::BACKSPACE, 12.),
         (KeyIcon::ENTER, 12.),
     ] {
-        frame.key_icon(2, 0, key, 0.);
+        frame.key_icon(2, 0, key.clone(), 0.);
         let bounds = frame
             .icons
             .last()
@@ -355,6 +619,8 @@ fn tree_names_keep_glyph_positions_when_selected() {
             style: Style::default(),
             cache: vec![None],
             waves: Vec::new(),
+            layout_translation: Point::default(),
+            backdrop_revision: 0,
         };
         data.prepare_row(0, &text_system)
             .unwrap()
@@ -390,7 +656,23 @@ fn shell_labels_use_measured_widths_with_fixed_anchors() {
     let mut frame = Frame::new(25, 3);
     frame.border("中文.txt", true, true, &spacing);
     assert_eq!(frame.outlines.len(), 1);
-    assert_eq!(frame.outlines[0].top.as_slice(), &[2..11, 17..23]);
+    assert_eq!(frame.outlines[0].title, 4..11);
+    assert_eq!(
+        frame.outlines[0].title_shift,
+        -(UNITS_PER_COLUMN as isize / 2)
+    );
+    assert_eq!(frame.labels[0][0].x, 7 * UNITS_PER_COLUMN / 2);
+    assert_eq!(frame.outlines[0].top.as_slice(), &[17..23]);
+    let gap = super::super::outline::title_gap(
+        frame.outlines[0].title.clone(),
+        Metrics {
+            origin: point(px(-0.5 * metrics.cw), px(0.)),
+            ..metrics
+        },
+    )
+    .expect("visible title gap");
+    assert!((gap.start - px(2.5 * metrics.cw)).abs() < px(0.001));
+    assert!((gap.end - px(11.5 * metrics.cw)).abs() < px(0.001));
     assert_eq!(frame.rows[0].cells[18].text, "?");
     assert_eq!(frame.label(1, 1..4, "中文X", TEXT, &spacing), 4);
     assert_eq!(frame.right_label(1, 24, "余 UTF-8", GOLD, &spacing), 16);
@@ -404,6 +686,8 @@ fn shell_labels_use_measured_widths_with_fixed_anchors() {
         style: Style::default(),
         cache: vec![None, None, None],
         waves: Vec::new(),
+        layout_translation: Point::default(),
+        backdrop_revision: 0,
     };
     let runs = &data.prepare_row(1, &text_system).unwrap().label_runs;
     assert_eq!(runs[0].line.text.as_str(), "中文");
@@ -506,6 +790,8 @@ fn wide_cursor_uses_ink_without_counting_grid_padding() {
         style: Style::default(),
         cache: vec![None],
         waves: Vec::new(),
+        layout_translation: Point::default(),
+        backdrop_revision: 0,
     };
     for column in [1, 3] {
         let ink = data

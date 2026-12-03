@@ -215,7 +215,7 @@ impl Workspace {
 
     /// Read pending keys from the shell or the pane that currently owns keyboard input.
     fn active_sequence_hint(&self) -> Option<ActiveHint<'_>> {
-        if self.help.is_open() || self.plugins.owns_input() {
+        if self.help.is_open() || self.plugins.owns_input() || self.file_history.window.is_some() {
             return None;
         }
         if let Some(history) = &self.command_window {
@@ -477,11 +477,16 @@ impl Workspace {
         (anchored, bottom_offset)
     }
 
+    /// Return the shared lower-right hint viewport and its bottom border's pixel offset.
+    pub(super) fn corner_hint_viewport(&self) -> (Rect, Pixels) {
+        self.leader_hint_viewport(self.sequence_hint_viewport())
+    }
+
     /// Position `hint` with its right edge anchored and wrap longer lists.
     fn sequence_hint_layout(&self, hint: &ActiveHint<'_>) -> HintLayout {
         let viewport = self.sequence_hint_viewport();
         let (viewport, bottom_offset) = if matches!(hint, ActiveHint::Leader(..)) {
-            self.leader_hint_viewport(viewport)
+            self.corner_hint_viewport()
         } else {
             (viewport, px(0.))
         };

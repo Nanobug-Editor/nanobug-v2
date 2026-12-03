@@ -140,8 +140,8 @@ fn restores_project_pages_panes_and_file_views_without_drafts() -> Result<()> {
     let first = project.active_editor_id();
     let buffer = project.editor.buffer_mut();
     buffer.vim.doc.cursor = buffer.vim.doc.offset(1, 2);
-    buffer.scroll.snap(1, 0.);
-    buffer.columns.snap(2, 0.);
+    buffer.scroll.y_mut().snap(1, 0.);
+    buffer.scroll.x_mut().snap(2, 0.);
     let area = Rect {
         x: 0,
         y: 0,
@@ -158,7 +158,7 @@ fn restores_project_pages_panes_and_file_views_without_drafts() -> Result<()> {
     let second = project.active_editor_id();
     let buffer = project.editor.buffer_mut();
     buffer.vim.doc.cursor = buffer.vim.doc.offset(2, 3);
-    buffer.scroll.snap(2, 0.);
+    buffer.scroll.y_mut().snap(2, 0.);
     assert!(
         project
             .editor
@@ -209,7 +209,7 @@ fn restores_project_pages_panes_and_file_views_without_drafts() -> Result<()> {
         assert_eq!(buffer.vim.doc.path.as_deref(), Some(readme.as_path()));
         assert_eq!(buffer.vim.doc.buffer_number(), shared_number);
         assert_eq!(buffer.vim.doc.location(buffer.vim.doc.cursor).0, row);
-        assert_eq!(buffer.scroll.target(), row);
+        assert_eq!(buffer.scroll.y().target(), row);
     }
     assert_eq!(recovered.editor_by_id(first).unwrap().buffers().len(), 2);
     assert_eq!(
@@ -217,7 +217,8 @@ fn restores_project_pages_panes_and_file_views_without_drafts() -> Result<()> {
             .editor_by_id(first)
             .unwrap()
             .buffer()
-            .columns
+            .scroll
+            .x()
             .target(),
         2
     );
@@ -363,8 +364,8 @@ fn restores_explorer_navigation_and_reads_older_sessions() -> Result<()> {
     original.remove("explorer");
     original.remove("plugin_windows");
     fs::write(path, serde_json::to_vec(original)?)?;
-    let reopened = tabs.sessions.open(root, None);
+    let reopened = tabs.sessions.open(root.clone(), None);
     assert!(reopened.status.is_empty());
-    assert!(reopened.manager.unwrap().tree().expanded.is_empty());
+    assert_eq!(reopened.manager.unwrap().tree().expanded, [root].into());
     Ok(())
 }

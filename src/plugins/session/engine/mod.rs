@@ -4,6 +4,7 @@ mod actions;
 mod assets;
 mod builtin_syntax;
 mod events;
+mod file_preview;
 mod hot_reload;
 mod installation;
 mod invocation;
@@ -36,10 +37,11 @@ mod resource;
 pub(super) mod sql_dialect;
 mod startup;
 mod tool_control;
+mod ui_state;
 
 use super::{
     Action, CallResult, CatalogEntry, InstallReview, Key, Project, Projects, RuntimeStatus,
-    SharedDrafts, SharedProjects, SharedView, State, TextMeasurement, View,
+    SharedDrafts, SharedProjects, SharedView, State, TextMeasurement, View, ZipInstallResult,
     rules::{Rules, Source},
 };
 use crate::plugins::{
@@ -89,6 +91,8 @@ const LOCAL_ZIP_DIRECTORY: &str = "local-zip-directory.json";
 const LOCAL_ZIP_DIRECTORY_LIMIT: u64 = 512 * 1024;
 
 struct Engine {
+    /// Per-file preview requests and validated policies, independent of editor focus.
+    file_previews: file_preview::Previews,
     /// Outstanding host services and instance-to-instance calls.
     requests: services::Requests,
     /// Live workers, project instances and desired runtime membership.
@@ -115,6 +119,9 @@ struct Engine {
     config_applies: BTreeMap<config::ConfigScope, u64>,
     draft: Drafts,
     draft_write: Instant,
+    /// Plugin-owned checkpoints are scoped independently from durable input drafts.
+    ui_state: Mutex<ui_state::UiState>,
+    ui_state_write: Instant,
     package_prune_due: Instant,
     layouts: BTreeMap<Key, Viewport>,
     frames: canvas::Frames,
@@ -228,6 +235,7 @@ impl Engine {
             .flatten()
             .unwrap_or_default();
         let mut engine = Self {
+            file_previews: Default::default(),
             requests: services::Requests::default(),
             lifecycle: runtime::Runtimes::default(),
             development: hot_reload::Development::default(),
@@ -269,6 +277,8 @@ impl Engine {
             active: None,
             draft: drafts,
             draft_write: Instant::now(),
+            ui_state: Mutex::new(ui_state::UiState::new(state.clone())),
+            ui_state_write: Instant::now(),
             package_prune_due: Instant::now() + Duration::from_secs(5),
             layouts: BTreeMap::new(),
             frames: canvas::Frames::default(),
@@ -370,6 +380,7 @@ impl Engine {
                     self.records.insert(key, Arc::new(record.clone()));
                 }
                 self.view.installed = Arc::new(list);
+                self.view.installations_loaded = true;
                 self.changed = true;
             }
             Err(error) => self.message(format!("Could not read installed plugins: {error:#}")),
@@ -556,12 +567,15 @@ impl Engine {
         self.sync_builtin_syntax();
         self.sync_analyzers();
         self.sync_guest_diagnostics();
+        self.sync_file_previews();
         self.advance_peer_calls();
         self.advance_credential_events();
         self.advance_background_tools();
         self.advance_close_drains();
         self.advance_install();
-        self.advance_development();
+        if !self.installation.direct_active() {
+            self.advance_development();
+        }
         self.publish_status();
     }
 }

@@ -1,20 +1,21 @@
 //! An interactive PTY buffer and its independent editor views.
 
 mod input;
+mod search;
 mod view;
 
+use crate::ui::components::grid_view::GridView;
 use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     event_loop::{EventLoop, EventLoopSender, Msg},
     grid::Dimensions,
-    index::Point,
+    index::{Column, Point},
     selection::Selection,
     sync::FairMutex,
     term::{Config, Term, TermMode},
     tty::{self, Options, Shell},
 };
 use async_channel::{Receiver, Sender};
-use nanobug::animation::scroll::GridScroll;
 use std::{
     borrow::Cow,
     path::PathBuf,
@@ -125,15 +126,17 @@ pub(in crate::grid) struct Terminal {
     /// Character dimensions of this view.
     viewport: Size,
     /// Animated viewport measured from the start of scrollback.
-    scroll: GridScroll,
+    scroll: GridView,
     /// Top row measured from the start of scrollback, or `None` to follow the tail.
     top: Option<usize>,
-    /// Left column exposed by this view when the PTY is wider than its viewport.
-    left: usize,
     /// Whether this view sends printable input to the PTY.
     input: bool,
     /// Review caret measured from the start of scrollback, or `None` to follow the live caret.
     review: Option<Point>,
+    /// Desired display column across vertical motions through shorter lines.
+    review_column: Option<Column>,
+    /// Physical rows of the output currently searched by this view's Vim prompt.
+    search: Option<search::ReviewText>,
     /// Review selection in terminal grid coordinates, rebased when the history grows.
     selection: Option<Selection>,
     /// Grid state used when the review cursor and selection were last synchronized.
@@ -150,6 +153,8 @@ pub(in crate::grid) struct Terminal {
     goto: bool,
     /// Accumulated Normal command count.
     count: Option<usize>,
+    /// While `y` awaits a motion, retain its optional leading count separately from the motion count.
+    yank: Option<Option<usize>>,
 }
 
 impl Terminal {
@@ -168,6 +173,8 @@ impl Terminal {
             exited: exit_signal.clone(),
         };
         let size = Size::new(columns, rows);
+        #[cfg(windows)]
+        let directory = shell_directory(directory);
         let config = Options {
             working_directory: Some(directory),
             shell: command.map(command_shell),
@@ -207,16 +214,18 @@ impl Terminal {
         ))
     }
 
-    /// Start a Normal-mode view of `session` with the initial `viewport` dimensions.
+    /// Open an input-ready view of `session` at the initial `viewport` dimensions.
     fn new_view(session: Arc<TerminalSession>, viewport: Size) -> Self {
         Self {
             session,
             viewport,
-            scroll: GridScroll::default(),
+            scroll: GridView::default()
+                .scroll_x(crate::ui::components::grid_view::ScrollMode::Auto),
             top: None,
-            left: 0,
-            input: false,
+            input: true,
             review: None,
+            review_column: None,
+            search: None,
             selection: None,
             history: 0,
             screen_columns: viewport.columns(),
@@ -225,10 +234,11 @@ impl Terminal {
             once: false,
             goto: false,
             count: None,
+            yank: None,
         }
     }
 
-    /// Open an independent review view of this buffer without starting another process.
+    /// Open an independent view sharing this buffer's running process.
     pub(in crate::grid) fn shared_view(&self) -> Self {
         Self::new_view(self.session.clone(), self.viewport)
     }
@@ -258,10 +268,12 @@ impl Terminal {
         let desired = input && !self.exited();
         if desired != self.input {
             self.review = None;
+            self.review_column = None;
             self.top = None;
         }
         if desired {
             self.selection = None;
+            self.search = None;
         }
         self.input = desired;
     }
@@ -354,6 +366,25 @@ impl Drop for TerminalSession {
     }
 }
 
+/// Give the shell a conventional working directory when it resolves to the same canonical path.
+#[cfg(windows)]
+fn shell_directory(directory: PathBuf) -> PathBuf {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::MAX_PATH;
+
+    let normal = nanobug::filesystem::normalized_path(&directory);
+    if normal != directory
+        && normal.as_os_str().encode_wide().count() < MAX_PATH as usize
+        && normal
+            .canonicalize()
+            .is_ok_and(|resolved| resolved == directory)
+    {
+        normal
+    } else {
+        directory
+    }
+}
+
 /// Invoke an explicit `command` with the user's platform shell rather than splitting its quotes.
 fn command_shell(command: String) -> Shell {
     #[cfg(windows)]
@@ -373,5 +404,54 @@ fn command_shell(command: String) -> Shell {
     {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
         Shell::new(shell, vec!["-c".into(), command])
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::{
+        fs, thread,
+        time::{Duration, Instant},
+    };
+
+    /// PowerShell reports its drive path and relative commands run in the selected project.
+    #[test]
+    fn powershell_starts_in_the_project_using_its_drive_path() -> anyhow::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let directory = temporary.path().join("终端 project");
+        fs::create_dir(&directory)?;
+        let report = directory.join("location.txt");
+        let (mut terminal, _events) = Terminal::start(directory.canonicalize()?, None, 160, 8)?;
+        terminal.commit(
+            "[IO.File]::WriteAllText('location.txt', $PWD.Path)\r",
+            false,
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(location) = fs::read_to_string(&report)
+                && !location.is_empty()
+            {
+                assert_eq!(location, directory.to_string_lossy());
+                return Ok(());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "PowerShell did not report its working directory"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Removing the namespace prefix must never redirect a shell to a different directory.
+    #[test]
+    fn shell_keeps_a_verbatim_only_directory() -> anyhow::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let parent = temporary.path().canonicalize()?;
+        let original = parent.join("project.");
+        fs::create_dir(parent.join("project"))?;
+        fs::create_dir(&original)?;
+        assert_eq!(shell_directory(original.clone()), original);
+        Ok(())
     }
 }

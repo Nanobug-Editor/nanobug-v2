@@ -1,9 +1,9 @@
-//! Bind generic native plugin windows to Session revisions and workspace services.
+//! Route built-in and plugin native windows through common rendering, input and scrolling.
 
 use super::*;
-use crate::grid::windows::plugin_surface::native::Effect;
+use crate::grid::windows::native_panel::{Effect, NativePanel};
 use crate::grid::workspace::viewport::CursorSpace;
-use gpui::{ClipboardItem, ScrollEvent};
+use gpui::{ClipboardItem, InteractiveElement, ScrollEvent};
 use nanobug::animation::scroll::ScrollInput;
 
 /// Scroll origin captured before a native pane processes an input or advances an animation frame.
@@ -116,12 +116,29 @@ mod tests {
 }
 
 impl Workspace {
+    /// Borrow the active native panel with its independent `spacing`, metrics, mappings and clock.
+    /// `apply` receives shared host services without cloning their retained caches.
+    fn with_native_overlay<R>(
+        &mut self,
+        apply: impl FnOnce(&mut NativePanel, &crate::ui::text::TextSpacing, Metrics, &nanobug::vim::InputMappings, f64) -> R,
+    ) -> Option<R> {
+        let panel = if let Some(history) = &mut self.file_history.window {
+            &mut history.panel
+        } else if !self.plugins.open {
+            self.plugins.surface.native_mut()?
+        } else {
+            return None;
+        };
+        Some(apply(panel, &self.spacing, self.metrics, &self.input_mappings,
+            self.scroll_epoch.elapsed().as_secs_f64()))
+    }
+
     /// Capture the focused native viewport without exposing its retained state to other windows.
     fn native_cursor_scroll(&self) -> Option<NativeCursorScroll> {
-        if !self.plugins.surface.focused || self.plugins.open {
+        if !self.native_overlay_focused() || self.plugins.open {
             return None;
         }
-        let viewport = self.plugins.surface.native()?.cursor_viewport(self.metrics)?;
+        let viewport = self.native_overlay()?.cursor_viewport(self.metrics)?;
         Some(NativeCursorScroll {
             panel: viewport.panel.entity_id(),
             row: viewport.scroll?.position(),
@@ -141,10 +158,7 @@ impl Workspace {
         if self.last_cursor_space != Some(CursorSpace::NativePlugin(previous.panel)) {
             return;
         }
-        let Some(viewport) = self
-            .plugins
-            .surface
-            .native()
+        let Some(viewport) = self.native_overlay()
             .and_then(|panel| panel.cursor_viewport(self.metrics))
         else {
             return;
@@ -165,8 +179,16 @@ impl Workspace {
         );
     }
 
-    /// Attach only an explicitly invoked native panel; background publications cannot steal focus.
+    /// Layout built-in history first; only explicitly invoked plugin panels may otherwise attach.
     pub(in crate::grid::workspace) fn sync_native_plugin_panel(&mut self) {
+        if self.file_history.window.is_some() {
+            if let Some(area) = self.plugin_surface_area()
+                && let Some(panel) = self.native_overlay_mut()
+            {
+                panel.layout(area);
+            }
+            return;
+        }
         self.plugins.surface.retain_native(|key| {
             self.plugins
                 .view
@@ -197,31 +219,34 @@ impl Workspace {
                 .panel
                 .as_ref()
                 .is_some_and(|panel| panel.closed)
-                && !self
-                    .plugins
-                    .surface
-                    .native()
+                && !self.native_overlay()
                     .is_some_and(|panel| panel.pending_open_file())
             {
                 self.close_plugin_surface();
             }
         }
         if let Some(area) = self.plugin_surface_area()
-            && let Some(panel) = self.plugins.surface.native_mut()
+            && let Some(panel) = self.native_overlay_mut()
         {
             panel.layout(area);
         }
-        let effects = self
-            .plugins
-            .surface
-            .native_mut()
+        let effects = self.native_overlay_mut()
             .map(|panel| panel.take_effects())
             .unwrap_or_default();
         self.native_plugin_effects(effects);
+        if let Some(key) = self.plugins.surface.key.clone()
+            && let Some(message) = self.native_overlay_mut().and_then(|panel| panel.take_notice())
+        {
+            self.warn_native_panel(key, message);
+        }
     }
 
-    /// Send semantic pane operations through the current published ownership and revision.
+    /// Queue built-in history operations or send plugin actions through their published revisions.
     fn native_plugin_effects(&mut self, effects: Vec<Effect>) {
+        if let Some(history) = &mut self.file_history.window {
+            history.pending.extend(effects);
+            return;
+        }
         for effect in effects {
             match effect {
                 Effect::Action {
@@ -229,7 +254,7 @@ impl Workspace {
                     action,
                     argument,
                 } => {
-                    if let Some(panel) = self.plugins.surface.native_mut() {
+                    if let Some(panel) = self.native_overlay_mut() {
                         panel.lock_action(&action);
                     }
                     let Some(key) = self.plugins.surface.key.clone() else {
@@ -269,20 +294,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.plugins.open || self.plugins.surface.native().is_none() {
+        if self.plugins.open || self.native_overlay().is_none() {
             return false;
         }
         if event.keystroke.key == "f4" && event.keystroke.modifiers.alt {
             return false;
         }
         self.sync_native_plugin_panel();
+        if self.file_history.window.as_mut().is_some_and(|history| history.prompt_key(&event.keystroke)) {
+            self.plugin_refresh(window, cx);
+            self.refresh_footer(cx);
+            return true;
+        }
         let scroll = self.native_cursor_scroll();
         let key = &event.keystroke;
         if key.key == "f6" {
-            let composing = self
-                .plugins
-                .surface
-                .native()
+            let composing = self.native_overlay()
                 .and_then(|panel| panel.editor())
                 .is_some_and(|editor| !editor.composition().is_empty());
             if !event.is_held && !composing {
@@ -292,7 +319,7 @@ impl Workspace {
         }
         let clipboard = (key.modifiers.control || key.modifiers.platform)
             && key.key == "v"
-            && self.plugins.surface.native().is_some_and(|panel| {
+            && self.native_overlay().is_some_and(|panel| {
                 panel.accepts_text()
                     && (key.modifiers.platform
                         || key.modifiers.shift
@@ -302,7 +329,7 @@ impl Workspace {
             });
         if clipboard {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                let effects = self.plugins.surface.native_mut().unwrap().paste(&text);
+                let effects = self.native_overlay_mut().unwrap().paste(&text);
                 self.native_plugin_effects(effects);
                 self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
             }
@@ -311,16 +338,12 @@ impl Workspace {
             return true;
         }
         let root = self.projects.active().root.clone();
-        let effects = self
-            .plugins
-            .surface
-            .native_mut()
-            .map(|panel| {
+        let effects = self.with_native_overlay(|panel, spacing, _, _, now| {
                 panel.key(
                     &event.keystroke,
-                    &self.spacing,
+                    spacing,
                     &root,
-                    self.scroll_epoch.elapsed().as_secs_f64(),
+                    now,
                 )
             })
             .unwrap_or_default();
@@ -345,10 +368,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.plugins.open || self.plugins.surface.native().is_none() {
+        if self.plugins.open || self.native_overlay().is_none() {
             return false;
         }
-        let effects = self.plugins.surface.native_mut().unwrap().text(text);
+        let effects = self.native_overlay_mut().unwrap().text(text);
         self.native_plugin_effects(effects);
         self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
         self.plugin_refresh(window, cx);
@@ -356,14 +379,14 @@ impl Workspace {
         true
     }
 
-    /// Clicks use native component hit geometry, sharing activation callbacks with Enter.
+    /// Forward native click counts so lists can distinguish selection from double-click activation.
     pub(in crate::grid::workspace) fn native_plugin_click(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.plugins.open || self.plugins.surface.native().is_none() {
+        if self.plugins.open || self.native_overlay().is_none() {
             return false;
         }
         let Some(area) = self.plugin_surface_area() else {
@@ -374,17 +397,15 @@ impl Workspace {
             return false;
         }
         // Native clicks bypass the legacy field handler, so reclaim both input ownership layers here.
-        self.plugins.surface.focused = true;
+        if self.file_history.window.is_none() {
+            self.plugins.surface.focused = true;
+        }
         window.focus(&self.focus_handle, cx);
         let scroll = self.native_cursor_scroll();
-        let panel = self.plugins.surface.native_mut().unwrap();
-        panel.layout(area);
-        let effects = panel.press(
-            event.position,
-            self.metrics,
-            &self.spacing,
-            self.scroll_epoch.elapsed().as_secs_f64(),
-        );
+        let effects = self.with_native_overlay(|panel, spacing, metrics, _, now| {
+            panel.layout(area);
+            panel.press(event.position, event.click_count, metrics, spacing, now)
+        }).unwrap_or_default();
         self.native_plugin_effects(effects);
         self.follow_native_cursor_scroll(scroll, cx);
         self.cursor
@@ -400,7 +421,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.plugins.open || self.plugins.surface.native().is_none() {
+        if self.plugins.open || self.native_overlay().is_none() {
             return false;
         }
         let Some(area) = self.plugin_surface_area() else {
@@ -418,9 +439,9 @@ impl Workspace {
             } else {
                 pixels.y
             });
-            let delta = self.plugins.surface.native_mut().map_or(0, |panel| {
-                panel.wheel_columns_at(event.position, self.metrics, delta)
-            });
+            let delta = self.with_native_overlay(|panel, _, metrics, _, _| {
+                panel.wheel_columns_at(event.position, metrics, delta)
+            }).unwrap_or(0);
             (
                 ScrollInput::Advance,
                 ScrollInput::Wheel(delta.saturating_neg()),
@@ -432,17 +453,20 @@ impl Workspace {
             )
         };
         let scroll = self.native_cursor_scroll();
-        if let Some(panel) = self.plugins.surface.native_mut() {
+        let effects = self.with_native_overlay(|panel, spacing, metrics, _, now| {
             panel.scroll_at(
                 event.position,
-                self.metrics,
-                &self.spacing,
+                metrics,
+                spacing,
                 rows,
                 columns,
-                self.scroll_epoch.elapsed().as_secs_f64(),
-            );
-        }
+                now,
+            )
+        }).unwrap_or_default();
+        self.native_plugin_effects(effects);
         self.follow_native_cursor_scroll(scroll, cx);
+        self.cursor
+            .update(cx, |cursor, cx| cursor.activity(window, cx));
         self.plugin_refresh(window, cx);
         true
     }
@@ -458,16 +482,12 @@ impl Workspace {
             return false;
         };
         let scroll = self.native_cursor_scroll();
-        let Some(panel) = self.plugins.surface.native_mut() else {
+        let Some(()) = self.with_native_overlay(|panel, spacing, _, _, now| {
+            panel.layout(area);
+            panel.advance(spacing, rows, columns, now);
+        }) else {
             return false;
         };
-        panel.layout(area);
-        panel.advance(
-            &self.spacing,
-            rows,
-            columns,
-            self.scroll_epoch.elapsed().as_secs_f64(),
-        );
         self.follow_native_cursor_scroll(scroll, cx);
         true
     }
@@ -482,11 +502,9 @@ impl Workspace {
         if !event.dragging() || self.plugins.open {
             return false;
         }
-        let changed = self
-            .plugins
-            .surface
-            .native_mut()
-            .is_some_and(|panel| panel.drag(event.position, self.metrics, &self.spacing));
+        let changed = self.with_native_overlay(|panel, spacing, metrics, _, _| {
+            panel.drag(event.position, metrics, spacing)
+        }).unwrap_or(false);
         if changed {
             self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
             self.plugin_refresh(window, cx);
@@ -502,10 +520,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         self.sync_native_plugin_panel();
         self.sync_native_preview_syntax(window, cx);
-        if let Some(path) = self
-            .plugins
-            .surface
-            .native_mut()
+        if self.file_history.window.is_none() && let Some(path) = self.native_overlay_mut()
             .and_then(|panel| panel.take_open_file())
         {
             let allowed = self.plugins.surface.key.as_ref().is_some_and(|key| {
@@ -526,15 +541,9 @@ impl Workspace {
                     self.refresh_footer(cx);
                     return None;
                 }
-                Ok(_) => self
-                    .plugins
-                    .surface
-                    .native_mut()?
+                Ok(_) => self.native_overlay_mut()?
                     .set_error("文件不存在，无法打开当前工作区文件".into()),
-                Err(error) => self
-                    .plugins
-                    .surface
-                    .native_mut()?
+                Err(error) => self.native_overlay_mut()?
                     .set_error(error.to_string()),
             }
             self.refresh_footer(cx);
@@ -543,15 +552,11 @@ impl Workspace {
         let mut clip = area.pixels(self.metrics);
         clip.size.height = (self.footer_bounds().top() - clip.top()).max(gpui::px(0.));
         let scroll = self.native_cursor_scroll();
-        let panel = self.plugins.surface.native_mut()?;
-        panel.layout(area);
-        panel.advance(
-            &self.spacing,
-            ScrollInput::Advance,
-            ScrollInput::Advance,
-            self.scroll_epoch.elapsed().as_secs_f64(),
-        );
-        let layers = panel.layers(self.metrics, &self.spacing, &self.input_mappings, cx);
+        let layers = self.with_native_overlay(|panel, spacing, metrics, mappings, now| {
+            panel.layout(area);
+            panel.advance(spacing, ScrollInput::Advance, ScrollInput::Advance, now);
+            panel.layers(metrics, spacing, mappings, cx)
+        })?;
         self.follow_native_cursor_scroll(scroll, cx);
         // New native layers must exist before the cursor selects its drawing/effect owner.
         self.update_cursor(window, cx);
@@ -562,9 +567,18 @@ impl Workspace {
                 .left_0()
                 .top_0()
                 .size_full()
-                .children(layers.into_iter().filter_map(|mut layer| {
+                .children(layers.into_iter().enumerate().filter_map(|(index, mut layer)| {
                     layer.clip = Some(layer.clip.unwrap_or(layer.bounds).intersect(&clip));
-                    super::super::view::layer_element(layer, window)
+                    // Filename previews split neighboring retained layers into independently cached strips.
+                    super::super::view::layer_element(layer, window).map(|element| {
+                        div()
+                            .id(("native-panel-layer", index))
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .size_full()
+                            .child(element)
+                    })
                 }))
                 .into_any_element(),
         )

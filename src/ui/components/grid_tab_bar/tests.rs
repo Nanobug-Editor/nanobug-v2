@@ -3,7 +3,7 @@ use crate::ui::{components::grid_window::title_hit_columns, text::TextSpacing};
 use gpui::{FontId, NoopTextSystem};
 use std::sync::Arc;
 
-/// Blank cells belong to the adjacent title while the divider and the rest of the rule stay inert.
+/// Outer blank cells belong to the titles; both columns of a centered divider stay inert.
 #[test]
 fn title_targets_include_padding_and_preserve_the_divider() {
     let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 10.);
@@ -11,17 +11,20 @@ fn title_targets_include_padding_and_preserve_the_divider() {
     assert_eq!(title_hit_columns(6..6), 6..6);
 
     let tabs = TitleTabs::new(3..30, ["One", "", "Three"], false, &spacing);
-    assert_eq!(tabs.hit_columns(0), 2..7);
+    assert_eq!(tabs.separator_columns(), 2);
+    assert_eq!(tabs.hit_columns(0), 2..6);
     assert!(tabs.hit_columns(1).is_empty());
-    assert_eq!(tabs.hit_columns(2), 8..15);
+    assert_eq!(tabs.hit_columns(2), 8..14);
     assert_eq!(tabs.tab_at(2), Some(0));
-    assert_eq!(tabs.tab_at(6), Some(0));
+    assert_eq!(tabs.tab_at(5), Some(0));
+    assert_eq!(tabs.tab_at(6), None);
     assert_eq!(tabs.tab_at(7), None);
     assert_eq!(tabs.tab_at(8), Some(2));
-    assert_eq!(tabs.tab_at(14), Some(2));
-    assert_eq!(tabs.tab_at(15), None);
+    assert_eq!(tabs.tab_at(13), Some(2));
+    assert_eq!(tabs.tab_at(14), None);
 
     let compact = TitleTabs::new(3..9, ["One", "Five", "Hidden"], true, &spacing);
+    assert_eq!(compact.separator_columns(), 1);
     assert_eq!(compact.hit_columns(0), 2..6);
     assert_eq!(compact.tab_at(6), None);
     assert_eq!(compact.hit_columns(1), 7..10);

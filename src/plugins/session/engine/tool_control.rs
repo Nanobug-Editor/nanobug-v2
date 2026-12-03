@@ -111,7 +111,15 @@ impl Engine {
         project: Option<u64>,
         reply: async_channel::Sender<Result<(), String>>,
     ) {
-        if self.close_drains.contains_key(&project) {
+        // UI cancellation may precede this queued action or the next drain-advancement tick.
+        if reply.is_closed() {
+            return;
+        }
+        if self
+            .close_drains
+            .get(&project)
+            .is_some_and(|drain| !drain.reply.is_closed())
+        {
             let _ = reply.try_send(Err(
                 "This scope is already waiting for plugin operations".into()
             ));
@@ -127,7 +135,12 @@ impl Engine {
     }
 
     pub(super) fn is_draining(&self, project: u64) -> bool {
-        self.close_drains.contains_key(&None) || self.close_drains.contains_key(&Some(project))
+        // Release the command gate immediately when its UI acknowledgement is canceled.
+        [None, Some(project)].iter().any(|scope| {
+            self.close_drains
+                .get(scope)
+                .is_some_and(|drain| !drain.reply.is_closed())
+        })
     }
 
     pub(super) fn advance_close_drains(&mut self) {
@@ -301,6 +314,20 @@ impl Engine {
             let value = source
                 .executable()
                 .and_then(|executable| {
+                    // The negotiated large-document contract keeps legacy tool output bounds unchanged.
+                    let output_limit = if source
+                        .record
+                        .release
+                        .manifest
+                        .experiments
+                        .get("native_panel")
+                        .is_some_and(|contract| {
+                            nanobug_plugin_sdk::panel::supports_large_documents(contract)
+                        }) {
+                        8 * 1024 * 1024
+                    } else {
+                        256 * 1024
+                    };
                     let run = Run {
                         profile: source.store.state_root().to_path_buf(),
                         namespace: owner.namespace.clone(),
@@ -312,7 +339,7 @@ impl Engine {
                         timeout: Duration::from_secs(30),
                     };
                     let result = if stdin.is_some() {
-                        tools::execute_input(run, stdin)
+                        tools::execute_input_bounded(run, stdin, output_limit)
                     } else {
                         tools::execute(run)
                     };
@@ -658,6 +685,78 @@ impl Engine {
             self.tool_review = Some((id, namespace));
         } else {
             self.message("Native tool queue is busy. Try opening operation history again.");
+        }
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::*;
+    use crate::plugins::{package::InstallStore, session::Action};
+
+    /// UI cancellation can race the next command batch before close drains are advanced.
+    #[test]
+    fn canceled_close_unseals_commands_and_accepts_immediate_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new(InstallStore::new(directory.path().join("plugins")), false);
+        for scope in [None, Some(7)] {
+            let (first, canceled) = async_channel::bounded(1);
+            engine.action(Action::DrainForClose {
+                project: scope,
+                reply: first,
+            });
+            assert!(engine.is_draining(7));
+            assert_eq!(engine.is_draining(8), scope.is_none());
+            canceled.close();
+            assert!(
+                !engine.is_draining(7),
+                "canceled close still blocks plugin commands before the next tick"
+            );
+
+            let (retry, accepted) = async_channel::bounded(1);
+            let retry_identity = retry.clone();
+            engine.action(Action::DrainForClose {
+                project: scope,
+                reply: retry,
+            });
+            assert!(
+                accepted.is_empty(),
+                "immediate retry was rejected by the canceled close"
+            );
+            assert!(
+                engine.close_drains[&scope]
+                    .reply
+                    .same_channel(&retry_identity)
+            );
+            assert!(engine.is_draining(7));
+
+            let (duplicate, rejected) = async_channel::bounded(1);
+            engine.action(Action::DrainForClose {
+                project: scope,
+                reply: duplicate,
+            });
+            assert!(
+                rejected.try_recv().unwrap().is_err(),
+                "a genuinely active close must still reject duplicates"
+            );
+            accepted.close();
+        }
+    }
+
+    /// A watchdog may cancel a queued close before the supervisor has received its action.
+    #[test]
+    fn already_canceled_close_action_never_seals_commands() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut engine = Engine::new(InstallStore::new(directory.path().join("plugins")), false);
+        for scope in [None, Some(7)] {
+            let (reply, canceled) = async_channel::bounded(1);
+            canceled.close();
+            engine.action(Action::DrainForClose {
+                project: scope,
+                reply,
+            });
+            assert!(!engine.close_drains.contains_key(&scope));
+            assert!(!engine.is_draining(7));
         }
     }
 }

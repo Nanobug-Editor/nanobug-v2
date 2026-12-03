@@ -17,11 +17,7 @@ fn initialize(root: &Path) {
 fn open(temp: &Path, project: &Project) -> (Session, Key) {
     let session = session(&temp.join("profile"), false);
     session.projects(Some(project.id), vec![project.clone()]);
-    let namespace = install(
-        &session,
-        PathBuf::from(std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").expect("select real Git ZIP")),
-        "0.1.0",
-    );
+    let namespace = super::git_loading::install_current_git(&session);
     configure(&session, &namespace);
     session
         .send(Action::SetProjectExecution(project.id, true))
@@ -56,7 +52,7 @@ fn open(temp: &Path, project: &Project) -> (Session, Key) {
 
 /// Visible labels carry both helper failures and independently successful local outcomes.
 fn says(panel: &Panel, text: &str) -> bool {
-    panel
+    panel.notice.as_ref().is_some_and(|notice| notice.message.contains(text)) || panel
         .panes
         .iter()
         .any(|pane| matches!(&pane.content, Content::Label { text: value } if value.contains(text)))
@@ -93,6 +89,14 @@ fn menu_choice(session: &Session, key: &Key, predicate: impl Fn(&MenuItem) -> bo
 fn menu(session: &Session, key: &Key, pane: &str, argument: Value) {
     action(session, key, pane, "menu", argument);
     panel(session, key, |panel| panel.menu.is_some());
+}
+
+/// Refresh through the published action and wait for its helper continuation to finish.
+fn refresh(session: &Session, key: &Key, pane: &str) {
+    let revision = session.view().surfaces[key].revision;
+    action(session, key, pane, "refresh", Value::Null);
+    wait(session, |view| view.surfaces.get(key).is_some_and(|surface| surface.revision > revision)
+        && view.runtime_status.get(&key.namespace).is_some_and(|status| status.pending == 0));
 }
 
 /// Add a genuine visual line range through the diff's published context menu.
@@ -324,8 +328,7 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
     git(&peer, &["commit", "-am", "remote side"]);
     git(&peer, &["push"]);
     let incoming = git(&peer, &["rev-parse", "HEAD"]);
-    action(&session, &key, "remote", "refresh", Value::Null);
-    panel(&session, &key, |panel| says(panel, "当前分支：topic"));
+    refresh(&session, &key, "remote");
     menu(
         &session,
         &key,
@@ -338,8 +341,7 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
     });
     assert_eq!(git(&project.root, &["rev-parse", "HEAD"]), current);
     assert!(!project.root.join(".git/MERGE_HEAD").exists());
-    action(&session, &key, "remote", "refresh", Value::Null);
-    panel(&session, &key, |panel| says(panel, "当前分支：topic"));
+    refresh(&session, &key, "remote");
     menu(
         &session,
         &key,

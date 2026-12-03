@@ -190,7 +190,8 @@ impl Workspace {
     pub(super) fn active_vim_input(&self) -> Option<(Source, &EditorWindow)> {
         if let Some(history) = &self.command_window {
             Some((Source::History, &history.editor))
-        } else if self.help.is_open() || self.small_modal_open() || self.plugins.owns_input() {
+        } else if self.help.is_open() || self.small_modal_open() || self.plugins.owns_input()
+            || self.file_history.window.is_some() {
             None
         } else if let Some(preview) = &self.file_picker {
             Some((Source::Preview, preview.focused_editor()?))

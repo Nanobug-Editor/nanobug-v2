@@ -1,0 +1,603 @@
+//! Retained native pane navigation and Vim documents, independent from the workspace.
+
+use crate::ui::components::grid_view::GridView;
+
+use crate::ui::{
+    components::grid_button_row::{BorrowedButtonRow, ButtonAlign},
+    mnemonic::BorrowedMnemonic,
+    theme::{MUTED, style},
+};
+use crate::{
+    grid::{
+        render::{Frame, GridLayer, LabelStyle, Metrics, Panel as RenderPanel, Rect},
+        windows::{
+            WindowFrame,
+            editor::{EditorLayers, EditorWindow},
+        },
+    },
+    ui::{
+        components::{grid_list::GridList, grid_tree::GridTree},
+        keys::normal_character,
+        text::TextSpacing,
+        theme::{GOLD, TEXT},
+    },
+};
+use gpui::{App, AppContext, Entity, Keystroke, Pixels, Point};
+use nanobug::{
+    animation::scroll::ScrollInput,
+    document::Document,
+    vim::{InputMappings, Mode},
+};
+use nanobug_plugin_sdk::panel::MenuItem;
+use nanobug_plugin_sdk::panel::{Axis, Content, Layout, Panel, Size};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::Path,
+};
+
+/// Semantic effects sent through the workspace adapter and current Session revision checks.
+pub(in crate::grid) enum Effect {
+    Action {
+        pane: String,
+        action: String,
+        argument: Value,
+    },
+    Draft(String),
+    Clipboard(String),
+    Close,
+}
+
+/// A native pane's host state survives guest content refreshes.
+struct PaneState {
+    selected: Option<String>,
+    published_selection: Option<String>,
+    /// Stable identity lookup avoids scanning every loaded row during input and animation.
+    row_indices: HashMap<String, usize>,
+    /// Immutable row version supplying the lookup and tree; selection-only replies reuse both.
+    row_revision: Option<u64>,
+    /// Last loaded tail already requested by pagination; appending rows permits another request.
+    requested_tail: Option<(usize, String)>,
+    /// Time of the last explicit pagination input; cancelled requests can be retried without polling.
+    requested_at: f64,
+    /// Shared tree geometry for non-tabular guest rows, rebuilt with their visible preorder.
+    tree: Option<GridTree>,
+    scroll: GridView,
+    /// Visible prefix length for an expanded topology boundary; ordinary lists keep every row.
+    fixed_rows: Option<usize>,
+    /// Shared occupied lane count for an expanded row, its footer and the intervening details.
+    fixed_graph_lanes: Option<usize>,
+    /// Expanded history uses a bounded drawing projection; retained guest rows remain untouched.
+    local_graph: Option<local_graph::Rows>,
+    editor: Option<EditorWindow>,
+    document: Option<(String, u64)>,
+    layers: Option<EditorLayers<Entity<RenderPanel>>>,
+    reveal_revision: Option<u64>,
+    reveal_pending: bool,
+}
+
+/// One nested native border, retained separately from the interactive child panes.
+struct FrameArea {
+    /// Title from the corresponding declarative frame.
+    title: String,
+    /// Complete border allocation in workspace grid cells.
+    area: Rect,
+}
+
+impl Default for PaneState {
+    fn default() -> Self {
+        Self {
+            selected: None,
+            published_selection: None,
+            row_indices: HashMap::new(),
+            row_revision: None,
+            requested_tail: None,
+            requested_at: 0.,
+            tree: None,
+            scroll: GridView::default(),
+            fixed_rows: None,
+            fixed_graph_lanes: None,
+            local_graph: None,
+            editor: None,
+            document: None,
+            layers: None,
+            reveal_revision: None,
+            reveal_pending: false,
+        }
+    }
+}
+
+impl PaneState {
+    /// Resolve local selection inside the currently navigable prefix in constant expected time.
+    fn selected_index(&self, rows: &[nanobug_plugin_sdk::panel::Row]) -> Option<usize> {
+        self.selected
+            .as_ref()
+            .and_then(|id| self.row_indices.get(id))
+            .copied()
+            .filter(|index| *index < rows.len())
+    }
+
+    /// Restrict `rows` to the visible prefix pinned by the current expanded layout.
+    fn visible_rows<'a>(
+        &self,
+        rows: &'a [nanobug_plugin_sdk::panel::Row],
+    ) -> &'a [nanobug_plugin_sdk::panel::Row] {
+        &rows[..self.fixed_rows.unwrap_or(rows.len()).min(rows.len())]
+    }
+}
+
+/// Native panel data and local selection, owned by the surface window.
+pub(in crate::grid) struct NativePanel {
+    frame: Panel,
+    generation: u64,
+    panes: BTreeMap<String, PaneState>,
+    focus: String,
+    /// First pointer row survives one layout-changing reply, never a keyboard or wheel action.
+    list_press: Option<click::ListPress>,
+    /// A requested focus token is consumed only once its pane is actually published.
+    applied_focus_revision: Option<u64>,
+    areas: BTreeMap<String, Rect>,
+    /// Text pane owners mapped to their separately focusable interior button footers.
+    footers: BTreeMap<String, String>,
+    /// Leaves that use their entire allocation without an additional pane border.
+    inline: BTreeSet<String>,
+    /// Containers in preorder, painted before their children.
+    frames: Vec<FrameArea>,
+    /// Reusable chrome layers keyed by the current container's preorder slot.
+    frame_layers: Vec<Entity<RenderPanel>>,
+    /// Noninteractive graph continuations alongside expanded row details.
+    graph_bridges: Vec<expanded::Bridge>,
+    /// Retained rendering layers for the current expanded graph continuations.
+    graph_bridge_layers: Vec<Entity<RenderPanel>>,
+    /// Expanded graph projections survive layout/animation frames until their visible rows change.
+    local_graph_cache: BTreeMap<String, local_graph::Cache>,
+    /// Transient Explorer-style full filename drawn above the neighboring panes.
+    tree_name_preview: Option<Entity<RenderPanel>>,
+    menu_selected: usize,
+    menu_dismissed: bool,
+    menu_panel: Option<Entity<RenderPanel>>,
+    menu_text_panel: Option<Entity<RenderPanel>>,
+    menu_scroll: GridView,
+    /// Last guest request consumed without mutating the original project's layout.
+    opened_file: Option<u64>,
+    /// Last guest warning already consumed by the workspace's passive notification service.
+    noticed: Option<u64>,
+    /// Host validation failures waiting for the same passive warning service.
+    error: Option<String>,
+    /// A failed real-file request keeps its closing frame visible until the next explicit reply.
+    open_error: bool,
+    /// Difference navigation prefix is local to the native pane.
+    difference_prefix: Option<char>,
+    /// One acknowledgement after a guest replacement is accepted or rejected against native text.
+    pending_effects: Vec<Effect>,
+    /// Save operations freeze their source text before asynchronous guest acknowledgement.
+    locked_panes: BTreeSet<String>,
+}
+
+mod click;
+mod cursor;
+mod expanded;
+mod file_tree;
+mod graph;
+mod input;
+mod layout;
+mod list_tree;
+mod local_graph;
+mod pagination;
+mod projection;
+mod retained;
+mod session;
+pub(in crate::grid) use session::NativePanelSnapshot;
+mod syntax;
+pub(in crate::grid) use syntax::NativeSyntaxStamp;
+#[cfg(test)]
+mod click_tests;
+#[cfg(test)]
+mod comparison_tests;
+#[cfg(test)]
+mod pagination_tests;
+#[cfg(test)]
+mod tests;
+mod view;
+mod viewport;
+use view::buttons;
+impl NativePanel {
+    /// Attach a new live guest generation; subsequent frames preserve local navigation.
+    pub(in crate::grid) fn new(frame: &Panel, generation: u64, draft: &str) -> Self {
+        let mut state = Self {
+            frame: frame.clone(),
+            generation,
+            panes: BTreeMap::new(),
+            focus: String::new(),
+            list_press: None,
+            applied_focus_revision: None,
+            areas: BTreeMap::new(),
+            footers: BTreeMap::new(),
+            inline: BTreeSet::new(),
+            frames: Vec::new(),
+            frame_layers: Vec::new(),
+            graph_bridges: Vec::new(),
+            graph_bridge_layers: Vec::new(),
+            local_graph_cache: BTreeMap::new(),
+            tree_name_preview: None,
+            menu_selected: 0,
+            menu_dismissed: false,
+            menu_panel: None,
+            menu_text_panel: None,
+            menu_scroll: GridView::default(),
+            opened_file: None,
+            noticed: None,
+            error: None,
+            open_error: false,
+            difference_prefix: None,
+            pending_effects: Vec::new(),
+            locked_panes: BTreeSet::new(),
+        };
+        state.sync(frame, generation, draft);
+        state
+    }
+
+    /// Reconcile guest revisions without replacing an editable draft on ordinary refresh.
+    pub(in crate::grid) fn sync(&mut self, frame: &Panel, generation: u64, draft: &str) {
+        if frame.list_snapshots.values().any(|snapshot| {
+            snapshot.retain_rows || snapshot.append_from.is_some() || !snapshot.collapsed.is_empty()
+        }) {
+            self.set_error("列表内容引用尚未解析，请重新打开面板".into());
+            if self.panes.is_empty() {
+                self.frame.closed = true;
+                self.frame.panes.clear();
+                self.frame.list_snapshots.clear();
+            }
+            return;
+        }
+        if !self.panes.is_empty()
+            && self.generation == generation
+            && self.frame.id == frame.id
+            && self.frame.revision == frame.revision
+        {
+            return;
+        }
+        if self.generation != generation || self.frame.id != frame.id {
+            *self = Self::new(frame, generation, draft);
+            return;
+        }
+        let retained: BTreeSet<_> = frame
+            .panes
+            .iter()
+            .filter_map(|pane| {
+                matches!(&pane.content, Content::Text { document } if document.retain_content)
+                    .then(|| pane.id.clone())
+            })
+            .collect();
+        let resolved = match self.resolve_retained(frame) {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
+        let frame = resolved.as_ref();
+        if frame.closed || frame.menu.is_some() {
+            self.list_press = None;
+        }
+        if self.frame.revision != frame.revision {
+            if self.open_error {
+                self.open_error = false;
+                self.error = None;
+            }
+            if frame.menu.is_some() && (self.frame.menu.is_none() || self.menu_dismissed) {
+                self.menu_selected = 0;
+                self.menu_scroll = GridView::default();
+            }
+            self.menu_dismissed = false;
+        }
+        self.locked_panes = frame.locked_panes.iter().cloned().collect();
+        if self.applied_focus_revision != Some(frame.focus_revision)
+            && let Some(id) = frame
+                .focus
+                .as_ref()
+                .filter(|id| frame.panes.iter().any(|pane| &pane.id == *id))
+        {
+            self.focus.clone_from(id);
+            self.applied_focus_revision = Some(frame.focus_revision);
+        } else if self.focus.is_empty()
+            && let Some(first) = frame.panes.first()
+        {
+            self.focus.clone_from(&first.id);
+        }
+        let mut stale_presentations = BTreeSet::new();
+        let mut comparison_groups = BTreeSet::new();
+        let new_notice = frame.notice.as_ref().is_some_and(|notice| {
+            self.frame
+                .notice
+                .as_ref()
+                .is_none_or(|previous| previous.id != notice.id)
+        });
+        for pane in &frame.panes {
+            let state = self.panes.entry(pane.id.clone()).or_default();
+            match &pane.content {
+                Content::List {
+                    rows,
+                    header,
+                    selected,
+                    ..
+                } => {
+                    let revision = frame
+                        .list_snapshots
+                        .get(&pane.id)
+                        .map(|snapshot| snapshot.revision);
+                    if revision.is_none()
+                        || state.row_revision != revision
+                        || state.row_indices.len() != rows.len()
+                    {
+                        if revision.is_some() && state.row_revision != revision {
+                            state.requested_tail = None;
+                        }
+                        state.row_indices = rows
+                            .iter()
+                            .enumerate()
+                            .map(|(index, row)| (row.id.clone(), index))
+                            .collect();
+                        state.tree = header.is_empty().then(|| list_tree::tree(rows)).flatten();
+                        state.row_revision = revision;
+                    }
+                    // A failed guest request reports a new notice; the next explicit input may retry.
+                    if new_notice || frame.closed {
+                        state.requested_tail = None;
+                    }
+                    if state.published_selection != *selected
+                        || state
+                            .selected
+                            .as_ref()
+                            .is_none_or(|id| !state.row_indices.contains_key(id))
+                    {
+                        state.selected = selected
+                            .clone()
+                            .or_else(|| rows.first().map(|row| row.id.clone()));
+                        state.reveal_pending = true;
+                    }
+                    state.published_selection = selected.clone();
+                }
+                Content::Text { document } => {
+                    let identity = (document.id.clone(), document.revision);
+                    let mut rejected = false;
+                    let replacement = state.editor.is_none()
+                        || state.document.as_ref().is_none_or(|(id, revision)| {
+                            id != &document.id
+                                || document.read_only && *revision != document.revision
+                        });
+                    if replacement {
+                        let text = if document.draft {
+                            draft
+                        } else {
+                            &document.text
+                        };
+                        let doc = Document::new(text);
+                        state.editor = Some(if document.read_only {
+                            EditorWindow::read_only(doc)
+                        } else {
+                            EditorWindow::new(doc)
+                        });
+                    } else if document.draft
+                        && state
+                            .document
+                            .as_ref()
+                            .is_some_and(|(_, old)| *old != document.revision)
+                        && state
+                            .editor
+                            .as_ref()
+                            .is_some_and(|editor| editor.vim().doc.text != draft)
+                    {
+                        // A deliberate guest revision acknowledges a successful commit's cleared draft.
+                        state.editor = Some(EditorWindow::new(Document::new(draft)));
+                    } else if !document.draft
+                        && !document.read_only
+                        && state
+                            .document
+                            .as_ref()
+                            .is_some_and(|(_, old)| *old != document.revision)
+                    {
+                        if let Some(editor) = &mut state.editor {
+                            if document.expected_revision == Some(editor.vim().doc.revision) {
+                                let text = document.text.clone();
+                                editor.edit(|vim, _| {
+                                    vim.doc.replace(0..vim.doc.text.len(), &text, true);
+                                    nanobug::vim::Action::None
+                                });
+                            } else if editor.vim().doc.text != document.text {
+                                rejected = true;
+                                self.error =
+                                    Some("文本已更新，未覆盖新的手动修改；请刷新后重试".into());
+                            }
+                            if let Some(action) = &document.on_change {
+                                self.pending_effects.push(Effect::Action {
+                                    pane: pane.id.clone(), action: action.clone(),
+                                    argument: json!({"pane":pane.id,"focus":self.focus,"document_id":document.id,"document_revision":editor.vim().doc.revision,"text":editor.vim().doc.text}),
+                                });
+                            }
+                        }
+                    }
+                    if !rejected {
+                        state.document = Some(identity);
+                    }
+                    let presentation_matches = state.editor.as_ref().is_some_and(|editor| {
+                        retained.contains(&pane.id) || editor.vim().doc.text == document.text
+                    });
+                    if !presentation_matches {
+                        stale_presentations.insert(pane.id.clone());
+                        if let Some(group) = &document.presentation.scroll_group {
+                            comparison_groups.insert(group.clone());
+                        }
+                    }
+                    if presentation_matches
+                        && !retained.contains(&pane.id)
+                        && let Some(editor) = &mut state.editor
+                    {
+                        editor.set_native_presentation(document.presentation.clone());
+                    }
+                    if let Some(line) = document.reveal_line.filter(|_| {
+                        presentation_matches
+                            && state.reveal_revision != Some(document.reveal_revision)
+                    }) {
+                        if let Some(editor) = &mut state.editor {
+                            let offset = editor
+                                .vim()
+                                .doc
+                                .starts
+                                .get(line)
+                                .copied()
+                                .unwrap_or(editor.vim().doc.text.len());
+                            editor.jump_to(offset);
+                            state.reveal_pending = true;
+                        }
+                    }
+                    if presentation_matches {
+                        state.reveal_revision = Some(document.reveal_revision);
+                    }
+                }
+                Content::Label { .. } | Content::Buttons { .. } => {}
+            }
+        }
+        self.reconcile_syntax_paths(frame);
+        let mut accepted = self.accept_resolved(resolved);
+        for pane in &mut accepted.panes {
+            if stale_presentations.contains(&pane.id)
+                && let Content::Text { document } = &mut pane.content
+            {
+                if let Some(Content::Text { document: previous }) = self
+                    .frame
+                    .panes
+                    .iter()
+                    .find(|previous| previous.id == pane.id)
+                    .map(|previous| &previous.content)
+                {
+                    document.presentation = previous.presentation.clone();
+                }
+            }
+        }
+        self.frame = accepted;
+        for group in comparison_groups {
+            self.realign_comparison_group(&group);
+        }
+    }
+
+    /// Published identity for revision-checked callbacks.
+    pub(in crate::grid) fn frame(&self) -> &Panel {
+        &self.frame
+    }
+    /// Drain replacement acknowledgements once through the ordinary revision-checked action path.
+    pub(in crate::grid) fn take_effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.pending_effects)
+    }
+    /// Keep the footer dedicated to the guest's contextual keyboard shortcuts.
+    pub(in crate::grid) fn hints(&self) -> &str {
+        &self.frame().hints
+    }
+    /// Consume a new warning once per live generation, prioritizing local validation failures.
+    pub(in crate::grid) fn take_notice(&mut self) -> Option<String> {
+        let guest = self
+            .frame
+            .notice
+            .as_ref()
+            .filter(|notice| self.noticed != Some(notice.id));
+        if let Some(notice) = guest {
+            self.noticed = Some(notice.id);
+        }
+        self.error
+            .take()
+            .or_else(|| guest.map(|notice| notice.message.clone()))
+    }
+    /// Preserve a visible explanation after a host-owned operation fails.
+    pub(in crate::grid) fn set_error(&mut self, error: String) {
+        self.error = Some(error);
+        self.open_error = true;
+    }
+    /// Consume a request once per live native panel generation.
+    pub(in crate::grid) fn take_open_file(&mut self) -> Option<String> {
+        let request = self.frame.open_file.as_ref()?;
+        if self.opened_file == Some(request.id) {
+            return None;
+        }
+        self.opened_file = Some(request.id);
+        Some(request.path.clone())
+    }
+    /// Keep a closing publication attached until its accompanying file request is handled.
+    pub(in crate::grid) fn pending_open_file(&self) -> bool {
+        self.open_error
+            || self
+                .frame
+                .open_file
+                .as_ref()
+                .is_some_and(|request| self.opened_file != Some(request.id))
+    }
+    /// Focused Vim document, if this pane contains one and no local menu owns input.
+    pub(in crate::grid) fn editor(&self) -> Option<&EditorWindow> {
+        if self.menu_open() {
+            None
+        } else {
+            self.panes.get(&self.focus)?.editor.as_ref()
+        }
+    }
+    /// Mutable focused native text for IME composition and confirmed input.
+    pub(in crate::grid) fn editor_mut(&mut self) -> Option<&mut EditorWindow> {
+        if self.menu_open() {
+            None
+        } else {
+            self.panes.get_mut(&self.focus)?.editor.as_mut()
+        }
+    }
+    /// Native text entry follows the actual Vim mode.
+    pub(in crate::grid) fn accepts_text(&self) -> bool {
+        !self.locked_panes.contains(&self.focus)
+            && self
+                .editor()
+                .is_some_and(|editor| editor.vim().accepts_text())
+    }
+    /// Lock before sending a write action, closing the gap before the pending guest frame arrives.
+    pub(in crate::grid) fn lock_action(&mut self, action: &str) {
+        if let Some(panes) = self.frame.action_locks.get(action) {
+            self.locked_panes.extend(panes.iter().cloned());
+            for id in panes {
+                if let Some(editor) = self.panes.get_mut(id).and_then(|pane| pane.editor.as_mut()) {
+                    editor.composition_mut().clear();
+                }
+            }
+        }
+    }
+    /// Current local popup state, independent from asynchronous guest menu dismissal.
+    fn menu_open(&self) -> bool {
+        self.frame.menu.is_some() && !self.menu_dismissed
+    }
+    /// Focus identity exposed to the adapter for selection restoration and diagnostics.
+    pub(in crate::grid) fn focus(&self) -> &str {
+        &self.focus
+    }
+
+    /// Last published native allocation, shared with pointer and editor geometry consumers.
+    pub(in crate::grid) fn pane_area(&self, id: &str) -> Option<Rect> {
+        self.areas.get(id).copied()
+    }
+
+    /// Published list navigation for native regressions, including off-screen retained lists.
+    #[cfg(test)]
+    pub(in crate::grid) fn list_navigation(
+        &self,
+        id: &str,
+    ) -> Option<(Option<String>, f32, usize)> {
+        let state = self.panes.get(id)?;
+        Some((
+            state.selected.clone(),
+            state.scroll.y().position(),
+            state.scroll.y().target(),
+        ))
+    }
+
+    /// Actual nested border allocations in layout preorder for native integration checks.
+    #[cfg(test)]
+    pub(in crate::grid) fn frame_areas(&self) -> Vec<(String, Rect)> {
+        self.frames
+            .iter()
+            .map(|frame| (frame.title.clone(), frame.area))
+            .collect()
+    }
+}

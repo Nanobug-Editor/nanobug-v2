@@ -31,6 +31,7 @@ impl ManagerWindow {
         }
         let count = std::mem::take(&mut self.count).max(1);
         let mut command = ManagerCommand::None;
+        let mut scroll = ScrollInput::Reveal;
         match key {
             "k" | "up" | "j" | "down" => {
                 let delta = if matches!(key, "k" | "up") {
@@ -44,8 +45,10 @@ impl ManagerWindow {
                     .offset(self.tree.selected, delta)
                     .unwrap_or(0);
             }
-            "home" => self.tree.selected = 0,
-            "g" if prefix == Some('g') => self.tree.selected = 0,
+            "home" | "g" if key == "home" || prefix == Some('g') => {
+                self.tree.selected = 0;
+                scroll = ScrollInput::Position(0);
+            }
             "g" => command = ManagerCommand::Prefix('g'),
             "G" | "end" => self.tree.selected = self.tree.entries.len().saturating_sub(1),
             "h" | "left" => self.tree.branch(false),
@@ -89,6 +92,6 @@ impl ManagerWindow {
             _ if prefix == Some('z') => {}
             _ => return None,
         }
-        Some((ScrollInput::Reveal, command))
+        Some((scroll, command))
     }
 }

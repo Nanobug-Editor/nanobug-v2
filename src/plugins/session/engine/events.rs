@@ -21,7 +21,7 @@ pub(super) enum ResultEvent {
         anyhow::Result<Vec<Option<serde_json::Value>>>,
     ),
     Config(config::ConfigScope, u64, anyhow::Result<()>),
-    /// Executable-validated settings awaiting the supervisor-owned commit.
+    /// Syntax-checked settings page awaiting a supervisor-owned compare-and-swap commit.
     SettingsChecked(
         super::super::SettingsWrite,
         async_channel::Sender<Result<super::super::SettingsWrite, String>>,
@@ -78,15 +78,32 @@ impl Engine {
                 match result {
                     Ok(package) => {
                         self.review_package(id, Change::Install(Box::new(package)));
-                        self.message("ZIP ready for review");
+                        if self.installation.direct_active() {
+                            // The explicit batch request approved these exact staged bytes.
+                            self.installation.approve(id);
+                            self.view.review = None;
+                            self.view.installing = true;
+                            self.message("Waiting for plugin operations to finish…");
+                        } else {
+                            self.message("ZIP ready for review");
+                        }
                     }
-                    Err(error) => self.message(format!("Install rejected: {error:#}")),
+                    Err(error) => {
+                        self.message(format!("Install rejected: {error:#}"));
+                        self.finish_direct_install(Err(format!("{error:#}")));
+                    }
                 }
             }
             ResultEvent::Installed(key, result) => {
                 self.installation.mutating = None;
                 self.view.installing = false;
                 let development = self.development.developer_install.take().is_some();
+                let receipt = self.installation.direct_active().then(|| {
+                    result
+                        .as_ref()
+                        .cloned()
+                        .map_err(|error| format!("{error:#}"))
+                });
                 match result {
                     Ok(record) => {
                         let prior = self.lifecycle.runtimes.remove(&key);
@@ -119,6 +136,9 @@ impl Engine {
                     Err(error) => self.message(format!("Could not install plugin: {error:#}")),
                 }
                 self.reload();
+                if let Some(receipt) = receipt {
+                    self.finish_direct_install(receipt);
+                }
             }
             ResultEvent::Started(key, id, result) => {
                 let Some(runtime) = self

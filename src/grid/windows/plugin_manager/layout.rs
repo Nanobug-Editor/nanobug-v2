@@ -6,7 +6,7 @@ use crate::ui::components::grid_dialog::GridDialog;
 use crate::ui::components::grid_tab_bar::TitleTabs;
 use crate::ui::components::{grid_key_hints::GridKeyHints, grid_text_field::FieldLayout};
 use crate::{
-    grid::render::{Frame, PromptRow, Rect, SEARCH_ICON},
+    grid::render::{Frame, OutlineStyle, PromptRow, Rect, SEARCH_ICON},
     ui::{
         text::{TextSpacing, UNITS_PER_COLUMN},
         theme::{ACCENT, GOLD, MUTED, SELECTION, TEXT},
@@ -175,7 +175,7 @@ impl ListLayout {
         width: usize,
         compact: bool,
     ) -> [&'static str; 3] {
-        let separator = if compact { 1 } else { 3 };
+        let separator = if compact { 1 } else { 2 };
         let installed = i18n::text(LIST_TABS[0]);
         let visible = |labels: [&'static str; 3]| {
             std::array::from_fn(|index| {
@@ -331,13 +331,15 @@ impl ManagerView<'_> {
         let lines = layout.description.h.saturating_sub(2);
         if lines > 0 {
             let title = layout.description_title(spacing);
+            let columns = layout.description.x + title.start..layout.description.x + title.end;
             frame.label(
                 layout.description.y,
-                layout.description.x + title.start..layout.description.x + title.end,
+                columns.clone(),
                 i18n::text("plugin_manager.description"),
                 MUTED,
                 spacing,
             );
+            frame.outline_title(layout.description, MUTED, OutlineStyle::Dashed, columns);
         }
         if lines == 1 {
             let text = spacing.ellipsize(description, right - left);

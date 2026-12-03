@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     grid::{
-        render::{CellPaint, Frame, Rect},
+        render::{CellPaint, Frame, LabelStyle, Metrics, Rect},
         windows::WindowFrame,
     },
     ui::{
@@ -58,6 +58,25 @@ pub(in crate::grid) struct EditorLayers<T> {
     pub text: T,
 }
 
+/// A whole-cell PTY grid centered horizontally inside the pane body.
+#[derive(Clone, Copy)]
+pub(in crate::grid) struct TerminalViewport {
+    /// Round the origin right so clipping at a whole column counts only fully visible PTY cells.
+    pub(in crate::grid) cells: Rect,
+    /// Shift from the whole-column origin to the centered text, in character widths.
+    pub(in crate::grid) offset_x: f32,
+}
+
+impl TerminalViewport {
+    /// Align painting and pointer coordinates to the same fractional column.
+    pub(in crate::grid) fn metrics(self, metrics: Metrics) -> Metrics {
+        Metrics {
+            origin: metrics.at(self.offset_x, 0.),
+            ..metrics
+        }
+    }
+}
+
 impl EditorWindow {
     /// Lay out an editor in `area` with file tabs on the title border and no fixed interior rows.
     pub(in crate::grid) fn grid_window(area: Rect) -> GridWindow {
@@ -69,12 +88,27 @@ impl EditorWindow {
         Self::grid_window(area).body()
     }
 
+    /// Share one spare column between the margins, keeping two PTY columns in narrow panes.
+    pub(in crate::grid) fn terminal_viewport(area: Rect) -> TerminalViewport {
+        let mut cells = Self::body(area);
+        let spare = cells.w.saturating_sub(2).min(1);
+        cells.x += spare;
+        cells.w -= spare;
+        TerminalViewport {
+            cells,
+            offset_x: -(spare as f32) / 2.,
+        }
+    }
+
     /// Return the text viewport within `area`, accounting for the gutter, divider gap and view height.
     pub(in crate::grid) fn text_area(&self, area: Rect) -> Rect {
-        let body = self.source_body(area);
-        if self.terminal().is_some() {
-            return body;
+        if self.is_image() {
+            return Self::image_area(area);
         }
+        if self.terminal().is_some() {
+            return Self::terminal_viewport(area).cells;
+        }
+        let body = self.source_body(area);
         let gutter = self.gutter(body.w).width;
         let width = body.w - gutter;
         let padding = if self.markdown_view_mode() == Some(super::MarkdownViewMode::Split) {
@@ -145,6 +179,16 @@ impl EditorWindow {
                     .paint(frame, context.spacing)
             },
         );
+        if self.is_image() && context.area.h > 2 && context.area.w > 2 {
+            edit.styled_label(
+                context.area.h - 2,
+                1..context.area.w - 1,
+                nanobug::i18n::text("image_preview.hint"),
+                TEXT,
+                context.spacing,
+                LabelStyle::Dimmed,
+            );
+        }
         if self.markdown_view_mode() == Some(super::MarkdownViewMode::Split)
             && let Some(preview) = self.markdown_preview_area(context.area)
         {
@@ -182,6 +226,9 @@ impl EditorWindow {
         mappings: &InputMappings,
     ) -> (Frame, Frame) {
         let buffer = &self.buffers[self.active];
+        if buffer.image.is_some() {
+            return (Frame::new(0, 0), Frame::new(0, 0));
+        }
         if let Some(terminal) = &buffer.terminal {
             let composition = if context.selected {
                 self.composition.text.as_str()
@@ -206,6 +253,10 @@ impl EditorWindow {
         let source = self.source_body(context.area);
         let gutter = self.gutter(source.w);
         let number_width = gutter.number.len();
+        // Comparison panes reuse the fold reserve as one cell of padding on either side.
+        let comparison_gutter = self.native_presentation.as_ref().is_some_and(|view| !view.soft_wrap);
+        let number_column = gutter.number.start
+            + usize::from(comparison_gutter && gutter.number.end < gutter.width);
         let divider_padding = if self.right_gutter() {
             0
         } else {
@@ -217,14 +268,14 @@ impl EditorWindow {
         let composition = self.composition.text.as_str();
         let rows = self.visual_rows(body.w, context.spacing);
         let caret_display_row = buffer.visual_caret(&rows, context.spacing, composition).0;
-        let first = buffer.scroll.first_cell();
+        let first = buffer.scroll.y().first_cell();
         let mut numbers = Frame::viewport(gutter.width, body.h + 1, first);
         numbers.set_theme_component(ThemeComponent::Gutter);
         let (left, left_padding) = if rows.is_wrapped() {
             (0, 0)
         } else {
             (
-                buffer.columns.first_cell() - buffer.left_padding(),
+                buffer.scroll.x().first_cell() - buffer.left_padding(),
                 buffer.left_padding(),
             )
         };
@@ -424,16 +475,21 @@ impl EditorWindow {
                     } else {
                         MUTED
                     };
+                    let label = if comparison_gutter && !self.right_gutter() {
+                        format!("{number:<number_width$}")
+                    } else {
+                        format!("{number:>number_width$}")
+                    };
                     numbers.highlighted_text(
-                        gutter.number.start,
+                        number_column,
                         visible,
-                        &format!("{number:>number_width$}"),
+                        &label,
                         number_color,
                         number_width,
                         signs_on_line.number,
                     );
                 }
-                if let Some(column) = Self::fold_arrow_column(gutter.width) {
+                if !comparison_gutter && let Some(column) = Self::fold_arrow_column(gutter.width) {
                     let diagnostic =
                         self.diagnostic_marks && buffer.line_diagnostics(line).next().is_some();
                     if diagnostic && let Some(diagnostic_column) = gutter.diagnostic {
@@ -441,9 +497,9 @@ impl EditorWindow {
                     }
                     if folded {
                         let icon = if diagnostic && gutter.diagnostic.is_none() {
-                            DIAGNOSTIC_FOLD_ARROW
+                            DIAGNOSTIC_FOLD_ARROW.clone()
                         } else {
-                            FOLD_ARROW
+                            FOLD_ARROW.clone()
                         };
                         numbers.right_aligned_icon(column, visible, icon, 56);
                     } else if diagnostic && gutter.diagnostic.is_none() {

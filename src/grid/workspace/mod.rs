@@ -7,6 +7,8 @@ mod argument_list;
 mod buffer_management;
 mod command_window;
 mod commands;
+#[cfg(all(test, windows))]
+mod dialog_tests;
 mod dpi;
 mod editing_panes;
 mod editor_close;
@@ -22,6 +24,7 @@ mod ex_sign;
 mod ex_windows;
 mod explorer;
 mod file_picker;
+mod file_history;
 mod frames;
 mod help_code;
 mod ime;
@@ -29,11 +32,14 @@ mod input_maps;
 mod keyboard;
 mod language;
 mod layout;
+mod layout_motion;
 mod leader_hint;
 mod markdown;
 #[cfg(all(test, windows))]
 mod native_test;
+mod notifications;
 mod numbered_marks;
+mod pane_presentation;
 mod plugins;
 mod pointer;
 #[cfg(feature = "plugin-probe")]
@@ -118,6 +124,8 @@ pub(crate) struct Workspace {
     ex_directory: crate::grid::windows::editor::DirectorySlot,
     /// Background draft checkpoints for loaded, modified text buffers.
     recovery: recovery::Recovery,
+    /// Persistent local revision recording and the built-in history window.
+    file_history: file_history::State,
     /// Buffer numbers already loaded within the current `:noswapfile` dispatch.
     noswapfile_buffers: Option<std::collections::HashSet<u64>>,
     /// Placement overrides for the currently executing Ex command.
@@ -140,6 +148,8 @@ pub(crate) struct Workspace {
     file_picker: Option<PickerSession>,
     /// Last successfully browsed directory for openings from the start page.
     file_picker_directory: Option<PathBuf>,
+    /// Passive warnings shared by ordinary panes and the file picker.
+    notifications: notifications::Notifications,
     /// Shortcut-help window owns popup visibility and cached content.
     help: HelpWindow,
     /// Settings drafts and original values survive switching category pages.
@@ -200,8 +210,14 @@ pub(crate) struct Workspace {
     spacing: TextSpacing,
     /// Cell layout for the current native window.
     layout: Layout,
-    /// Fixed Explorer border, title and project root.
+    /// Pixel geometry of the currently displayed panes, independent of saved grid sizes.
+    layout_motion: layout_motion::LayoutMotion,
+    /// Project, page and grid configuration owning the current transition.
+    pane_motion_scope: Option<pane_presentation::PaneMotionScope>,
+    /// Fixed Explorer border and window title.
     manager_chrome: Entity<Panel>,
+    /// Configured sticky Explorer nodes, positioned by GridTree.
+    manager_pinned: Entity<Panel>,
     /// Clipped and scrolling Explorer rows.
     manager_body: Entity<Panel>,
     /// Fixed border, line numbers and text for the active editor.
@@ -212,6 +228,8 @@ pub(crate) struct Workspace {
     inactive_editor_panels: Vec<frames::EditorPanePanels>,
     /// UI-thread text and image layout for the last rendered Markdown document.
     markdown_cache: MarkdownCache,
+    /// Image rasters referenced by the last frame, retired after its native atlas users finish.
+    image_rasters: Vec<std::sync::Arc<gpui::RenderImage>>,
     /// Hover and click state for the preview links painted in this window.
     markdown_pointer: pointer::MarkdownPointer,
     /// One label painted above both panes when the selected name overflows Explorer.
@@ -224,6 +242,8 @@ pub(crate) struct Workspace {
     scroll_scheduled: bool,
     /// Last logical cursor space, distinguishing viewport motion from focus jumps.
     last_cursor_space: Option<CursorSpace>,
+    /// Last displayed pane origin used to carry the cursor with layout motion.
+    last_cursor_pane_origin: Option<(layout_motion::PaneKey, gpui::Point<gpui::Pixels>)>,
     /// Independent full-window cursor layer.
     cursor: Entity<Cursor>,
     /// The divider captured by a left-button resize gesture.
@@ -270,6 +290,7 @@ impl Workspace {
         };
         let style = appearance.style(window.appearance());
         cx.set_global(style);
+        Panel::set_text_system(glyphs.clone(), cx);
         let (metrics, spacing) = dpi::measure(window, &glyphs, appearance);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -383,6 +404,7 @@ impl Workspace {
                     .map(|path| path.with_file_name("recovery").join("editor"))
             })),
             noswapfile_buffers: None,
+            file_history: file_history::State::new(!isolate_data && !cfg!(test)),
             active_ex_window_modifiers: Default::default(),
             restart_ex_command: None,
             main_window_removing: false,
@@ -393,6 +415,7 @@ impl Workspace {
             remove_recent_project: None,
             file_picker: None,
             file_picker_directory: None,
+            notifications: notifications::Notifications::new(metrics, cx),
             help: HelpWindow::new(metrics, cx),
             settings: None,
             core_settings_baseline: Default::default(),
@@ -424,18 +447,23 @@ impl Workspace {
             glyphs,
             spacing,
             layout: Layout::default(),
+            layout_motion: layout_motion::LayoutMotion::default(),
+            pane_motion_scope: None,
             manager_chrome: cx.new(|_| Panel::new(metrics)),
+            manager_pinned: cx.new(|_| Panel::new(metrics)),
             manager_body: cx.new(|_| Panel::new(metrics)),
             editor_panels: frames::EditorPanels::new(metrics, cx),
             footer_panel: cx.new(|_| Panel::new(metrics)),
             inactive_editor_panels: Vec::new(),
             markdown_cache: MarkdownCache::default(),
+            image_rasters: Vec::new(),
             markdown_pointer: pointer::MarkdownPointer::default(),
             tree_name_preview: cx.new(|_| Panel::new(metrics)),
             tree_name_preview_rect: None,
             scroll_epoch: Instant::now(),
             scroll_scheduled: false,
             last_cursor_space: None,
+            last_cursor_pane_origin: None,
             cursor: cx.new(|_| Cursor::new(cursor_effect, config)),
             pane_resize: None,
             wheel: 0.,
@@ -450,6 +478,7 @@ impl Workspace {
         };
         workspace.load_vim_config();
         workspace.start_recovery(window, cx);
+        workspace.start_file_history(window, cx);
         workspace
     }
 

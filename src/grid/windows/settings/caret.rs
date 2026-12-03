@@ -1,12 +1,12 @@
 //! Resolve the shared animated cursor against the same clipped viewports as settings input.
 
-use super::{Editor, Pane, Settings, view};
+use super::{Editor, Pane, Settings, code, view};
+use crate::ui::components::grid_view::GridView;
 use crate::{
     grid::render::{Metrics, Panel, Rect},
     ui::text::{TextSpacing, UNITS_PER_COLUMN},
 };
 use gpui::{Bounds, Entity, Pixels, px};
-use nanobug::animation::scroll::GridScroll;
 
 /// Each independently scrolling panel owns its own cursor effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +14,7 @@ pub(in crate::grid) enum CursorRegion {
     Tree,
     Form,
     Choices,
+    Code,
 }
 
 /// Panel and scroll transform that own the current cursor and its nearby-text effects.
@@ -22,13 +23,13 @@ pub(in crate::grid) struct CursorViewport<'a> {
     /// The selector can be anchored to a partially scrolled form row.
     offset_y: f32,
     pub(in crate::grid) panel: &'a Entity<Panel>,
-    pub(in crate::grid) scroll: &'a GridScroll,
+    pub(in crate::grid) scroll: &'a GridView,
 }
 
 impl CursorViewport<'_> {
     /// Window-space vertical position of row zero, including both scroll and anchor movement.
     pub(in crate::grid) fn origin_y(&self) -> f32 {
-        self.area.y as f32 + self.offset_y - self.scroll.position()
+        self.area.y as f32 + self.offset_y - self.scroll.y().position()
     }
 
     pub(in crate::grid) fn clip(&self, metrics: Metrics) -> Bounds<Pixels> {
@@ -43,6 +44,7 @@ impl Settings {
         match (&self.editor, self.pane) {
             (Some(Editor::List { .. }), _) => CursorRegion::Choices,
             (_, Pane::Tree) => CursorRegion::Tree,
+            (_, Pane::Form) if self.code_focused() => CursorRegion::Code,
             (_, Pane::Form) => CursorRegion::Form,
         }
     }
@@ -52,6 +54,13 @@ impl Settings {
         let (area, offset_y, panel, scroll) = match self.cursor_region() {
             CursorRegion::Tree => (tree, 0., &self.panels[1], &self.tree_scroll),
             CursorRegion::Form => (body, 0., &self.panels[2], &self.form_scroll),
+            CursorRegion::Code => (
+                self.code_window(area)
+                    .map_or(Rect::default(), |(_, window)| window.body()),
+                0.,
+                &self.panels[6],
+                &self.code_scroll,
+            ),
             CursorRegion::Choices => {
                 let (rows, offset) = self
                     .selector_layout(body)
@@ -80,6 +89,17 @@ impl Settings {
         let mut x = bounds.x as f32;
         let row = match self.cursor_region() {
             CursorRegion::Tree => self.visible.position(self.tree_row)?,
+            CursorRegion::Code => {
+                if let Some(Editor::Code { text, field }) = &self.editor {
+                    let row = self.code_caret_line()?;
+                    let display = code::line(text, Some(field), &self.composition, row);
+                    let layout = display.layout(bounds.w, spacing);
+                    x += layout.caret_columns();
+                    row
+                } else {
+                    self.code_scroll.y().first_cell()
+                }
+            }
             CursorRegion::Form => {
                 if let Some(Editor::Input { text, field }) = &self.editor {
                     let layout = field.layout(
@@ -100,7 +120,7 @@ impl Settings {
                 _ => return None,
             },
         };
-        let local = row as f32 - viewport.scroll.position();
+        let local = row as f32 - viewport.scroll.y().position();
         (local >= -0.001 && local + 1. <= bounds.h as f32 + 0.001)
             .then(|| (x, viewport.origin_y() + row as f32))
     }

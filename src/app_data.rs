@@ -1,7 +1,8 @@
-//! Data stored beside the editor executable.
+//! Locate writable editor and plugin data for portable and installed releases.
 
 pub mod numbered_marks;
 pub mod settings;
+mod history;
 use anyhow::{Context, Result, ensure};
 
 use std::{
@@ -11,26 +12,43 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Locate the `data` directory beside the editor executable.
-pub(crate) fn directory_for(editor: &Path) -> Result<PathBuf> {
-    Ok(editor
+/// Windows Setup ships a marker so all accounts use their own writable profile.
+/// A portable or source build keeps its profile beside the executable.
+pub(crate) fn storage_root_for(editor: &Path) -> Result<PathBuf> {
+    let directory = editor
         .parent()
-        .context("Editor installation directory is unavailable")?
-        .join("data"))
+        .context("Editor installation directory is unavailable")?;
+    #[cfg(windows)]
+    if directory.join("nanobug.installed").try_exists()? {
+        return dirs::data_local_dir()
+            .map(|root| root.join("Nanobug"))
+            .context("Windows local application data directory is unavailable");
+    }
+    Ok(directory.to_owned())
 }
 
-/// Locate the local project snapshots beside the running editor.
+/// Locate the editor settings and state in the active profile.
+pub(crate) fn directory_for(editor: &Path) -> Result<PathBuf> {
+    Ok(storage_root_for(editor)?.join("data"))
+}
+
+/// Locate the local project snapshots for the running editor.
 pub fn project_sessions_directory() -> Result<PathBuf> {
     Ok(directory_for(&env::current_exe()?)?.join("project-sessions"))
 }
 
-/// Open history beside the running editor, importing per-user history on first use.
+/// Locate local revisions beside the executable, including installed Windows releases.
+pub fn file_history_directory() -> Result<PathBuf> {
+    history::directory_for(&env::current_exe()?)
+}
+
+/// Open this profile's history, importing legacy history on first use.
 pub fn recent_projects_file() -> Result<PathBuf> {
     let legacy = legacy_history_file();
     import_history(&env::current_exe()?, legacy.as_deref())
 }
 
-/// Return the history path beside `editor`, seeding it from `legacy` on first use.
+/// Return the history path for `editor`, seeding it from `legacy` on first use.
 fn import_history(editor: &Path, legacy: Option<&Path>) -> Result<PathBuf> {
     let path = directory_for(editor)?.join("recent-projects.json");
     import_history_snapshot(legacy, &path)
@@ -119,6 +137,19 @@ pub(crate) fn copy_missing_file(source: &Path, destination: &Path) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_marker_selects_per_user_storage() -> Result<()> {
+        let installation = tempfile::tempdir()?;
+        let editor = installation.path().join("Nanobug.exe");
+        assert_eq!(directory_for(&editor)?, installation.path().join("data"));
+
+        fs::write(installation.path().join("nanobug.installed"), b"")?;
+        let local = dirs::data_local_dir().context("Missing LocalAppData")?;
+        assert_eq!(directory_for(&editor)?, local.join("Nanobug/data"));
+        Ok(())
+    }
 
     /// Import the exact project order and keep subsequent edits to the portable history.
     #[test]

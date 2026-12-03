@@ -286,6 +286,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if files.iter().any(|path| !self.allow_file_open(path)) {
+            return;
+        }
         if !self.projects.manager_available() {
             self.set_status(i18n::text("editor.tabpage_requires_project").into());
             return;
@@ -417,6 +420,9 @@ impl Workspace {
             self.set_status(i18n::format("vim_g.missing_file", &[("path", &name)]));
             return;
         };
+        if !self.allow_file_open(&path) {
+            return;
+        }
         let opened = match destination {
             FileDestination::Current => self.open_ex_file(&path, command.force, window, cx),
             FileDestination::Split => {
@@ -499,6 +505,9 @@ impl Workspace {
             self.set_status(i18n::text("vim_bracket.no_buffer").into());
             return;
         };
+        if !self.allow_split_file_open(&SplitDocument::SessionBuffer(number)) {
+            return;
+        }
         let opened = if split {
             self.open_ex_file_split(SplitDocument::SessionBuffer(number), None, window, cx)
         } else {

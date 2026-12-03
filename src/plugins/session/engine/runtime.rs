@@ -52,6 +52,8 @@ pub(super) struct Call {
     pub(super) deadline: Instant,
     pub(super) started: Instant,
     pub(super) kind: CallKind,
+    /// Syntax callbacks terminate service chaining, preventing recursive highlighting loops.
+    pub(super) syntax_reply: bool,
     pub(super) reply: Option<Answer>,
     pub(super) credential_read: Option<CredentialChange>,
 }
@@ -64,6 +66,8 @@ pub(super) enum CallKind {
     /// Read-only automatic Diagnose invocation and its single awaited-service callback.
     BackgroundDiagnose,
     BackgroundDiagnoseResult,
+    /// Read-only native preview policy for an active or inactive open file.
+    Preview,
     /// A manual or save-triggered formatter request, bound to the active snapshot.
     Format,
     User,
@@ -609,6 +613,7 @@ impl Engine {
                         deadline: now + PREPARE_TIMEOUT,
                         started: now,
                         kind: CallKind::Close,
+                        syntax_reply: false,
                         reply: None,
                         credential_read: None,
                     },
@@ -765,6 +770,7 @@ impl Engine {
                         deadline: now + PREPARE_TIMEOUT,
                         started: now,
                         kind: CallKind::Refresh,
+                        syntax_reply: false,
                         reply: None,
                         credential_read: None,
                     },

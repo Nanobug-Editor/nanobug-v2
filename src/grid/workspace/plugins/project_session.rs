@@ -2,6 +2,7 @@
 
 use super::{Action, Detail, ManagerWindow, Page, PluginCoordinator, SurfaceSnapshot, Workspace};
 use crate::grid::windows::plugin_manager::ManagerSnapshot;
+use crate::grid::windows::plugin_surface::NativeWindowSnapshot;
 use serde::{Deserialize, Serialize};
 
 /// Restorable host navigation for the plugin manager and one attached guest window.
@@ -13,6 +14,9 @@ pub(in crate::grid::workspace) struct PluginWindowsSnapshot {
     manager: ManagerSnapshot,
     /// Optional published surface to reattach under the new project instance.
     surface: Option<SurfaceSnapshot>,
+    /// Host navigation for every retained native window, including a currently closed popup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    native: Vec<NativeWindowSnapshot>,
 }
 
 #[cfg(all(test, windows))]
@@ -53,6 +57,7 @@ impl PluginCoordinator {
             manager_open,
             manager: self.manager.project_snapshot(),
             surface,
+            native: self.project_windows_scope.map_or_else(Vec::new, |scope| self.surface.native_project_snapshot(scope)),
         }
     }
 
@@ -106,6 +111,9 @@ impl Workspace {
             .restore_project_snapshot(snapshot.manager);
         self.plugins.composition.clear();
         self.plugins.surface.clear_attachment();
+        if let Some(scope) = scope {
+            self.plugins.surface.restore_native_project(scope, snapshot.native);
+        }
         self.plugins.pending_native_open = None;
         self.plugins.interaction = Default::default();
         self.plugins.pending_project_surface = snapshot.surface;

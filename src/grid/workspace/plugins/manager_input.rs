@@ -157,6 +157,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_file_history_actions(window, cx);
         if let Some(trace) = &self.plugins.trace {
             trace.mark(
                 "manager_input",
@@ -215,7 +216,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.native_plugin_key(event, window, cx) {
+        if self.native_plugin_key(event, window, cx) { return true; }
+        if self.plugins.open
+            && self.plugins.close_draft.as_ref().is_some_and(|close| close.waiting)
+            && event.keystroke.key == "escape"
+            && !event.keystroke.modifiers.modified()
+            && !event.is_held
+        {
+            self.plugin_back();
+            self.plugin_refresh(window, cx);
             return true;
         }
         if self.plugins.file_busy
@@ -399,9 +408,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.native_plugin_text(text, window, cx) {
-            return true;
-        }
+        if self.native_plugin_text(text, window, cx) { return true; }
         if !self.plugins.accepts_text() {
             return false;
         }
@@ -458,9 +465,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.native_plugin_click(event, window, cx) {
-            return true;
-        }
+        if self.native_plugin_click(event, window, cx) { return true; }
         let (x, y) = self.metrics.cell(event.position);
         if self.plugins.open {
             if self.plugins.file_busy

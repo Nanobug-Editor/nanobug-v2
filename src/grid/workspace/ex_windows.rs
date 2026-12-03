@@ -115,6 +115,10 @@ impl Workspace {
             self.set_status(i18n::text("vim_bracket.no_buffer").into());
             return;
         };
+        if !self.allow_split_file_open(&SplitDocument::SessionBuffer(number)) {
+            return;
+        }
+        let project = self.projects.active();
         if self.ex_tab_insertion().is_some() {
             let origin = project.active_editor_id();
             let project = self.projects.active_mut();

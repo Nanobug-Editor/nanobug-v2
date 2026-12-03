@@ -1,6 +1,6 @@
 //! Retain exact storage keys independently from the effective values shown by the form.
 
-use nanobug::plugins::session::{ConfigScope, ScanOverride};
+use nanobug::plugins::session::{ConfigScope, Rule, ScanOverride};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -13,6 +13,8 @@ pub(in crate::grid::workspace) struct Source {
 
 pub(in crate::grid::workspace) enum Data {
     Enabled(bool),
+    /// One module's activation override, committed through the settings supervisor.
+    Rule(StoredRule),
     Manifest {
         scope: ConfigScope,
         /// Remove a newly created empty owner record when restoring full inheritance.
@@ -24,6 +26,22 @@ pub(in crate::grid::workspace) enum Data {
         opening: ScanOverride,
         applied: ScanOverride,
     },
+}
+
+/// Keep the inherited template and exact override snapshots for Apply, Cancel and compensation.
+pub(in crate::grid::workspace) struct StoredRule {
+    pub scope: ConfigScope,
+    pub module: String,
+    pub owner_was_absent: bool,
+    pub opening: Option<Rule>,
+    pub previous: Option<Rule>,
+    pub applied: Option<Rule>,
+    /// The code field can retain an unused draft while switching to an explicit boolean mode.
+    pub script: String,
+    /// Current inherited code used by Reset and as a starting point for customization.
+    pub template: String,
+    /// Verified package source used when a global override is removed.
+    pub bundled: String,
 }
 
 pub(in crate::grid::workspace) struct StoredField {

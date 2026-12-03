@@ -1,7 +1,8 @@
 //! Visible preorder and native pointer hit testing for an already expanded tree.
 
-use super::layout::{TreeRoots, TreeRow};
+use super::layout::TreeRow;
 use gpui::{Bounds, Pixels, Point};
+use std::collections::HashSet;
 
 /// Visible nodes form a preorder; parent links here index rows rather than domain nodes.
 pub(super) struct Node {
@@ -9,11 +10,15 @@ pub(super) struct Node {
     pub(super) depth: usize,
     pub(super) parent: Option<usize>,
     pub(super) later_sibling: bool,
+    /// Exclusive end of this node's visible subtree.
+    pub(super) end: usize,
+    /// Whether this node can stick above its scrolling descendants.
+    pub(super) sticky: bool,
 }
 
-/// Shared tree geometry retained until the owner's hierarchy or expansion state changes.
+/// Content-independent tree geometry retained until the owner's hierarchy or expansion changes.
 pub(crate) struct GridTree {
-    pub(super) roots: TreeRoots,
+    /// Visible hierarchy only; row content and interaction state stay with the owner.
     pub(super) nodes: Vec<Node>,
 }
 
@@ -21,15 +26,14 @@ pub(crate) struct GridTree {
 pub(crate) struct TreeHit {
     pub(crate) id: usize,
     pub(crate) aligned_first: usize,
+    /// Fixed rows keep the current fractional scroll position when selected.
+    pub(crate) pinned: bool,
 }
 
 impl GridTree {
-    /// Index visible (node ID, depth) pairs in preorder. Roots have depth zero and every
-    /// child immediately follows its parent or one of its preceding siblings' subtrees.
-    pub(crate) fn from_preorder(
-        roots: TreeRoots,
-        rows: impl IntoIterator<Item = (usize, usize)>,
-    ) -> Self {
+    /// Index `rows` as visible (node ID, depth) pairs in preorder. Roots have depth zero,
+    /// without incoming connectors; each child follows its parent or a sibling's subtree.
+    pub(crate) fn from_preorder(rows: impl IntoIterator<Item = (usize, usize)>) -> Self {
         let rows = rows.into_iter();
         let mut nodes: Vec<Node> = Vec::with_capacity(rows.size_hint().0);
         let mut ancestors: Vec<usize> = Vec::new();
@@ -38,7 +42,9 @@ impl GridTree {
             if let Some(&previous) = ancestors.get(depth) {
                 nodes[previous].later_sibling = true;
             }
-            ancestors.truncate(depth);
+            while ancestors.len() > depth {
+                nodes[ancestors.pop().unwrap()].end = nodes.len();
+            }
             let parent = ancestors.last().copied();
             ancestors.push(nodes.len());
             nodes.push(Node {
@@ -46,17 +52,29 @@ impl GridTree {
                 depth,
                 parent,
                 later_sibling: false,
+                end: 0,
+                sticky: false,
             });
         }
-        Self { roots, nodes }
+        for index in ancestors {
+            nodes[index].end = nodes.len();
+        }
+        Self { nodes }
     }
 
-    /// Flatten (parent ID, expanded) pairs in sibling insertion order. Node IDs are input
+    /// Enable sticky positioning for owner `ids` at any depth; unlisted nodes scroll normally.
+    /// Reapply this configuration after rebuilding the visible hierarchy.
+    pub(crate) fn with_sticky_nodes(mut self, ids: impl IntoIterator<Item = usize>) -> Self {
+        let ids: HashSet<_> = ids.into_iter().collect();
+        for node in &mut self.nodes {
+            node.sticky = ids.contains(&node.id);
+        }
+        self
+    }
+
+    /// Flatten `nodes` as (parent ID, expanded) pairs in sibling insertion order. IDs are input
     /// indices and parents precede children, including when separate subtrees interleave.
-    pub(crate) fn from_parents(
-        roots: TreeRoots,
-        nodes: impl IntoIterator<Item = (Option<usize>, bool)>,
-    ) -> Self {
+    pub(crate) fn from_parents(nodes: impl IntoIterator<Item = (Option<usize>, bool)>) -> Self {
         let mut children: Vec<(bool, Vec<usize>)> = Vec::new();
         let mut top = Vec::new();
         for (id, (parent, open)) in nodes.into_iter().enumerate() {
@@ -76,7 +94,7 @@ impl GridTree {
             }
             Some((id, depth))
         });
-        Self::from_preorder(roots, preorder)
+        Self::from_preorder(preorder)
     }
 
     /// Number of rows contributing to the scroll range.
@@ -132,11 +150,8 @@ impl GridTree {
         {
             return None;
         }
-        let local = f32::from(point.y - viewport.top()) / line_height;
-        let index = (local + scroll).floor() as usize;
-        Some(TreeHit {
-            id: self.id_at(index)?,
-            aligned_first: index.saturating_sub(local.floor() as usize),
-        })
+        let height = (f32::from(viewport.size.height) / line_height).round() as usize;
+        self.viewport(scroll, height)
+            .hit(f32::from(point.y - viewport.top()) / line_height)
     }
 }

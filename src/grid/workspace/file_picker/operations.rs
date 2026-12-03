@@ -5,7 +5,7 @@ use crate::grid::{
     windows::{PathChange, file_picker::Delete},
 };
 use anyhow::{Context, Result, ensure};
-use nanobug::filesystem::{FileTransfers, move_exclusive};
+use nanobug::filesystem::{FileTransfers, HistoryOperation, OperationHistory, PreparedHistory, move_exclusive};
 use nanobug::i18n;
 use std::{
     fs::{self, OpenOptions},
@@ -40,6 +40,15 @@ pub(super) struct Outcome {
 }
 
 impl Outcome {
+    /// Publish confirmed effects after disk success; a history failure only changes the feedback.
+    fn record_history(mut self, history: Option<PreparedHistory>, successful: &[usize]) -> Self {
+        if let Some(history) = history && let Err(error) = history.finish(successful) {
+            if self.level != MessageLevel::Error { self.level = MessageLevel::Warning; }
+            self.status.push_str(&format!(" · {error:#}"));
+        }
+        self
+    }
+
     /// Build feedback of `level` with no filesystem changes.
     fn message(level: MessageLevel, status: String) -> Self {
         Self {
@@ -60,8 +69,13 @@ impl Operation {
         dirty: &[PathBuf],
         roots: &[PathBuf],
     ) -> Outcome {
-        self.apply(directory, transfers, dirty, roots)
-            .unwrap_or_else(|error| Outcome::message(MessageLevel::Error, format!("{error:#}")))
+        let mut outcome = self.apply(directory, transfers, dirty, roots)
+            .unwrap_or_else(|error| Outcome::message(MessageLevel::Error, format!("{error:#}")));
+        if let Some(warning) = transfers.take_history_warning() {
+            if outcome.level != MessageLevel::Error { outcome.level = MessageLevel::Warning; }
+            outcome.status.push_str(&format!(" · {warning}"));
+        }
+        outcome
     }
 
     /// Apply the operation and collect all visible changes for the workspace.
@@ -94,6 +108,8 @@ impl Operation {
                 };
                 let path = child_path(directory, name)?;
                 guard_dirty(&path, dirty)?;
+                let history = transfers.history().map(|history| history.prepare(
+                    &[HistoryOperation::Create(path.clone())], "创建文件")).transpose()?;
                 if folder {
                     fs::create_dir(&path)?;
                 } else {
@@ -110,7 +126,7 @@ impl Operation {
                     select: Some(path),
                     status: i18n::text("picker.created").into(),
                     level: MessageLevel::Info,
-                })
+                }.record_history(history, &[0]))
             }
             Self::Rename(path, name) => {
                 validate_parent(&path)?;
@@ -121,6 +137,8 @@ impl Operation {
                 guard_move(&path, roots)?;
                 guard_dirty(&path, dirty)?;
                 guard_dirty(&target, dirty)?;
+                let history = transfers.history().map(|history| history.prepare(
+                    &[HistoryOperation::Move { from: path.clone(), to: target.clone() }], "重命名文件")).transpose()?;
                 move_exclusive(&path, &target).with_context(|| {
                     i18n::format(
                         "manager.move_failed",
@@ -138,9 +156,9 @@ impl Operation {
                     select: Some(target),
                     status: i18n::text("picker.renamed").into(),
                     level: MessageLevel::Info,
-                })
+                }.record_history(history, &[0]))
             }
-            Self::Delete(delete) => delete_paths(delete, dirty, roots),
+            Self::Delete(delete) => delete_paths(delete, dirty, roots, transfers.history()),
             Self::Paste => {
                 for path in transfers.cut_paths() {
                     guard_move(path, roots)?;
@@ -207,12 +225,14 @@ fn guard_move(path: &Path, roots: &[PathBuf]) -> Result<()> {
 }
 
 /// Delete the confirmed selection after checking all `dirty` paths and project `roots`.
-fn delete_paths(delete: Delete, dirty: &[PathBuf], roots: &[PathBuf]) -> Result<Outcome> {
+fn delete_paths(delete: Delete, dirty: &[PathBuf], roots: &[PathBuf], history: Option<&OperationHistory>) -> Result<Outcome> {
     for path in &delete.paths {
         validate_parent(path)?;
         guard_dirty(path, dirty)?;
         guard_move(path, roots)?;
     }
+    let history = history.map(|history| history.prepare(
+        &delete.paths.iter().cloned().map(HistoryOperation::Delete).collect::<Vec<_>>(), "删除文件")).transpose()?;
     let mut outcome = Outcome::message(MessageLevel::Info, i18n::text("picker.deleted").into());
     for path in delete.paths {
         let result = if delete.permanent {
@@ -235,7 +255,8 @@ fn delete_paths(delete: Delete, dirty: &[PathBuf], roots: &[PathBuf]) -> Result<
             }
         }
     }
-    Ok(outcome)
+    let successful = (0..outcome.changes.len()).collect::<Vec<_>>();
+    Ok(outcome.record_history(history, &successful))
 }
 
 /// Remove `path` without following symbolic links.
@@ -258,6 +279,49 @@ fn permanently_delete(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rename followed by deletion remains one recoverable lineage with exact original bytes.
+    #[test]
+    fn picker_rename_and_delete_preserve_history_bytes_and_identity() {
+        use nanobug::file_history::{ChangeKind, HistoryStore};
+        use std::sync::Arc;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let store = Arc::new(HistoryStore::open(root.join("history")).unwrap());
+        let source = root.join("source.txt");
+        let target = root.join("renamed.txt");
+        fs::write(&source, b"\xef\xbb\xbfexact\r\n").unwrap();
+        let mut transfers = FileTransfers::default();
+        transfers.set_history(Some(OperationHistory::new(store.clone(), root.clone())));
+        let renamed = Operation::Rename(source, "renamed.txt".into()).run(Some(&root), &mut transfers, &[], &[]);
+        assert_eq!(renamed.changes.len(), 1);
+        let deleted = Operation::Delete(Delete { paths: vec![target.clone()], permanent: true })
+            .run(Some(&root), &mut transfers, &[], &[]);
+        assert_eq!(deleted.changes.len(), 1);
+        let entries = store.list_file(&root, &target).unwrap();
+        assert_eq!(entries[0].kind, ChangeKind::Deleted);
+        assert!(entries.iter().all(|entry| entry.file_id == entries[0].file_id));
+        assert_eq!(store.read(&entries[0]).unwrap(), b"\xef\xbb\xbfexact\r\n");
+    }
+
+    /// A creation already on disk remains a reported success even when publishing its history fails.
+    #[test]
+    fn picker_history_publication_failure_does_not_hide_created_file() {
+        use nanobug::file_history::HistoryStore;
+        use std::sync::Arc;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let history_root = root.join("history");
+        let store = Arc::new(HistoryStore::open(&history_root).unwrap());
+        fs::remove_dir(history_root.join("events")).unwrap();
+        fs::write(history_root.join("events"), b"blocked").unwrap();
+        let mut transfers = FileTransfers::default();
+        transfers.set_history(Some(OperationHistory::new(store, root.clone())));
+        let created = Operation::Create("created.txt".into()).run(Some(&root), &mut transfers, &[], &[]);
+        assert_eq!(created.changes.len(), 1);
+        assert!(root.join("created.txt").is_file());
+        assert_eq!(created.level, MessageLevel::Warning);
+    }
 
     /// A marked batch is validated before a delete can remove even its first item.
     #[test]

@@ -689,6 +689,77 @@ impl Configurations {
             .collect()
     }
 
+    /// Patch selected module rules, preserving unrelated values and manager drafts.
+    pub(super) fn patch_rules(
+        &mut self,
+        scope: ConfigScope,
+        manifest: &Manifest,
+        owner_was_absent: bool,
+        patches: &[crate::plugins::session::RulePatch],
+    ) -> Result<()> {
+        ensure!(
+            !matches!(scope, ConfigScope::ProjectLocal(_)),
+            "Activation rules belong to global or shared project settings"
+        );
+        let state = self.scopes.get_mut(&scope).context("Project is closed")?;
+        self.dirty |= state.refresh();
+        let mut target = state.data.applied.clone();
+        let mut remaining = state.data.draft.clone();
+        for patch in patches {
+            ensure!(
+                manifest
+                    .modules
+                    .iter()
+                    .any(|module| module.id == patch.module),
+                "Plugin module {} is no longer declared",
+                patch.module
+            );
+            if let Some(Rule::Script(source)) = &patch.after {
+                ensure!(source.len() <= 128 * 1024, "Rule source is too large");
+            }
+            let apply = |config: &mut Config| -> Result<()> {
+                let rules = &mut config.plugin_mut(manifest.identity()).rules;
+                ensure!(
+                    rules.get(&patch.module) == patch.before.as_ref(),
+                    "Rule {} changed in another view. Reopen settings.",
+                    patch.module
+                );
+                if let Some(value) = &patch.after {
+                    rules.insert(patch.module.clone(), value.clone());
+                } else {
+                    rules.remove(&patch.module);
+                }
+                Ok(())
+            };
+            apply(&mut target)?;
+            if let Some(draft) = &mut remaining {
+                apply(draft)?;
+            }
+        }
+        if owner_was_absent {
+            let identity = manifest.identity();
+            for config in std::iter::once(&mut target).chain(remaining.iter_mut()) {
+                config.plugins.retain(|plugin| {
+                    plugin.identity != identity
+                        || !plugin.settings.is_empty()
+                        || !plugin.rules.is_empty()
+                });
+            }
+        }
+        if target == state.data.applied && remaining == state.data.draft {
+            return Ok(());
+        }
+        if !matches!(scope, ConfigScope::Project(_)) {
+            ensure!(
+                serde_json::to_vec(&target)?.len() as u64 <= LIMIT,
+                "Local configuration is too large"
+            );
+        }
+        let result = state.publish_target(state.revision, target, remaining, || {});
+        self.dirty = true;
+        result
+    }
+
     /// Patch one manifest page against the latest committed config; unrelated draft entries survive.
     pub(super) fn patch_settings(
         &mut self,

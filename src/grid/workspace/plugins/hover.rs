@@ -1,5 +1,7 @@
 //! Keep requested definition details tied to the originating normal-mode caret.
 
+use crate::ui::components::grid_view::GridView;
+
 use super::Workspace;
 use crate::grid::windows::editor::{
     DefinitionHoverContent, DefinitionHoverPopup, MarkdownViewMode,
@@ -7,7 +9,6 @@ use crate::grid::windows::editor::{
 use crate::grid::workspace::layout::Focus;
 use gpui::{App, Context, ScrollEvent, Task, Window, px};
 use nanobug::{
-    animation::scroll::GridScroll,
     document::Document,
     i18n,
     plugins::{
@@ -35,7 +36,7 @@ pub(super) struct DefinitionHover {
     /// Server documentation once the request has answered.
     content: Option<DefinitionHoverContent>,
     /// Animated offset and requested destination in editor rows.
-    scroll: GridScroll,
+    scroll: GridView,
     /// Fractional wheel rows retained independently of the editor's wheel input.
     wheel_rows: f32,
     /// Owner of the request for this popup, or the publication displayed for a local diagnostic.
@@ -172,9 +173,10 @@ impl Workspace {
             .definition_hover
             .as_mut()
             .expect("visible hover");
-        if hover.scroll.target() != target {
+        if hover.scroll.y().target() != target {
             hover
                 .scroll
+                .y_mut()
                 .request(target, last, self.scroll_epoch.elapsed().as_secs_f64());
             self.schedule_scroll(window, cx);
             cx.notify();
@@ -196,6 +198,7 @@ impl Workspace {
                 .as_mut()
                 .expect("active hover")
                 .scroll
+                .y_mut()
                 .advance(now);
         }
     }
@@ -311,7 +314,7 @@ impl Workspace {
             path,
             caret,
             content: None,
-            scroll: GridScroll::default(),
+            scroll: GridView::default(),
             wheel_rows: 0.,
             source: PopupSource::Definition { _task: task },
         });
@@ -359,7 +362,7 @@ impl Workspace {
             path: doc.path.clone(),
             caret: doc.cursor,
             content: Some(DefinitionHoverContent::plain(text)),
-            scroll: GridScroll::default(),
+            scroll: GridView::default(),
             wheel_rows: 0.,
             source: PopupSource::Diagnostics(epoch),
         };

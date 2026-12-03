@@ -24,6 +24,7 @@ use nanobug::{
     i18n,
     vim::{Action, ArgumentCommand, LEADER_KEY, Mode, SequenceHint},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 /// A sequence awaiting its next key in the workspace or Explorer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +84,8 @@ pub(super) struct LeaderBinding {
 
 /// Workspace leader mappings, including group names in display order.
 const LEADER_BINDINGS: &[LeaderBinding] = &[
+    LeaderBinding { sequence: "f", description_key: "file_history.group", shortcut: None },
+    LeaderBinding { sequence: "fh", description_key: "file_history.title", shortcut: Some(ShellShortcut::OpenFileHistory) },
     LeaderBinding {
         sequence: ",",
         description_key: "leader.open_settings",
@@ -413,6 +416,7 @@ impl LeaderPrefix {
                     | ShellShortcut::CloseBuffers(_),
                 ) => availability.editor,
                 Some(ShellShortcut::CloseWindow) => availability.close_window,
+                _ if binding.sequence.starts_with('f') => availability.windows,
                 _ if binding.sequence.starts_with(['c', 'x', 'u', 's']) => availability.editor,
                 None if binding.sequence == "b" => availability.editor,
                 _ if binding.sequence.starts_with('w') => availability.windows,
@@ -447,6 +451,8 @@ enum ShellShortcut {
     OpenLanguagePicker,
     /// Open the workspace's three-column file picker.
     OpenFilePicker,
+    /// Browse the selected file's local revisions in the shared comparison surface.
+    OpenFileHistory,
     /// Open the native plugin manager.
     OpenPluginManager,
     /// Edit core and plugin preferences in the two-pane settings overlay.
@@ -609,7 +615,8 @@ impl Workspace {
             .is_some_and(|session| session.state.busy || session.state.delete.is_some());
         let project = self.projects.active_project();
         let modal_open = self.modal_open();
-        let windows = !modal_open && !self.plugins.owns_input() && project.is_some();
+        let windows = !modal_open && !self.plugins.owns_input()
+            && self.file_history.window.is_none() && project.is_some();
         #[cfg(feature = "plugin-probe")]
         let windows = windows && !self.probe_has_focus();
         let editor = windows
@@ -682,6 +689,9 @@ impl Workspace {
         if let Some(settings) = &mut self.settings {
             settings.insert_text(text);
             self.repaint_settings(window, cx);
+            return;
+        }
+        if self.file_history.window.is_some() && self.native_plugin_text(text, window, cx) {
             return;
         }
         if self.terminal_keys_active() {
@@ -769,8 +779,7 @@ impl Workspace {
                 manager.clear_count();
             }
             if project.focus == Focus::Editor {
-                let editor = &mut project.editor;
-                editor.cancel_pending();
+                project.editor.cancel_key_sequences();
             }
         }
     }
@@ -810,6 +819,12 @@ impl Workspace {
     ) {
         if self.settings.is_some() {
             self.settings_key(event, window, cx);
+            return;
+        }
+        if self.file_history.window.is_some() {
+            if self.native_plugin_key(event, window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         self.activate_input_mappings();
@@ -882,8 +897,22 @@ impl Workspace {
             }
             return;
         }
-        if let Some(consumed) = self.terminal_key_down(event, window, cx) {
-            if consumed {
+        if self.terminal_mapping_key_down(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        self.dispatch_workspace_key(event, window, cx);
+    }
+
+    /// Dispatch a native key or a released terminal chord without re-entering terminal mappings.
+    pub(super) fn dispatch_workspace_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_history.window.is_some() {
+            if self.native_plugin_key(event, window, cx) {
                 cx.stop_propagation();
             }
             return;
@@ -910,9 +939,11 @@ impl Workspace {
             }
             return;
         }
-        if let Some((Source::Editor, editor)) = self.active_vim_input()
+        if !self.terminal_keys_active()
+            && let Some((Source::Editor, editor)) = self.active_vim_input()
             && self.prefix.is_none()
             && editor.markdown_view_mode() != Some(MarkdownViewMode::Preview)
+            && (!editor.is_image() || editor.vim().mode != nanobug::vim::Mode::Normal)
             && !(event.is_held && self.held_close_key.as_deref() == Some(raw))
         {
             let modifiers = event.keystroke.modifiers;
@@ -1060,6 +1091,7 @@ impl Workspace {
             self.set_probe_focus(false, window, cx);
         }
         self.dismiss_sequence_hint(cx);
+        self.finish_terminal_normal(window, cx);
         self.project_shortcut(shortcut, window, cx);
         true
     }
@@ -1083,9 +1115,16 @@ impl Workspace {
             }
             return;
         }
-        if self.terminal_panel_key(event, window, cx)
-            || !self.help.is_open() && self.dispatch_window_key(event, window, cx)
-        {
+        if self.terminal_panel_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        let terminal_input = self.terminal_input_editor().is_some();
+        let terminal_review = !terminal_input && self.terminal_keys_active();
+        if !self.help.is_open() && !terminal_input && self.dispatch_window_key(event, window, cx) {
+            if terminal_review && !matches!(self.prefix, Some(PendingPrefix::Window(_))) {
+                self.finish_terminal_normal(window, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -1101,7 +1140,9 @@ impl Workspace {
         let preview_only = project.editor.markdown_view_mode() == Some(MarkdownViewMode::Preview);
         let awaiting_key = focus == Focus::Editor && project.editor.vim().awaiting_key();
         let leader_menu = self.pending_leader_menu();
-        let shortcut = if awaiting_key || keyboard_help {
+        // The live shell owns printable text, including Space and backslash. Control chords
+        // still use the workspace's split-aware focus and resize commands.
+        let shortcut = if awaiting_key || keyboard_help || terminal_input && !modifiers.control {
             None
         } else {
             ShellShortcut::resolve(
@@ -1183,6 +1224,7 @@ impl Workspace {
             return;
         }
         if leader_pending {
+            self.finish_terminal_normal(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1208,6 +1250,9 @@ impl Workspace {
                 }
                 _ => {}
             }
+        }
+        if terminal_review && matches!(raw, "f5" | "f6" | "f7") {
+            self.finish_terminal_normal(window, cx);
         }
         if raw == "f6" {
             self.cycle_cursor_effect(modifiers.shift, window, cx);
@@ -1238,6 +1283,11 @@ impl Workspace {
             }
             cx.stop_propagation();
             return;
+        } else if let Some(consumed) = self.terminal_key_down(event, window, cx) {
+            if consumed {
+                cx.stop_propagation();
+            }
+            return;
         } else if prefix.is_none() && !mode.accepts_text() && self.plugin_canvas_key(event) {
             cx.stop_propagation();
             return;
@@ -1252,7 +1302,7 @@ impl Workspace {
                 _ => None,
             };
             if let Some(input) = self.manager_key(key, manager_prefix, window, cx) {
-                self.update_layout(window);
+                self.update_layout(window, cx);
                 self.repaint(
                     [input, ScrollInput::Reveal, ScrollInput::Reveal],
                     window,
@@ -1263,6 +1313,10 @@ impl Workspace {
             return;
         }
         let save = raw == "s" && (modifiers.control || modifiers.platform);
+        if self.image_key_down(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if preview_only && !save {
             self.markdown_preview_key(event, character.as_deref(), prefix, window, cx);
             cx.stop_propagation();
@@ -1325,7 +1379,7 @@ impl Workspace {
             );
         }
         self.apply_edit(input.edit, window, cx);
-        self.finish_terminal_normal();
+        self.finish_terminal_normal(window, cx);
         if mode.is_insert()
             && event.keystroke.key == "backspace"
             && !event.keystroke.modifiers.modified()
@@ -1567,6 +1621,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.cancel_pending_pane_input();
+        if !matches!(shortcut, ShellShortcut::AwaitLeader(_)) {
+            self.finish_terminal_normal(window, cx);
+        }
         match shortcut {
             ShellShortcut::PluginLeader(prefix) => self.run_plugin_leader(prefix, window, cx),
             ShellShortcut::AwaitLeader(prefix) => self.show_leader_hint(prefix, cx),
@@ -1587,6 +1644,7 @@ impl Workspace {
             ShellShortcut::Stay => {}
             ShellShortcut::OpenLanguagePicker => self.open_language_picker(window, cx),
             ShellShortcut::OpenFilePicker => self.open_file_picker(window, cx),
+            ShellShortcut::OpenFileHistory => self.open_file_history(window, cx),
             ShellShortcut::OpenPluginManager => self.open_plugin_manager(window, cx),
             ShellShortcut::OpenSettings => self.open_settings(window, cx),
             ShellShortcut::LineDiagnostics => self.show_line_diagnostics(window, cx),
@@ -1706,7 +1764,7 @@ pub(super) fn hint_page_direction(key: &Keystroke) -> Option<isize> {
 }
 
 /// Translate a held Vim key back to the native notation used by shell bindings.
-fn mapping_fallback_event(mut key: &str) -> KeyDownEvent {
+pub(super) fn mapping_fallback_event(mut key: &str) -> KeyDownEvent {
     let mut modifiers = Modifiers::default();
     while let Some((modifier, tail)) = key.split_once('+') {
         match modifier {
@@ -1727,7 +1785,7 @@ fn mapping_fallback_event(mut key: &str) -> KeyDownEvent {
         keystroke: Keystroke {
             modifiers,
             key: raw,
-            key_char: (key.len() == 1).then(|| key.to_owned()),
+            key_char: (key.graphemes(true).count() == 1).then(|| key.to_owned()),
         },
         is_held: false,
         prefer_character_input: false,

@@ -1,17 +1,18 @@
 //! Pane focus, cell rectangles, popup placement and close button geometry.
 
-use super::Workspace;
+use super::{Workspace, editor_splits::SplitAxis};
 pub(super) use crate::grid::render::pane_border_offsets;
 use crate::grid::render::{
-    Metrics, PANE_BOTTOM_INSET_ROWS, PANE_COLUMN_GAP, Rect, solid_stroke_width,
-    stacked_path_insets,
+    Metrics, PANE_BOTTOM_INSET_ROWS, PANE_COLUMN_GAP, Rect, solid_stroke_width, stacked_path_insets,
 };
 use crate::ui::components::grid_dialog::GridDialog;
-use gpui::{Bounds, Pixels, Point, Window, point, px};
+use gpui::{Bounds, Context, Pixels, Point, Window, point, px};
 use std::ops::Range;
 
 /// Extra pointer tolerance around the corner controls, in logical pixels.
 const CORNER_HOVER_SLOP: f32 = 3.;
+/// Fixed logical-pixel thickness of every pane's mouse resize target.
+const DIVIDER_HIT_SIZE: f32 = 6.;
 /// Matching outer insets above the project tabs and below the status bar, in logical pixels.
 pub(super) const OUTER_INSET_Y: f32 = 5.;
 /// Maximum caption drag area below the project tabs, in logical pixels.
@@ -212,18 +213,67 @@ fn vertical_geometry(height: Pixels, line_height: f32, font_size: f32) -> (usize
     )
 }
 
-/// Convert a logical stacked divider `seam` to the blank area between its two painted paths.
-pub(super) fn stacked_divider_bounds(seam: Rect, metrics: Metrics) -> Bounds<Pixels> {
+/// Convert `axis` and logical `seam` to the same six-pixel target for dragging and cursors.
+/// `metrics` centers vertical targets between the painted borders; horizontal targets
+/// start immediately below the upper pane's bottom stroke.
+pub(super) fn divider_bounds(axis: SplitAxis, seam: Rect, metrics: Metrics) -> Bounds<Pixels> {
     let bounds = seam.pixels(metrics);
-    let (top, bottom) = stacked_path_insets(metrics);
-    let half_stroke = solid_stroke_width(metrics.font_size) * 0.5;
-    Bounds::from_corners(
-        point(bounds.left(), bounds.top() - bottom + half_stroke),
-        point(bounds.right(), bounds.top() + top - half_stroke),
-    )
+    match axis {
+        SplitAxis::Columns => {
+            let center = bounds.center().x;
+            let half = px(DIVIDER_HIT_SIZE * 0.5);
+            Bounds::from_corners(
+                point(center - half, bounds.top()),
+                point(center + half, bounds.bottom()),
+            )
+        }
+        SplitAxis::Rows => {
+            let (_, bottom) = stacked_path_insets(metrics);
+            let top = bounds.top() - bottom + solid_stroke_width(metrics.font_size) * 0.5;
+            Bounds::from_corners(
+                point(bounds.left(), top),
+                point(bounds.right(), top + px(DIVIDER_HIT_SIZE)),
+            )
+        }
+    }
 }
 
 impl Workspace {
+    /// Return the Explorer/editor seam only while both panes accept pointer resizing.
+    pub(super) fn explorer_divider(&self) -> Option<(SplitAxis, Rect)> {
+        let project = self.projects.active_project()?;
+        if self.modal_open() || project.manager.is_none() || project.hidden_pane.is_some() {
+            return None;
+        }
+        let first = if project.editor_first {
+            self.layout.editor
+        } else {
+            self.layout.tree
+        };
+        if first.w == 0 || first.h == 0 {
+            return None;
+        }
+        Some(if project.stacked {
+            (
+                SplitAxis::Rows,
+                Rect {
+                    y: first.y + first.h,
+                    h: 1,
+                    ..first
+                },
+            )
+        } else {
+            (
+                SplitAxis::Columns,
+                Rect {
+                    x: first.x + first.w,
+                    w: 1,
+                    ..first
+                },
+            )
+        })
+    }
+
     /// The currently visible docked windows used to find shared exterior edges.
     pub(super) fn workspace_pane_areas(&self) -> Vec<Rect> {
         std::iter::once(self.layout.tree)
@@ -244,10 +294,16 @@ impl Workspace {
         title_top.max(tab_bottom).min(limit)
     }
 
-    /// Apply `window`'s layout and its shared pane origin for painting and input.
-    pub(super) fn update_layout(&mut self, window: &Window) {
+    /// Apply `window`'s logical geometry and retarget its displayed panes through `cx` together.
+    pub(super) fn update_layout(&mut self, window: &Window, cx: &Context<Self>) {
         self.layout = self.derive_layout(window);
+        let area = self.visible_editor_region();
+        if let Some(project) = self.projects.active_project_mut() {
+            project.remember_terminal_rows(area);
+        }
         self.metrics.origin.y = self.layout.grid_origin_y;
+        // Explorer input may repaint directly, so it must not retain a hidden pane's old bounds.
+        self.sync_pane_motion(cx);
     }
 
     /// Resolve `window` dimensions and the active project's split to the pane rectangles.

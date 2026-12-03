@@ -321,6 +321,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.allow_file_open(&path) {
+            self.sync(window, cx);
+            return;
+        }
         let provider = cx.try_global::<FilePreviewProvider>().cloned();
         let highlighter = cx.try_global::<PreviewHighlighter>().cloned();
         let requested = path.clone();
@@ -661,7 +665,12 @@ impl Workspace {
                 .and_then(PickerSession::focused_editor)
                 .expect("preview editor");
             let buffer = editor.buffer();
-            self.follow_cursor_scroll(&buffer.scroll, rows, Some((&buffer.columns, columns)), cx);
+            self.follow_cursor_scroll(
+                buffer.scroll.y(),
+                rows,
+                Some((buffer.scroll.x(), columns)),
+                cx,
+            );
         }
         changed
     }

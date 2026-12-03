@@ -12,6 +12,9 @@ use std::{
 /// File-manager navigation saved relative to its project root.
 #[derive(PartialEq, Eq, Deserialize, Serialize)]
 pub(in crate::grid) struct ExplorerSnapshot {
+    /// Older snapshots had a fixed root label and therefore always showed its children.
+    #[serde(default)]
+    root_collapsed: bool,
     /// Expanded directories, including branches nested below collapsed parents.
     expanded: BTreeSet<PathBuf>,
     /// Paths marked for batch selection.
@@ -23,13 +26,48 @@ pub(in crate::grid) struct ExplorerSnapshot {
     row: usize,
 }
 
-/// Resolve a saved relative `path` below `root` without accepting traversal components.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Root selection/collapse survives a round trip, while old snapshots start expanded.
+    #[test]
+    fn root_navigation_round_trips_and_migrates_old_snapshots() -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        std::fs::create_dir(project.path().join("src"))?;
+        let mut manager = ManagerWindow::new(project.path().into());
+        manager.key("enter", None);
+        let saved = serde_json::to_value(manager.project_snapshot())?;
+        let mut reopened = ManagerWindow::new(project.path().into());
+        reopened.restore_project_snapshot(serde_json::from_value(saved)?);
+        assert_eq!(reopened.tree.entries.len(), 1);
+        assert_eq!(
+            reopened.tree.entries[reopened.tree.selected].path,
+            project.path()
+        );
+        reopened.key("enter", None);
+        assert_eq!(reopened.tree.entries.len(), 2);
+
+        let old = serde_json::json!({
+            "expanded": [], "marked": [], "selected": "src", "top": "src", "row": 0,
+        });
+        reopened.restore_project_snapshot(serde_json::from_value(old)?);
+        assert!(reopened.tree.expanded.contains(project.path()));
+        assert_eq!(
+            reopened.tree.entries[reopened.tree.selected].path,
+            project.path().join("src")
+        );
+        assert_eq!(reopened.scroll.y().target(), 0);
+        assert!(project_entry(project.path(), Path::new("../outside")).is_none());
+        Ok(())
+    }
+}
+
+/// Resolve a saved relative `path` within `root`; an empty path identifies the root node.
 fn project_entry(root: &Path, path: &Path) -> Option<PathBuf> {
-    (!path.as_os_str().is_empty()
-        && path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_))))
-    .then(|| root.join(path))
+    path.components()
+        .all(|part| matches!(part, Component::Normal(_)))
+        .then(|| root.join(path))
 }
 
 impl ManagerWindow {
@@ -42,11 +80,13 @@ impl ManagerWindow {
                 .get(row)
                 .and_then(|entry| relative(&entry.path))
         };
-        let row = self.scroll.target();
+        let row = self.scroll.y().target();
         ExplorerSnapshot {
+            root_collapsed: !tree.expanded.contains(&tree.root),
             expanded: tree
                 .expanded
                 .iter()
+                .filter(|path| **path != tree.root)
                 .filter_map(|path| relative(path))
                 .collect(),
             marked: tree
@@ -70,10 +110,16 @@ impl ManagerWindow {
             .filter_map(|path| resolve(path))
             .filter(|path| std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()))
             .collect();
+        if snapshot.root_collapsed {
+            tree.expanded.remove(&tree.root);
+        } else {
+            tree.expanded.insert(tree.root.clone());
+        }
         tree.marked = snapshot
             .marked
             .iter()
             .filter_map(|path| resolve(path))
+            .filter(|path| *path != tree.root)
             .collect();
         if tree.refresh().is_err() {
             return;
@@ -83,10 +129,15 @@ impl ManagerWindow {
             tree.entries.iter().position(|entry| entry.path == path)
         };
         tree.selected = index(snapshot.selected).unwrap_or(0);
-        let row = index(snapshot.top)
-            .unwrap_or(snapshot.row)
-            .min(tree.entries.len().saturating_sub(1));
-        self.scroll.snap(row, 0.);
+        // A previously unscrolled tree must still show its project name after migration.
+        let row = if snapshot.row == 0 {
+            0
+        } else {
+            index(snapshot.top)
+                .unwrap_or(snapshot.row)
+                .min(tree.entries.len().saturating_sub(1))
+        };
+        self.scroll.y_mut().snap(row, 0.);
     }
 
     /// Inspect the visible tree without changing its selection or expansion state.
@@ -96,7 +147,7 @@ impl ManagerWindow {
 
     /// Inspect the animated viewport for native placement and cursor effects.
     pub(in crate::grid) fn scroll(&self) -> &GridScroll {
-        &self.scroll
+        self.scroll.y()
     }
 
     /// Refresh directory contents while retaining path-based selection and marks.
@@ -173,11 +224,11 @@ impl ManagerWindow {
         rows: usize,
         now: f64,
     ) -> (bool, f32) {
-        let (selected, delta) = self.scroll.track_rows(
+        let (selected, delta) = self.tree.visible.track_scroll(
+            &mut self.scroll,
             input,
             Some(self.tree.selected),
             rows,
-            self.tree.entries.len(),
             now,
         );
         let selected = selected.unwrap_or(0);

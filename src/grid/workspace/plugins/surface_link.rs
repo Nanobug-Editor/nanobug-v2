@@ -5,6 +5,7 @@ use super::*;
 impl Workspace {
     /// Dismiss the host surface and clear its local input state.
     pub(in crate::grid::workspace) fn close_plugin_surface(&mut self) {
+        self.clear_native_warning();
         self.clear_native_preview_syntax();
         self.plugins.surface.focused = false;
         self.plugins.surface.key = None;
@@ -16,6 +17,9 @@ impl Workspace {
     }
 
     pub(in crate::grid::workspace) fn plugin_surface_area(&self) -> Option<Rect> {
+        if self.file_history.window.is_some() && !self.modal_open() {
+            return Some(self.layout.pane_area());
+        }
         let key = self.plugins.surface.key.as_ref()?;
         if Some(key.instance.project) != self.plugins.active || self.modal_open() {
             return None;

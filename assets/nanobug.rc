@@ -1,0 +1,2 @@
+// GPUI loads the application's window icon from resource ID 1.
+1 ICON "nanobug.ico"

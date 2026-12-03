@@ -160,6 +160,19 @@ pub struct DocumentPresentation {
     pub features: nanobug_plugin_sdk::language::DocumentFeatures,
 }
 
+/// A native file preview authorized by a live provider for one exact file snapshot.
+#[derive(Clone, Debug)]
+pub struct FilePreviewPresentation {
+    /// Document opening and revision, including read-only placeholder documents.
+    pub version: (u64, u64),
+    /// Exact local path supplied to the provider; no guest-supplied paths are accepted.
+    pub path: PathBuf,
+    /// Worker generation that produced the validated policy.
+    pub generation: u64,
+    /// Native view policy; its input and decoded resources remain host-owned.
+    pub preview: nanobug_plugin_sdk::FilePreview,
+}
+
 /// Resolve the bundled grammar that can color this file before a plugin or language server replies.
 pub fn builtin_syntax_grammar(
     path: Option<&std::path::Path>,
@@ -324,6 +337,8 @@ fn language_server_configs<'a>(
 /// Read-only state published as a whole. The native renderer never waits for a reply.
 #[derive(Clone, Default)]
 pub struct View {
+    /// The installed registry has been read, including an authoritative empty installation.
+    pub installations_loaded: bool,
     pub development: bool,
     pub developer_settings: BTreeMap<String, DeveloperSettings>,
     pub core_only: bool,
@@ -351,6 +366,8 @@ pub struct View {
     pub surfaces: BTreeMap<Key, Surface>,
     /// The latest valid presentation of the current document from each provider.
     pub document_presentations: BTreeMap<Key, Arc<DocumentPresentation>>,
+    /// Preview policies for all open files, indexed by provider and document opening.
+    pub file_previews: BTreeMap<(Key, u64), Arc<FilePreviewPresentation>>,
     /// Lexical results for visible documents, indexed by project scope and opening.
     pub builtin_syntax: BTreeMap<(u64, u64), Arc<DocumentSyntax>>,
     /// Revision-matched semantic roles and modifiers from authorized language servers.
@@ -361,6 +378,9 @@ pub struct View {
     pub guest_diagnostics: BTreeMap<(Key, u64), Arc<DocumentDiagnostics>>,
     /// Language server for each selected document, or a server started for the project.
     pub language_servers: BTreeMap<u64, LanguageServerStatus>,
+    /// Every native server still starting or indexing, keyed by its project/module instance.
+    /// Ready, failed and retired servers are absent; consumers select their project scope.
+    pub language_server_loading: BTreeMap<Key, LanguageServerStatus>,
     /// Effective dialect of each active unified SQL document, indexed by project opening.
     pub sql_dialects: BTreeMap<u64, ActiveSqlDialect>,
     /// Latest language-server startup or transport failure for each interested module.
@@ -409,8 +429,26 @@ pub struct CallResult {
     pub output: Output,
 }
 
+/// One archive's outcome in a directly requested installation batch, in input order.
+#[derive(Debug)]
+pub struct ZipInstallResult {
+    /// The caller's archive path; direct installs do not change the file picker's location.
+    pub path: PathBuf,
+    /// The committed record, or an error that leaves that archive's previous release intact.
+    pub result: Result<Installed, String>,
+}
+
+/// Bound one direct request before its archive paths enter the supervisor queue.
+const MAX_INSTALL_ZIPS: usize = 256;
+
 /// User and editor events queued on the supervisor.
 pub enum Action {
+    /// Highlight caller-owned text with installed or built-in providers, even without a project.
+    HighlightSyntax {
+        project: Option<u64>,
+        request: nanobug_plugin_sdk::syntax::SyntaxRequest,
+        reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse>,
+    },
     /// Highlight one transient pane snapshot without activating project language modules.
     HighlightPreview {
         project: u64,
@@ -441,6 +479,13 @@ pub enum Action {
         reply: async_channel::Sender<Result<Vec<Range<usize>>, String>>,
     },
     InspectZip(PathBuf),
+    /// Install explicitly approved local archives without opening the picker or review UI.
+    InstallZips {
+        /// Archives to process sequentially, continuing after individual failures.
+        paths: Vec<PathBuf>,
+        /// One ordered receipt for every requested archive after the batch finishes.
+        reply: async_channel::Sender<Vec<ZipInstallResult>>,
+    },
     /// Remember the directory of the archive selected in the local picker and inspect it.
     InspectChosenZip(PathBuf),
     InspectDevelopment(PathBuf),
@@ -553,6 +598,18 @@ pub struct SettingsCatalog {
     pub scopes: BTreeMap<ConfigScope, Config>,
     /// Project-specific manual scan lists; a malformed plugin file leaves other pages usable.
     pub scans: BTreeMap<String, Result<ScanOverride, String>>,
+    /// Verified package rule templates, indexed by namespace and module ID.
+    pub rule_sources: BTreeMap<String, BTreeMap<String, Result<String, String>>>,
+}
+
+/// A module rule replacement with the previous value required for conflict detection.
+pub struct RulePatch {
+    /// Declared module whose activation rule is being edited.
+    pub module: String,
+    /// Value observed when the page was opened; absence means inheritance.
+    pub before: Option<Rule>,
+    /// Replacement override; absence restores inheritance.
+    pub after: Option<Rule>,
 }
 
 /// A single manifest field, including its older names for lossless rollback.
@@ -566,6 +623,14 @@ pub struct SettingPatch {
 
 /// Typed and scope-bound mutations supported by the settings dialog.
 pub enum SettingsWrite {
+    /// Replace selected activation rules within one shared project or global scope.
+    Rules {
+        namespace: String,
+        digest: String,
+        scope: ConfigScope,
+        owner_was_absent: bool,
+        fields: Vec<RulePatch>,
+    },
     Enabled {
         namespace: String,
         digest: String,
@@ -608,6 +673,8 @@ type SharedDrafts = Arc<Mutex<BTreeMap<Key, String>>>;
 
 /// Editor-owned handle. Disconnecting it releases the session and its child workers.
 pub struct Session {
+    /// Resolve the same profile if a file is opened before the first supervisor publication.
+    preview_options: Options,
     actions: mpsc::SyncSender<Action>,
     projects: SharedProjects,
     view: SharedView,
@@ -616,6 +683,48 @@ pub struct Session {
 }
 
 impl Session {
+    /// Highlight caller-owned source without attaching files or starting language servers.
+    /// `project` only selects settings; `None` uses global settings. Dropping `reply`'s receiver
+    /// cancels queued work. Results carry the supplied version and must be checked by the caller.
+    pub fn highlight_syntax(
+        &self,
+        project: Option<u64>,
+        request: nanobug_plugin_sdk::syntax::SyntaxRequest,
+        reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse>,
+    ) -> anyhow::Result<()> {
+        use nanobug_plugin_sdk::syntax::{SyntaxResponse, SyntaxStatus};
+        let busy = SyntaxResponse::empty(&request.document, SyntaxStatus::Busy);
+        let on_busy = reply.clone();
+        match self.actions.try_send(Action::HighlightSyntax { project, request, reply }) {
+            Ok(()) => self.wake.unpark(),
+            Err(mpsc::TrySendError::Full(_)) => { let _ = on_busy.try_send(busy); }
+            Err(mpsc::TrySendError::Disconnected(_)) => anyhow::bail!("Plugin manager is unavailable"),
+        }
+        Ok(())
+    }
+    /// Install the explicitly requested `paths`, returning ordered per-archive receipts.
+    /// Calling this approves each specified ZIP's declared permissions and external rule paths;
+    /// project execution permission remains separate. Failures do not stop later archives.
+    /// Empty or oversized batches and a full/disconnected action queue fail before submission.
+    pub fn install_zips(
+        &self,
+        paths: Vec<PathBuf>,
+    ) -> anyhow::Result<async_channel::Receiver<Vec<ZipInstallResult>>> {
+        anyhow::ensure!(
+            !paths.is_empty() && paths.len() <= MAX_INSTALL_ZIPS,
+            "Specify between 1 and {MAX_INSTALL_ZIPS} plugin ZIP files"
+        );
+        let (reply, results) = async_channel::bounded(1);
+        self.send(Action::InstallZips { paths, reply })?;
+        Ok(results)
+    }
+
+    /// Check whether `path` has an installed, enabled and authorized native preview provider.
+    /// Module readiness and project activation are intentionally not prerequisites for opening.
+    pub fn can_preview_file(&self, path: &std::path::Path) -> anyhow::Result<bool> {
+        crate::plugins::preview::can_preview_with_view(&self.preview_options, &self.view(), path)
+    }
+
     /// Ask installed document providers for lexical colors without attaching a language server.
     /// The caller owns snapshot identity and discards replies after its pane or provider changes.
     pub fn highlight_preview(
@@ -672,8 +781,9 @@ impl Session {
         Ok(result)
     }
 
-    /// Start the supervisor after the core window is drawable. The startup thread owns all I/O.
+    /// Start the supervisor for a native or headless caller; its startup thread owns all I/O.
     pub fn start(options: Options) -> (Self, async_channel::Receiver<()>) {
+        let preview_options = options.clone();
         let (actions, requests) = mpsc::sync_channel(64);
         let (notify, updates) = async_channel::bounded(1);
         let projects = SharedProjects::default();
@@ -705,6 +815,7 @@ impl Session {
         });
         (
             Self {
+                preview_options,
                 actions,
                 projects,
                 view,

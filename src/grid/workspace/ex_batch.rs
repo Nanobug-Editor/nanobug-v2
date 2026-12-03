@@ -127,6 +127,11 @@ impl Workspace {
             ),
             Target::Buffer(number) => {
                 if !self
+                    .allow_split_file_open(&super::projects::SplitDocument::SessionBuffer(number))
+                {
+                    return false;
+                }
+                if !self
                     .projects
                     .active_mut()
                     .select_session_buffer(number, now)

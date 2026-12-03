@@ -92,7 +92,7 @@ impl Rect {
         self,
         controls: Option<&CornerControls>,
     ) -> Range<usize> {
-        let start = BORDER_LABEL_INSET + 1;
+        let start = BORDER_LABEL_INSET + 2;
         let end = controls.map_or(self.w.saturating_sub(3), |controls| {
             (controls.area().x - self.x).saturating_sub(2)
         });

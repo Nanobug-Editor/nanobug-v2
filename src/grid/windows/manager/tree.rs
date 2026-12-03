@@ -1,5 +1,5 @@
 //! Lazily expanded filesystem tree with persistent path-based marks.
-use crate::ui::components::grid_tree::{GridTree, TreeRoots};
+use crate::ui::components::grid_tree::GridTree;
 use anyhow::Result;
 use nanobug::filesystem::{DirectoryOptions, read_directory};
 use std::{
@@ -12,7 +12,7 @@ use std::{
 pub struct Entry {
     /// Full filesystem path.
     pub path: PathBuf,
-    /// Zero-based nesting depth below the project root.
+    /// Zero-based nesting depth, with the project directory itself at depth zero.
     depth: usize,
     /// Whether this entry is an actual directory rather than a followed symlink.
     pub directory: bool,
@@ -35,9 +35,10 @@ pub struct Explorer {
 }
 
 impl Explorer {
-    /// Scan the first level of `root`, without recursively indexing the project.
+    /// Show `root` as an expanded first-level node and scan its immediate children.
     pub fn new(root: PathBuf) -> Self {
         let mut tree = Self::empty(root);
+        tree.expanded.insert(tree.root.clone());
         let _ = tree.refresh();
         tree
     }
@@ -70,7 +71,7 @@ impl Explorer {
         Self {
             root,
             entries: Vec::new(),
-            visible: GridTree::from_preorder(TreeRoots::Connected, []),
+            visible: GridTree::from_preorder([]),
             selected: 0,
             marked: HashSet::new(),
             expanded: HashSet::new(),
@@ -80,15 +81,21 @@ impl Explorer {
     /// Refresh visible entries and retain the selected path when it still exists.
     pub fn refresh(&mut self) -> Result<()> {
         let selected = self.entries.get(self.selected).map(|e| e.path.clone());
-        let mut entries = Vec::new();
-        self.walk(&self.root, 0, &mut entries, false, &|_| true)?;
+        let mut entries = vec![Entry {
+            path: self.root.clone(),
+            depth: 0,
+            directory: true,
+        }];
+        if self.expanded.contains(&self.root) {
+            self.walk(&self.root, 1, &mut entries, false, &|_| true)?;
+        }
         self.visible = GridTree::from_preorder(
-            TreeRoots::Connected,
             entries
                 .iter()
                 .enumerate()
                 .map(|(id, entry)| (id, entry.depth)),
-        );
+        )
+        .with_sticky_nodes([0]);
         self.entries = entries;
         self.selected = selected
             .and_then(|p| self.entries.iter().position(|e| e.path == p))
@@ -97,9 +104,11 @@ impl Explorer {
         Ok(())
     }
 
-    /// Toggle the current entry's mark, returning the number of marked paths.
+    /// Toggle a child entry's transfer mark; the project root remains a navigation target.
+    /// Return the number of marked paths.
     pub fn toggle_mark(&mut self) -> usize {
         if let Some(entry) = self.entries.get(self.selected)
+            && entry.path != self.root
             && !self.marked.remove(&entry.path)
         {
             self.marked.insert(entry.path.clone());
@@ -198,6 +207,38 @@ impl Explorer {
 mod tests {
     use super::*;
 
+    /// The project is a real root node; folding it retains nested expansion and preview semantics.
+    #[test]
+    fn project_root_is_selectable_and_expanded_by_default() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join("src/main.rs"), "")?;
+        let mut tree = Explorer::new(root.into());
+        assert_eq!(tree.entries[0].path, root);
+        assert_eq!(tree.entries[0].depth, 0);
+        assert_eq!(tree.entries[1].depth, 1);
+        assert_eq!(tree.selected, 0);
+        assert_eq!(tree.directory(), root);
+        assert_eq!(tree.toggle_mark(), 0);
+
+        tree.selected = 1;
+        tree.activate();
+        assert_eq!(tree.entries[2].depth, 2);
+        tree.selected = 0;
+        tree.activate();
+        assert_eq!(tree.entries.len(), 1);
+        tree.branch(false);
+        assert_eq!(tree.entries[tree.selected].path, root);
+        tree.branch(true);
+        assert_eq!(tree.entries.len(), 3);
+        assert!(tree.expanded.contains(&root.join("src")));
+        let preview = Explorer::preview(root.into())?;
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].path, root.join("src"));
+        Ok(())
+    }
+
     /// Guides continue across nested rows and stop at each group's last visible sibling.
     #[test]
     fn guide_continuations_follow_visible_siblings() -> Result<()> {
@@ -216,7 +257,7 @@ mod tests {
                 .visible_rows(0, tree.entries.len())
                 .map(|(_, row)| {
                     let mut continuations = 0;
-                    row.guides(row.control_column(), |column, continues, _| {
+                    row.guides(row.content_column(), |column, continues, _| {
                         if continues {
                             continuations |= 1 << ((column - 1) / 2);
                         }
@@ -228,17 +269,19 @@ mod tests {
         assert_eq!(
             rows(&explorer),
             [
-                (0, 0b01),
-                (1, 0b11),
-                (2, 0b11),
-                (1, 0b01),
                 (0, 0),
+                (1, 0b01),
+                (2, 0b11),
+                (3, 0b11),
+                (2, 0b01),
                 (1, 0),
-                (2, 0)
+                (2, 0),
+                (3, 0)
             ]
         );
+        explorer.selected = 1;
         explorer.branch(false);
-        assert_eq!(rows(&explorer), [(0, 0b01), (0, 0), (1, 0), (2, 0)]);
+        assert_eq!(rows(&explorer), [(0, 0), (1, 1), (1, 0), (2, 0), (3, 0)]);
         Ok(())
     }
 }

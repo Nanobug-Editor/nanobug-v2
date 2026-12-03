@@ -226,6 +226,10 @@ impl Workspace {
                 .then_some(entry.offset)
         };
         let source = project.result_source_pane();
+        if path.is_some_and(|path| !self.allow_file_open(path)) {
+            return;
+        }
+        let project = self.projects.active();
         if project.active_editor_id() != source {
             self.focus_editor_pane(source, window, cx);
         }

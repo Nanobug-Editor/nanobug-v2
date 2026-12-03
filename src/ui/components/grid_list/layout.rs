@@ -1,12 +1,12 @@
-use nanobug::animation::scroll::{GridScroll, ScrollInput};
+use crate::ui::components::grid_view::{GridView, ViewRows};
+use nanobug::animation::scroll::ScrollInput;
 use std::ops::Range;
 
 /// A snapshot of equal-height rows visible at the current scroll position.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GridList {
-    count: usize,
-    height: usize,
-    position: f32,
+    /// Shared GridView clipping and pointer geometry.
+    rows: ViewRows,
 }
 
 impl GridList {
@@ -22,53 +22,43 @@ impl GridList {
     /// Measure visible rows at a caller-owned scroll animation's current position.
     pub(crate) fn scrolled(count: usize, height: usize, position: f32) -> Self {
         Self {
-            count,
-            height,
-            position: position.clamp(0., count.saturating_sub(height) as f32),
+            rows: ViewRows::new(count, height, position),
         }
     }
 
     /// Retarget the shared scroll spring early enough for a neighboring row to slide into view.
     pub(crate) fn follow(
-        scroll: &mut GridScroll,
+        scroll: &mut GridView,
         count: usize,
         height: usize,
         selected: usize,
         now: f64,
     ) {
-        scroll.track_rows_with_margin(ScrollInput::Reveal, Some(selected), height, count, now, 1);
+        scroll
+            .y_mut()
+            .track_rows(ScrollInput::Reveal, Some(selected), height, count, now);
     }
 
     pub(crate) fn height(self) -> usize {
-        self.height
+        self.rows.height()
     }
     pub(crate) fn at(self, position: f32) -> Self {
-        Self::scrolled(self.count, self.height, position)
+        Self {
+            rows: self.rows.at(position),
+        }
     }
     pub(crate) fn position(self) -> f32 {
-        self.position
+        self.rows.position()
     }
 
     /// Include partially visible rows at either edge of the clipped viewport.
     pub(crate) fn range(self) -> Range<usize> {
-        let first = self.position.floor() as usize;
-        let end = if self.height == 0 {
-            first
-        } else {
-            (self.position.ceil() as usize)
-                .saturating_add(self.height)
-                .min(self.count)
-        };
-        first..end
+        self.rows.range()
     }
 
     /// Convert viewport-relative grid rows to the item under the pointer.
     pub(crate) fn hit(self, row: f32) -> Option<usize> {
-        if !(0.0..self.height as f32).contains(&row) {
-            return None;
-        }
-        let index = (row + self.position).floor() as usize;
-        (index < self.count).then_some(index)
+        self.rows.hit(row)
     }
 
     /// Move a selection by a signed number of rows, stopping at either end.

@@ -1,12 +1,18 @@
-//! Fit and draw the settings frame, two independent smooth viewports, and value editors.
+//! Fit and draw the settings frame, independent smooth viewports, and value editors.
+
+use crate::ui::components::grid_view::GridView;
 
 use super::*;
 use crate::ui::components::grid_dialog::GridDialog;
+use crate::ui::components::grid_window::GridWindow;
 use crate::{
     grid::render::{Frame, GridLayer, LabelStyle, Metrics, OutlineStyle, Rect},
     ui::{
         text::TextSpacing,
-        theme::{self, ACCENT, ACTIVE_FILE, CURRENT, ERROR_TEXT, GOLD, MUTED, SELECTION, TEXT},
+        theme::{
+            self, ACCENT, ACTIVE_FILE, CURRENT, ERROR_TEXT, GOLD, MUTED, SELECTION, TEXT,
+            ThemeComponent,
+        },
     },
 };
 use gpui::{App, Pixels, Point};
@@ -86,10 +92,10 @@ pub(super) fn hit_row(
     point: Point<Pixels>,
     area: Rect,
     metrics: Metrics,
-    scroll: &GridScroll,
+    scroll: &GridView,
 ) -> usize {
     let offset = f32::from(point.y - area.pixels(metrics).origin.y) / metrics.lh;
-    (offset + scroll.position()).floor().max(0.) as usize
+    (offset + scroll.y().position()).floor().max(0.) as usize
 }
 
 pub(super) fn value_column(width: usize) -> usize {
@@ -213,7 +219,12 @@ impl Settings {
             .page
             .fields
             .iter()
-            .all(|field| matches!(field.kind, Kind::Notice))
+            .any(|field| matches!(field.kind, Kind::Code))
+            || form
+                .page
+                .fields
+                .iter()
+                .all(|field| matches!(field.kind, Kind::Notice))
         {
             return rows;
         }
@@ -230,8 +241,43 @@ impl Settings {
             rows.extend((0..preview).map(BodyRow::PreviewLine));
             rows.push(BodyRow::Space);
         }
-        rows.push(BodyRow::ValueInfo);
+        if !matches!(self.field().map(|field| &field.kind), Some(Kind::Code)) {
+            rows.push(BodyRow::ValueInfo);
+        }
         rows
+    }
+
+    /// The code field uses all remaining form space; source length never moves its border.
+    pub(in crate::grid) fn code_window(&self, area: Rect) -> Option<(usize, GridWindow)> {
+        self.code_layout(pane_bounds(area).1)
+    }
+
+    fn code_layout(&self, body: Rect) -> Option<(usize, GridWindow)> {
+        let index = self.forms[self.page]
+            .page
+            .fields
+            .iter()
+            .position(|field| matches!(field.kind, Kind::Code))?;
+        let top = self
+            .body_rows()
+            .iter()
+            .position(|row| *row == BodyRow::Field(index))?;
+        let remaining = body.h.saturating_sub(top);
+        if body.w < 2 || remaining < 2 {
+            return None;
+        }
+        Some((
+            index,
+            GridWindow::new(
+                Rect {
+                    y: body.y + top,
+                    h: remaining,
+                    ..body
+                },
+                0,
+                0,
+            ),
+        ))
     }
 
     pub(in crate::grid) fn set_appearance(&self, metrics: Metrics, cx: &mut App) {
@@ -243,7 +289,14 @@ impl Settings {
     /// Draw fixed chrome separately from the cropped, translated rows to keep text off the border.
     pub(in crate::grid) fn refresh(&self, area: Rect, spacing: &TextSpacing, cx: &mut App) {
         let layout = Layout::new(area, spacing);
-        let mut chrome = Frame::titled(area, i18n::text("settings.title"), spacing);
+        let mut chrome = Frame::grid_window(
+            GridWindow::new(area, 0, 0),
+            ThemeComponent::Editor,
+            !self.code_focused(),
+            |frame, columns, ink| {
+                Some(frame.label(0, columns, i18n::text("settings.title"), ink, spacing))
+            },
+        );
         chrome.hide_theme_background();
         if !fits_form(area) {
             if area.h > 2 {
@@ -341,6 +394,7 @@ impl Settings {
             }
             Some(Editor::List { .. }) => "settings.hint_select",
             Some(Editor::Input { .. }) => "settings.hint_text",
+            Some(Editor::Code { .. }) => "settings.hint_code",
             None if self.executable_field().is_some() => "settings.hint_executable",
             None => "settings.hint",
         };
@@ -376,6 +430,7 @@ impl Settings {
             panel.update(cx, |panel, cx| panel.set(frame, cx));
         }
         self.refresh_selector(layout.body, spacing, cx);
+        self.refresh_code(layout.body, spacing, cx);
     }
 
     fn tree_frame(&self, bounds: Rect, spacing: &TextSpacing) -> Frame {
@@ -384,45 +439,47 @@ impl Settings {
         frame.hide_theme_background();
         for (y, row) in self
             .visible
-            .visible_rows(self.tree_scroll.first_cell(), bounds.h)
+            .visible_rows(self.tree_scroll.y().first_cell(), bounds.h)
         {
-            let id = row.id();
-            let n = &self.nodes[id];
-            let x = row.control_column();
-            frame.tree_row_guides(y, &row, x.min(bounds.w));
-            let active = id == self.tree_row;
-            if active {
-                frame.tint(
+            let slot = row.content_columns(bounds.w, 0);
+            frame.tree_row(y, &row, slot, |frame, slot| {
+                let id = row.id();
+                let n = &self.nodes[id];
+                let x = slot.start;
+                let active = id == self.tree_row;
+                if active {
+                    frame.tint(
+                        y,
+                        0,
+                        bounds.w,
+                        if self.pane == Pane::Tree {
+                            SELECTION
+                        } else {
+                            ACTIVE_FILE
+                        },
+                    );
+                }
+                if n.branch {
+                    frame.text(
+                        x,
+                        y,
+                        if self.expanded.contains(&id) {
+                            "▾"
+                        } else {
+                            "▸"
+                        },
+                        MUTED,
+                        1,
+                    );
+                }
+                frame.label(
                     y,
-                    0,
-                    bounds.w,
-                    if self.pane == Pane::Tree {
-                        SELECTION
-                    } else {
-                        ACTIVE_FILE
-                    },
+                    (x + 2).min(slot.end)..slot.end,
+                    n.path.last().map(String::as_str).unwrap_or(""),
+                    if active { ACCENT } else { TEXT },
+                    spacing,
                 );
-            }
-            if n.branch {
-                frame.text(
-                    x,
-                    y,
-                    if self.expanded.contains(&id) {
-                        "▾"
-                    } else {
-                        "▸"
-                    },
-                    MUTED,
-                    1,
-                );
-            }
-            frame.label(
-                y,
-                x + 2..bounds.w,
-                n.path.last().map(String::as_str).unwrap_or(""),
-                if active { ACCENT } else { TEXT },
-                spacing,
-            );
+            });
         }
         frame
     }
@@ -443,7 +500,7 @@ impl Settings {
         let body_rows = self.body_rows();
         for (y, row) in body_rows
             .iter()
-            .skip(self.form_scroll.first_cell())
+            .skip(self.form_scroll.y().first_cell())
             .take(height)
             .enumerate()
         {
@@ -470,6 +527,9 @@ impl Settings {
                 }
                 BodyRow::Field(i) => {
                     let f = &form.page.fields[i];
+                    if matches!(f.kind, Kind::Code) {
+                        continue;
+                    }
                     let active = i == self.row && self.pane == Pane::Form;
                     if active {
                         frame.tint(
@@ -550,17 +610,17 @@ impl Settings {
                 BodyRow::PreviewTitle => {
                     let end = frame.label(
                         y,
-                        3..bounds.w,
+                        4..bounds.w,
                         i18n::text("settings.preview"),
                         MUTED,
                         spacing,
                     );
                     let lines = body_rows
                         .iter()
-                        .skip(self.form_scroll.first_cell() + y + 1)
+                        .skip(self.form_scroll.y().first_cell() + y + 1)
                         .take_while(|row| matches!(row, BodyRow::PreviewLine(_)))
                         .count();
-                    frame.outline(
+                    frame.outline_title(
                         Rect {
                             x: 0,
                             y,
@@ -569,7 +629,7 @@ impl Settings {
                         },
                         MUTED,
                         OutlineStyle::Dashed,
-                        std::iter::once(2..end + 1),
+                        4..end,
                     );
                 }
                 BodyRow::PreviewLine(line) => {
@@ -601,6 +661,42 @@ impl Settings {
         frame
     }
 
+    /// Keep chrome fixed while source rows, selection and preedit move inside one shared body clip.
+    fn refresh_code(&self, body: Rect, spacing: &TextSpacing, cx: &mut App) {
+        let Some((index, window)) = self.code_layout(body) else {
+            return;
+        };
+        let active = self.code_focused();
+        let mut chrome = Frame::grid_window(
+            window,
+            ThemeComponent::Editor,
+            active,
+            |frame, columns, ink| Some(frame.label(0, columns, "JavaScript", ink, spacing)),
+        );
+        chrome.hide_theme_background();
+        let body = window.body();
+        let mut frame = Frame::new(body.w, body.h + 1);
+        frame.hide_theme_background();
+        let field = if active && let Some(Editor::Code { field, .. }) = &self.editor {
+            Some(field)
+        } else {
+            None
+        };
+        let first = self.code_scroll.y().first_cell();
+        let end = (first + body.h + 1).min(self.code_line_count(index));
+        for line in first..end {
+            let y = line - first;
+            let display = code::line(self.code_text(index), field, &self.composition, line);
+            let layout = display.layout(body.w, spacing);
+            if active && self.code_caret_line() == Some(line) {
+                frame.tint(y, 0, body.w, CURRENT);
+            }
+            frame.text_field(y, 0..body.w, &layout, spacing);
+        }
+        self.panels[5].update(cx, |panel, cx| panel.set(chrome, cx));
+        self.panels[6].update(cx, |panel, cx| panel.set(frame, cx));
+    }
+
     pub(in crate::grid) fn layers(&self, area: Rect, metrics: Metrics) -> Vec<GridLayer> {
         let (tree, body) = pane_bounds(area);
         if area.w == 0 || area.h == 0 {
@@ -614,16 +710,41 @@ impl Settings {
         if !fits_form(area) {
             return vec![chrome];
         }
-        vec![
+        let mut layers = vec![
             chrome,
-            GridLayer::scrolled(&self.panels[1], tree, self.tree_scroll.fraction(), metrics),
-            GridLayer::scrolled(&self.panels[2], body, self.form_scroll.fraction(), metrics),
-        ]
+            GridLayer::scrolled(
+                &self.panels[1],
+                tree,
+                self.tree_scroll.y().fraction(),
+                metrics,
+            ),
+            GridLayer::scrolled(
+                &self.panels[2],
+                body,
+                self.form_scroll.y().fraction(),
+                metrics,
+            ),
+        ];
+        if let Some((_, window)) = self.code_layout(body) {
+            layers.push(GridLayer {
+                panel: self.panels[5].clone(),
+                bounds: window.bounds().pixels(metrics),
+                clip: None,
+            });
+            layers.push(GridLayer::scrolled(
+                &self.panels[6],
+                window.body(),
+                self.code_scroll.y().fraction(),
+                metrics,
+            ));
+        }
+        layers
     }
 }
 
 fn display_value(kind: &Kind, value: &Value) -> String {
     match kind {
+        Kind::Code => "JavaScript".into(),
         Kind::Color { .. } if value.as_str() == Some("") => {
             i18n::text("settings_cursor.inherit").into()
         }

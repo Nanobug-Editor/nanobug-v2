@@ -1,0 +1,219 @@
+//! Real command-line processes install ZIPs without opening the native editor or touching its profile.
+
+use nanobug::plugins::package::InstallStore;
+use serde_json::Value;
+use std::{
+    ffi::OsStr,
+    fs::{self, File},
+    io::Write,
+    path::Path,
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+/// Write a minimal real package with the supplied identity and version.
+fn package(path: &Path, name: &str, id: &str, version: &str) {
+    let mut zip = ZipWriter::new(File::create(path).unwrap());
+    zip.start_file("nanobug-plugin.toml", SimpleFileOptions::default())
+        .unwrap();
+    write!(
+        zip,
+        "name={name:?}\nid={id:?}\nversion={version:?}\n[engines]\nnanobug='^0.1.1'\n"
+    )
+    .unwrap();
+    zip.finish().unwrap();
+}
+
+/// Invoke the shipped binary interface, bounding accidental GUI startup or stalled requests.
+fn run(root: &Path, args: &[&OsStr]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nanobug"))
+        .current_dir(root)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= until {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            panic!("Installer did not exit without a GUI: {output:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// A single process accepts several ZIPs and emits the same structured receipt to stdout and disk.
+#[test]
+fn cli_installs_multiple_unicode_paths_without_opening_a_window() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    package(&root.join("插件 one.zip"), "One", "one", "1.0.0");
+    package(&root.join("second.zip"), "Two", "two", "2.0.0");
+    let output = run(
+        root,
+        &[
+            OsStr::new("--install-plugin"),
+            OsStr::new("插件 one.zip"),
+            OsStr::new("second.zip"),
+            OsStr::new("--plugin-profile"),
+            OsStr::new("测试 profile"),
+            OsStr::new("--install-report"),
+            OsStr::new("result.json"),
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["installed"], 2);
+    assert_eq!(report["failed"], 0);
+    assert_eq!(report["results"][0]["id"], "one");
+    assert_eq!(report["results"][1]["id"], "two");
+    assert_eq!(report["results"][0]["status"], "installed");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(root.join("result.json")).unwrap()).unwrap();
+    assert_eq!(saved, report);
+    let installed = InstallStore::new(root.join("测试 profile")).list().unwrap();
+    assert_eq!(installed.len(), 2);
+    assert!(!root.join("测试 profile/local-zip-directory.json").exists());
+}
+
+/// Rejected archives report failure without preventing a later upgrade or corrupting its history.
+#[test]
+fn cli_reports_partial_failure_and_preserves_upgrade_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let archive = root.join("fixture.zip");
+    package(&archive, "Fixture", "fixture", "1.0.0");
+    let base_args = [
+        OsStr::new("--plugin-profile"),
+        OsStr::new("profile"),
+        OsStr::new("--install-plugin"),
+        OsStr::new("fixture.zip"),
+    ];
+    assert!(run(root, &base_args).status.success());
+    package(&archive, "Fixture", "fixture", "1.1.0");
+    fs::write(root.join("bad.zip"), "not a ZIP").unwrap();
+    let output = run(
+        root,
+        &[
+            OsStr::new("--plugin-profile"),
+            OsStr::new("profile"),
+            OsStr::new("--install-plugin"),
+            OsStr::new("bad.zip"),
+            OsStr::new("--install-plugin"),
+            OsStr::new("fixture.zip"),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["installed"], 1);
+    assert_eq!(report["failed"], 1);
+    assert_eq!(report["results"][0]["status"], "failed");
+    assert!(!report["results"][0]["error"].as_str().unwrap().is_empty());
+    let current = InstallStore::new(root.join("profile"))
+        .list()
+        .unwrap()
+        .remove(0);
+    assert_eq!(current.release.manifest.version.to_string(), "1.1.0");
+    assert_eq!(
+        current
+            .previous
+            .unwrap()
+            .release
+            .manifest
+            .version
+            .to_string(),
+        "1.0.0"
+    );
+}
+
+/// Invalid arguments and unsafe report destinations fail before installing or overwriting data.
+#[test]
+fn cli_rejects_bad_arguments_and_report_collisions_before_installing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    package(&root.join("fixture.zip"), "Fixture", "fixture", "1.0.0");
+    let bytes = fs::read(root.join("fixture.zip")).unwrap();
+    for args in [
+        vec!["--install-plugin", "--plugin-profile", "profile"],
+        vec![
+            "--install-plugin",
+            "fixture.zip",
+            "--unexpected",
+            "--plugin-profile",
+            "profile",
+        ],
+        vec![
+            "--install-plugin",
+            "fixture.zip",
+            "--plugin-profile",
+            "profile",
+            "--install-report",
+            "fixture.zip",
+        ],
+        vec![
+            "--install-plugin",
+            "fixture.zip",
+            "--plugin-profile",
+            "profile",
+            "--install-report",
+            "profile/installed.json",
+        ],
+    ] {
+        let args = args.iter().map(OsStr::new).collect::<Vec<_>>();
+        let output = run(root, &args);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!output.stderr.is_empty());
+        assert!(
+            InstallStore::new(root.join("profile"))
+                .list()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(fs::read(root.join("fixture.zip")).unwrap(), bytes);
+    }
+    let output = run(
+        root,
+        &[
+            OsStr::new("--install-plugin"),
+            OsStr::new("missing.zip"),
+            OsStr::new("--plugin-profile"),
+            OsStr::new("profile"),
+            OsStr::new("--install-report"),
+            OsStr::new("./missing.zip"),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!root.join("missing.zip").exists());
+}
+
+/// End-of-options protects literal ZIP filenames that would otherwise be parsed as switches.
+#[test]
+fn cli_accepts_literal_zip_names_after_end_of_options() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    package(
+        &root.join("--plugin-profile"),
+        "Literal",
+        "literal",
+        "1.0.0",
+    );
+    let output = run(
+        root,
+        &[
+            OsStr::new("--plugin-profile"),
+            OsStr::new("profile"),
+            OsStr::new("--install-plugin"),
+            OsStr::new("--"),
+            OsStr::new("--plugin-profile"),
+        ],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["results"][0]["id"], "literal");
+    assert_eq!(report["installed"], 1);
+}

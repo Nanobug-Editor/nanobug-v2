@@ -1,13 +1,12 @@
 //! Shortcut scopes, filter results and the logical selection in the popup.
 
+use crate::ui::components::grid_view::GridView;
+
 use super::{
     super::{Shortcut, editor, manager},
     HelpCommand, shortcuts,
 };
-use nanobug::{
-    animation::scroll::{GridScroll, ScrollInput},
-    i18n,
-};
+use nanobug::{animation::scroll::ScrollInput, i18n};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Catalog currently displayed in the popup.
@@ -36,7 +35,7 @@ pub(in crate::grid) struct HelpList {
     /// Selected index in the filtered rows, or zero when there are no matches.
     pub(in crate::grid) selected: usize,
     /// Vertical motion in list rows.
-    pub(in crate::grid) scroll: GridScroll,
+    pub(in crate::grid) scroll: GridView,
     /// Committed filter text shared by both scopes.
     pub(super) query: String,
     /// Query to restore on Escape; present only while editing the filter.
@@ -79,7 +78,7 @@ impl HelpList {
             closed_scope: None,
             rows: Vec::new(),
             selected: 0,
-            scroll: GridScroll::default(),
+            scroll: GridView::default(),
             query: String::new(),
             previous_query: None,
             count: 0,
@@ -186,14 +185,18 @@ impl HelpList {
         height: usize,
         now: f64,
     ) -> (bool, f32) {
-        let before = (self.selected, self.scroll.first_cell());
+        let before = (self.selected, self.scroll.y().first_cell());
         // The prompt owns the caret, so a selection covered by the prompt cannot pull the list up.
         let caret = (!self.is_filtering()).then_some(before.0);
-        let (caret, delta) = self
-            .scroll
-            .track_rows(input, caret, height, self.rows.len(), now);
+        let (caret, delta) =
+            self.scroll
+                .y_mut()
+                .track_rows(input, caret, height, self.rows.len(), now);
         self.selected = caret.unwrap_or(before.0);
-        (before != (self.selected, self.scroll.first_cell()), delta)
+        (
+            before != (self.selected, self.scroll.y().first_cell()),
+            delta,
+        )
     }
 
     /// Whether native text belongs to the filter prompt.
@@ -261,6 +264,6 @@ impl HelpList {
                     .then(|| (keys.text(), description))
             }));
         self.selected = 0;
-        self.scroll.snap(0, now);
+        self.scroll.y_mut().snap(0, now);
     }
 }

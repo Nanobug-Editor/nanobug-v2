@@ -300,6 +300,88 @@ fn run_workspace(
     )
 }
 
+/// Retained diff panes keep their leading characters after zoom or client-origin changes.
+#[test]
+#[ignore = "requires Windows native GPUI and font metrics"]
+fn native_diff_text_prefix_survives_metrics_changes() -> Result<()> {
+    use crate::grid::{
+        render::{Metrics, Rect},
+        windows::plugin_surface::native::NativePanel,
+    };
+    use crate::ui::text::TextSpacing;
+    use nanobug::vim::InputMappings;
+    use serde_json::json;
+
+    run_workspace(async |handle, app| {
+        app.update(|cx| handle.update(cx, |workspace, window, cx| -> Result<()> {
+            let frame = serde_json::from_value(json!({
+                "id":"metrics-diff", "focus":"current",
+                "layout":{"type":"frame","title":"History","child":{
+                    "type":"split","axis":"horizontal","children":[
+                        {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"message"}},
+                        {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"current"}},
+                        {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"previous"}}
+                    ]}},
+                "panes":[
+                    {"id":"message","title":"Message","content":{"type":"text","document":{
+                        "id":"message","text":"commit: leading text", "read_only":true}}},
+                    {"id":"current","title":"Current","content":{"type":"text","document":{
+                        "id":"current","text":"use std::path::Path;", "read_only":true,
+                        "presentation":{"gutter":"right","rows":[0]}}}},
+                    {"id":"previous","title":"Previous","content":{"type":"text","document":{
+                        "id":"previous","text":"use std::path::PathBuf;", "read_only":true,
+                        "presentation":{"gutter":"left","rows":[0]}}}}
+                ]
+            }))?;
+            let mut native = NativePanel::new(&frame, 1, "");
+            native.layout(Rect { x: 5, y: 2, w: 80, h: 15 });
+            for (cw, lh, font_size, origin) in [
+                (10., 24., 18., point(px(19.), px(13.))),
+                (9., 22., 16., point(px(7.), px(5.))),
+                (10.5, 25., 19., point(px(4.), px(3.))),
+            ] {
+                let metrics = Metrics { cw, lh, font_size, origin };
+                let spacing = TextSpacing::new(workspace.glyphs.clone(),
+                    workspace.glyphs.font_id(&crate::ui::theme::GridFont::default().descriptor())?,
+                    font_size, cw);
+                let layers = native.layers(metrics, &spacing, &InputMappings::default(), cx);
+                let mut text_layers = 0;
+                for layer in &layers {
+                    let panel = layer.panel.read(cx);
+                    if let Some(clip) = panel.text_clip(window) {
+                        text_layers += 1;
+                        let first_cell = layer.bounds.left()..layer.bounds.left() + px(cw);
+                        ensure!(first_cell.start + px(0.75) >= clip.start
+                            && first_cell.end <= clip.end + px(0.75),
+                            "leading text is clipped: first={first_cell:?}, glyph_clip={clip:?}, cw={cw}");
+                    }
+                }
+                ensure!(text_layers == 3, "both diff gutters and commit message must be tested");
+                for layer in &layers {
+                    ensure!(layer.panel.read(cx).metrics() == metrics,
+                        "retained pane uses stale text metrics");
+                }
+                let before: Vec<_> = layers.iter().filter_map(|layer| {
+                    layer.panel.read(cx).text_clip(window).map(|clip| (clip, layer.bounds.left()))
+                }).collect();
+                native.editor_mut().unwrap().buffer_mut().scroll.x_mut().snap(4, 1.);
+                let displacement = native.editor().unwrap().buffer().text_displacement();
+                let after: Vec<_> = native.layers(metrics, &spacing, &InputMappings::default(), cx)
+                    .iter().filter_map(|layer| {
+                        layer.panel.read(cx).text_clip(window).map(|clip| (clip, layer.bounds.left()))
+                    }).collect();
+                for (before, after) in before.iter().zip(&after) {
+                    ensure!(before.0 == after.0, "horizontal scroll moved the source clip");
+                }
+                ensure!((f32::from(before[1].1 - after[1].1) - displacement * cw).abs() < 0.001,
+                    "horizontal scroll did not move the current pane's text");
+                native.editor_mut().unwrap().buffer_mut().scroll.x_mut().snap(0, 2.);
+            }
+            Ok(())
+        }))?
+    })
+}
+
 fn verify(handle: WindowHandle<Workspace>, cx: &mut App) -> Result<()> {
     let evidence = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-output/plugin-cursor-parity");
     fs::create_dir_all(&evidence)?;
@@ -953,7 +1035,7 @@ fn native_completion_wheel_and_click_share_the_visible_rows() -> Result<()> {
                             ws.completion_items().context("wheel dismissed popup")?.1 == expected
                         );
                     }
-                    ensure!(ws.projects.active().editor.buffer().scroll.target() == 0);
+                    ensure!(ws.projects.active().editor.buffer().scroll.y().target() == 0);
                     Ok(())
                 })
             })??;
@@ -1009,6 +1091,98 @@ fn native_completion_wheel_and_click_share_the_visible_rows() -> Result<()> {
             })?
         },
     )
+}
+
+/// Native wheel events retain the same painted cursor owner and inset after a rapid burst.
+#[test]
+#[ignore = "requires the Windows native renderer"]
+fn native_grid_view_wheel_burst_retains_cursor_owner_and_clip() -> Result<()> {
+    use crate::grid::workspace::viewport::CursorSpace;
+    use gpui::{ScrollDelta, ScrollEvent};
+    use serde_json::json;
+    run_workspace(async |handle, app| {
+        for (revision, role) in [(10, "list"), (11, "text")] {
+            app.update(|app| handle.update(app, |ws, window, cx| -> Result<()> {
+                install_surface(ws, false)?;
+                let content = if role == "list" {
+                    json!({"type":"list", "rows": (0..300).map(|i|
+                        json!({"id":i.to_string(), "text":format!("item {i}")})).collect::<Vec<_>>()})
+                } else {
+                    json!({"type":"text","document":{"id":"diff", "read_only":true,
+                        "text":(0..300).map(|i| format!("line {i}\n")).collect::<String>(),
+                        "presentation":{"rows":(0..300).collect::<Vec<_>>(),"scroll_group":"diff"}}})
+                };
+                let key = ws.plugins.surface.key.clone().context("wheel owner")?;
+                let surface = Arc::make_mut(&mut ws.plugins.view).surfaces.get_mut(&key).unwrap();
+                surface.revision = revision;
+                let frame = Arc::make_mut(&mut surface.frame);
+                frame.input = None;
+                frame.panel = Some(serde_json::from_value(json!({"id":"wheel-test", "revision":revision,
+                    "focus":role,"focus_revision":revision,"layout":{"type":"pane","id":role},
+                    "panes":[{"id":role,"title":role,"content":content}]}))?);
+                ws.plugins.surface.attach(key, surface, true);
+                ws.sync_native_plugin_panel();
+                ws.sync(window, cx);
+                // Build the retained layers even when the native test window is hidden.
+                ensure!(ws.native_plugin_element(window, cx).is_some());
+                let area = ws.native_overlay().context("native viewport")?.pane_area(role).context("laid-out wheel pane")?;
+                for _ in 0..20 {
+                    ensure!(ws.native_plugin_scroll(&ScrollEvent {
+                        position: ws.metrics.at((area.x + 5) as f32, (area.y + 5) as f32),
+                        delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default()
+                    }, window, cx));
+                }
+                Ok(())
+            }))??;
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let settled = app.update(|app| {
+                    handle.update(app, |ws, window, cx| -> Result<bool> {
+                        // Hidden native windows do not receive display frames; pump the production path.
+                        ws.scroll_frame(
+                            [nanobug::animation::scroll::ScrollInput::Advance; 3],
+                            window,
+                            cx,
+                        );
+                        let panel = ws.native_overlay().context("retained wheel panel")?;
+                        if panel.scrolling() {
+                            return Ok(false);
+                        }
+                        let (x, y, _, _, visible) = ws.plugin_caret().context("wheel caret")?;
+                        let viewport = panel
+                            .cursor_viewport(ws.metrics)
+                            .with_context(|| format!("{role} wheel cursor viewport"))?;
+                        ensure!(
+                            visible && viewport.clip.contains(&ws.metrics.at(x, y)),
+                            "{role} wheel cursor left its clip"
+                        );
+                        ensure!(
+                            ws.last_cursor_space
+                                == Some(CursorSpace::NativePlugin(viewport.panel.entity_id())),
+                            "{role} wheel lost its retained cursor layer"
+                        );
+                        ensure!(viewport.scroll.unwrap().position() > 10.);
+                        ensure!(
+                            y == (viewport.area.y + 3) as f32,
+                            "{role} wheel lost its fourth-row margin: {y}"
+                        );
+                        Ok(true)
+                    })
+                })??;
+                if settled {
+                    break;
+                }
+                ensure!(
+                    std::time::Instant::now() < deadline,
+                    "{role} wheel animation did not settle"
+                );
+                app.background_executor()
+                    .timer(Duration::from_millis(12))
+                    .await;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Verify that the list can scroll and open the row that the cursor and mouse show as selected.

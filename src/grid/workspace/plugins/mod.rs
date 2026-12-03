@@ -17,8 +17,10 @@ mod formatting;
 #[cfg(all(test, windows))]
 mod git_native_panel_test;
 mod hover;
+mod image;
 mod interaction;
 mod language;
+mod loading_hint;
 
 mod closing;
 mod manager_input;
@@ -26,6 +28,8 @@ mod manager_input;
 mod native_editing_tests;
 mod native_field;
 mod native_panel;
+#[cfg(all(test, windows))]
+mod native_notice_tests;
 mod native_syntax;
 #[cfg(all(test, windows))]
 mod native_syntax_tests;
@@ -91,6 +95,8 @@ struct DraftClose {
     draining: bool,
     waiting: bool,
     error: Option<String>,
+    /// The active acknowledgement also identifies this close attempt and can be canceled.
+    pending: Option<async_channel::Receiver<Result<(), String>>>,
 }
 
 /// Retain host-owned input and the latest scene independently of plugin processes.
@@ -106,6 +112,8 @@ pub(super) struct PluginCoordinator {
     pub(super) settings_sources: BTreeMap<String, settings_data::Source>,
     view: Arc<View>,
     panel: Entity<Panel>,
+    /// Passive language-loading popup, independent of the interactive popup's retained frame.
+    loading_panel: Entity<Panel>,
     /// Retained plugin entries scroll independently of tabs and footer actions.
     pub(in crate::grid::workspace) list_panel: Entity<Panel>,
     manager: ManagerWindow,
@@ -182,6 +190,7 @@ impl PluginCoordinator {
             settings_sources: BTreeMap::new(),
             view: Arc::new(View::default()),
             panel: cx.new(|_| Panel::new(metrics)),
+            loading_panel: cx.new(|_| Panel::new(metrics)),
             list_panel: cx.new(|_| Panel::new(metrics)),
             manager: ManagerWindow::default(),
             project_windows_scope: None,
@@ -240,11 +249,7 @@ impl PluginCoordinator {
         if self.open {
             self.manager_accepts_text()
         } else {
-            self.surface.focused
-                && self
-                    .surface
-                    .native()
-                    .is_none_or(|panel| panel.accepts_text())
+            self.surface.focused && self.surface.native().is_none_or(|panel| panel.accepts_text())
         }
     }
 

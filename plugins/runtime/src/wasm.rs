@@ -3,7 +3,8 @@
 use crate::Output;
 use anyhow::{Context, Result, ensure};
 use nanobug_plugin_sdk::{
-    DocumentSnapshot, ErrorKind, Input, Instance, MAX_MESSAGE, PluginEvent, Reply, Request,
+    DocumentSnapshot, ErrorKind, Input, Instance, MAX_MESSAGE, MAX_ORDINARY_MESSAGE,
+    MAX_NATIVE_PANEL_OUTPUT, PluginEvent, Reply, Request,
     WorkerTiming, document_wire::MAX_DOCUMENT_BYTES, receive,
 };
 use std::{
@@ -26,7 +27,33 @@ const MEMORY: usize = 64 * 1024 * 1024;
 /// Work ceilings apply to start functions, allocator calls and the guest event handler together.
 const UI_FUEL: u64 = 6_000_000;
 const BUSINESS_FUEL: u64 = 60_000_000;
+/// Parsing full native tool results is bounded separately from the unchanged interactive budget.
+const MAX_DATA_FUEL: u64 = 1_200_000_000;
+/// A cold checkpoint restores all accumulated pages once, while data replies append one page.
+/// Keep this bounded lane separate from ordinary navigation and asynchronous tool continuations.
+const MAX_RESTORE_FUEL: u64 = 2_400_000_000;
 const MAX_DOCUMENT_BASES: usize = 8;
+
+/// Scale current-contract asynchronous data by wire size; other data and UI keep their prior caps.
+fn input_fuel(input: &Input, bytes: usize, ordinary: u64) -> u64 {
+    if input.syntax_highlighting {
+        return BUSINESS_FUEL.max((bytes as u64).saturating_mul(128)).min(MAX_DATA_FUEL);
+    }
+    let restore = input.ui_state_enabled && input.ui_state.is_some() && matches!(input.event, PluginEvent::Open);
+    if matches!(input.event, PluginEvent::ServiceResult { .. }) || restore {
+        if input.has_native_panel_budget() || restore {
+            // A negotiated checkpoint encodes data a second time for durable storage as well as UI.
+            // Only cold Open can restore a complete accumulated history; per-page and key caps stay fixed.
+            let per_byte = if input.ui_state_enabled { 256 } else { 128 };
+            let ceiling = if restore { MAX_RESTORE_FUEL } else { MAX_DATA_FUEL };
+            BUSINESS_FUEL.max((bytes as u64).saturating_mul(per_byte)).min(ceiling)
+        } else {
+            BUSINESS_FUEL
+        }
+    } else {
+        ordinary
+    }
+}
 
 /// Use the editor's private cache configuration. Missing or invalid cache config permits recompilation.
 pub(super) fn engine(cache: Option<&Path>) -> Result<Engine> {
@@ -111,11 +138,17 @@ impl Guest {
     /// Copy a complete request and response through the guest's checked memory.
     fn call(&mut self, input: &Input, fuel: u64) -> Result<nanobug_plugin_sdk::Output> {
         let bytes = serde_json::to_vec(input)?;
+        let native = input.has_native_panel_budget();
+        let restore = input.ui_state_enabled && matches!(input.event, PluginEvent::Open);
+        if let Some(state) = &input.ui_state {
+            ensure!(restore, "UI state is only supplied during initialization");
+            nanobug_plugin_sdk::ui_state::validate_patch(&state.values).map_err(anyhow::Error::msg)?;
+        }
         ensure!(
-            bytes.len() <= MAX_MESSAGE,
+            bytes.len() <= if restore || input.syntax_highlighting || native && matches!(input.event, PluginEvent::ServiceResult { .. }) { MAX_MESSAGE } else { MAX_ORDINARY_MESSAGE },
             "WASM input exceeds message limit"
         );
-        self.store.set_fuel(fuel)?;
+        self.store.set_fuel(input_fuel(input, bytes.len(), fuel))?;
         let len = bytes.len() as i32;
         let ptr = self.alloc.call(&mut self.store, len)?;
         let start = usize::try_from(ptr).context("invalid WASM allocation")?;
@@ -124,9 +157,11 @@ impl Guest {
         let address = (value >> 32) as usize;
         let count = (value as u32) as usize;
         ensure!(
-            count <= MAX_MESSAGE / 2 && address <= i32::MAX as usize,
+            count <= MAX_NATIVE_PANEL_OUTPUT && address <= i32::MAX as usize,
             "invalid WASM response"
         );
+        // Decode inside the hard envelope before checking which bounded field owns the bytes.
+        // Syntax requests can carry caller-owned source even from an ordinary plugin.
         let end = address + count;
         ensure!(
             end <= start || address >= start + bytes.len(),
@@ -137,7 +172,11 @@ impl Guest {
         self.free.call(&mut self.store, (ptr, len))?;
         self.free
             .call(&mut self.store, (address as i32, count as i32))?;
-        serde_json::from_slice(&output).context("invalid WASM response JSON")
+        let mut decoded: nanobug_plugin_sdk::Output = serde_json::from_slice(&output).context("invalid WASM response JSON")?;
+        if !decoded.validate_syntax_wire_budget(input.syntax_highlighting, count).map_err(anyhow::Error::msg)? {
+            decoded.validate_state_wire_budget(native, input.ui_state_enabled, count).map_err(anyhow::Error::msg)?;
+        }
+        Ok(decoded)
     }
 }
 
@@ -375,4 +414,40 @@ pub(super) fn serve(mut input: impl BufRead, output: Output, engine: Engine) -> 
 
 fn elapsed_us(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    /// Only host-confirmed large-document contracts scale data fuel; UI events keep their lane cap.
+    #[test]
+    fn native_data_budget_does_not_expand_ordinary_or_ui_work() {
+        let mut input: Input = serde_json::from_value(serde_json::json!({
+            "event":{"event":"service_result","result":{"token":1,"value":{"Ok":null}}},
+            "document":null, "settings":{}, "draft":""
+        })).unwrap();
+        assert_eq!(input_fuel(&input, 8 * 1024 * 1024, UI_FUEL), BUSINESS_FUEL);
+        input.native_panel_contract = Some(nanobug_plugin_sdk::panel::FOOTER_CONTRACT.into());
+        assert_eq!(input_fuel(&input, 8 * 1024 * 1024, UI_FUEL), BUSINESS_FUEL);
+        input.native_panel_contract = Some(nanobug_plugin_sdk::panel::CONTRACT.into());
+        assert_eq!(input_fuel(&input, 8 * 1024 * 1024, UI_FUEL), 8 * 1024 * 1024 * 128);
+        assert_eq!(input_fuel(&input, MAX_MESSAGE, UI_FUEL), MAX_DATA_FUEL);
+        input.native_panel_contract = Some(nanobug_plugin_sdk::panel::NOTICE_CONTRACT.into());
+        assert_eq!(input_fuel(&input, 8 * 1024 * 1024, UI_FUEL), 8 * 1024 * 1024 * 128);
+        input.event = PluginEvent::Ui { action: "select".into(), argument: serde_json::Value::Null };
+        assert_eq!(input_fuel(&input, MAX_MESSAGE, UI_FUEL), UI_FUEL);
+        input.ui_state_enabled = true;
+        input.ui_state = Some(Default::default());
+        assert_eq!(input_fuel(&input, MAX_MESSAGE, UI_FUEL), UI_FUEL);
+        input.event = PluginEvent::Open;
+        assert_eq!(input_fuel(&input, 2 * 1024 * 1024, UI_FUEL), 2 * 1024 * 1024 * 256);
+        assert_eq!(input_fuel(&input, 7 * 1024 * 1024, UI_FUEL), 7 * 1024 * 1024 * 256);
+        assert_eq!(input_fuel(&input, MAX_MESSAGE, UI_FUEL), MAX_RESTORE_FUEL);
+        input.event = PluginEvent::ServiceResult { result: nanobug_plugin_sdk::ServiceResult { token: 1, value: Ok(serde_json::Value::Null) } };
+        assert_eq!(input_fuel(&input, MAX_MESSAGE, UI_FUEL), MAX_DATA_FUEL);
+        input.event = PluginEvent::Open;
+        input.ui_state_enabled = false;
+        assert_eq!(input_fuel(&input, MAX_MESSAGE, UI_FUEL), UI_FUEL);
+    }
 }

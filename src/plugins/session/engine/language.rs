@@ -110,6 +110,12 @@ impl Engine {
         let deadline = pending.deadline;
         let notify_failure = pending.reply.clone();
         let submitted = match operation {
+            Service::HighlightSyntax { request } => {
+                *self.requests.service_pending.entry(namespace).or_default() += 1;
+                self.highlight_syntax(Some(key.instance.project), request,
+                    super::preview_syntax::Answer::Awaited(self.finish.clone(), pending));
+                return true;
+            }
             Service::QuerySyntax { language, query } => {
                 let syntax = Arc::clone(&self.syntax);
                 self.syntax_io.submit(move || {

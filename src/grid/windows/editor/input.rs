@@ -461,7 +461,7 @@ impl EditorWindow {
         let (wrapped, has_continuations, physical_top) = {
             let rows = self.visual_rows(width, spacing);
             let buffer = self.buffer();
-            let top = buffer.scroll.target();
+            let top = buffer.scroll.y().target();
             let physical_top = if rows.is_wrapped() || self.native_presentation.is_some() {
                 let row = rows.nearest_row(top.min(rows.len().saturating_sub(1)));
                 row.map_or(0, |row| buffer.vim.doc.display_row(row.line))
@@ -484,7 +484,7 @@ impl EditorWindow {
         let alternate_path = self.alternate_path().map(std::path::Path::to_owned);
         let buffer = &mut self.buffers[self.active];
         buffer.vim.set_view(physical_top, Self::body(area).h);
-        let left = buffer.columns.target();
+        let left = buffer.scroll.x().target();
         buffer.vim.set_view_width(left, width);
         buffer.vim.set_completion_directory(directory);
         buffer.vim.set_alternate_file(alternate_path);
@@ -567,7 +567,7 @@ impl EditorWindow {
             let last = rows.len().saturating_sub(1);
             let (row, span) = buffer.visual_caret(&rows, spacing, &self.composition.text);
             let (top, next) = Vim::page_scroll(
-                buffer.scroll.target().min(last),
+                buffer.scroll.y().target().min(last),
                 body.h,
                 last,
                 row,

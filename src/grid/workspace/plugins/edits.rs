@@ -294,14 +294,7 @@ impl Workspace {
             return;
         };
         let (reply, receive) = async_channel::bounded(1);
-        self.plugins.pending_native_open = Some((
-            key.clone(),
-            self.plugins
-                .view
-                .surfaces
-                .get(&key)
-                .map_or(0, |surface| surface.revision),
-        ));
+        self.plugins.pending_native_open = Some((key.clone(), self.plugins.view.surfaces.get(&key).map_or(0, |surface| surface.revision)));
         if !self.plugins.send(Action::Invoke {
             key: key.clone(),
             event: PluginEvent::Command {

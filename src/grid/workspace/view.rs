@@ -10,17 +10,13 @@ use crate::grid::windows::{
 };
 
 use super::{
-    Workspace,
-    editor_splits::SplitAxis,
-    language::language_list_bounds,
-    layout::{ShellWindow, stacked_divider_bounds},
-    leader_hint::border_gaps,
-    markdown::external_markdown_url,
+    Workspace, editor_splits::SplitAxis, language::language_list_bounds, layout::ShellWindow,
+    layout_motion::PaneKey, leader_hint::border_gaps, markdown::external_markdown_url,
     pointer::PaneResize,
 };
 use crate::ui::{
     icons::{Icon, IconCache},
-    theme::{ThemeComponent, style},
+    theme::style,
 };
 #[cfg(windows)]
 use gpui::WindowControlArea;
@@ -31,7 +27,10 @@ use gpui::{
     rgba, size,
 };
 use nanobug::animation::scroll::ScrollInput;
-use std::rc::Rc;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+};
 
 /// Cross drawn in the border gap for a hovered popup.
 const CLOSE_ICON: Icon = Icon::new(include_bytes!("../../../assets/icons/pane-close.svg"), 1.);
@@ -74,7 +73,11 @@ mod tests {
         super::super::native_test::run_async(
             project,
             options,
-            |workspace| workspace.projects.active_mut().focus_pane(Focus::Manager),
+            |workspace| {
+                let project = workspace.projects.active_mut();
+                project.focus_pane(Focus::Manager);
+                project.manager.as_mut().unwrap().key("j", None);
+            },
             async move |handle, app| {
                 let _keep_project = temp;
                 app.update_window(handle.into(), |_, window, _| {
@@ -86,6 +89,11 @@ mod tests {
                 let (left, right, y) = app.update(|app| {
                     handle.update(app, |workspace, window, cx| -> anyhow::Result<_> {
                         workspace.sync(window, cx);
+                        // Sample the settled pane: an active resize intentionally clips its preview.
+                        workspace
+                            .layout_motion
+                            .advance(workspace.scroll_epoch.elapsed().as_secs_f64() + 1.);
+                        workspace.sync_pane_translations(cx);
                         let preview = workspace
                             .tree_name_preview_layer()
                             .context("long name preview")?;
@@ -199,8 +207,10 @@ impl Workspace {
         Some((menu, labels, selected))
     }
 
-    /// Place fixed panels and scrollable bodies, keeping the footer aligned to the bottom inset.
+    /// Place pane panels at their current animated geometry, keeping the footer fixed.
     fn grid_layers(&self) -> Option<Vec<GridLayer>> {
+        use crate::grid::windows::editor::MarkdownViewMode;
+
         let project = self.projects.active_project()?;
         let fixed = |panel: &Entity<Panel>, rect: Rect| GridLayer {
             panel: panel.clone(),
@@ -210,30 +220,60 @@ impl Workspace {
         let scrolled =
             |panel, rect, fraction| GridLayer::scrolled(panel, rect, fraction, self.metrics);
         let editor_area = self.active_editor_area();
+        let editor_key = PaneKey::Editor(project.active_editor_id());
         let [numbers, text] = project.editor.content_layers(
             editor_area,
             self.metrics,
             &self.editor_panels.numbers,
             &self.editor_panels.text,
         );
+        let [pinned_area, scrolling_clip] = project
+            .manager
+            .as_ref()
+            .map_or([Rect::default(); 2], |manager| {
+                manager.content_areas(self.layout.tree)
+            });
+        let mut manager_rows = scrolled(
+            &self.manager_body,
+            ManagerWindow::body(self.layout.tree),
+            project
+                .manager
+                .as_ref()
+                .map_or(0., |manager| manager.scroll().fraction()),
+        );
+        manager_rows.clip = Some(scrolling_clip.pixels(self.metrics));
         let mut layers = vec![
-            fixed(&self.manager_chrome, self.layout.tree),
-            fixed(&self.editor_panels.chrome, editor_area),
+            self.animate_pane_layer(
+                PaneKey::Manager,
+                fixed(&self.manager_chrome, self.layout.tree),
+                true,
+                true,
+            ),
+            self.animate_pane_layer(
+                editor_key,
+                fixed(&self.editor_panels.chrome, editor_area),
+                true,
+                true,
+            ),
             GridLayer {
                 panel: self.footer_panel.clone(),
                 bounds: self.footer_bounds(),
                 clip: None,
             },
-            scrolled(
-                &self.manager_body,
-                ManagerWindow::body(self.layout.tree),
-                project
-                    .manager
-                    .as_ref()
-                    .map_or(0., |manager| manager.scroll().fraction()),
+            self.animate_pane_layer(PaneKey::Manager, manager_rows, true, true),
+            self.animate_pane_layer(
+                PaneKey::Manager,
+                fixed(&self.manager_pinned, pinned_area),
+                true,
+                false,
             ),
-            numbers,
-            text,
+            self.animate_pane_layer(editor_key, numbers, false, true),
+            self.animate_pane_layer(
+                editor_key,
+                text,
+                project.editor.markdown_view_mode() != Some(MarkdownViewMode::Split),
+                true,
+            ),
         ];
         for (pane, area) in self.editor_rects() {
             let Some(panels) = self
@@ -246,12 +286,27 @@ impl Workspace {
             let Some(editor) = project.editor_by_id(pane) else {
                 continue;
             };
-            layers.push(fixed(&panels.layers.chrome, area));
-            layers.extend(editor.content_layers(
+            let key = PaneKey::Editor(pane);
+            layers.push(self.animate_pane_layer(
+                key,
+                fixed(&panels.layers.chrome, area),
+                true,
+                true,
+            ));
+            let [numbers, text] = editor.content_layers(
                 area,
                 self.metrics,
                 &panels.layers.numbers,
                 &panels.layers.text,
+            );
+            layers.push(self.animate_pane_layer(key, numbers, false, true));
+            // The split's inner rule stays at its retained grid position; only the preview
+            // reaches the moving right edge, so the source must keep that same fixed width.
+            layers.push(self.animate_pane_layer(
+                key,
+                text,
+                editor.markdown_view_mode() != Some(MarkdownViewMode::Split),
+                true,
             ));
         }
         Some(layers)
@@ -271,15 +326,22 @@ impl Workspace {
         let mut bounds = self.tree_name_preview_rect?.pixels(self.metrics);
         let manager = self.projects.active().manager.as_ref()?;
         bounds.origin.y -= px(manager.scroll().fraction() * self.metrics.lh);
-        let body = ManagerWindow::body(self.layout.tree).pixels(self.metrics);
+        let body = manager.content_areas(self.layout.tree)[1].pixels(self.metrics);
         let clip = bounds.intersect(&Bounds::new(
             point(bounds.origin.x, body.origin.y),
             size(bounds.size.width, body.size.height),
         ));
-        (!clip.is_empty()).then(|| GridLayer {
-            panel: self.tree_name_preview.clone(),
-            bounds,
-            clip: Some(clip),
+        (!clip.is_empty()).then(|| {
+            self.animate_pane_layer(
+                PaneKey::Manager,
+                GridLayer {
+                    panel: self.tree_name_preview.clone(),
+                    bounds,
+                    clip: Some(clip),
+                },
+                false,
+                false,
+            )
         })
     }
 }
@@ -407,6 +469,7 @@ impl Render for Workspace {
         if self.update_display_scale(window, cx) || self.derive_layout(window) != self.layout {
             self.sync(window, cx);
         }
+        self.flush_notifications(window, cx);
         if !window.is_window_hovered() {
             self.set_controls_hover(None, cx);
         }
@@ -441,24 +504,6 @@ impl Render for Workspace {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll));
-        if let Some(PaneResize::Editor(divider, _)) = self.pane_resize {
-            root = root.cursor(divider_cursor(divider.axis));
-        } else {
-            root = root.children(self.editor_dividers().into_iter().map(|(axis, area)| {
-                let bounds = if axis == SplitAxis::Rows {
-                    stacked_divider_bounds(area, self.metrics)
-                } else {
-                    area.pixels(self.metrics)
-                };
-                div()
-                    .absolute()
-                    .left(bounds.origin.x)
-                    .top(bounds.origin.y)
-                    .w(bounds.size.width)
-                    .h(bounds.size.height)
-                    .cursor(divider_cursor(axis))
-            }));
-        }
         if self.settings.is_none() && self.has_canvas_button_callbacks() {
             root = root
                 .on_mouse_up(MouseButton::Middle, cx.listener(Self::plugin_canvas_up))
@@ -473,8 +518,7 @@ impl Render for Workspace {
             }
         }
         // Native panels replace the scene, exposing the existing window material between panes.
-        let native_panel = self.plugins.surface.native().is_some()
-            && self.plugin_surface_area().is_some();
+        let native_panel = self.native_overlay().is_some() && self.plugin_surface_area().is_some();
         let layers = if native_panel {
             Some(vec![GridLayer {
                 panel: self.footer_panel.clone(),
@@ -504,72 +548,128 @@ impl Render for Workspace {
             .or(command_window)
             .or(vim_menu);
         let sequence_hint = self.sequence_hint_area();
+        let loading_hint = self.language_loading_hint_area();
         let small_popup = (!self.help.is_open())
-            .then(|| small_modal.or(sequence_hint))
+            .then(|| small_modal.or(sequence_hint).or(loading_hint))
             .flatten();
         let message = if self.help.is_open() {
             None
         } else {
-            self.file_picker_message_layer()
+            self.notification_layer(cx)
+                .or_else(|| self.file_picker_message_layer())
         };
         let small_popup_bounds = small_popup.map(|area| area.pixels(self.metrics));
         let settings_bounds = self
             .settings
             .as_ref()
             .map(|_| self.settings_area().pixels(self.metrics));
-        let leader_bounds = sequence_hint.map(|area| area.pixels(self.metrics));
+        let dialog_area = self
+            .settings
+            .as_ref()
+            .map(|_| self.settings_area())
+            .or(plugin_popup)
+            .or(document_results)
+            .or_else(|| self.help.is_open().then(|| self.help_layout()))
+            .or(confirmation)
+            .or(language_picker)
+            .or(picker_prompt);
+        let corner_hint_bounds = sequence_hint
+            .or(loading_hint)
+            .map(|area| area.pixels(self.metrics));
         let modal_bounds = small_popup_bounds.filter(|_| small_modal.is_some());
         let message_bounds = message.as_ref().map(|layer| layer.bounds);
-        let (completion_bounds, completion) =
-            (!native_panel)
-                .then(|| self.completion_menu(window))
-                .flatten()
-                .map_or((None, None), |(mut menu, labels, selected)| {
-                    self.position_completion_menu(&mut menu, labels.len(), selected, true);
-                    let bounds = menu.bounds();
-                    let element = menu.element(
-                        &labels,
-                        self.completion_query(),
-                        selected,
-                        self.metrics,
-                        &self.spacing,
-                    );
-                    (Some(bounds), Some(element))
-                });
+        let (completion_bounds, completion) = (!native_panel)
+            .then(|| self.completion_menu(window))
+            .flatten()
+            .map_or((None, None), |(mut menu, labels, selected)| {
+                self.position_completion_menu(&mut menu, labels.len(), selected, true);
+                let bounds = menu.bounds();
+                let element = menu.element(
+                    &labels,
+                    self.completion_query(),
+                    selected,
+                    self.metrics,
+                    &self.spacing,
+                );
+                (Some(bounds), Some(element))
+            });
         if self.completion_scrolling() {
             self.schedule_scroll(window, cx);
         }
-        let hover = if !native_panel && small_popup.is_none() && plugin_popup.is_none() {
+        let hover = if !native_panel
+            && small_modal.is_none()
+            && sequence_hint.is_none()
+            && plugin_popup.is_none()
+        {
             self.definition_hover_popup(window, cx)
         } else {
             None
         };
         let inline_popup_bounds =
             completion_bounds.or_else(|| hover.as_ref().map(|popup| popup.bounds()));
-        let markdown =
-            if !native_panel && self.file_picker.is_none() && !self.help.is_open() && plugin_popup.is_none() {
-                self.prepare_markdown_previews(window, cx)
-            } else {
-                Vec::new()
-            };
-        if let Some(area) = plugin_popup {
+        let markdown = if self.file_picker.is_none() && !native_panel {
+            self.prepare_markdown_previews(window, cx)
+        } else {
+            Vec::new()
+        };
+        let mut image_previews = if self.file_picker.is_none() && !native_panel {
+            self.prepare_image_previews(window, cx)
+        } else {
+            Vec::new()
+        };
+        let plugin_backdrop = dialog_area
+            .filter(|_| self.file_picker.is_none())
+            .and_then(|_| self.plugin_surface_backdrop(window, cx));
+        if let Some(area) = dialog_area {
+            for preview in &mut image_previews {
+                preview.prepare_backdrop(window, cx);
+            }
             let outline = DialogBackdrop::outline(
                 area.pixels(self.metrics),
                 self.metrics.cw,
                 self.metrics.lh,
             );
+            let tab_metrics = self.tab_metrics();
+            let tabs = &self.tabs;
+            let mut revision = DefaultHasher::new();
+            tabs.backdrop_revision(cx).hash(&mut revision);
+            for (_, preview) in &markdown {
+                preview.backdrop_revision().hash(&mut revision);
+            }
+            for preview in &image_previews {
+                preview.backdrop_revision().hash(&mut revision);
+            }
+            if let Some(plugin) = &plugin_backdrop {
+                plugin.revision().hash(&mut revision);
+            }
             root = root.child(dialog_backdrop(
                 &mut self.dialog_backdrop,
                 layers.iter().flatten().chain(&start),
                 outline,
                 self.glyphs.as_ref(),
+                (revision.finish(), |raster, window| {
+                    for (_, preview) in &markdown {
+                        preview.stamp_backdrop(raster, cx);
+                    }
+                    for preview in &image_previews {
+                        preview.stamp_backdrop(raster);
+                    }
+                    if let Some(plugin) = &plugin_backdrop {
+                        plugin.stamp(raster, window, cx);
+                    }
+                    tabs.stamp_backdrop(tab_metrics, raster, window, cx);
+                }),
                 window,
                 cx,
             ));
+        } else {
+            self.dialog_backdrop.release(window);
+        }
+        if plugin_popup.or(document_results).is_some() {
+            // The dialog itself is painted by plugin_element after its blurred surroundings.
         } else if let Some(list) = &self.help.list {
             let area = self.help_layout();
             let grid = area.pixels(self.metrics);
-            let outline = DialogBackdrop::outline(grid, self.metrics.cw, self.metrics.lh);
             let filtering = list.is_filtering();
             let body = GridLayer::scrolled(
                 &self.help.body,
@@ -577,7 +677,7 @@ impl Render for Workspace {
                 if self.help.keyboard_visible() {
                     0.
                 } else {
-                    list.scroll.fraction()
+                    list.scroll.y().fraction()
                 },
                 HelpWindow::content_metrics(self.metrics),
             );
@@ -587,16 +687,7 @@ impl Render for Workspace {
                 &self.spacing,
                 self.hovered_controls == Some(ShellWindow::ShortcutHelp),
             );
-            let backdrop = dialog_backdrop(
-                &mut self.dialog_backdrop,
-                layers.iter().flatten(),
-                outline,
-                self.glyphs.as_ref(),
-                window,
-                cx,
-            );
             root = root
-                .child(backdrop)
                 .child(self.help.panel.clone().cached(positioned(grid)))
                 .children(self.help.keyboard_element(area, self.metrics))
                 .children(layer_element(body, window))
@@ -659,8 +750,24 @@ impl Render for Workspace {
                     )));
                 }
             }
+        } else if dialog_area.is_some() {
+            if self.settings.is_none()
+                && let Some(area) = small_popup
+            {
+                root = root.child(
+                    self.popup_panel
+                        .clone()
+                        .cached(positioned(area.pixels(self.metrics))),
+                );
+                if language_picker.is_some() {
+                    root = root.child(
+                        self.language_list
+                            .clone()
+                            .cached(positioned(language_list_bounds(area, self.metrics))),
+                    );
+                }
+            }
         } else {
-            self.dialog_backdrop.release(window);
             let preview = if !native_panel && self.file_picker.is_none() && layers.is_some() {
                 self.tree_name_preview_layer()
             } else {
@@ -668,8 +775,13 @@ impl Render for Workspace {
             };
             let preview_extension = preview.as_ref().and_then(|preview| {
                 let clip = preview.clip?;
-                let tree_edge = ManagerWindow::body(self.layout.tree)
-                    .pixels(self.metrics)
+                let tree_edge = self
+                    .animate_pane_bounds(
+                        PaneKey::Manager,
+                        ManagerWindow::body(self.layout.tree).pixels(self.metrics),
+                        true,
+                        true,
+                    )
                     .right();
                 (clip.right() > tree_edge).then(|| {
                     Bounds::from_corners(point(tree_edge, clip.top()), clip.bottom_right())
@@ -680,7 +792,7 @@ impl Render for Workspace {
                 || settings_bounds.is_some();
             if clip_popups || preview_extension.is_some() {
                 let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
-                let popup_cuts = leader_bounds
+                let popup_cuts = corner_hint_bounds
                     .into_iter()
                     .flat_map(|popup| self.leader_cutouts(popup, start_layout))
                     .chain(modal_bounds)
@@ -723,6 +835,11 @@ impl Render for Workspace {
                                         .iter()
                                         .filter_map(|(_, preview)| preview.element(Some(region))),
                                 )
+                                .children(
+                                    image_previews
+                                        .iter()
+                                        .filter_map(|preview| preview.element(Some(region), cx)),
+                                )
                         });
                     let mut underlay = div()
                         .id(("popup-underlay", index))
@@ -756,9 +873,9 @@ impl Render for Workspace {
                     let cuts = modal_bounds
                         .into_iter()
                         .chain(settings_bounds)
-                        .chain(leader_bounds)
+                        .chain(corner_hint_bounds)
                         .chain(inline_popup_bounds)
-                        .chain(leader_bounds.into_iter().flat_map(|popup| {
+                        .chain(corner_hint_bounds.into_iter().flat_map(|popup| {
                             border_gaps(message.bounds, popup, self.metrics, self.metrics)
                         }));
                     for (index, clip) in visible_regions(message.bounds, cuts)
@@ -790,12 +907,10 @@ impl Render for Workspace {
                 } else if let Some((history, area)) =
                     self.command_window.as_ref().zip(command_window)
                 {
-                    root = root.children(
-                        history
-                            .layers(area, self.metrics)
-                            .into_iter()
-                            .filter_map(|layer| layer_around_popup(layer, leader_bounds, window)),
-                    );
+                    root =
+                        root.children(history.layers(area, self.metrics).into_iter().filter_map(
+                            |layer| layer_around_popup(layer, corner_hint_bounds, window),
+                        ));
                 } else if let Some(area) = small_popup.filter(|_| document_results.is_none()) {
                     if self.small_modal_open() || picker_prompt.is_some() {
                         root = root.child(
@@ -832,6 +947,11 @@ impl Render for Workspace {
                         markdown
                             .iter()
                             .filter_map(|(_, preview)| preview.element(None)),
+                    )
+                    .children(
+                        image_previews
+                            .iter()
+                            .filter_map(|preview| preview.element(None, cx)),
                     );
             }
         }
@@ -844,9 +964,48 @@ impl Render for Workspace {
             self.probe_after_frame(window, cx);
         }
         let tab_metrics = self.tab_metrics();
-        root = root.child(self.tabs.element(tab_metrics, window, cx));
-        root = root.children(self.plugin_element(window, cx));
+        if dialog_area.is_none() {
+            root = root.child(self.tabs.element(tab_metrics, window, cx));
+        }
+        if (self.plugins.surface.key.is_some() || self.plugins.open)
+            && (corner_hint_bounds.is_some() || message_bounds.is_some())
+        {
+            let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+            // Guest panes and the plugin manager keep passive warnings visible above their content.
+            let cutouts = corner_hint_bounds
+                .into_iter()
+                .flat_map(|hint| self.leader_cutouts(hint, start_layout))
+                .chain(message_bounds);
+            for (index, clip) in visible_regions(viewport, cutouts).into_iter().enumerate() {
+                if let Some(element) = self.plugin_element(window, cx) {
+                    root = root.child(
+                        div()
+                            .id(("plugin-hint-underlay", index))
+                            .absolute()
+                            .left(clip.left())
+                            .top(clip.top())
+                            .w(clip.size.width)
+                            .h(clip.size.height)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(-clip.left())
+                                    .top(-clip.top())
+                                    .w(viewport.size.width)
+                                    .h(viewport.size.height)
+                                    .child(element),
+                            ),
+                    );
+                }
+            }
+        } else if dialog_area.is_none() || self.plugins.open {
+            root = root.children(self.plugin_element(window, cx));
+        }
         self.plugin_after_frame(window, cx);
+        if let Some(area) = loading_hint {
+            root = root.child(self.language_loading_hint_element(area, inline_popup_bounds, cx));
+        }
         if let Some(area) = sequence_hint {
             root = root.child(self.sequence_hint_element(area, cx));
         }
@@ -859,11 +1018,20 @@ impl Render for Workspace {
                         || command_window.is_some()
                         || small_popup.is_none() && message_bounds.is_none()))
         {
-            let history_hint = leader_bounds.filter(|hint| {
+            let history_hint = corner_hint_bounds.filter(|hint| {
                 command_window
                     .is_some_and(|area| !area.pixels(self.metrics).intersect(hint).is_empty())
             });
-            if let Some(hint) = history_hint {
+            if let Some(area) = dialog_area {
+                // A moving dialog caret must not leave a sharp head or trail over blurred content.
+                let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+                root = root.child(clipped_entity(
+                    self.cursor.clone(),
+                    viewport,
+                    area.pixels(self.metrics),
+                    window,
+                ));
+            } else if let Some(hint) = history_hint {
                 let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
                 for (index, region) in visible_regions(viewport, [hint]).into_iter().enumerate() {
                     root = root.child(
@@ -992,6 +1160,54 @@ impl Render for Workspace {
         ) {
             root = root.cursor_pointer();
         }
+        // Place resize cursors above pane content, using exactly the mouse-down targets.
+        // A captured drag keeps its axis cursor even after leaving the six-pixel strip.
+        if !self.modal_open() && !native_panel {
+            let captured = self.pane_resize.and_then(|resize| match resize {
+                PaneResize::Editor(divider, _) => Some(divider.axis),
+                PaneResize::Explorer(_) => self.explorer_divider().map(|(axis, _)| axis),
+            });
+            if let Some(axis) = captured {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .size_full()
+                        .cursor(divider_cursor(axis)),
+                );
+            } else {
+                let cutouts = [
+                    inline_popup_bounds,
+                    corner_hint_bounds,
+                    message_bounds,
+                    plugin_surface,
+                ];
+                let mut dividers = self.editor_dividers();
+                dividers.extend(self.explorer_divider());
+                for (index, (axis, seam)) in dividers
+                    .into_iter()
+                    .enumerate()
+                    // Paint the first input match last at overlapping nested divider bands.
+                    .rev()
+                {
+                    for bounds in visible_regions(
+                        self.animated_divider_bounds(index, axis, seam),
+                        cutouts.into_iter().flatten(),
+                    ) {
+                        root = root.child(
+                            div()
+                                .absolute()
+                                .left(bounds.origin.x)
+                                .top(bounds.origin.y)
+                                .w(bounds.size.width)
+                                .h(bounds.size.height)
+                                .cursor(divider_cursor(axis)),
+                        );
+                    }
+                }
+            }
+        }
         if let Some(settings) = &self.settings {
             let area = self.settings_area();
             let bounds = area.pixels(self.metrics);
@@ -1006,29 +1222,6 @@ impl Render for Workspace {
                 .occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
                 .on_scroll(cx.listener(Self::scroll))
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |viewport, _, window, cx| {
-                            // Leave the same window material exposed as behind the status bar.
-                            for strip in exposed_regions(viewport, bounds) {
-                                if !strip.is_empty() {
-                                    window.paint_quad(gpui::fill(strip, rgba(0x050a1480)));
-                                }
-                            }
-                            if let Some(tint) = style(cx)
-                                .for_component(ThemeComponent::Footer)
-                                .component_background()
-                            {
-                                window.paint_quad(gpui::fill(bounds, rgba(tint)));
-                            }
-                        },
-                    )
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .size_full(),
-                )
                 .children(
                     settings
                         .layers(area, self.metrics)

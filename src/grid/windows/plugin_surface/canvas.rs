@@ -1,5 +1,9 @@
 //! Map a validated plugin scene to native Canvas paint operations.
 
+mod backdrop;
+pub(super) use backdrop::stamp_native_line;
+pub(in crate::grid) use backdrop::{backdrop_revision, stamp_backdrop};
+
 #[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
 mod parity;
 
