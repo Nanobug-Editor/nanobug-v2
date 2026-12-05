@@ -32,7 +32,7 @@ fn press_left(
     );
 }
 
-/// The project name shares tree navigation while staying fixed above its scrolling children.
+/// The project name scrolls with its children and retains tree navigation when scrolled back.
 #[test]
 #[ignore = "requires Windows DirectWrite and DirectX"]
 fn native_project_root_participates_in_tree_navigation() -> anyhow::Result<()> {
@@ -52,7 +52,7 @@ fn native_project_root_participates_in_tree_navigation() -> anyhow::Result<()> {
         ],
         temporary.path(),
     )?;
-    super::super::native_test::run_async(
+    super::super::native_test::run_async_visible(
         project,
         options,
         |workspace| {
@@ -72,8 +72,18 @@ fn native_project_root_participates_in_tree_navigation() -> anyhow::Result<()> {
                     settle_layout(workspace);
                     let area =
                         crate::grid::windows::manager::ManagerWindow::body(workspace.layout.tree);
-                    ensure!(workspace.manager_pinned.read(cx).row_labels(0) == ["project-root"]);
-                    ensure!(workspace.manager_body.read(cx).row_labels(0).is_empty());
+                    ensure!(
+                        workspace
+                            .projects
+                            .active()
+                            .manager
+                            .as_ref()
+                            .unwrap()
+                            .viewport(workspace.layout.tree)
+                            .pinned_count()
+                            == 0
+                    );
+                    ensure!(workspace.manager_body.read(cx).row_labels(0) == ["project-root"]);
                     ensure!(!workspace.accepts_native_text());
                     let (_, y, _, _, visible) = workspace.caret();
                     ensure!(visible && y == area.y as f32);
@@ -165,15 +175,44 @@ fn native_project_root_participates_in_tree_navigation() -> anyhow::Result<()> {
                             .iter()
                             .any(|text| text == "project-root")
                     );
-                    ensure!(workspace.manager_pinned.read(cx).row_labels(0) == ["project-root"]);
+                    ensure!(
+                        workspace
+                            .projects
+                            .active()
+                            .manager
+                            .as_ref()
+                            .unwrap()
+                            .viewport(workspace.layout.tree)
+                            .pinned_count()
+                            == 0
+                    );
                     let area =
                         crate::grid::windows::manager::ManagerWindow::body(workspace.layout.tree);
                     let (_, y, _, _, visible) = workspace.caret();
-                    ensure!(visible && y == area.y as f32);
-                    let root_position = workspace
+                    ensure!(visible && y >= area.y as f32 && y < (area.y + area.h) as f32);
+                    Ok(())
+                })?
+            })?;
+            // Pointer routing deliberately uses the last painted rows, not a not-yet-visible scroll target.
+            app.background_executor().timer(Duration::from_millis(60)).await;
+            app.update(|app| {
+                handle.update(app, |workspace, window, cx| -> anyhow::Result<()> {
+                    let area = crate::grid::windows::manager::ManagerWindow::body(workspace.layout.tree);
+                    let first_row_position = workspace
                         .metrics
                         .at(area.x as f32 + 2., area.y as f32 + 0.5);
-                    press_left(workspace, root_position, window, cx);
+                    press_left(workspace, first_row_position, window, cx);
+                    ensure!(
+                        workspace
+                            .projects
+                            .active()
+                            .manager
+                            .as_ref()
+                            .unwrap()
+                            .tree()
+                            .selected
+                            == 3
+                    );
                     ensure!(
                         workspace
                             .projects
@@ -184,7 +223,7 @@ fn native_project_root_participates_in_tree_navigation() -> anyhow::Result<()> {
                             .scroll()
                             .target()
                             == 3,
-                        "selecting a pinned node must retain the scrolled children"
+                        "clicking the first visible file must retain its scroll position"
                     );
                     ensure!(
                         !workspace
@@ -232,8 +271,21 @@ fn native_project_root_participates_in_tree_navigation() -> anyhow::Result<()> {
                             .as_ref()
                             .and_then(|path| path.file_name())
                             .is_some_and(|name| name == "file-01.txt"),
-                        "the first row below the fixed root must open its displayed file"
+                        "a scrolled row must open its displayed file"
                     );
+                    let now = workspace.scroll_epoch.elapsed().as_secs_f64();
+                    let manager = workspace.projects.active_mut().manager.as_mut().unwrap();
+                    manager.track_view(ScrollInput::Position(0), area.h, now);
+                    manager.track_view(ScrollInput::Advance, area.h, now + 1.);
+                    workspace.repaint([ScrollInput::Advance; 3], window, cx);
+                    ensure!(workspace.manager_body.read(cx).row_labels(0) == ["project-root"]);
+                    Ok(())
+                })?
+            })?;
+            app.background_executor().timer(Duration::from_millis(60)).await;
+            app.update(|app| {
+                handle.update(app, |workspace, window, cx| -> anyhow::Result<()> {
+                    let area = crate::grid::windows::manager::ManagerWindow::body(workspace.layout.tree);
                     let root = workspace
                         .metrics
                         .at(area.x as f32 + 2., area.y as f32 + 0.5);
@@ -251,7 +303,8 @@ fn native_project_root_participates_in_tree_navigation() -> anyhow::Result<()> {
                     }
                     let manager = workspace.projects.active().manager.as_ref().unwrap();
                     ensure!(manager.tree().entries.len() == 1 && manager.scroll().target() == 0);
-                    ensure!(workspace.manager_pinned.read(cx).row_labels(0) == ["project-root"]);
+                    ensure!(manager.viewport(workspace.layout.tree).pinned_count() == 0);
+                    ensure!(workspace.manager_body.read(cx).row_labels(0) == ["project-root"]);
                     Ok(())
                 })?
             })?;

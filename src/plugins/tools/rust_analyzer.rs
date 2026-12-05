@@ -16,6 +16,7 @@ mod semantic;
 mod servers;
 mod sql;
 mod vue;
+pub(in crate::plugins) mod watch_files;
 pub(in crate::plugins) use scan_exclusions::ProjectSettings;
 use scan_exclusions::ScanExclusions;
 pub use scan_exclusions::ScanOverride;
@@ -69,6 +70,9 @@ impl Request {
 
 /// Transport results forwarded to the owning editor session.
 pub(in crate::plugins) enum Event {
+    FileWatches(Vec<watch_files::WatchPattern>),
+    FileWatchOverflow,
+    FileWatchRestricted(usize),
     /// The server changed phase after its handshake or background work.
     Phase(LanguageServerPhase),
     /// A reply for the original editor request ID.
@@ -123,6 +127,7 @@ type Snapshots = Arc<Mutex<Option<Documents>>>;
 
 /// Nonblocking handle for a project's LSP process.
 pub(in crate::plugins) struct Analyzer {
+    files: watch_files::Shared,
     snapshots: Snapshots,
     queries: SyncSender<Query>,
     stop: Arc<AtomicBool>,
@@ -143,6 +148,8 @@ impl Analyzer {
         event: impl Fn(Event) + Send + 'static,
     ) -> io::Result<Self> {
         let snapshots = Snapshots::default();
+        let files = watch_files::Shared::default();
+        let worker_files = files.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (queries, incoming) = mpsc::sync_channel(24);
         let latest = snapshots.clone();
@@ -158,6 +165,7 @@ impl Analyzer {
                         &root,
                         settings.as_ref(),
                         latest,
+                        worker_files,
                         incoming,
                         cancelled,
                         &event,
@@ -168,6 +176,7 @@ impl Analyzer {
                 }
             })?;
         Ok(Self {
+            files,
             snapshots,
             queries,
             stop,
@@ -195,6 +204,7 @@ impl Analyzer {
         let (queries, _) = mpsc::sync_channel(1);
         Self {
             snapshots: Snapshots::default(),
+            files: Default::default(),
             queries,
             stop,
             worker,
@@ -310,6 +320,7 @@ struct DiagnosticRequest {
 
 /// Local state shared by the initialize handshake, document changes and requests.
 struct Client {
+    file_registrations: BTreeMap<String, Vec<watch_files::WatchPattern>>,
     server: Server,
     /// Static completion support reported by initialize.
     completion: bool,
@@ -409,6 +420,7 @@ fn run(
     root: &Path,
     settings: Option<&ProjectSettings>,
     snapshots: Snapshots,
+    files: watch_files::Shared,
     queries: Receiver<Query>,
     cancelled: impl Fn() -> bool,
     event: &impl Fn(Event),
@@ -514,6 +526,7 @@ fn run(
         }
         // Sync documents before requests as soon as the transport can accept them.
         if endpoints_initialized {
+            client.forward_files(&files, event)?;
             let changed = snapshots.lock().unwrap().take();
             if let Some(changed) = changed {
                 if let Some(bridge) = &mut vue {
@@ -597,7 +610,7 @@ fn initialize(root_uri: String, workspace: &Value, options: &Value, rust: bool) 
             "initializationOptions": options,
             "capabilities": {
                 "general": {"positionEncodings": ["utf-16"]},
-                "workspace": {"configuration": true, "workspaceFolders": true, "semanticTokens":{"refreshSupport":true}},
+                "workspace": {"didChangeWatchedFiles":{"dynamicRegistration":true,"relativePatternSupport":true},"configuration": true, "workspaceFolders": true, "semanticTokens":{"refreshSupport":true}},
                 "window": {"workDoneProgress": true},
                 "textDocument": {
                     "semanticTokens": {"requests":{"full":true},"formats":["relative"],"tokenTypes":semantic::TYPES,"tokenModifiers":semantic::MODIFIERS,"multilineTokenSupport":false,"overlappingTokenSupport":false},
@@ -625,6 +638,7 @@ impl Client {
     /// Track capabilities, overlays and in-flight requests for one server.
     fn new(server: Server, writer: SyncSender<Value>, workspace: Value, options: Value) -> Self {
         Self {
+            file_registrations: BTreeMap::new(),
             server,
             completion: false,
             definition: false,
@@ -1025,6 +1039,16 @@ impl Client {
     fn on_message(&mut self, mut message: Value, event: &impl Fn(Event)) -> Result<()> {
         if let Some(method) = message["method"].as_str() {
             if let Some(id) = message.get("id") {
+                if matches!(method, "client/registerCapability" | "client/unregisterCapability") {
+                    let response = match self.register_files(method, &message["params"], event) {
+                        Ok(()) => json!({"jsonrpc":"2.0","id":id,"result":null}),
+                        Err(error) => {
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":error.to_string()}})
+                        },
+                    };
+                    return self.send(response);
+                }
+
                 // A dependency change can invalidate diagnostics on unchanged Rust buffers.
                 if method == "workspace/diagnostic/refresh" && self.pull_diagnostics {
                     let due = Instant::now() + DIAGNOSTIC_IDLE;

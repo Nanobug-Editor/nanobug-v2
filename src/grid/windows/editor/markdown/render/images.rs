@@ -1,14 +1,16 @@
 //! Keep local and remote raster images reusable across preview revisions.
 
 mod remote;
+mod local;
+pub(in crate::grid) use local::{dependencies, invalidate, take_error};
 
 use gpui::{App, Global, RenderImage, Window};
 use image::{ImageFormat, ImageReader, Limits};
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
-    fs::{self, File},
-    io::{BufReader, Cursor, Read},
+    fs,
+    io::{BufReader, Cursor},
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
@@ -39,28 +41,23 @@ pub(super) enum ImageState {
 pub(super) struct Images<'a> {
     /// Relative image URLs are resolved against the document's parent directory.
     document: Option<&'a Path>,
-    /// Cached canonical directory and file URL for the first eligible image.
-    base: Option<(PathBuf, Url)>,
     /// Image lookups already attempted during this layout.
     lookups: HashMap<String, ImageState>,
     /// Application image cache and other native windows.
     cx: &'a mut App,
-    /// The active window's atlas, separate from the application's window registry during drawing.
-    window: &'a mut Window,
 }
 
 impl<'a> Images<'a> {
     /// Resolve relative URLs against `document`, sharing cached rasters through `cx` and `window`.
-    pub(super) fn new(document: Option<&'a Path>, window: &'a mut Window, cx: &'a mut App) -> Self {
+    pub(super) fn new(document: Option<&'a Path>, _window: &mut Window, cx: &'a mut App) -> Self {
         if !cx.has_global::<ImageCache>() {
             cx.set_global(ImageCache::default());
         }
+        local::begin(document, cx);
         Self {
             document,
-            base: None,
             lookups: HashMap::new(),
             cx,
-            window,
         }
     }
 
@@ -76,54 +73,33 @@ impl<'a> Images<'a> {
             remote::request(url, self.cx)
         } else {
             self.load_local(url)
-                .map_or(ImageState::Failed, ImageState::Ready)
         };
         self.lookups.insert(url.into(), image.clone());
         image
     }
 
     /// Resolve and cache a local `url`, retiring unused rasters if necessary.
-    fn load_local(&mut self, url: &str) -> Option<Arc<RenderImage>> {
+    fn load_local(&mut self, url: &str) -> ImageState {
         if url.starts_with(['/', '\\', '#', '?']) || Url::parse(url).is_ok() {
-            return None;
+            return ImageState::Failed;
         }
-        if self.base.is_none() {
-            let directory = self.document?.parent()?.canonicalize().ok()?;
-            let url = Url::from_directory_path(&directory).ok()?;
-            self.base = Some((directory, url));
-        }
-        let (directory, base) = self.base.as_ref()?;
-        let path = relative_file(directory, base, url)?;
-        let metadata = fs::metadata(&path).ok()?;
-        if !metadata.is_file() || metadata.len() > ENCODED_LIMIT {
-            return None;
-        }
-        let key = ImageKey::Local(LocalImageKey {
-            path: path.clone(),
-            len: metadata.len(),
-            modified: metadata.modified().ok()?,
-        });
-        let cache = &self.cx.global::<ImageCache>().0;
-        if let Some(image) = cache.borrow_mut().get(&key) {
-            return Some(image);
-        }
-        let (image, decoded_bytes) = decode_local(&path)?;
-        let image = Arc::new(image);
-        let (inserted, retired) = cache.borrow_mut().insert(key, image.clone(), decoded_bytes);
-        for retired_image in retired {
-            self.cx.drop_image(retired_image, Some(self.window));
-        }
-        inserted.then_some(image)
+        let Some(document) = self.document else { return ImageState::Failed; };
+        let Some(directory) = document.parent().map(nanobug::filesystem::normalized_path) else { return ImageState::Failed; };
+        let Some(path) = Url::from_directory_path(&directory).ok().and_then(|base| base.join(url).ok()).and_then(|url| url.to_file_path().ok()) else { return ImageState::Failed; };
+        let path = nanobug::filesystem::normalized_path(&path);
+        if !path.starts_with(&directory) { return ImageState::Failed; }
+        local::request(document, directory, path, self.cx)
     }
 }
 
 /// Return the layout revision for completed remote requests in `cx`.
-pub(in crate::grid::windows::editor::markdown) fn image_revision(cx: &App) -> u64 {
+pub(in crate::grid::windows::editor::markdown) fn image_revision(document: Option<&Path>, cx: &App) -> u64 {
     cx.try_global::<ImageCache>()
-        .map_or(0, |cache| cache.0.borrow().remote.revision)
+        .map_or(0, |cache| cache.0.borrow().remote.revision).wrapping_add(local::revision(document, cx))
 }
 
 /// Resolve the relative `url` against its file `base`, including URL escaping and symlinks.
+#[cfg(test)]
 fn relative_file(directory: &Path, base: &Url, url: &str) -> Option<PathBuf> {
     let path = base
         .join(url)
@@ -174,6 +150,8 @@ impl Global for ImageCache {}
 /// Decoded images from least recently to most recently used.
 #[derive(Default)]
 struct Cache {
+    /// Generation-checked local resources and their live document dependencies.
+    local: local::Requests,
     /// Only images unused by retained layouts are eviction candidates.
     entries: VecDeque<CachedImage>,
     /// Decoded bytes across the cache entries.
@@ -222,6 +200,7 @@ impl Cache {
 }
 
 /// Read a bounded file at `path` and decode its first frame.
+#[cfg(test)]
 fn decode_local(path: &Path) -> Option<(RenderImage, usize)> {
     let mut bytes = Vec::new();
     File::open(path)
@@ -295,3 +274,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+use std::{fs::File, io::Read};

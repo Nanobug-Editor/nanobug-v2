@@ -3,6 +3,7 @@
 mod listing;
 mod history;
 mod transfer;
+pub mod changes;
 #[cfg(test)]
 mod history_tests;
 

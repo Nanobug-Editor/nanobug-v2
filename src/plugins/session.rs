@@ -1,6 +1,7 @@
 //! Editor-facing plugin session. Child processes and filesystem work stay off the UI thread.
 
 mod engine;
+pub use engine::{FileSubscriptions, LanguageFileSubscriptions};
 mod profile;
 mod rules;
 mod trace;
@@ -337,6 +338,9 @@ fn language_server_configs<'a>(
 /// Read-only state published as a whole. The native renderer never waits for a reply.
 #[derive(Clone, Default)]
 pub struct View {
+    pub language_file_subscriptions: BTreeMap<Key, LanguageFileSubscriptions>,
+    /// Explicit disk interests of live opted-in instances, fenced by runtime and replacement.
+    pub file_subscriptions: BTreeMap<Key, FileSubscriptions>,
     /// The installed registry has been read, including an authoritative empty installation.
     pub installations_loaded: bool,
     pub development: bool,
@@ -443,6 +447,9 @@ const MAX_INSTALL_ZIPS: usize = 256;
 
 /// User and editor events queued on the supervisor.
 pub enum Action {
+    LanguageFilesChanged { key: Key, server: u64, revision: u64, changes: Vec<crate::filesystem::changes::ScopeChange> },
+    /// Confirmed disk invalidations; a late batch cannot cross instance/subscription lifetimes.
+    FilesChanged { key: Key, generation: u64, revision: u64, root: PathBuf, batch: nanobug_plugin_sdk::files::Batch },
     /// Highlight caller-owned text with installed or built-in providers, even without a project.
     HighlightSyntax {
         project: Option<u64>,

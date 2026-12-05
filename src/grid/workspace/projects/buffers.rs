@@ -16,6 +16,38 @@ pub(super) struct DetachedBuffer {
 }
 
 impl Project {
+    /// Apply successful host operations to loaded or unloaded buffers without a visible label.
+    pub(in crate::grid::workspace) fn reconcile_detached_paths(&mut self, changes: &[nanobug::filesystem::PathChange]) {
+        for change in changes {
+            self.detached_buffers.retain(|_, entry| {
+                let Some(path) = entry.view.vim.doc.path.as_ref() else { return true; };
+                let Ok(relative) = path.strip_prefix(&change.from) else { return true; };
+                let Some(destination) = &change.to else { return false; };
+                let path = if relative.as_os_str().is_empty() { destination.clone() } else { destination.join(relative) };
+                entry.view.vim.doc.relocate(path);
+                true
+            });
+        }
+    }
+
+    /// Consume a resource failure from any retained pane for the workspace notification adapter.
+    pub(in crate::grid::workspace) fn take_file_resource_error(&mut self) -> Option<(u64, String)> {
+        self.editor.take_file_resource_error().or_else(|| self.inactive_editors.values_mut().find_map(|editor| editor.take_file_resource_error()))
+    }
+
+    /// Notify every retained image view of one live resource's changed version.
+    pub(in crate::grid::workspace) fn invalidate_file_resource(&mut self, path: &Path) {
+        self.editor.invalidate_file_resource(path);
+        for editor in self.inactive_editors.values_mut() { editor.invalidate_file_resource(path); }
+    }
+
+    /// Keep all views of `number` and their local navigation while its verified path moves.
+    pub(in crate::grid::workspace) fn relocate_observed_buffer(&mut self, number: u64, path: &Path) {
+        self.editor.relocate_observed_buffer(number, path);
+        for editor in self.inactive_editors.values_mut() { editor.relocate_observed_buffer(number, path); }
+        if let Some(entry) = self.detached_buffers.get_mut(&number) { entry.view.vim.doc.relocate(path.to_owned()); }
+    }
+
     /// Attach installation `store` to visible, inactive and unloaded Session buffers.
     pub(in crate::grid::workspace) fn attach_file_history(
         &mut self,

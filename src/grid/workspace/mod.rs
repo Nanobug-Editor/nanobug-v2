@@ -25,6 +25,9 @@ mod ex_windows;
 mod explorer;
 mod file_picker;
 mod file_history;
+mod file_changes;
+#[cfg(all(test, windows))]
+mod file_sync_tests;
 mod frames;
 mod help_code;
 mod ime;
@@ -126,6 +129,8 @@ pub(crate) struct Workspace {
     recovery: recovery::Recovery,
     /// Persistent local revision recording and the built-in history window.
     file_history: file_history::State,
+    /// Background file observation requests and accepted batch lifetime.
+    file_changes: file_changes::State,
     /// Buffer numbers already loaded within the current `:noswapfile` dispatch.
     noswapfile_buffers: Option<std::collections::HashSet<u64>>,
     /// Placement overrides for the currently executing Ex command.
@@ -343,6 +348,7 @@ impl Workspace {
             .unwrap_or(true)
         });
         cx.observe_window_activation(window, |workspace, window, cx| {
+            if window.is_window_active() { workspace.file_changes.force = true; }
             if !window.is_window_active() {
                 workspace.dismiss_sequence_hint(cx);
                 if workspace.pane_resize.take().is_some() {
@@ -405,6 +411,7 @@ impl Workspace {
             })),
             noswapfile_buffers: None,
             file_history: file_history::State::new(!isolate_data && !cfg!(test)),
+            file_changes: file_changes::State::default(),
             active_ex_window_modifiers: Default::default(),
             restart_ex_command: None,
             main_window_removing: false,
@@ -479,6 +486,7 @@ impl Workspace {
         workspace.load_vim_config();
         workspace.start_recovery(window, cx);
         workspace.start_file_history(window, cx);
+        workspace.start_file_changes(window, cx);
         workspace
     }
 

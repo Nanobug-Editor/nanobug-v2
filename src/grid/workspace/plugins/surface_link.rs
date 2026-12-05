@@ -17,7 +17,7 @@ impl Workspace {
     }
 
     pub(in crate::grid::workspace) fn plugin_surface_area(&self) -> Option<Rect> {
-        if self.file_history.window.is_some() && !self.modal_open() {
+        if self.builtin_native_open() && !self.modal_open() {
             return Some(self.layout.pane_area());
         }
         let key = self.plugins.surface.key.as_ref()?;

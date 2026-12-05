@@ -53,9 +53,30 @@ pub(in crate::grid) struct ImagePreview {
     svg: svg::SvgRaster,
     /// Exact texture returned by the last scene, used for native atlas retirement.
     presented: Option<Arc<RenderImage>>,
+    /// Error delivery is passive and once per decode generation, separate from image contents.
+    error_reported: bool,
 }
 
 impl ImagePreview {
+    /// Retire the decode generation while retaining this pane's zoom, pan and provider policy.
+    /// Late work holds a weak reference to the old generation and cannot publish into this one.
+    pub(in crate::grid) fn invalidate(&mut self) {
+        self.load = Arc::new(Mutex::new(Load::Waiting));
+        self.upload_error = Arc::new(Mutex::new(None));
+        self.started = None; self.svg = Default::default(); self.presented = None;
+        self.error_reported = false;
+    }
+
+    /// Consume the current decode or upload failure for the owner's GridToast.
+    pub(in crate::grid) fn take_error(&mut self) -> Option<String> {
+        if self.error_reported { return None; }
+        let error = match &*self.load.lock().unwrap_or_else(|error| error.into_inner()) {
+            Load::Complete(Err(error)) => Some(error.clone()), _ => None,
+        }.or_else(|| self.upload_error.lock().unwrap_or_else(|error| error.into_inner()).clone());
+        if error.is_some() { self.error_reported = true; }
+        error.map(|error| format!("{}: {error}", self.path.display()))
+    }
+
     /// Retain `path` without reading the file until a preview plugin authorizes decoding.
     pub(in crate::grid) fn new(path: PathBuf) -> Self {
         Self {
@@ -67,6 +88,7 @@ impl ImagePreview {
             started: None,
             svg: Default::default(),
             presented: None,
+            error_reported: false,
         }
     }
 
@@ -81,6 +103,7 @@ impl ImagePreview {
             started: self.started,
             svg: Default::default(),
             presented: None,
+            error_reported: false,
         }
     }
 
@@ -130,25 +153,19 @@ impl ImagePreview {
                 nanobug::i18n::text("image_preview.unavailable").into(),
             );
         };
-        if let Some(error) = self
+        if self
             .upload_error
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
+            .is_some()
         {
-            return ImageScene::message(
-                bounds,
-                nanobug::i18n::format("image_preview.failed", &[("error", error)]),
-            );
+            return ImageScene::message(bounds, String::new());
         }
         self.ensure_loaded(cx);
         let decoded = match &*self.load.lock().unwrap_or_else(|e| e.into_inner()) {
             Load::Complete(Ok(decoded)) => Arc::clone(decoded),
-            Load::Complete(Err(error)) => {
-                return ImageScene::message(
-                    bounds,
-                    nanobug::i18n::format("image_preview.failed", &[("error", error)]),
-                );
+            Load::Complete(Err(_)) => {
+                return ImageScene::message(bounds, String::new());
             }
             _ => {
                 return ImageScene::message(
@@ -204,10 +221,8 @@ impl ImagePreview {
                     );
                 }
                 Err(error) => {
-                    return ImageScene::message(
-                        bounds,
-                        nanobug::i18n::format("image_preview.failed", &[("error", &error)]),
-                    );
+                    *self.upload_error.lock().unwrap_or_else(|error| error.into_inner()) = Some(error);
+                    return ImageScene::message(bounds, String::new());
                 }
             }
         } else {

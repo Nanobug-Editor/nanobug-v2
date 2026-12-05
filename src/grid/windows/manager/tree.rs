@@ -9,17 +9,20 @@ use std::{
 };
 
 /// One visible file-manager entry.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Entry {
     /// Full filesystem path.
     pub path: PathBuf,
     /// Zero-based nesting depth, with the project directory itself at depth zero.
-    depth: usize,
+    pub(super) depth: usize,
     /// Whether this entry is an actual directory rather than a followed symlink.
     pub directory: bool,
 }
 
 /// Project tree state, retained while focus moves into the editor.
 pub struct Explorer {
+    /// Successful listing installation counter, rejecting background reads older than navigation.
+    pub(super) scan_generation: u64,
     /// Current project directory.
     pub root: PathBuf,
     /// Flattened visible tree, sorted with directories first.
@@ -69,6 +72,7 @@ impl Explorer {
     /// Prepare a tree at `root` before reading its directory.
     fn empty(root: PathBuf) -> Self {
         Self {
+            scan_generation: 0,
             root,
             entries: Vec::new(),
             visible: GridTree::from_preorder([]),
@@ -80,7 +84,7 @@ impl Explorer {
 
     /// Refresh visible entries and retain the selected path when it still exists.
     pub fn refresh(&mut self) -> Result<()> {
-        let selected = self.entries.get(self.selected).map(|e| e.path.clone());
+        let selected = self.entries.get(self.selected).map(|e| (e.path.clone(), e.directory));
         let mut entries = vec![Entry {
             path: self.root.clone(),
             depth: 0,
@@ -94,11 +98,17 @@ impl Explorer {
                 .iter()
                 .enumerate()
                 .map(|(id, entry)| (id, entry.depth)),
-        )
-        .with_sticky_nodes([0]);
+        );
+        let kinds: std::collections::HashMap<_, _> = entries.iter().map(|entry| (entry.path.as_path(), entry.directory)).collect();
+        let replaced: HashSet<_> = self.entries.iter().filter(|old|
+            kinds.get(old.path.as_path()).is_some_and(|directory| *directory != old.directory))
+            .map(|old| old.path.as_path()).collect();
+        self.marked.retain(|path| !path.ancestors().any(|parent| replaced.contains(parent)));
+        self.expanded.retain(|path| !path.ancestors().any(|parent| replaced.contains(parent)));
         self.entries = entries;
+        self.scan_generation += 1;
         self.selected = selected
-            .and_then(|p| self.entries.iter().position(|e| e.path == p))
+            .and_then(|(path, directory)| self.entries.iter().position(|e| e.path == path && e.directory == directory))
             .unwrap_or(0);
         self.marked.retain(|path| !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound));
         Ok(())

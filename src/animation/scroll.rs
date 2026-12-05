@@ -405,6 +405,15 @@ impl GridScroll {
     pub fn target(&self) -> usize {
         self.target
     }
+    /// Shift the content coordinate system by `cells`, preserving velocity and wheel ownership.
+    /// Call after keeping a stable row anchor across inserted or removed rows.
+    pub fn rebase(&mut self, cells: isize) {
+        if self.mode == ScrollMode::None || cells == 0 { return; }
+        self.target = self.target.saturating_add_signed(cells);
+        self.maximum = self.maximum.saturating_add_signed(cells).max(self.target);
+        self.spring.value = (self.spring.value + cells as f64).max(0.);
+        self.caret_cell = self.caret_cell.map(|cell| cell.saturating_add_signed(cells));
+    }
     /// Follow an already animated `position` from another viewport within `maximum`.
     /// Use fractional cells while it moves, then settle on the nearest whole cell at `now`.
     pub fn follow(&mut self, position: f32, maximum: usize, moving: bool, now: f64) {

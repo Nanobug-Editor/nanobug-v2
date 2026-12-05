@@ -7,6 +7,7 @@ mod parser;
 mod render;
 mod source;
 mod sync;
+pub(in crate::grid) use render::{dependencies as markdown_dependencies, invalidate as invalidate_markdown_resource, take_error as take_markdown_resource_error};
 
 use std::{
     cell::RefCell,
@@ -405,7 +406,7 @@ impl EditorWindow {
             foreground: appearance
                 .for_component(crate::ui::theme::ThemeComponent::Editor)
                 .foreground(crate::ui::theme::TEXT),
-            image_revision: render::image_revision(cx),
+            image_revision: render::image_revision(doc.path.as_deref(), cx),
         };
         let reflow = cache.layout.as_ref().is_none_or(|(old, _)| *old != key);
         if reflow {

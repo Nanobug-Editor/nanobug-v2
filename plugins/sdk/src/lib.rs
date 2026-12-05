@@ -14,6 +14,7 @@ pub use preview::FilePreview;
 pub mod sql;
 pub mod syntax;
 pub mod ui_state;
+pub mod files;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -210,6 +211,8 @@ pub struct CredentialChange {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum PluginEvent {
     Open,
+    /// Disk invalidations are separate from editable document events.
+    FilesChanged { batch: files::Batch },
     DocumentChanged,
     DraftChanged,
     Command {
@@ -259,6 +262,9 @@ pub enum PluginEvent {
 /// Guest input. The document is included only when the corresponding grant allows it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Input {
+    /// Present only for opted-in modules with existing project read permission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_changes_contract: Option<String>,
     /// Host-authorized syntax-only worker call; permits bounded large snapshots/highlight replies.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub syntax_highlighting: bool,
@@ -301,6 +307,9 @@ impl Input {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Output {
+    /// None keeps subscriptions; an empty list releases them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_subscriptions: Option<Vec<files::Watch>>,
     /// Atomic key updates to this module's local UI checkpoint; null deletes, absent keys stay.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub ui_state: BTreeMap<String, Value>,

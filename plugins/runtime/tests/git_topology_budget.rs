@@ -252,6 +252,7 @@ fn input(event: PluginEvent) -> Input {
         document_sql_dialect: None,
         ui_state_enabled: false,
         ui_state: None,
+        file_changes_contract: None,
         native_panel_contract: Some(nanobug_plugin_sdk::panel::CONTRACT.into()),
         settings: BTreeMap::from([("git-path".into(), json!("C:/Git/git.exe"))]),
         draft: String::new(),

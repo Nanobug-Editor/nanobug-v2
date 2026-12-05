@@ -2,6 +2,7 @@
 
 mod objects;
 mod observe;
+mod synchronization;
 mod retention;
 mod state;
 mod store;

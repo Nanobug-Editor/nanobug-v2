@@ -385,6 +385,7 @@ impl PreviewSyntax {
             canvas_sync: None,
             ui_state_enabled: false,
             ui_state: None,
+            file_changes_contract: None,
             native_panel_contract: None,
             open_documents: Vec::new(),
         };

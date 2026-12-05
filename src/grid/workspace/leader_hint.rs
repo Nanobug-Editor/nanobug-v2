@@ -215,7 +215,7 @@ impl Workspace {
 
     /// Read pending keys from the shell or the pane that currently owns keyboard input.
     fn active_sequence_hint(&self) -> Option<ActiveHint<'_>> {
-        if self.help.is_open() || self.plugins.owns_input() || self.file_history.window.is_some() {
+        if self.help.is_open() || self.plugins.owns_input() || self.builtin_native_open() {
             return None;
         }
         if let Some(history) = &self.command_window {

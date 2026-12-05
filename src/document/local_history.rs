@@ -54,7 +54,7 @@ impl Document {
         if self
             .history_context
             .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(&current.store, &store) && current.scope == scope)
+            .is_some_and(|current| Arc::ptr_eq(&current.store, &store) && (current.scope == scope || current.scope.as_ref().zip(scope.as_ref()).is_some_and(|(before, after)| store.same_live_scope(before, after))))
         {
             return;
         }

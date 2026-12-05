@@ -2,6 +2,7 @@
 
 mod preview;
 mod view;
+mod observation;
 
 pub(crate) use preview::{FilePreviewProvider, PluginPreview, PreviewHighlighter, PreviewShortcut};
 pub(in crate::grid) use preview::{Preview, SyntaxColors};
@@ -340,6 +341,8 @@ pub(in crate::grid) fn delete_buttons() -> [(bool, Mnemonic); 2] {
 /// Per-opening browser state, independent of Explorer's expanded tree.
 #[derive(Default)]
 pub(in crate::grid) struct FilePicker {
+    /// Successful listing installations, used to reject a read older than navigation.
+    pub scan_generation: u64,
     /// The last completed directory scan.
     pub listing: Option<Listing>,
     /// Committed filter shown in the current column heading.
@@ -390,6 +393,7 @@ impl FilePicker {
 
     /// Install a completed listing, keeping queries on a refresh of the same directory.
     pub fn install(&mut self, listing: Listing, keep_queries: bool) {
+        self.scan_generation += 1;
         let preferred = listing.selected.clone();
         self.listing = Some(listing);
         if !keep_queries {

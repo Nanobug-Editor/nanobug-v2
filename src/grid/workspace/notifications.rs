@@ -10,6 +10,14 @@ use nanobug::i18n;
 use nanobug::plugins::session::Key;
 use std::path::{Path, PathBuf};
 
+/// Passive file warnings retain their actual consumer through project and panel switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum FileWarningOwner {
+    Editor(u64, u64),
+    Manager(u64),
+    Picker(gpui::EntityId),
+}
+
 /// One queued file-open failure and the passive toast currently presented by this workspace.
 pub(super) struct Notifications {
     /// Most recent failed path, retained until a callback can start the dismissal timer.
@@ -18,6 +26,7 @@ pub(super) struct Notifications {
     pending_native: Option<(Key, String)>,
     /// Native owner of the visible warning; ordinary file warnings have no panel owner.
     native_owner: Option<Key>,
+    file_owner: Option<FileWarningOwner>,
     /// A close-service warning belongs to the plugin manager dialog while it stays open.
     plugin_close: bool,
     /// Warning content and its independent two-second dismissal task.
@@ -33,6 +42,7 @@ impl Notifications {
             pending_file: None,
             pending_native: None,
             native_owner: None,
+            file_owner: None,
             plugin_close: false,
             toast: None,
             panel: cx.new(|_| Panel::new(metrics)),
@@ -54,8 +64,41 @@ pub(super) fn file_open_warning_text(path: &Path) -> String {
 }
 
 impl Workspace {
+    /// Show a passive file synchronization warning in the owning ordinary content area.
+    pub(super) fn warn_file_change(&mut self, message: String, window: &Window, cx: &mut Context<Self>) {
+        self.notifications.file_owner = None;
+        self.notifications.native_owner = None;
+        self.notifications.plugin_close = false;
+        self.notifications.toast = GridToast::show(MessageLevel::Warning, message, window, cx, |workspace, cx| {
+            workspace.notifications.toast = None;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(super) fn file_warning_viewport(&self, owner: FileWarningOwner) -> Option<Rect> {
+        let project = self.projects.active_project();
+        match owner {
+            FileWarningOwner::Picker(id) => self.file_picker.as_ref().filter(|picker| picker.panel.entity_id() == id).map(|_| self.layout.visible_region(self.file_picker_layout().area)),
+            FileWarningOwner::Manager(scope) => {
+                let project = project.filter(|project| project.plugin_scope == scope && project.manager.is_some() && self.file_picker.is_none())?;
+                Some(self.layout.visible_region(project.pane_regions_for_tabpage(project.active_page(), self.layout).0))
+            }
+            FileWarningOwner::Editor(scope, number) => {
+                let project = project.filter(|project| project.plugin_scope == scope && self.file_picker.is_none())?;
+                self.editor_rects().into_iter().find_map(|(pane, area)| project.editor_by_id(pane).filter(|editor| editor.vim().doc.buffer_number() == number).map(|_| self.layout.visible_region(area)))
+            }
+        }.filter(|area| area.w > 0 && area.h > 0)
+    }
+
+    pub(super) fn warn_owned_file_change(&mut self, owner: FileWarningOwner, message: String, window: &Window, cx: &mut Context<Self>) {
+        self.warn_file_change(message, window, cx);
+        self.notifications.file_owner = Some(owner);
+    }
+
     /// Show a local-history failure without modifying content or taking keyboard focus.
     pub(super) fn warn_file_history(&mut self, message: String, window: &Window, cx: &mut Context<Self>) {
+        self.notifications.file_owner = None;
         self.notifications.native_owner = None;
         self.notifications.plugin_close = false;
         self.notifications.toast = GridToast::show(MessageLevel::Warning, message, window, cx, |workspace, cx| {
@@ -71,6 +114,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.notifications.file_owner = None;
         self.notifications.native_owner = None;
         self.notifications.plugin_close = true;
         self.notifications.toast = GridToast::show(
@@ -139,6 +183,7 @@ impl Workspace {
         let Some(message) = message else {
             return;
         };
+        self.notifications.file_owner = None;
         self.notifications.plugin_close = false;
         self.notifications.toast = GridToast::show(
             MessageLevel::Warning,
@@ -156,6 +201,7 @@ impl Workspace {
 
     /// Message viewport and width match the picker preview when it owns the workspace.
     fn notification_viewport(&self) -> (Rect, usize) {
+        if let Some(area) = self.notifications.file_owner.and_then(|owner| self.file_warning_viewport(owner)) { return (area, area.w); }
         if self.notifications.plugin_close
             && let Some(area) = self.plugin_close_warning_area()
         {
@@ -173,6 +219,7 @@ impl Workspace {
 
     /// Prepare a passive message layer through `cx`; the existing popup compositor clips its underlay.
     pub(super) fn notification_layer(&self, cx: &mut Context<Self>) -> Option<GridLayer> {
+        if self.notifications.file_owner.is_some_and(|owner| self.file_warning_viewport(owner).is_none()) { return None; }
         if self.notifications.plugin_close && self.plugin_close_warning_area().is_none() {
             return None;
         }

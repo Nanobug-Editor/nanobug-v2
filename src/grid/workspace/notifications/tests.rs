@@ -6,6 +6,33 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::Render;
 use nanobug::plugins::session::Options;
 
+#[test]
+#[ignore = "requires the Windows native renderer"]
+fn native_file_sync_warning_stays_in_its_manager_and_hides_on_project_switch() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let first = temp.path().join("first"); let second = temp.path().join("second");
+    std::fs::create_dir(&first)?; std::fs::create_dir(&second)?;
+    let options = Options::take(&mut vec!["--no-plugins".into()], temp.path())?;
+    native_test::run_async_visible(first, options, |_| {}, async move |handle, app| {
+        app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
+            let scope = workspace.projects.active().plugin_scope;
+            let owner = FileWarningOwner::Manager(scope);
+            let focus = workspace.projects.active().focus;
+            workspace.warn_owned_file_change(owner, "directory read failed".into(), window, cx);
+            let expected = workspace.projects.active().pane_regions_for_tabpage(workspace.projects.active().active_page(), workspace.layout).0;
+            let (area, _) = workspace.notification_viewport();
+            ensure!(area == workspace.layout.visible_region(expected));
+            ensure!(workspace.notification_layer(cx).is_some());
+            ensure!(workspace.projects.active().focus == focus);
+            let (index, _) = workspace.projects.add(second, None);
+            workspace.projects.select(index);
+            ensure!(workspace.notification_layer(cx).is_none(), "another project's manager warning leaked into this window");
+            Ok(())
+        }))??;
+        Ok(())
+    })
+}
+
 /// Opening failures remain passive and use the same upper-right placement in both host surfaces.
 #[test]
 #[ignore = "requires the Windows native renderer"]

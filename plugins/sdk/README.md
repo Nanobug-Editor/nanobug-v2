@@ -1,5 +1,11 @@
 # Nanobug 插件 SDK
 
+## 磁盘文件变化订阅
+
+清单显式声明 `[experiments] file_changes = "file-changes-2026-12-05-1"`，并沿用现有 `ReadProject` 权限。宿主通过 `Input.file_changes_contract` 提供能力；未提供时保留旧宿主行为。`Output.file_subscriptions = Some(Vec<files::Watch>)` 替换模块订阅，`Some(vec![])` 取消，`None` 保留当前订阅。路径相对项目根，`.` 表示根；可配置递归、事件类型及相对排除前缀，每模块最多 32 个范围，禁止路径逃逸。
+
+通过 `PluginEvent::FilesChanged { batch }` 接收磁盘变化。批次是重新查询依据，不是事务日志；重复路径会合并，超过 256 个积压路径或提示丢失时 `rescan` 要求重新查询所订阅范围。此通道独立于文档草稿，不能据此覆盖插件编辑区。保持面板、文档和选择身份稳定；取消、模块重启、项目关闭及权限撤销释放订阅，宿主拒绝旧代次的迟到输出。旧插件原始产物无需重编译，缺少新字段使用旧行为。详见[文件同步实现](../../docs/文件变更同步实现与验收.md)。
+
 ## 插件 UI 本地状态
 
 在 manifest 的 `[experiments]` 中声明 `ui_state = "ui-state-1"`，可使用编辑器管理的本地存储。宿主按插件命名空间、规范项目路径和模块隔离数据，插件不提供文件路径。`Input.ui_state_enabled` 表示本次调用支持该服务；仅 `PluginEvent::Open` 携带 `Input.ui_state: Option<ui_state::Snapshot>`，普通 UI 调用不重传缓存。

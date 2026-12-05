@@ -93,6 +93,7 @@ impl Engine {
         let canvas_sync = self.canvas_sync_for(key, &event);
         let ui_state = matches!(event, PluginEvent::Open).then(|| self.restore_ui_state(key)).flatten();
         Some(Input {
+            file_changes_contract: self.file_changes_enabled(key).then(|| nanobug_plugin_sdk::files::CONTRACT.into()),
             syntax_highlighting: matches!(&event, PluginEvent::ServiceResult { result }
                 if result.value.as_ref().ok().is_some_and(|value|
                     value.get("highlights").is_some_and(serde_json::Value::is_array)
@@ -564,6 +565,16 @@ impl Engine {
                         ));
                     }
                     return;
+                }
+                if !rejected_settings && self.file_changes_enabled(&key)
+                    && id > live.file_reply
+                    && let Some(watches) = output.file_subscriptions.take()
+                    && nanobug_plugin_sdk::files::validate(&watches).is_ok()
+                {
+                    live.file_reply = id;
+                    if live.file_watches != watches {
+                        live.file_watches = watches; live.file_revision += 1; live.file_pending = None;
+                    }
                 }
                 if output.await_service {
                     let request = (output.services.len() == 1)

@@ -11,6 +11,9 @@ use std::{
 /// Retained versions plus the file identities needed to follow earlier paths.
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct State {
+    /// Durable root aliases preserve the logical history namespace after a verified project move.
+    #[serde(default)]
+    pub(super) scope_aliases: BTreeMap<PathBuf, PathBuf>,
     /// Last published operation, including operations whose entries were pruned.
     pub(super) sequence: u64,
     /// Versions in publication order, oldest first.
@@ -35,6 +38,12 @@ pub(super) struct Identity {
 }
 
 impl State {
+    /// Alias targets are flattened on publication; old immutable entries keep their original scope.
+    pub(super) fn resolve_scope(&self, scope: &Path) -> PathBuf {
+        self.scope_aliases.iter().find(|(alias, _)| same_path(alias, scope))
+            .map_or_else(|| scope.to_owned(), |(_, original)| original.clone())
+    }
+
     /// Find a currently existing identity at `path` within `scope`.
     pub(super) fn current(&self, scope: &Path, path: &Path) -> Option<(&str, &Identity)> {
         self.files

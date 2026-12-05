@@ -122,7 +122,9 @@ impl Workspace {
         &mut self,
         apply: impl FnOnce(&mut NativePanel, &crate::ui::text::TextSpacing, Metrics, &nanobug::vim::InputMappings, f64) -> R,
     ) -> Option<R> {
-        let panel = if let Some(history) = &mut self.file_history.window {
+        let panel = if let Some(conflict) = &mut self.file_changes.conflict {
+            &mut conflict.window.panel
+        } else if let Some(history) = &mut self.file_history.window {
             &mut history.panel
         } else if !self.plugins.open {
             self.plugins.surface.native_mut()?
@@ -181,7 +183,7 @@ impl Workspace {
 
     /// Layout built-in history first; only explicitly invoked plugin panels may otherwise attach.
     pub(in crate::grid::workspace) fn sync_native_plugin_panel(&mut self) {
-        if self.file_history.window.is_some() {
+        if self.builtin_native_open() {
             if let Some(area) = self.plugin_surface_area()
                 && let Some(panel) = self.native_overlay_mut()
             {
@@ -243,6 +245,10 @@ impl Workspace {
 
     /// Queue built-in history operations or send plugin actions through their published revisions.
     fn native_plugin_effects(&mut self, effects: Vec<Effect>) {
+        if let Some(conflict) = &mut self.file_changes.conflict {
+            conflict.window.pending.extend(effects);
+            return;
+        }
         if let Some(history) = &mut self.file_history.window {
             history.pending.extend(effects);
             return;
@@ -397,7 +403,7 @@ impl Workspace {
             return false;
         }
         // Native clicks bypass the legacy field handler, so reclaim both input ownership layers here.
-        if self.file_history.window.is_none() {
+        if !self.builtin_native_open() {
             self.plugins.surface.focused = true;
         }
         window.focus(&self.focus_handle, cx);
@@ -520,7 +526,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         self.sync_native_plugin_panel();
         self.sync_native_preview_syntax(window, cx);
-        if self.file_history.window.is_none() && let Some(path) = self.native_overlay_mut()
+        if !self.builtin_native_open() && let Some(path) = self.native_overlay_mut()
             .and_then(|panel| panel.take_open_file())
         {
             let allowed = self.plugins.surface.key.as_ref().is_some_and(|key| {

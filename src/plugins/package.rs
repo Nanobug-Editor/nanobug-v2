@@ -586,6 +586,7 @@ impl HostCompatibility {
             experiments: {
                 let mut contracts = BTreeMap::from([("native_panel".into(), nanobug_plugin_sdk::panel::CONTRACT.into())]);
                 contracts.insert("ui_state".into(), nanobug_plugin_sdk::ui_state::CONTRACT.into());
+                contracts.insert("file_changes".into(), nanobug_plugin_sdk::files::CONTRACT.into());
                 if development { contracts.insert("ui".into(), UI_CONTRACT.into()); }
                 contracts
             },

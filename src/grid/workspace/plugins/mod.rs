@@ -16,6 +16,8 @@ mod filetype_test;
 mod formatting;
 #[cfg(all(test, windows))]
 mod git_native_panel_test;
+#[cfg(all(test, windows))]
+mod file_sync_test;
 mod hover;
 mod image;
 mod interaction;

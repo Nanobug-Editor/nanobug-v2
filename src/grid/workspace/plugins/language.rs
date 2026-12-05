@@ -381,7 +381,7 @@ impl Workspace {
         let vim = editor.vim();
         (!self.modal_open()
             && !self.plugins.owns_input()
-            && self.file_history.window.is_none()
+            && !self.builtin_native_open()
             && project.focus == Focus::Editor
             && vim.mode.is_insert()
             && vim.accepts_text()

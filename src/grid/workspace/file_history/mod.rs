@@ -39,18 +39,25 @@ impl State {
 impl Workspace {
     /// Select the active built-in or plugin native surface without transferring ownership.
     pub(super) fn native_overlay(&self) -> Option<&NativePanel> {
-        if let Some(history) = &self.file_history.window { Some(&history.panel) }
+        if let Some(conflict) = &self.file_changes.conflict { Some(&conflict.window.panel) }
+        else if let Some(history) = &self.file_history.window { Some(&history.panel) }
         else { self.plugins.surface.native() }
     }
 
     /// Mutably access the active native surface for its own input and rendering operations.
     pub(super) fn native_overlay_mut(&mut self) -> Option<&mut NativePanel> {
-        if let Some(history) = &mut self.file_history.window { Some(&mut history.panel) }
+        if let Some(conflict) = &mut self.file_changes.conflict { Some(&mut conflict.window.panel) }
+        else if let Some(history) = &mut self.file_history.window { Some(&mut history.panel) }
         else { self.plugins.surface.native_mut() }
     }
 
     /// Built-in history owns input until it closes; plugin input retains its existing focus flag.
     pub(super) fn native_overlay_focused(&self) -> bool {
-        self.file_history.window.is_some() || self.plugins.surface.focused
+        self.builtin_native_open() || self.plugins.surface.focused
+    }
+
+    /// Application-owned native windows retain input independently from plugin surface focus.
+    pub(super) fn builtin_native_open(&self) -> bool {
+        self.file_changes.conflict.is_some() || self.file_history.window.is_some()
     }
 }

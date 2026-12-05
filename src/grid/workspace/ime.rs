@@ -365,7 +365,7 @@ impl EntityInputHandler for Workspace {
                 size(px(self.metrics.cw), px(self.metrics.lh)),
             ));
         }
-        if self.file_history.window.is_none() && let Some(bounds) = self.canvas_input_caret_bounds() {
+        if !self.builtin_native_open() && let Some(bounds) = self.canvas_input_caret_bounds() {
             return Some(bounds);
         }
         if !self.native_overlay_focused() && !self.plugins.owns_input()

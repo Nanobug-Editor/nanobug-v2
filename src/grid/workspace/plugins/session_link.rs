@@ -14,6 +14,13 @@ fn snapshot_identity(document: &nanobug::document::Document) -> (bool, u64) {
 }
 
 impl Workspace {
+    pub(in crate::grid::workspace) fn language_file_subscriptions(&self) -> std::collections::BTreeMap<nanobug::plugins::session::Key, nanobug::plugins::session::LanguageFileSubscriptions> {
+        self.plugins.view.language_file_subscriptions.clone()
+    }
+    /// Snapshot instance-owned disk interests without exposing mutable plugin coordinator state.
+    pub(in crate::grid::workspace) fn plugin_file_subscriptions(&self) -> std::collections::BTreeMap<nanobug::plugins::session::Key, nanobug::plugins::session::FileSubscriptions> {
+        self.plugins.view.file_subscriptions.clone()
+    }
     /// Resolve the SQL selection only while it belongs to the visible editor buffer.
     pub(in crate::grid::workspace) fn active_sql_dialect(&self) -> Option<&ActiveSqlDialect> {
         let project = self.projects.active_project()?;

@@ -218,7 +218,7 @@ impl Workspace {
     /// Return the terminal when the active editor, rather than a popup or Ex prompt, owns keys.
     pub(super) fn terminal_keys_active(&self) -> bool {
         !self.modal_open()
-            && self.file_history.window.is_none()
+            && !self.builtin_native_open()
             && self.projects.active_project().is_some_and(|project| {
                 project.focus == Focus::Editor
                     && project.editor.terminal().is_some()

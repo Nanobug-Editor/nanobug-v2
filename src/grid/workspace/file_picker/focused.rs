@@ -33,6 +33,8 @@ use std::{
 
 /// One file entered from the directory list. Dropping it cancels background delivery.
 pub(super) struct FocusedFile {
+    /// Unique load attempt, including reopens of the same path in the same picker.
+    request: u64,
     /// Absolute file path used for preview, provider selection and external opening.
     pub(super) path: PathBuf,
     content: FileContent,
@@ -331,6 +333,9 @@ impl Workspace {
         let read = cx
             .background_executor()
             .spawn(async move { LoadedFile::read(&requested, provider, highlighter) });
+        static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let request = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let owner = self.file_picker.as_ref().expect("active picker").panel.entity_id();
         let task_path = path.clone();
         let load = cx.spawn_in(window, async move |view, cx| {
             let loaded = read.await;
@@ -339,29 +344,47 @@ impl Workspace {
                     let Some(file) = workspace
                         .file_picker
                         .as_mut()
+                        .filter(|session| session.panel.entity_id() == owner)
                         .and_then(|session| session.focused.as_mut())
-                        .filter(|file| file.path == task_path)
+                        .filter(|file| file.path == task_path && file.request == request)
                     else {
                         return;
                     };
-                    file.content = match loaded {
+                    let mut warning = None;
+                    let retained = match (&mut file.content, &loaded) {
+                        (FileContent::Text { editor, colors, .. }, LoadedFile::Text(doc, new_colors)) => {
+                            if let Some(version) = doc.disk_baseline() {
+                                let observed = nanobug::filesystem::changes::FileObservation { path: nanobug::filesystem::normalized_path(&task_path), result: Ok(nanobug::filesystem::changes::DiskSnapshot { version, bytes: Some(std::sync::Arc::new(doc.file_bytes())) }) };
+                                editor.edit(|vim, _| { if let Err(error) = vim.doc.apply_disk_observation(&observed, true) { warning = Some(format!("{error:#}")); } Action::None });
+                                let _ = (colors, new_colors);
+                                true
+                            } else { false }
+                        }
+                        _ => false,
+                    };
+                    if retained {
+                        if let LoadedFile::Text(_, next) = loaded && let FileContent::Text { colors, .. } = &mut file.content { *colors = next; }
+                    } else { file.content = match loaded {
                         LoadedFile::Text(doc, colors) => FileContent::Text {
                             editor: Box::new(EditorWindow::read_only(*doc)),
                             colors,
                             numbers: cx.new(|_| Panel::new(workspace.metrics)),
                         },
                         LoadedFile::Plugin(preview) => FileContent::Plugin(preview),
-                        LoadedFile::Unavailable(reason) => FileContent::Unavailable(reason),
-                    };
+                        LoadedFile::Unavailable(reason) => { warning = reason; FileContent::Unavailable(None) },
+                    }; }
                     file.load = None;
+                    if let Some(error) = warning { workspace.show_picker_message(MessageLevel::Warning, error, window, cx); }
                     workspace.sync(window, cx);
                 });
             });
         });
         let session = self.file_picker.as_mut().expect("active picker");
+        let content = session.focused.take().filter(|file| file.path == path).map(|file| file.content).unwrap_or(FileContent::Loading);
         session.focused = Some(FocusedFile {
+            request,
             path,
-            content: FileContent::Loading,
+            content,
             load: Some(load),
         });
         session.message = None;

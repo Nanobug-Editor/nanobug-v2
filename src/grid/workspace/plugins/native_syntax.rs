@@ -72,8 +72,8 @@ pub(super) struct State {
 impl Workspace {
     /// One scheduler serves plugin panels and built-in history comparisons.
     fn native_syntax_owner(&self) -> Option<Owner> {
-        if self.file_history.window.is_some() {
-            Some(Owner::History(self.projects.active().plugin_scope))
+        if self.builtin_native_open() {
+            self.projects.active_project().map(|project| Owner::History(project.plugin_scope))
         } else {
             self.plugins
                 .surface

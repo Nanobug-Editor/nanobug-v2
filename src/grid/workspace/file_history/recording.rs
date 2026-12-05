@@ -2,7 +2,7 @@
 
 use super::*;
 use gpui::{Context, Window};
-use nanobug::file_history::{ChangeInput, ChangeSetInput, HistoryObserver, HistorySource};
+use nanobug::file_history::{ChangeInput, ChangeSetInput, HistorySource};
 use std::{
     collections::BTreeMap,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -12,8 +12,6 @@ use std::{
 struct Batch {
     /// One atomic checkpoint group for each project containing modified buffers.
     groups: Vec<ChangeSetInput>,
-    /// Active project scopes whose previously tracked files may have changed externally.
-    scopes: Vec<PathBuf>,
     /// Sampled revisions, retained even if the live document changes during publication.
     records: HashMap<u64, (u64, u64, Option<PathBuf>)>,
 }
@@ -27,19 +25,13 @@ struct Publication {
 }
 
 impl Batch {
-    /// Publish drafts first, then inspect each scope independently and perform maintenance.
-    /// A locked external file must never prevent another file's unsaved text from being retained.
+    /// Publish draft checkpoints and maintain retention; disk observation has its own subscriber.
     fn publish(self, store: &HistoryStore) -> Publication {
         let mut errors = Vec::new();
         let mut checkpoints_saved = true;
         for group in self.groups {
             if let Err(error) = store.commit(group) {
                 checkpoints_saved = false;
-                errors.push(format!("{error:#}"));
-            }
-        }
-        for scope in self.scopes {
-            if let Err(error) = HistoryObserver.observe(store, &[scope]) {
                 errors.push(format!("{error:#}"));
             }
         }
@@ -152,9 +144,7 @@ impl Batch {
     ) -> Self {
         let mut groups = BTreeMap::<PathBuf, Vec<ChangeInput>>::new();
         let mut records = HashMap::new();
-        let mut scopes = Vec::new();
         for project in projects.ordered() {
-            scopes.push(project.root.clone());
             for (id, buffer) in project.session_buffer_entries() {
                 if !buffer.supports_shared_view() || !project.session_buffer_loaded(id) {
                     continue;
@@ -169,7 +159,6 @@ impl Batch {
                 } else {
                     path.parent().unwrap_or(&project.root).to_owned()
                 };
-                scopes.push(scope.clone());
                 let record = (
                     document.revision,
                     document.save_generation(),
@@ -194,8 +183,6 @@ impl Batch {
                 .as_millis()
                 .min(u128::from(u64::MAX)) as u64,
         );
-        scopes.sort();
-        scopes.dedup();
         let groups = groups
             .into_iter()
             .map(|(scope, changes)| ChangeSetInput {
@@ -208,7 +195,6 @@ impl Batch {
             .collect();
         Batch {
             groups,
-            scopes,
             records,
         }
     }
@@ -290,11 +276,11 @@ mod tests {
                 timestamp_ms: None,
                 changes: vec![ChangeInput::snapshot(&draft, b"unsaved draft".to_vec())],
             }],
-            scopes: vec![scope.clone()],
             records: HashMap::from([(7, (1, 0, Some(draft.clone())))]),
         }
         .publish(&store);
-        assert!(result.error.is_some());
+        assert!(result.error.is_none());
+        assert!(nanobug::file_history::HistoryObserver.observe(&store, &[scope.clone()]).is_err());
         assert!(result.records.contains_key(&7));
         let entries = store.list_file(&scope, &draft)?;
         assert_eq!(entries[0].source, HistorySource::Checkpoint);

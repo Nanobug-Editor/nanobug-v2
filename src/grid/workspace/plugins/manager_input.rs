@@ -158,6 +158,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.flush_file_history_actions(window, cx);
+        self.flush_file_conflict_actions(window, cx);
         if let Some(trace) = &self.plugins.trace {
             trace.mark(
                 "manager_input",

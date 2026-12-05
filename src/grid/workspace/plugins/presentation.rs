@@ -245,7 +245,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.file_history.window.is_some() {
+        if self.builtin_native_open() {
             return self.native_plugin_element(window, cx);
         }
         if self.plugins.open {

@@ -36,6 +36,7 @@ pub(in crate::grid) use header::HeaderTarget;
 pub(in crate::grid) use hover::{DefinitionHoverContent, DefinitionHoverPopup};
 pub(in crate::grid) use input::EditResult;
 pub(in crate::grid) use markdown::{MarkdownCache, MarkdownPreview, MarkdownViewMode};
+pub(in crate::grid) use markdown::{markdown_dependencies, invalidate_markdown_resource, take_markdown_resource_error};
 pub(in crate::grid) use project_session::EditorSnapshot;
 pub(in crate::grid) use result_list::ResultList;
 pub(in crate::grid) use view::EditorLayers;

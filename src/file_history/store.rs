@@ -18,12 +18,41 @@ use std::{
 /// One durable operation, published only after all referenced objects exist.
 #[derive(Deserialize, Serialize)]
 struct ChangeSet {
+    /// Optional namespace moves; older event files deserialize with no aliases.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scope_aliases: Vec<(PathBuf, PathBuf)>,
     /// Storage contract version, checked before replaying any entries.
     version: u32,
     /// Monotonic operation number allocated under the store's process lock.
     sequence: u64,
     /// Revisions belonging to this one operation.
     entries: Vec<HistoryEntry>,
+}
+
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+    use crate::filesystem::{normalized_path, changes::FileObservation};
+
+    #[test]
+    fn file_sync_history_disk_precondition_releases_lock_and_rejects_newer_save() -> Result<()> {
+        let root = tempfile::tempdir()?; let history = tempfile::tempdir()?;
+        let path = root.path().join("tracked.txt"); fs::write(&path, "external")?;
+        let store = HistoryStore::open(history.path())?;
+        store.capture(root.path(), &path, b"base", HistorySource::Baseline, None)?;
+        let observed = FileObservation::read(normalized_path(&path), 1024);
+        let input = ChangeSetInput { scope: root.path().into(), source: HistorySource::ExternalChange, label: None, timestamp_ms: None, changes: vec![ChangeInput::snapshot(&path, b"external".to_vec())] };
+        let result = store.commit_observation_checked(input, &observed, || {
+            // A save racing with slow external verification must acquire the store independently.
+            fs::write(&path, "new saved")?;
+            store.capture(root.path(), &path, b"new saved", HistorySource::Saved, None)?;
+            Ok(observed.result.as_ref().unwrap().version)
+        });
+        assert!(result.is_err());
+        let entries = store.list_file(root.path(), &path)?;
+        assert_eq!(store.read(&entries[0])?, b"new saved");
+        Ok(())
+    }
 }
 
 /// An installation-owned local history store, shared safely by editor instances.
@@ -33,6 +62,9 @@ pub struct HistoryStore {
     pub(super) root: PathBuf,
     /// Cleanup policy applied by explicit maintenance and periodic compaction.
     pub(super) policy: RetentionPolicy,
+    /// In-memory mirror of durable root aliases; publication precedes the UI handoff.
+    scope_aliases: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<PathBuf, PathBuf>>>,
+    pending_paths: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<PathBuf, PathBuf>>>,
 }
 
 impl HistoryStore {
@@ -59,7 +91,9 @@ impl HistoryStore {
         let root = root.as_ref().canonicalize()?;
         fs::create_dir_all(root.join("events"))?;
         fs::create_dir_all(root.join("objects"))?;
-        Ok(Self { root, policy })
+        let store = Self { root, policy, scope_aliases: Default::default(), pending_paths: Default::default() };
+        *store.scope_aliases.lock().unwrap() = store.load()?.scope_aliases;
+        Ok(store)
     }
 
     /// Whether `path` belongs to this store's own files and must be excluded from capture.
@@ -137,7 +171,90 @@ impl HistoryStore {
 
     /// Publish all of `input` under one operation ID after its content objects are durable.
     /// A rejected operation never exposes partial metadata, even when its objects were staged.
-    pub fn commit(&self, mut input: ChangeSetInput) -> Result<Vec<HistoryEntry>> {
+    pub fn commit(&self, input: ChangeSetInput) -> Result<Vec<HistoryEntry>> {
+        self.commit_when(input, |_| Ok(true))
+    }
+
+    /// Keep old immutable revisions readable through a verified project's new root, across restarts.
+    pub(super) fn record_scope_move(&self, from: &Path, to: &Path) -> Result<()> {
+        let from = absolute(from)?; let to = absolute(to)?;
+        let _lock = self.lock()?; let state = self.load()?;
+        let source = state.resolve_scope(&from); let target = state.resolve_scope(&to);
+        if same_path(&source, &target) {
+            self.scope_aliases.lock().unwrap().insert(to, source);
+            return Ok(());
+        }
+        ensure!(!state.files.values().any(|file| same_path(&file.scope, &target)), "Moved project destination already has independent history");
+        let sequence = state.sequence.checked_add(1).context("History operation counter exhausted")?;
+        publish_json(&self.root.join("events"), &format!("{sequence:020}.json"), &ChangeSet { version: 1, sequence, entries: Vec::new(), scope_aliases: vec![(to.clone(), source.clone())] })?;
+        self.scope_aliases.lock().unwrap().insert(to, source);
+        Ok(())
+    }
+
+    /// Existing document attachments need no new disk baseline during a verified root handoff.
+    pub fn same_live_scope(&self, first: &Path, second: &Path) -> bool {
+        let first = crate::filesystem::normalized_path(first); let second = crate::filesystem::normalized_path(second);
+        let aliases = self.scope_aliases.lock().unwrap();
+        same_path(aliases.get(&first).unwrap_or(&first), aliases.get(&second).unwrap_or(&second))
+    }
+
+    fn resolve_scope(&self, state: &State, scope: &Path) -> PathBuf {
+        let aliases = self.scope_aliases.lock().unwrap();
+        state.resolve_scope(aliases.get(scope).map_or(scope, PathBuf::as_path))
+    }
+
+    /// Bridge a verified move until its immutable history event is persisted, without I/O.
+    pub(super) fn stage_file_move(&self, from: &Path, to: &Path) {
+        self.pending_paths.lock().unwrap().insert(crate::filesystem::normalized_path(to), crate::filesystem::normalized_path(from));
+    }
+
+    pub(super) fn finish_file_move(&self, from: &Path, to: &Path) {
+        let to = crate::filesystem::normalized_path(to); let from = crate::filesystem::normalized_path(from);
+        let mut paths = self.pending_paths.lock().unwrap();
+        if paths.get(&to) == Some(&from) { paths.remove(&to); }
+    }
+
+    /// Follow later verified moves, including evidence currently being archived by another task.
+    pub(super) fn moved_path(&self, path: &Path) -> PathBuf {
+        let paths = self.pending_paths.lock().unwrap(); let mut path = crate::filesystem::normalized_path(path); let mut seen = HashSet::new();
+        while seen.insert(path.clone()) && seen.len() <= paths.len() {
+            let Some((to, from)) = paths.iter().filter(|(_, from)| path.starts_with(from)).max_by_key(|(_, from)| from.components().count()) else { break; };
+            let Ok(relative) = path.strip_prefix(from) else { break; }; path = to.join(relative);
+        }
+        path
+    }
+
+    fn current_for_path<'a>(&self, state: &'a State, scope: &Path, path: &Path) -> Option<(&'a str, &'a super::state::Identity)> {
+        if let Some(current) = state.current(scope, path) { return Some(current); }
+        let paths = self.pending_paths.lock().unwrap();
+        let mut path = path.to_owned(); let mut seen = HashSet::new();
+        while seen.insert(path.clone()) && seen.len() <= paths.len() {
+            let (to, from) = paths.iter().filter(|(to, _)| path.starts_with(to)).max_by_key(|(to, _)| to.components().count())?;
+            path = from.join(path.strip_prefix(to).ok()?);
+            if let Some(current) = state.current(scope, &path) { return Some(current); }
+        }
+        None
+    }
+
+    /// Recheck bytes outside the storage lock, then reject an intervening history publication.
+    /// A slow target cannot hold unrelated draft checkpoints behind its disk read.
+    pub(super) fn commit_observation(&self, input: ChangeSetInput, observed: &crate::filesystem::changes::FileObservation) -> Result<Vec<HistoryEntry>> {
+        self.commit_observation_checked(input, observed, || {
+            crate::filesystem::changes::FileObservation::read(observed.path.clone(), 0).result.map(|snapshot| snapshot.version).map_err(anyhow::Error::msg)
+        })
+    }
+
+    fn commit_observation_checked(&self, input: ChangeSetInput, observed: &crate::filesystem::changes::FileObservation, check: impl FnOnce() -> Result<crate::filesystem::changes::DiskVersion>) -> Result<Vec<HistoryEntry>> {
+        let expected = observed.result.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?.version;
+        let sequence = { let _lock = self.lock()?; self.load()?.sequence };
+        if check()? != expected { return Ok(Vec::new()); }
+        self.commit_when(input, |state| {
+            ensure!(state.sequence == sequence, "History changed while checking an external revision; retry observation");
+            Ok(true)
+        })
+    }
+
+    fn commit_when(&self, mut input: ChangeSetInput, current: impl FnOnce(&State) -> Result<bool>) -> Result<Vec<HistoryEntry>> {
         let scope = absolute(&input.scope)?;
         let own_root = absolute(&self.root)?;
         for change in &mut input.changes {
@@ -157,6 +274,8 @@ impl HistoryStore {
         }
         let _lock = self.lock()?;
         let mut state = self.load()?;
+        if !current(&state)? { return Ok(Vec::new()); }
+        let scope = self.resolve_scope(&state, &scope);
         // Maintain older versions before this publication so the entries returned by a
         // successful operation cannot be immediately removed by its own compaction.
         if state
@@ -177,7 +296,10 @@ impl HistoryStore {
         let mut entries = Vec::new();
         for (ordinal, change) in input.changes.into_iter().enumerate() {
             let original = change.previous_path.as_deref().unwrap_or(&change.path);
-            let current = state.current(&scope, original);
+            let current = self.current_for_path(&state, &scope, original).or_else(|| {
+                (change.kind == ChangeKind::Moved).then(|| state.current(&scope, &change.path)).flatten()
+                    .filter(|(_, file)| file.aliases.iter().any(|alias| same_path(alias, original)))
+            });
             let object = objects::digest(&change.bytes);
             if change.kind == ChangeKind::Snapshot
                 && !matches!(
@@ -236,6 +358,7 @@ impl HistoryStore {
                 version: 1,
                 sequence,
                 entries: entries.clone(),
+                scope_aliases: Vec::new(),
             };
             publish_json(
                 &self.root.join("events"),
@@ -252,6 +375,7 @@ impl HistoryStore {
         let scope = absolute(scope)?;
         let path = absolute(path)?;
         let state = self.load()?;
+        let scope = self.resolve_scope(&state, &scope);
         let identities: HashSet<_> = state
             .files
             .iter()
@@ -275,9 +399,9 @@ impl HistoryStore {
         let _lock = self.lock()?;
         let scope = absolute(scope)?;
         let directory = directory.map(absolute).transpose()?;
-        Ok(self
-            .load()?
-            .entries
+        let state = self.load()?;
+        let scope = self.resolve_scope(&state, &scope);
+        Ok(state.entries
             .into_iter()
             .rev()
             .filter(|entry| {
@@ -387,6 +511,7 @@ impl HistoryStore {
                 objects::path(&self.root, &entry.object)?;
                 state.apply(entry);
             }
+            state.scope_aliases.extend(group.scope_aliases);
             state.sequence = group.sequence;
         }
         Ok(state)

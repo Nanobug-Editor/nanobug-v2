@@ -368,6 +368,7 @@ impl Workspace {
             use std::io::Write;
             file.write_all(bytes)?;
             file.sync_all()?;
+            nanobug::filesystem::changes::record_changed(path);
         }
         self.projects.select(tab);
         let now = self.scroll_epoch.elapsed().as_secs_f64();

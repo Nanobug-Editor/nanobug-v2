@@ -35,6 +35,8 @@ let layout = view.append_to(&mut panel.panes);
 
 ## 身份、动作与宿主职责
 
+磁盘冲突入口位于 `grid/windows/file_conflict/`，复用同一双栏/三栏组件；`grid/workspace/file_changes/conflict.rs` 负责捕获当前草稿、真实磁盘版本及共同基线，处理保留、采用和合并。来源是固定快照，不订阅后续磁盘变化。应用决定前仍校验缓冲与磁盘版本，过期决定不写入；合并结果经文档正常编辑接口形成可撤销操作。组件本身不访问文件系统或决定覆盖策略。
+
 - `ComparisonPane` 保留调用方的 pane ID、标题、文档 ID、文本 revision、路径、焦点回调及按键绑定。来源窗口强制只读，清除 draft 和编辑回调。
 - `ComparisonFooter` 接受按钮、按键绑定、独立 pane ID 和 1–8 行高度，复用 `PaneWithFooter` 将操作放入窗口边框内部。助记键文案和业务动作由调用方提供。
 - `ComparisonView` 返回布局子树及其引用的 panes，可通过 `append_to` 嵌入现有布局。父 panel 的 ID、revision、focus、notice、menu、锁定和 Escape 行为仍由调用方维护。

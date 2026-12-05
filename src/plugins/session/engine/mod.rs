@@ -1,6 +1,8 @@
 //! Own plugin children, live project instances, install transitions and editor replies.
 
 mod actions;
+mod file_changes;
+pub use file_changes::{FileSubscriptions, LanguageFileSubscriptions};
 mod assets;
 mod builtin_syntax;
 mod events;
@@ -565,6 +567,7 @@ impl Engine {
             }
         }
         self.sync_builtin_syntax();
+        self.publish_file_subscriptions();
         self.sync_analyzers();
         self.sync_guest_diagnostics();
         self.sync_file_previews();

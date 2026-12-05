@@ -196,7 +196,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.file_history.window.is_some() && self.native_plugin_click(event, window, cx) {
+        if self.builtin_native_open() && self.native_plugin_click(event, window, cx) {
             cx.stop_propagation();
             return;
         }

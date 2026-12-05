@@ -120,6 +120,11 @@ pub(super) struct Refresh {
 }
 
 pub(super) struct Live {
+    /// Replaced only by a successfully decoded, authorized response from this instance.
+    pub(super) file_watches: Vec<nanobug_plugin_sdk::files::Watch>,
+    pub(super) file_revision: u64,
+    pub(super) file_reply: u64,
+    pub(super) file_pending: Option<nanobug_plugin_sdk::files::Batch>,
     pub(super) module: Module,
     pub(super) opened: bool,
     pub(super) last: Option<Signature>,
@@ -347,6 +352,7 @@ impl Engine {
                 .instances
                 .entry(key.instance.clone())
                 .or_insert_with(|| Live {
+                    file_watches: Vec::new(), file_revision: 0, file_reply: 0, file_pending: None,
                     module,
                     opened: false,
                     last: None,
@@ -698,6 +704,7 @@ impl Engine {
                 continue;
             };
             let refreshed_document = matches!(event, PluginEvent::DocumentChanged);
+            let refreshed_files = matches!(event, PluginEvent::FilesChanged { .. });
             let refreshed_settings = matches!(event, PluginEvent::SettingsChanged);
             let resync_canvas = matches!(event, PluginEvent::CanvasResync);
             let document = self.active_document(&key);
@@ -753,6 +760,7 @@ impl Engine {
                 if resync_canvas {
                     self.frames.resync_sent(&key);
                 }
+                if refreshed_files { live.file_pending = None; }
                 live.refresh = Some(Refresh {
                     observed,
                     document: refreshed_document,
@@ -894,6 +902,9 @@ impl Engine {
                 return Some(PluginEvent::SettingsChanged);
             }
             prior.4 = settings_revision;
+        }
+        if live.settings_error.is_none() && let Some(batch) = &live.file_pending {
+            return Some(PluginEvent::FilesChanged { batch: batch.clone() });
         }
         if (!interactive && !presents_document)
             || live.settings_error.is_some() && !live.module.settings_ui

@@ -1413,8 +1413,10 @@ impl WorkspaceTabs {
 
     /// Reconcile buffers and update standalone labels after filesystem changes.
     pub(super) fn apply_path_changes(&mut self, changes: &[PathChange]) {
+        nanobug::filesystem::changes::record_path_changes(changes);
         let mut labels_changed = false;
         for project in self.iter_mut() {
+            project.reconcile_detached_paths(changes);
             let file = project.manager.is_none();
             let previous = file.then(|| project.editor.vim().doc.path.clone());
             let panes = project.editors().map(|(pane, _)| pane).collect::<Vec<_>>();

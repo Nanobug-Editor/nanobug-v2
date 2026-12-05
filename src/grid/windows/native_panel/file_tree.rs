@@ -353,7 +353,11 @@ mod tests {
                     actual.set_theme_component(ThemeComponent::ExplorerTree);
                     for (y, tree_row) in tree.visible_rows(0, body.h) {
                         if tree_row.id() == 0 {
-                            // Explorer paints the configured root in its fixed strip.
+                            // The project's configured root scrolls with the rest of the tree.
+                            let slot = tree_row.content_columns(body.w.saturating_sub(1), 6);
+                            actual.tree_row(y, &tree_row, slot, |frame, slot| {
+                                frame.label(y, slot, &rows[0].text, crate::ui::theme::GOLD, &spacing);
+                            });
                             continue;
                         }
                         assert!(paint_row(

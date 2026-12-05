@@ -23,6 +23,9 @@ pub(crate) use mark_modifiers::MarkEdit;
 pub use mark_modifiers::{MarkModifiers, current_mark_modifiers, with_mark_modifiers};
 pub use recovery::RecoveryDraft;
 use sha2::{Digest, Sha256};
+use crate::filesystem::changes::DiskVersion;
+mod external;
+pub use external::DiskUpdate;
 pub use signs::{SignGroup, SignPlacement};
 use std::{
     borrow::Cow,
@@ -54,20 +57,6 @@ pub fn display_width_with_tabstop(text: &str, column: usize, tabstop: usize) -> 
             ch.width().max(1)
         }
     }) - column
-}
-
-/// Disk contents expected independently by each document that opens a named path.
-#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-enum DiskVersion {
-    /// A named buffer for a file that did not exist at open time.
-    Missing,
-    /// Exact length and fingerprint of the bytes read or written at this path.
-    Saved {
-        /// Byte length, including any BOM and the original line endings.
-        length: u64,
-        /// SHA-256 of those exact bytes.
-        digest: [u8; 32],
-    },
 }
 
 /// One editable view of a buffer, with its own caret and folding state.
@@ -214,6 +203,11 @@ impl Document {
             length: bytes.len() as u64,
             digest: Sha256::digest(&bytes).into(),
         };
+        Self::from_versioned_bytes(path, bytes, version)
+    }
+
+    /// Decode `bytes` already checked as `version` for `path`, without hashing on the UI thread.
+    fn from_versioned_bytes(path: PathBuf, bytes: Vec<u8>, version: DiskVersion) -> Result<Self> {
         let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
         let history_baseline = Arc::new(bytes.clone());
         let text = String::from_utf8(bytes).context(i18n::text("document.requires_utf8"))?;
@@ -345,9 +339,6 @@ impl Document {
             }
             return Ok(None);
         }
-        if self.noticed_disk_version == Some(actual) {
-            return Ok(None);
-        }
         self.noticed_disk_version = Some(actual);
         self.publish_content();
         Ok(Some(actual == DiskVersion::Missing))
@@ -368,7 +359,19 @@ impl Document {
             self.replace_file_contents(fresh);
             return Ok(());
         }
+        self.apply_loaded_text(fresh);
+        Ok(())
+    }
+
+    /// Accept prepared text `fresh` while retaining identity, undo and valid caret coordinates.
+    fn apply_loaded_text(&mut self, fresh: Self) {
         self.history_before_reload();
+        self.adopt_observed_text(fresh);
+        self.history_after_reload();
+    }
+
+    /// Publish prepared disk text without storage I/O; the unified history feed archives it.
+    fn adopt_observed_text(&mut self, fresh: Self) {
         let (row, column) = self.location(self.cursor);
         if self.text != fresh.text {
             self.replace(0..self.text.len(), &fresh.text, true);
@@ -383,8 +386,6 @@ impl Document {
         self.noticed_disk_version = None;
         self.cursor = self.offset(row, column);
         self.publish_content();
-        self.history_after_reload();
-        Ok(())
     }
 
     /// Release an unloaded buffer's contents and undo while keeping its file identity.
@@ -841,6 +842,9 @@ fn write_contents(
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
+    }
+    if let Ok(version) = &result {
+        crate::filesystem::changes::record_write(path, *version);
     }
     result.with_context(error_context)
 }

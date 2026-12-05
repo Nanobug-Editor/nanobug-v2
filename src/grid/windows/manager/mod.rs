@@ -7,6 +7,7 @@ mod session;
 pub(in crate::grid) mod shortcuts;
 mod tree;
 mod view;
+mod observation;
 
 pub(in crate::grid) use input::ManagerCommand;
 use nanobug::filesystem::{FileTransfers, TransferKind};
@@ -23,6 +24,8 @@ pub(in crate::grid) use tree::{Entry, Explorer};
 pub(in crate::grid) struct ManagerWindow {
     /// Lazily expanded tree rooted at the current project.
     tree: Explorer,
+    /// Navigation epoch is separate from the tree's content publication revision.
+    observation_epoch: std::cell::Cell<(u64, u64)>,
     /// Clipboard and undo history for filesystem pastes.
     transfers: FileTransfers,
     /// Continuous vertical viewport position.
@@ -48,6 +51,7 @@ impl ManagerWindow {
     pub(in crate::grid) fn new(project: PathBuf) -> Self {
         Self {
             tree: Explorer::new(project),
+            observation_epoch: Default::default(),
             transfers: FileTransfers::default(),
             scroll: GridView::default(),
             count: 0,

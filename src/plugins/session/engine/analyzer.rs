@@ -28,6 +28,8 @@ use std::{
 
 /// One running server and its versioned documents for a live language module.
 pub(super) struct Binding {
+    file_watches: Vec<rust_analyzer::watch_files::WatchPattern>,
+    file_revision: u64,
     root: PathBuf,
     /// Adapter selected by the current package manifest.
     kind: Server,
@@ -184,6 +186,7 @@ impl Engine {
                         Err(error) => (None, LanguageServerPhase::Failed, Some(error.to_string())),
                     };
                     Binding {
+                        file_watches: Vec::new(), file_revision: 0,
                         root,
                         kind: server_kind,
                         automatic_exclusions,
@@ -519,6 +522,9 @@ impl Engine {
             return;
         };
         match event {
+            Event::FileWatches(watches) => { binding.file_watches = watches; binding.file_revision += 1; },
+            Event::FileWatchOverflow => { binding.file_revision += 1; },
+            Event::FileWatchRestricted(count) => { self.log(&key.namespace, &format!("{count} watched-file patterns outside the project read scope were omitted")); },
             Event::Phase(phase) => binding.phase = phase,
             Event::Response { id, result } => {
                 let Some(call) = binding.calls.remove(&id) else {
@@ -631,6 +637,22 @@ impl Engine {
                 self.log(&key.namespace, &error);
             }
         }
+    }
+}
+
+impl Binding {
+    /// Failed or stopped processes no longer retain observations.
+    pub(super) fn file_subscriptions(&self) -> Option<super::LanguageFileSubscriptions> {
+        if self.file_watches.is_empty() || self.error.is_some() || self.server.is_none() { return None; }
+        Some(super::LanguageFileSubscriptions { server: self.server_id, revision: self.file_revision,
+            patterns: self.file_watches.iter().map(|watch| watch.interest.clone()).collect() })
+    }
+}
+
+impl Engine {
+    pub(super) fn receive_language_files(&self, key: &Key, server: u64, revision: u64, changes: Vec<crate::filesystem::changes::ScopeChange>) {
+        if let Some(binding) = self.analyzers.get(key).filter(|binding| binding.server_id == server && binding.file_revision == revision)
+            && let Some(server) = &binding.server { server.changed_files(changes); }
     }
 }
 
@@ -843,6 +865,7 @@ mod tests {
         engine.analyzers.insert(
             key.clone(),
             Binding {
+                file_watches: Vec::new(), file_revision: 0,
                 root: engine.projects[&project].root.clone(),
                 kind: Server::Typescript,
                 automatic_exclusions: Arc::default(),

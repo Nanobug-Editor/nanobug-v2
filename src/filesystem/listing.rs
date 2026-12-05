@@ -7,6 +7,7 @@ use std::{
 };
 
 /// Filesystem facts without tree expansion, selection or icon state.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectoryEntry {
     /// Visible path returned by the directory read.
     pub path: PathBuf,
@@ -24,41 +25,31 @@ pub struct DirectoryOptions {
 }
 
 /// Read `directory`, applying `options` and `include_file`, then sort directories before files.
-/// Return at most 10,000 entries; unreadable individual entries are skipped as in the tree.
+/// Retain at most 10,000 entries; an incomplete read is an error, never an authoritative deletion.
 pub fn read_directory(
     directory: &Path,
     options: DirectoryOptions,
     include_file: impl Fn(&Path) -> bool,
 ) -> anyhow::Result<Vec<DirectoryEntry>> {
-    let mut children: Vec<_> = fs::read_dir(directory)?
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            !options.hide_transfer_staging
-                || !entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(STASH_PREFIX)
-        })
-        .filter_map(|entry| {
-            let kind = entry.file_type().ok()?;
-            let path = entry.path();
-            let directory = kind.is_dir()
-                || options.follow_directory_links && kind.is_symlink() && path.is_dir();
-            (directory || include_file(&path)).then_some(DirectoryEntry { path, directory })
-        })
-        .collect();
-    children.sort_by_key(|entry| {
-        (
-            !entry.directory,
-            entry
-                .path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_lowercase(),
-        )
-    });
-    children.truncate(10_000);
+    // Keep the first 10,000 sorted entries while scanning, instead of allocating the whole directory.
+    let mut children = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if options.hide_transfer_staging && entry.file_name().to_string_lossy().starts_with(STASH_PREFIX) { continue; }
+        let kind = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let path = entry.path();
+        let directory = kind.is_dir() || options.follow_directory_links && kind.is_symlink() && path.is_dir();
+        if !directory && !include_file(&path) { continue; }
+        let key = (!directory, entry.file_name().to_string_lossy().to_lowercase(), path.clone());
+        if children.len() == 10_000 && children.last_key_value().is_some_and(|(last, _)| &key >= last) { continue; }
+        children.insert(key, DirectoryEntry { path, directory });
+        if children.len() > 10_000 { children.pop_last(); }
+    }
+    let children = children.into_values().collect();
     Ok(children)
 }
 

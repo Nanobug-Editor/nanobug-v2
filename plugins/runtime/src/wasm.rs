@@ -139,6 +139,8 @@ impl Guest {
     fn call(&mut self, input: &Input, fuel: u64) -> Result<nanobug_plugin_sdk::Output> {
         let bytes = serde_json::to_vec(input)?;
         let native = input.has_native_panel_budget();
+        let file_changes = input.file_changes_contract.as_deref() == Some(nanobug_plugin_sdk::files::CONTRACT);
+        ensure!(!matches!(input.event, PluginEvent::FilesChanged { .. }) || file_changes, "File events require the negotiated contract");
         let restore = input.ui_state_enabled && matches!(input.event, PluginEvent::Open);
         if let Some(state) = &input.ui_state {
             ensure!(restore, "UI state is only supplied during initialization");
@@ -173,6 +175,10 @@ impl Guest {
         self.free
             .call(&mut self.store, (address as i32, count as i32))?;
         let mut decoded: nanobug_plugin_sdk::Output = serde_json::from_slice(&output).context("invalid WASM response JSON")?;
+        if let Some(watches) = &decoded.file_subscriptions {
+            ensure!(file_changes, "File subscriptions require the negotiated contract");
+            nanobug_plugin_sdk::files::validate(watches).map_err(anyhow::Error::msg)?;
+        }
         if !decoded.validate_syntax_wire_budget(input.syntax_highlighting, count).map_err(anyhow::Error::msg)? {
             decoded.validate_state_wire_budget(native, input.ui_state_enabled, count).map_err(anyhow::Error::msg)?;
         }

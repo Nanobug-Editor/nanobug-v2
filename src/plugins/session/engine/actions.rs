@@ -5,6 +5,8 @@ use super::*;
 impl Engine {
     pub(super) fn action(&mut self, action: Action) {
         match action {
+            Action::LanguageFilesChanged { key, server, revision, changes } => self.receive_language_files(&key, server, revision, changes),
+            Action::FilesChanged { key, generation, revision, root, batch } => self.receive_file_changes(key, generation, revision, root, batch),
             Action::HighlightSyntax { project, request, reply } => {
                 self.highlight_syntax(project, request, preview_syntax::Answer::Public(reply));
             }

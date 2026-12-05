@@ -407,6 +407,7 @@ fn exercise(
         canvas_sync: None,
         ui_state_enabled: false,
         ui_state: None,
+        file_changes_contract: None,
         native_panel_contract: None,
         open_documents: Vec::new(),
     };
@@ -628,6 +629,7 @@ fn release_python_explicit_filetype_with_no_extension() {
         canvas_sync: None,
         ui_state_enabled: false,
         ui_state: None,
+        file_changes_contract: None,
         native_panel_contract: None,
         open_documents: Vec::new(),
     };

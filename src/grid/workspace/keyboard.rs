@@ -616,7 +616,7 @@ impl Workspace {
         let project = self.projects.active_project();
         let modal_open = self.modal_open();
         let windows = !modal_open && !self.plugins.owns_input()
-            && self.file_history.window.is_none() && project.is_some();
+            && !self.builtin_native_open() && project.is_some();
         #[cfg(feature = "plugin-probe")]
         let windows = windows && !self.probe_has_focus();
         let editor = windows
@@ -691,7 +691,7 @@ impl Workspace {
             self.repaint_settings(window, cx);
             return;
         }
-        if self.file_history.window.is_some() && self.native_plugin_text(text, window, cx) {
+        if self.builtin_native_open() && self.native_plugin_text(text, window, cx) {
             return;
         }
         if self.terminal_keys_active() {
@@ -821,7 +821,7 @@ impl Workspace {
             self.settings_key(event, window, cx);
             return;
         }
-        if self.file_history.window.is_some() {
+        if self.builtin_native_open() {
             if self.native_plugin_key(event, window, cx) {
                 cx.stop_propagation();
             }
@@ -911,7 +911,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_history.window.is_some() {
+        if self.builtin_native_open() {
             if self.native_plugin_key(event, window, cx) {
                 cx.stop_propagation();
             }

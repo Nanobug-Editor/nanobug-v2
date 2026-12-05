@@ -35,7 +35,7 @@ impl ManagerWindow {
             }
             Err(error) => format!("{error:#}"),
         };
-        if let Err(error) = self.tree.refresh() {
+        if let Err(error) = self.refresh() {
             message.push_str(" · ");
             message.push_str(&i18n::format(
                 "manager.refresh_failed",

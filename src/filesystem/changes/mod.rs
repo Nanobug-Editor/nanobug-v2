@@ -1,0 +1,20 @@
+//! Bounded native hints and on-demand disk observations, independent of windows and documents.
+
+mod committed;
+mod directory;
+mod identity;
+mod monitor;
+mod moves;
+mod pattern_worker;
+mod patterns;
+mod reader;
+mod scopes;
+mod snapshot;
+pub use moves::VerifiedMove;
+pub use patterns::{PatternInterest, PatternObservation};
+pub use scopes::{ScopeChange, ScopeChangeKind, ScopeInterest, ScopeObservation};
+
+pub use committed::{CommittedChange, record_changed, record_path_changes, record_write};
+pub use directory::{DirectoryInterest, DirectoryObservation};
+pub use monitor::{ChangeBatch, FileMonitor, MonitorOptions};
+pub use snapshot::{DiskSnapshot, DiskVersion, FileObservation};

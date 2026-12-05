@@ -20,6 +20,7 @@ use gpui::{
     size, underline_y_offset,
 };
 pub(super) use images::image_revision;
+pub(in crate::grid) use images::{dependencies, invalidate, take_error};
 use images::{ImageState, Images};
 use std::{ops::Range, path::Path, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;

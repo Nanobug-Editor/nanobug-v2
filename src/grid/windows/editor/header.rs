@@ -110,6 +110,8 @@ impl EditorWindow {
             } else if buffer.vim.is_help() && path.is_none() {
                 label = i18n::text("vim_g.help_title").into();
             }
+            if doc.disk_missing() { label.push_str(i18n::text("file_sync.missing_marker")); }
+            else if doc.has_disk_conflict() { label.push_str(i18n::text("file_sync.conflict_marker")); }
             let icon = EntryIcon::for_path(path.unwrap_or_else(|| Path::new("")), false, false);
             Entry {
                 label,
