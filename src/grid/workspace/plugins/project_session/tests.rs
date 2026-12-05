@@ -79,7 +79,7 @@ fn restores_plugin_windows_without_replaying_prompt_or_draft() -> Result<()> {
                         .key(plugins.project_windows_scope.unwrap());
                     ensure!(new_key.instance.project != old_scope);
                     let frame = Surface {
-                        generation: 1,
+                        publication: None, generation: 1,
                         revision: 1,
                         frame: Arc::new(GridSurface {
                             input: Some("Input".into()),

@@ -5,6 +5,7 @@ mod components;
 mod cursor;
 mod geometry;
 mod graph;
+mod hatch;
 mod layer;
 mod outline;
 mod pane_geometry;
@@ -429,9 +430,23 @@ enum ThemeBackground {
     Hidden,
 }
 
+/// An authorized host document binding, not a copied buffer or a guest-addressable pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::grid) struct DocumentBinding {
+    pub opening: u64,
+    pub revision: u64,
+    pub syntax: u64,
+    /// Host-owned comparison alignment/fold generation, absent for ordinary text and prose.
+    pub comparison: Option<u64>,
+}
+
 /// One panel's derived character cells and decorations.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Frame {
+    /// Source identity advances independently of visible glyph changes or cursor movement.
+    document: Option<DocumentBinding>,
+    /// PTY opening and output generation; the visible cells remain a single retained resource.
+    terminal: Option<(u64, u64)>,
     /// Visible rows and any viewport-relative positions for their cells.
     rows: Vec<FrameRow>,
     /// Independent measured labels on each row.
@@ -440,10 +455,14 @@ pub struct Frame {
     first_row: usize,
     /// Icons painted over the cells and retained separately from text shaping.
     icons: Vec<RowIcon>,
+    /// One-cell Canvas controls, retained independently from text shaping and file icons.
+    checkboxes: Vec<(usize, usize, crate::ui::components::grid_checkbox::GridCheckbox)>,
     /// Guides and rules painted over the row tints, before the icons.
     guides: Vec<GuideSegment>,
     /// Colored topology paths sharing the list's viewport and fractional scrolling transform.
     graphs: Vec<graph::GraphPrimitive>,
+    /// Visible alignment gaps, coalesced into stripes without adding text to source documents.
+    hatches: Vec<Range<usize>>,
     /// Tapered badge edges painted over row tints.
     chevrons: Vec<RowChevron>,
     /// Path outlines whose geometry stays independent of the shaped rows.
@@ -492,6 +511,8 @@ impl Frame {
     /// Allocate `width` by `height` cells for the visible content starting at `first_row`.
     pub fn viewport(width: usize, height: usize, first_row: usize) -> Self {
         Self {
+            document: None,
+            terminal: None,
             rows: vec![
                 FrameRow {
                     cells: vec![Cell::default(); width],
@@ -502,8 +523,10 @@ impl Frame {
             labels: vec![Vec::new(); height],
             first_row,
             icons: Vec::new(),
+            checkboxes: Vec::new(),
             guides: Vec::new(),
             graphs: Vec::new(),
+            hatches: Vec::new(),
             chevrons: Vec::new(),
             outlines: Vec::new(),
             title_columns: 0..0,
@@ -515,6 +538,13 @@ impl Frame {
         }
     }
 
+    /// Bind a visible projection to the exact source and foreground layers used to derive it.
+    pub(in crate::grid) fn bind_document(&mut self, binding: DocumentBinding) {
+        self.document = Some(binding);
+    }
+
+    pub(in crate::grid) fn bind_terminal(&mut self, binding: (u64, u64)) { self.terminal = Some(binding); }
+
     /// Paint whole text graphemes within `columns` measured from the workspace grid origin.
     pub(in crate::grid) fn keep_whole_graphemes(&mut self, columns: Range<usize>) {
         self.whole_grapheme_columns = Some(columns);
@@ -523,6 +553,14 @@ impl Frame {
     /// Continue `row`'s `color` past the fixed right viewport edge by half a column.
     pub(in crate::grid) fn extend_row_tint(&mut self, row: usize, color: u32) {
         self.trailing_row_tints.push((row, color));
+    }
+
+    /// Inspect retained cells in rendering regressions, without exposing mutable frame storage.
+    #[cfg(test)]
+    pub(in crate::grid) fn row_text(&self, row: usize) -> String {
+        self.rows.get(row).map_or_else(String::new, |row| {
+            row.cells.iter().map(|cell| cell.text.as_str()).collect()
+        })
     }
 
     /// Apply the colors of `component` to this frame.
@@ -645,6 +683,29 @@ impl Frame {
         self.place_label(y, slot, text, spacing, style, |_| {
             CellPaint::new(color, 0, false)
         })
+    }
+
+    /// Paint `text` with `style` and `color`, inset within `slot` by fixed-point spacing units.
+    /// The right edge stays fixed; return the first grid column after the retained label.
+    pub(in crate::grid) fn inset_label(
+        &mut self,
+        y: usize,
+        slot: Range<usize>,
+        inset: usize,
+        text: &str,
+        color: u32,
+        spacing: &TextSpacing,
+        style: LabelStyle,
+    ) -> usize {
+        let Some(row) = self.rows.get(y) else { return slot.start; };
+        let width = slot.end.min(row.cells.len()).saturating_sub(slot.start) * UNITS_PER_COLUMN;
+        let Some(mut label) = Label::new(text, color, width.saturating_sub(inset), spacing, style) else {
+            return slot.start;
+        };
+        label.x = slot.start * UNITS_PER_COLUMN + inset;
+        let end = (label.x + label.width()).div_ceil(UNITS_PER_COLUMN);
+        self.labels[y].push(label);
+        end
     }
 
     /// Retain one measured label with Ex styles at source byte offsets.
@@ -864,9 +925,14 @@ impl Frame {
 
     /// Place `icon` at `column`, vertically centered within `row`.
     pub fn icon(&mut self, column: usize, row: usize, icon: Icon) {
+        self.inset_icon(column, row, icon, 0);
+    }
+
+    /// Place `icon` on `row`, offset from `column` by fixed-point text spacing `inset`.
+    pub(in crate::grid) fn inset_icon(&mut self, column: usize, row: usize, icon: Icon, inset: usize) {
         self.icons.push(RowIcon {
             column,
-            offset_x: 0,
+            offset_x: inset as isize,
             row,
             icon,
             placement: IconPlacement::Default,

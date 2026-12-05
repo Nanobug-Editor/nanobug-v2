@@ -2,7 +2,47 @@
 use super::*;
 use crate::grid::render::pane_border_offsets;
 use crate::ui::{components::grid_file_row::FileRowState, theme::ThemeComponent};
+
+/// Overlay a bounded hint on empty host text, without altering drafts or IME composition.
+fn paint_placeholder(
+    frame: &mut Frame,
+    editor: &EditorWindow,
+    area: Rect,
+    hint: &str,
+    spacing: &TextSpacing,
+) {
+    if !hint.is_empty() && editor.vim().doc.text.is_empty() && editor.composition().is_empty() {
+        frame.styled_label(
+            0,
+            0..editor.text_area(area).w,
+            hint,
+            TEXT,
+            spacing,
+            LabelStyle::Dimmed,
+        );
+    }
+}
+
 impl NativePanel {
+    /// Read the retained text layer without rebuilding it, for first-frame input regressions.
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn rendered_text_row(
+        &self,
+        pane: &str,
+        row: usize,
+        cx: &App,
+    ) -> Option<String> {
+        Some(
+            self.panes
+                .get(pane)?
+                .layers
+                .as_ref()?
+                .text
+                .read(cx)
+                .row_text(row),
+        )
+    }
+
     /// Fixed headings from the actual retained chrome layer, excluding scrolling row labels.
     #[cfg(all(test, windows))]
     pub(in crate::grid) fn rendered_header_labels(
@@ -123,7 +163,7 @@ impl NativePanel {
                 let visible = body.h + usize::from(state.scroll.y().fraction() > 0.);
                 super::graph::occupied_lanes(
                     list_rows
-                        .unwrap_or(&[])
+                        .unwrap_or_default()
                         .iter()
                         .skip(state.scroll.y().first_cell())
                         .take(visible),
@@ -135,21 +175,18 @@ impl NativePanel {
                 text: cx.new(|_| RenderPanel::new(metrics)),
             });
             let selected = pane.id == self.focus && !modal;
-            // Reference lists may retain their browsing context without a second cursor or active border.
+            // Context lists retain their selected row without a second cursor or active border.
             let row_selected =
                 selected || (!modal && self.frame.retained_selections.contains(&pane.id));
             if let Content::Buttons { items } = &pane.content {
                 let mut frame = Frame::new(area.w, area.h);
                 for slot in buttons(items).trailing(0..area.w, 0..area.h, 1, spacing) {
-                    frame.button(
+                    frame.button_enabled(
                         slot.row,
                         &slot,
-                        if items[slot.action].disabled {
-                            MUTED
-                        } else {
-                            TEXT
-                        },
+                        TEXT,
                         spacing,
+                        !items[slot.action].disabled,
                     );
                 }
                 layers.chrome.update(cx, |panel, cx| panel.set(frame, cx));
@@ -175,6 +212,15 @@ impl NativePanel {
                     editor_area.x + editor_area.w,
                     mappings,
                 );
+                if let Content::Text { document } = &pane.content {
+                    paint_placeholder(
+                        &mut frames.text,
+                        editor,
+                        editor_area,
+                        &document.placeholder,
+                        spacing,
+                    );
+                }
                 frames.chrome = Frame::new(area.w, area.h);
                 frames.chrome.border(&pane.title, selected, false, spacing);
                 let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
@@ -265,10 +311,12 @@ impl NativePanel {
                         .as_ref()
                         .map(|tree| tree.visible_rows(first, body.h));
                     for (offset, row) in rows.iter().skip(first).take(body.h + 1).enumerate() {
+                        let overlay = self.frame.row_overlays.get(&pane.id).map(|states| states.row(first + offset, row));
+                        let row = overlay.as_deref().unwrap_or(row);
                         if let Some((_, tree_row)) = tree_rows.as_mut().and_then(Iterator::next) {
                             if selected
                                 && state.selected.as_ref() == Some(&row.id)
-                                && let Some((columns, preview)) = file_tree::name_preview(
+                                && let Some((columns, preview, inset)) = file_tree::name_preview(
                                     body.w,
                                     right.saturating_sub(body.x),
                                     row,
@@ -283,6 +331,8 @@ impl NativePanel {
                                     h: 1,
                                 };
                                 let mut bounds = area.pixels(metrics);
+                                bounds.origin.x += gpui::px(inset as f32
+                                    / crate::ui::text::UNITS_PER_COLUMN as f32 * metrics.cw);
                                 bounds.origin.y -=
                                     gpui::px(state.scroll.y().fraction() * metrics.lh);
                                 let viewport = body.pixels(metrics);
@@ -488,4 +538,110 @@ pub(super) fn buttons(items: &[MenuItem]) -> BorrowedButtonRow<'_, usize> {
             .enumerate()
             .map(|(index, item)| (index, BorrowedMnemonic::parse(&item.label))),
     )
+}
+
+#[cfg(test)]
+mod placeholder_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// Real host drafts and transient IME text control the overlay, even before the guest catches up.
+    #[test]
+    fn placeholder_tracks_live_draft_without_editing_document() {
+        let spacing = TextSpacing::new(
+            Arc::new(gpui::NoopTextSystem::new()),
+            gpui::FontId(0),
+            16.,
+            9.,
+        );
+        let area = Rect {
+            x: 0,
+            y: 0,
+            w: 30,
+            h: 8,
+        };
+        let mut declaration: Panel = serde_json::from_value(json!({
+            "id":"input", "focus":"commit", "layout":{"type":"pane","id":"commit"},
+            "panes":[{"id":"commit","title":"Commit","content":{"type":"text","document":{
+                "id":"message","draft":true,"placeholder":"暂无文件更改","presentation":{"gutter":"hidden"}
+            }}}]
+        })).unwrap();
+        let mut panel = NativePanel::new(&declaration, 1, "");
+        let paint = |panel: &NativePanel| {
+            let editor = panel.panes["commit"].editor.as_ref().unwrap();
+            let Content::Text { document } = &panel.frame.panes[0].content else {
+                panic!()
+            };
+            let mut frame = Frame::new(30, 8);
+            paint_placeholder(&mut frame, editor, area, &document.placeholder, &spacing);
+            frame
+        };
+        let expected = |text: &str| {
+            let mut frame = Frame::new(30, 8);
+            frame.styled_label(0, 0..28, text, TEXT, &spacing, LabelStyle::Dimmed);
+            frame
+        };
+        assert!(paint(&panel) == expected("暂无文件更改"));
+        assert!(panel.editor().unwrap().vim().doc.text.is_empty());
+        assert_eq!(panel.editor().unwrap().vim().doc.revision, 0);
+
+        // Repository metadata can change with the same document revision and identity.
+        declaration.revision += 1;
+        let Content::Text { document } = &mut declaration.panes[0].content else {
+            panic!()
+        };
+        document.placeholder = "请输入描述".into();
+        panel.sync(&declaration, 1, "");
+        assert!(paint(&panel) == expected("请输入描述"));
+
+        let editor = panel
+            .panes
+            .get_mut("commit")
+            .unwrap()
+            .editor
+            .as_mut()
+            .unwrap();
+        editor.composition_mut().mark(None, "输入", None);
+        assert!(paint(&panel) == Frame::new(30, 8));
+        panel
+            .panes
+            .get_mut("commit")
+            .unwrap()
+            .editor
+            .as_mut()
+            .unwrap()
+            .composition_mut()
+            .clear();
+        assert!(paint(&panel) == expected("请输入描述"));
+
+        // A durable draft wins over the empty text in a newly received guest declaration.
+        panel = NativePanel::new(&declaration, 1, "saved draft");
+        assert!(paint(&panel) == Frame::new(30, 8));
+        assert_eq!(panel.editor().unwrap().vim().doc.text, "saved draft");
+        let editor = panel
+            .panes
+            .get_mut("commit")
+            .unwrap()
+            .editor
+            .as_mut()
+            .unwrap();
+        editor.edit(|vim, _| {
+            vim.doc.replace(0..vim.doc.text.len(), "", true);
+            nanobug::vim::Action::None
+        });
+        assert!(paint(&panel) == expected("请输入描述"));
+        let editor = panel
+            .panes
+            .get_mut("commit")
+            .unwrap()
+            .editor
+            .as_mut()
+            .unwrap();
+        editor.edit(|vim, _| {
+            vim.doc.replace(0..0, "typed draft", true);
+            nanobug::vim::Action::None
+        });
+        assert!(paint(&panel) == Frame::new(30, 8));
+        assert_eq!(panel.editor().unwrap().vim().doc.text, "typed draft");
+    }
 }

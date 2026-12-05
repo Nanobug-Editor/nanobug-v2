@@ -22,18 +22,26 @@ impl ManagerWindow {
         first_click: Option<PathBuf>,
         now: f64,
     ) -> Option<ManagerSelection> {
-        let hit = self.tree.visible.hit(
-            Self::body(area).pixels(metrics),
+        let displayed = self.publication.borrow().displayed();
+        let geometry = displayed.as_ref().map_or(&self.tree.visible, |snapshot| snapshot.data.geometry.as_ref());
+        let (body, metrics, scroll) = displayed.as_ref().map_or((Self::body(area).pixels(metrics), metrics, self.scroll.y().position()),
+            |snapshot| (snapshot.body, snapshot.metrics, snapshot.scroll));
+        let hit = geometry.hit(
+            body,
             event.position,
             metrics.lh,
-            self.scroll.y().position(),
+            scroll,
         )?;
-        let entry = &self.tree.entries[hit.id];
+        let index = if let Some(snapshot) = &displayed {
+            let entry = snapshot.data.entries.get(hit.id)?;
+            self.tree.entries.iter().position(|current| current.path == entry.path && current.directory == entry.directory)?
+        } else { hit.id };
+        let entry = &self.tree.entries[index];
         let activate = event.click_count == 2 && first_click.as_ref() == Some(&entry.path);
         if event.click_count == 1 {
             self.click = Some(entry.path.clone());
         }
-        self.tree.selected = hit.id;
+        self.tree.selected = index;
         if !hit.pinned {
             self.scroll.y_mut().snap(hit.aligned_first, now);
         }

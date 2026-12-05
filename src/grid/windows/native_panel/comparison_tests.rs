@@ -2,9 +2,165 @@
 
 use super::*;
 use nanobug_plugin_sdk::{
-    comparison::{ComparisonPane, three_way},
+    comparison::{ComparisonPane, three_way, two_way},
     panel::TextDocument,
 };
+
+/// Exercise real SDK columns, inward gutters and native layout with long matching source lines.
+fn two_way_frame(new_lines: usize, old_lines: usize) -> Panel {
+    let source = |lines: usize| {
+        (0..lines)
+            .map(|_| "0123456789".repeat(16))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let new = source(new_lines);
+    let old = source(old_lines);
+    let diff = nanobug_comparison::compare(&old, &new);
+    let pane = |id: &str, text| {
+        ComparisonPane::new(
+            id,
+            id,
+            TextDocument {
+                id: id.into(),
+                text,
+                ..Default::default()
+            },
+        )
+    };
+    let view = two_way(pane("new", new), pane("old", old), &diff.rows, "diff")
+        .with_unchanged_folding("Alt+z", 3);
+    Panel {
+        id: "equal-width".into(),
+        focus: Some("new".into()),
+        layout: view.layout,
+        panes: view.panes,
+        ..Default::default()
+    }
+}
+
+/// Odd viewport widths must not give one comparison source an extra visible character.
+#[test]
+fn comparison_columns_show_equal_character_counts_at_every_width() {
+    let mut panel = NativePanel::new(&two_way_frame(100, 100), 1, "");
+    for width in 0..210 {
+        panel.layout(Rect {
+            x: 3,
+            y: 2,
+            w: width,
+            h: 20,
+        });
+        let text = |id: &str| {
+            panel.panes[id]
+                .editor
+                .as_ref()
+                .unwrap()
+                .text_area(panel.editor_area(id).unwrap())
+        };
+        assert_eq!(
+            panel.editor_area("new").unwrap().w,
+            panel.editor_area("old").unwrap().w
+        );
+        assert_eq!(text("new").w, text("old").w, "viewport width {width}");
+    }
+}
+
+/// Different source line counts cannot steal text cells on only one side of a comparison.
+#[test]
+fn comparison_columns_reserve_equal_gutters_across_line_number_digit_boundaries() {
+    for (new_lines, old_lines) in [(100, 99), (999, 1000), (1000, 99)] {
+        let mut panel = NativePanel::new(&two_way_frame(new_lines, old_lines), 1, "");
+        panel.layout(Rect {
+            x: 3,
+            y: 2,
+            w: 101,
+            h: 20,
+        });
+        let text = |id: &str| {
+            panel.panes[id]
+                .editor
+                .as_ref()
+                .unwrap()
+                .text_area(panel.editor_area(id).unwrap())
+        };
+        assert_eq!(
+            text("new").w,
+            text("old").w,
+            "source lines {new_lines}/{old_lines}"
+        );
+    }
+}
+
+/// Folding and horizontal offsets preserve identical rendered columns and source hit positions.
+#[test]
+fn comparison_width_remains_equal_after_folding_and_horizontal_scroll() {
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
+    let metrics = Metrics {
+        origin: gpui::point(gpui::px(0.), gpui::px(0.)),
+        cw: 9.,
+        lh: 20.,
+        font_size: 16.,
+    };
+    let mut panel = NativePanel::new(&two_way_frame(1000, 999), 1, "");
+    for folded in [false, true, false] {
+        panel.layout(Rect {
+            x: 3,
+            y: 2,
+            w: 101,
+            h: 20,
+        });
+        if !panel.editor().unwrap().vim().doc.hidden_rows().is_empty() != folded {
+            panel.key(
+                &Keystroke::parse("alt-z").unwrap(),
+                &spacing,
+                Path::new("."),
+                0.,
+            );
+        }
+        for width in [100, 101, 102] {
+            panel.layout(Rect {
+                x: 3,
+                y: 2,
+                w: width,
+                h: 20,
+            });
+            for left in [0, 8] {
+                let mut rendered = Vec::new();
+                for id in ["new", "old"] {
+                    let area = panel.editor_area(id).unwrap();
+                    let editor = panel.panes.get_mut(id).unwrap().editor.as_mut().unwrap();
+                    editor.restore_native_view((0, 0), 0, left, 1000);
+                    let text = editor.text_area(area);
+                    for column in [0, text.w - 1] {
+                        let point = metrics.at((text.x + column) as f32, text.y as f32 + 0.5);
+                        let offset = editor.offset(point, area, metrics, &spacing);
+                        assert_eq!(editor.vim().doc.location(offset), (0, left + column));
+                    }
+                    let (_, content) = editor.content_frames(
+                        crate::grid::windows::WindowFrame {
+                            area,
+                            selected: false,
+                            modal_open: false,
+                            controls_hovered: false,
+                            spacing: &spacing,
+                        },
+                        |_| None,
+                    );
+                    rendered.push(content.row_text(0));
+                }
+                assert_eq!(
+                    rendered[0], rendered[1],
+                    "width {width}, folded {folded}, horizontal {left}"
+                );
+            }
+        }
+    }
+}
 
 /// Build the same three-source/result declaration used by Git and other comparison callers.
 fn merge_frame() -> Panel {

@@ -228,11 +228,12 @@ impl Terminal {
     }
 
     /// Produce PTY cells and an overscan line so fractional offsets remain clipped to `body`.
-    pub(in crate::grid) fn frame(&self, body: Rect, composition: &str) -> Frame {
+    pub(in crate::grid) fn frame(&self, body: Rect, composition: &str, opening: u64) -> Frame {
         let first = self.scroll.y().first_cell();
         let mut frame = Frame::viewport(body.w + 1, body.h + 1, first);
         frame.set_theme_component(ThemeComponent::Editor);
         let term = self.session.screen.lock();
+        frame.bind_terminal((opening, self.session.revision.load(std::sync::atomic::Ordering::Acquire)));
         let render = term.renderable_content();
         let left = self.scroll.x().first_cell().min(term.columns());
         let selection = self
@@ -706,7 +707,7 @@ mod tests {
             &mut *terminal.session.screen.lock(),
             b"\x1b[?1049h\x1b[H\x1b[93mfnm\x1b[97m\x1b[2m\x1b[3m ls\x1b[1;4H",
         );
-        let frame = terminal.frame(body, "");
+        let frame = terminal.frame(body, "", 1);
         let mut faint = HighlightStyle::default();
         faint.attributes.dim = true;
         assert_eq!(
@@ -721,7 +722,7 @@ mod tests {
         }
 
         vt.advance(&mut *terminal.session.screen.lock(), b"\x1b[m\x1b[37m ls");
-        let frame = terminal.frame(body, "");
+        let frame = terminal.frame(body, "", 1);
         for column in [4, 5] {
             assert_eq!(
                 frame.cell_paint_at(0, column),

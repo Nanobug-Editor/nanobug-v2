@@ -146,7 +146,9 @@ impl FocusedFile {
                     controls_hovered: false,
                     spacing,
                 };
-                let (gutter, frame) = editor.content_frames(context, |byte| colors.at(byte));
+                let (mut gutter, mut frame) = editor.content_frames(context, |byte| colors.at(byte));
+                editor.bind_document_frame(&mut gutter);
+                editor.bind_document_frame(&mut frame);
                 numbers.update(cx, |panel, cx| panel.set(gutter, cx));
                 frame
             }

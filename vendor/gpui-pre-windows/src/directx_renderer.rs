@@ -250,6 +250,8 @@ impl DirectXRenderer {
                 .swap_chain
                 .Present(0, DXGI_PRESENT(0))
         };
+        #[cfg(feature = "test-support")]
+        if result.0 == 0 { crate::presentation_trace::record(self.hwnd.0 as usize); }
         result.ok().context("Presenting swap chain failed")
     }
 

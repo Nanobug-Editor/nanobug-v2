@@ -21,7 +21,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -34,11 +34,16 @@ struct Events {
     sender: Sender<Event>,
     /// An exit is observable even if a burst of repaint notifications fills the channel.
     exited: Arc<AtomicBool>,
+    /// Output identity survives notification coalescing and is shared by all split views.
+    revision: Arc<AtomicU64>,
 }
 
 impl EventListener for Events {
     /// Publish actionable VT events while the desktop's frame loop owns their effects.
     fn send_event(&self, event: Event) {
+        if matches!(event, Event::Wakeup | Event::Exit) {
+            self.revision.fetch_add(1, Ordering::Release);
+        }
         if matches!(event, Event::Exit) {
             self.exited.store(true, Ordering::Release);
         }
@@ -117,6 +122,7 @@ struct TerminalSession {
     io: EventLoopSender,
     /// Worker-owned signal published after draining final PTY output.
     exited: Arc<AtomicBool>,
+    revision: Arc<AtomicU64>,
 }
 
 /// Independent presentation and input state for one view of a terminal buffer.
@@ -168,9 +174,11 @@ impl Terminal {
     ) -> anyhow::Result<(Self, Receiver<Event>)> {
         let (sender, receiver) = async_channel::bounded(64);
         let exit_signal = Arc::new(AtomicBool::new(false));
+        let revision = Arc::new(AtomicU64::new(1));
         let events = Events {
             sender,
             exited: exit_signal.clone(),
+            revision: revision.clone(),
         };
         let size = Size::new(columns, rows);
         #[cfg(windows)]
@@ -207,6 +215,7 @@ impl Terminal {
                     screen,
                     io,
                     exited: exit_signal,
+                    revision,
                 }),
                 size,
             ),

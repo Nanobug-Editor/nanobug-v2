@@ -364,15 +364,19 @@ pub(super) fn layer_element(
         clip,
     }: GridLayer,
     window: &Window,
+    cx: &gpui::App,
 ) -> Option<AnyElement> {
     if bounds.is_empty() {
         return None;
     }
-    Some(if let Some(clip) = clip {
+    let epoch = panel.read(cx).backdrop_revision();
+    let owner = panel.entity_id();
+    let content = if let Some(clip) = clip {
         clipped_entity(panel, bounds, clip, window).into_any_element()
     } else {
         panel.cached(positioned(bounds)).into_any_element()
-    })
+    };
+    Some(crate::ui::update::retained_epoch(owner, epoch, content))
 }
 
 /// Exclude `popup` from a retained `layer` while painting it in `window`.
@@ -381,12 +385,13 @@ fn layer_around_popup(
     layer: GridLayer,
     popup: Option<Bounds<Pixels>>,
     window: &Window,
+    cx: &gpui::App,
 ) -> Option<AnyElement> {
     let clip = layer.clip.unwrap_or(layer.bounds);
     let Some(popup) = popup.filter(|bounds| !clip.intersect(bounds).is_empty()) else {
-        return layer_element(layer, window);
+        return layer_element(layer, window, cx);
     };
-    Some(
+    Some(crate::ui::update::retained_epoch(layer.panel.entity_id(), layer.panel.read(cx).backdrop_revision(),
         div()
             .id(("popup-layer-underlay", layer.panel.entity_id()))
             .absolute()
@@ -418,7 +423,7 @@ fn layer_around_popup(
                     }),
             )
             .into_any_element(),
-    )
+    ))
 }
 
 /// Draw `entity` at its window-relative `bounds` through a fixed rectangular `clip`.
@@ -466,10 +471,16 @@ fn visible_regions(
 impl Render for Workspace {
     /// Compose the workspace with the active popup, if any.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.prepare_markdown_sources(cx) { self.refresh_panels(cx); }
         if self.update_display_scale(window, cx) || self.derive_layout(window) != self.layout {
             self.sync(window, cx);
         }
         self.flush_notifications(window, cx);
+        let mut manager_drawn = false;
+        if let Some(error) = self.projects.active_project().and_then(|project| project.manager.as_ref())
+            .and_then(|manager| manager.take_publication_error()) {
+            self.warn_file_change(error, window, cx);
+        }
         if !window.is_window_hovered() {
             self.set_controls_hover(None, cx);
         }
@@ -532,6 +543,9 @@ impl Render for Workspace {
             .then(|| self.start_layout())
             .flatten();
         let start = self.start_layers(start_layout);
+        let shell_scene = self.publish_shell_scene(layers, start, cx);
+        let layers = &shell_scene.layers;
+        let start = &shell_scene.start;
         let confirmation = self
             .editor_close_area()
             .or_else(|| self.remove_recent_project_area());
@@ -644,7 +658,7 @@ impl Render for Workspace {
             }
             root = root.child(dialog_backdrop(
                 &mut self.dialog_backdrop,
-                layers.iter().flatten().chain(&start),
+                layers.iter().flatten().chain(start),
                 outline,
                 self.glyphs.as_ref(),
                 (revision.finish(), |raster, window| {
@@ -690,7 +704,7 @@ impl Render for Workspace {
             root = root
                 .child(self.help.panel.clone().cached(positioned(grid)))
                 .children(self.help.keyboard_element(area, self.metrics))
-                .children(layer_element(body, window))
+                .children(layer_element(body, window, cx))
                 .child(
                     div()
                         .absolute()
@@ -806,7 +820,7 @@ impl Render for Workspace {
                         .enumerate()
                         .map(|(strip, region)| {
                             let visible =
-                                layers.iter().flatten().chain(&start).filter_map(|layer| {
+                                layers.iter().flatten().chain(start).filter_map(|layer| {
                                     let clip =
                                         region.intersect(&layer.clip.unwrap_or(layer.bounds));
                                     if clip.is_empty() {
@@ -817,10 +831,11 @@ impl Render for Workspace {
                                         bounds: layer.bounds,
                                         clip: Some(clip),
                                     };
+                                    manager_drawn |= layer.panel.entity_id() == self.manager_body.entity_id() && !layer.bounds.is_empty();
                                     if self.is_editor_text_panel(&layer.panel) {
-                                        layer_around_popup(layer, inline_popup_bounds, window)
+                                        layer_around_popup(layer, inline_popup_bounds, window, cx)
                                     } else {
-                                        layer_element(layer, window)
+                                        layer_element(layer, window, cx)
                                     }
                                 });
                             div()
@@ -902,14 +917,14 @@ impl Render for Workspace {
                     root = root.children(
                         menu.layers(area, self.metrics)
                             .into_iter()
-                            .filter_map(|layer| layer_element(layer, window)),
+                            .filter_map(|layer| layer_element(layer, window, cx)),
                     );
                 } else if let Some((history, area)) =
                     self.command_window.as_ref().zip(command_window)
                 {
                     root =
                         root.children(history.layers(area, self.metrics).into_iter().filter_map(
-                            |layer| layer_around_popup(layer, corner_hint_bounds, window),
+                            |layer| layer_around_popup(layer, corner_hint_bounds, window, cx),
                         ));
                 } else if let Some(area) = small_popup.filter(|_| document_results.is_none()) {
                     if self.small_modal_open() || picker_prompt.is_some() {
@@ -931,15 +946,17 @@ impl Render for Workspace {
                 root = root
                     .children(
                         layers
-                            .into_iter()
+                            .iter()
                             .flatten()
                             .chain(start)
+                            .cloned()
                             .chain(preview)
                             .filter_map(|layer| {
+                                manager_drawn |= layer.panel.entity_id() == self.manager_body.entity_id() && !layer.bounds.is_empty();
                                 if self.is_editor_text_panel(&layer.panel) {
-                                    layer_around_popup(layer, inline_popup_bounds, window)
+                                    layer_around_popup(layer, inline_popup_bounds, window, cx)
                                 } else {
-                                    layer_element(layer, window)
+                                    layer_element(layer, window, cx)
                                 }
                             }),
                     )
@@ -959,7 +976,7 @@ impl Render for Workspace {
         {
             root = root.children(
                 self.probe_layer(window, cx)
-                    .and_then(|layer| layer_element(layer, window)),
+                    .and_then(|layer| layer_element(layer, window, cx)),
             );
             self.probe_after_frame(window, cx);
         }
@@ -1090,6 +1107,8 @@ impl Render for Workspace {
             );
         }
         #[cfg(not(windows))]
+        let shell_action_stamp = self.shell_stamp();
+        #[cfg(not(windows))]
         if !self.modal_open() {
             use super::tabs::CaptionTarget;
 
@@ -1110,7 +1129,9 @@ impl Render for Workspace {
                             .h(bounds.size.height)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |workspace, _, window, cx| {
-                                workspace.activate_caption_target(target, window, cx);
+                                if workspace.shell_action_is_current(&shell_action_stamp) {
+                                    workspace.activate_caption_target(target, window, cx);
+                                }
                                 cx.stop_propagation();
                             }))
                     }),
@@ -1159,6 +1180,9 @@ impl Render for Workspace {
             window,
         ) {
             root = root.cursor_pointer();
+        }
+        if let Some(error) = self.markdown_cache.take_error().or_else(|| self.inactive_editor_panels.iter().find_map(|pane| pane.markdown.take_error())) {
+            self.warn_file_change(error, window, cx);
         }
         // Place resize cursors above pane content, using exactly the mouse-down targets.
         // A captured drag keeps its axis cursor even after leaving the six-pixel strip.
@@ -1226,13 +1250,13 @@ impl Render for Workspace {
                     settings
                         .layers(area, self.metrics)
                         .into_iter()
-                        .filter_map(|layer| layer_around_popup(layer, selector_bounds, window)),
+                        .filter_map(|layer| layer_around_popup(layer, selector_bounds, window, cx)),
                 )
                 .children(
                     selector
                         .into_iter()
                         .flat_map(|(_, layers)| layers)
-                        .filter_map(|layer| layer_element(layer, window)),
+                        .filter_map(|layer| layer_element(layer, window, cx)),
                 );
             let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
             root = root.child(overlay.child(clipped_entity(
@@ -1242,11 +1266,30 @@ impl Render for Workspace {
                 window,
             )));
         }
+        let manager_bounds = self.animate_pane_bounds(PaneKey::Manager, ManagerWindow::body(self.layout.tree).pixels(self.metrics), true, true);
+        let manager_publication = manager_drawn.then(|| self.projects.active_project()
+            .and_then(|project| project.manager.as_ref())
+            .and_then(|manager| manager.begin_publication_frame(manager_bounds, self.metrics))).flatten();
         let view = cx.entity();
+        let shell_frame = self.shell_publication.begin_frame();
+        let settings_controls=self.settings.as_ref().and_then(|settings|settings.begin_controls_frame());
+        let plugin_controls=self.plugin_controls_frame();
+        let picker_list=(!native_panel&&self.file_picker_layout().current.w>0).then(||self.file_picker.as_ref().and_then(|picker|picker.state.begin_list_frame())).flatten();
+        let plugin_list=self.plugin_list_frame();
+        let result_lists:Vec<_>=(!native_panel&&self.file_picker.is_none()).then(||self.projects.active_project()).flatten().into_iter().flat_map(|project|project.page_editors()).filter_map(|(_,editor)|editor.begin_result_frame()).collect();
         root.child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
+                    if shell_scene.matches_layers(cx) {
+                        if shell_frame.as_ref().is_some_and(|frame|frame.finish()) {window.refresh();}
+                    } else {window.refresh();}
+                    if manager_publication.as_ref().is_some_and(|publication| publication.finish()) { window.refresh(); }
+                    if settings_controls.as_ref().is_some_and(|publication|publication.finish())
+                        | plugin_controls.as_ref().is_some_and(|publication|publication.finish()) {window.refresh();}
+                    if picker_list.as_ref().is_some_and(|publication|publication.finish()) {window.refresh();}
+                    if plugin_list.as_ref().is_some_and(|publication|publication.finish()) {window.refresh();}
+                    if result_lists.iter().fold(false,|dirty,publication|publication.finish()|dirty) {window.refresh();}
                     view.update(cx, |workspace, cx| {
                         window.handle_input(
                             &workspace.focus_handle,

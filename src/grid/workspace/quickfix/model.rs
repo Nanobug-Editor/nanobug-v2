@@ -146,6 +146,16 @@ impl List {
             .join("\n")
     }
 
+    /// Location and severity are display properties; a matching source/message keeps its row ID.
+    pub(super) fn keyed_rows(&self,root:&Path)->Vec<(String,String)> {
+        let mut occurrences=std::collections::HashMap::new();
+        self.entries.iter().map(|entry| {
+            let key=(entry.buffer,entry.source.as_str(),entry.message.as_str());
+            let count=occurrences.entry(key).or_insert(0usize);
+            let id=crate::ui::update::list_identity((key,*count));*count+=1;(id,entry.label(root))
+        }).collect()
+    }
+
     /// Resolve Neovim's one-based navigation counts. A relative count stops at the edge.
     pub(super) fn destination(&self, command: QuickfixCommand) -> Result<usize, &'static str> {
         let last = self.entries.len().checked_sub(1).ok_or("quickfix.empty")?;

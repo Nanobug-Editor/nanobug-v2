@@ -266,7 +266,7 @@ fn native_history_selection_replies_reuse_rows_and_identity_index() {
     let Content::List { rows, .. } = &panel.frame.panes[0].content else {
         panic!()
     };
-    let allocation = rows.as_ptr();
+    let allocation = rows.clone();
     let indexed_id = panel.panes["history"]
         .row_indices
         .get_key_value("commit-0")
@@ -290,9 +290,8 @@ fn native_history_selection_replies_reuse_rows_and_identity_index() {
         let Content::List { rows, .. } = &panel.frame.panes[0].content else {
             panic!()
         };
-        assert_eq!(
-            rows.as_ptr(),
-            allocation,
+        assert!(
+            rows.ptr_eq(&allocation),
             "selection-only replies retain immutable list storage"
         );
         assert_eq!(
@@ -309,6 +308,66 @@ fn native_history_selection_replies_reuse_rows_and_identity_index() {
         "10k immutable native sync+advance mean={:?}",
         started.elapsed() / 99
     );
+}
+
+#[test]
+fn native_resource_append_preserves_prefix_index_and_large_text_storage() {
+    use nanobug_ui_model::{OwnerContext, SceneStore, UiReceipt, panel::{NativeResourceAdapter, PanelPublisher}};
+    let (fixture, _) = fixture(1000);
+    let mut source = fixture.frame.clone();
+    source.list_snapshots.insert("history".into(),serde_json::from_value(json!({"revision":1,"retain_rows":false})).unwrap());
+    source.panes.push(serde_json::from_value(json!({"id":"body","title":"Body","content":{"type":"text","document":{
+        "id":"large","revision":1,"read_only":true,"text":"中文 long line 🦀\n".repeat(50_000)
+    }}})).unwrap());
+    let owner = OwnerContext::new(93,1);
+    let mut store = SceneStore::default();
+    let handle = store.open(owner,1).unwrap();
+    let mut publisher = PanelPublisher::new(handle);
+    let mut adapter = NativeResourceAdapter::default();
+    let transaction = publisher.update(source.clone(),vec![]).unwrap().unwrap();
+    let receipt = store.apply(owner,&transaction);
+    assert!(matches!(receipt,UiReceipt::Accepted { .. }));
+    publisher.acknowledge(&receipt).unwrap();
+    let frame = adapter.prepare(&store.surface(owner,handle).unwrap()).unwrap();
+    let mut native = NativePanel::new(&frame,1,"");
+    let first_index = native.panes["history"].row_indices.get_key_value("commit-0").unwrap().0.as_ptr();
+    let Content::Text { document } = &native.frame.panes[1].content else { panic!() };
+    let body = document.text.as_ptr();
+    source.list_snapshots.get_mut("history").unwrap().revision=2;
+    source.list_snapshots.get_mut("history").unwrap().append_from=Some(1);
+    let Content::List { rows,.. } = &mut source.panes[0].content else { panic!() };
+    *rows=vec![nanobug_plugin_sdk::panel::Row { id:"commit-1000".into(),text:"Next".into(),..Default::default() }].into();
+    let transaction=publisher.update(source,vec![]).unwrap().unwrap();
+    assert!(matches!(store.apply(owner,&transaction),UiReceipt::Accepted { .. }));
+    let frame=adapter.prepare(&store.surface(owner,handle).unwrap()).unwrap();
+    assert_eq!(frame.row_appends["history"].1,1000);
+    native.sync(&frame,1,"");
+    assert_eq!(native.panes["history"].row_indices.len(),1001);
+    assert_eq!(native.panes["history"].row_indices.get_key_value("commit-0").unwrap().0.as_ptr(),first_index);
+    let Content::Text { document } = &native.frame.panes[1].content else { panic!() };
+    assert_eq!(document.text.as_ptr(),body);
+}
+
+/// Large retained histories keep navigation proportional to the viewport, not the loaded prefix.
+#[test]
+fn one_hundred_thousand_rows_keep_navigation_storage_and_smooth_scroll() {
+    let (mut panel, spacing) = fixture(100_000);
+    let Content::List { rows, .. } = &panel.frame.panes[0].content else { panic!() };
+    let allocation = rows.clone();
+    panel.key(&Keystroke::parse("shift-g").unwrap(), &spacing, Path::new("."), 1.);
+    let mut samples = Vec::new();
+    for step in 0..240 {
+        let key = Keystroke::parse(if step % 120 < 60 { "k" } else { "j" }).unwrap();
+        let started = Instant::now();
+        panel.key(&key, &spacing, Path::new("."), 2. + step as f64 / 60.);
+        panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 2. + step as f64 / 60.);
+        samples.push(started.elapsed().as_secs_f64() * 1000.);
+        let Content::List { rows, .. } = &panel.frame.panes[0].content else { panic!() };
+        assert!(rows.ptr_eq(&allocation));
+        assert_eq!(rows.len(), 100_000);
+    }
+    samples.sort_by(f64::total_cmp);
+    eprintln!("100k native navigation+advance p95={:.3}ms p99={:.3}ms (no pixel readback)", samples[227], samples[237]);
 }
 
 /// Reproducible timing evidence, kept opt-in so machine speed does not gate correctness.

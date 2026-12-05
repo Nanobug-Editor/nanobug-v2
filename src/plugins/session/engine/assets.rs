@@ -10,6 +10,7 @@ impl Engine {
         result: anyhow::Result<PathBuf>,
     ) {
         let id = self.next();
+        self.open_ui_publication(&key, generation, id);
         let input = self.input(&key, PluginEvent::Open, false);
         let document = self.active_document(&key).cloned();
         let sql_generation = self.sql_generation(&key);

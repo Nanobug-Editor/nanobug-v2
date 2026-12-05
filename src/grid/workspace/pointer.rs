@@ -52,7 +52,7 @@ struct PaintedMarkdownLinks {
     /// Pane whose buffer produced the preview.
     pane: PaneId,
     /// Opening identity of the source buffer.
-    document: u64,
+    document: (u64, u64),
     /// Layout used to paint this frame, including the fractional scroll position.
     preview: MarkdownPreview,
     /// Bounds of contextual overlays above the preview.
@@ -70,10 +70,10 @@ impl Workspace {
         self.markdown_pointer.painted = previews
             .into_iter()
             .filter_map(|(pane, preview)| {
-                let editor = self.projects.active_project()?.editor_by_id(pane)?;
+                self.projects.active_project()?.editor_by_id(pane)?;
                 Some(PaintedMarkdownLinks {
                     pane,
-                    document: editor.vim().doc.opening,
+                    document: preview.document_version(),
                     preview,
                     blockers,
                 })
@@ -110,7 +110,7 @@ impl Workspace {
             .iter()
             .find(|painted| painted.pane == pane)?;
         let editor = self.projects.active_project()?.editor_by_id(pane)?;
-        if editor.vim().doc.opening != painted.document
+        if (editor.vim().doc.opening, editor.vim().doc.revision) != painted.document
             || !self
                 .animate_pane_bounds(
                     PaneKey::Editor(pane),
@@ -130,7 +130,7 @@ impl Workspace {
         painted
             .preview
             .link_at(position)
-            .map(|link| (painted.document, link))
+            .map(|link| (painted.document.0, link))
     }
 
     /// Detect hover over the shortcut popup's close control at the window-local `position`.
@@ -343,7 +343,7 @@ impl Workspace {
             project.focus_pane(Focus::Manager);
             let manager = project.manager.as_mut().expect("visible Explorer");
             if let Some(selection) = manager.press(
-                event,
+                &MouseDownEvent { position: physical_position, ..event.clone() },
                 self.layout.tree,
                 self.metrics,
                 first_click,

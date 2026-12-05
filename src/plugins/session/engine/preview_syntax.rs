@@ -374,6 +374,7 @@ impl PreviewSyntax {
             module: provider.module,
         };
         let mut input = Input {
+            ui: None,
             syntax_highlighting: true,
             event: PluginEvent::Open,
             document: Some(document.clone()),

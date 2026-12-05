@@ -525,13 +525,15 @@ mod tests {
                         )?;
                     }
                     ex(workspace, "popup Long", window, cx)?;
+                    press(workspace, "pagedown", window, cx)?;
+                    ensure!(workspace.vim_menu.as_ref().unwrap().scrolling());
                     press(workspace, "end", window, cx)?;
                     let menu = workspace
                         .vim_menu
                         .as_ref()
                         .context("Long menu not visible")?;
                     ensure!(menu.selected().is_some_and(|entry| entry.label == "Row23"));
-                    ensure!(menu.scrolling());
+                    // End reveals the final row at the only valid offset; it may already be settled.
                     press(workspace, "down", window, cx)?;
                     ensure!(
                         workspace

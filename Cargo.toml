@@ -55,6 +55,7 @@ regex = "1"
 sqlformat = "0.5.0"
 nanobug-plugin-sdk = { path = "plugins/sdk" }
 nanobug-comparison = { path = "crates/comparison" }
+nanobug-ui-model = { path = "crates/ui_model" }
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
@@ -132,7 +133,7 @@ debug = 0
 strip = true
 
 [workspace]
-members = ["experiments/plugin-probe", "experiments/plugin-probe/wire", "plugins/runtime", "plugins/sdk", "crates/comparison"]
+members = ["experiments/plugin-probe", "experiments/plugin-probe/wire", "plugins/runtime", "plugins/sdk", "crates/comparison", "crates/ui_model"]
 default-members = ["."]
 exclude = ["vendor/gpui-pre-apple", "vendor/gpui-pre-linux", "vendor/gpui-pre-windows"]
 

@@ -139,11 +139,15 @@ impl TextSpacing {
 
     /// Fit the first line of `text` to `columns`, reserving one column for `…` only on overflow.
     pub fn ellipsize<'a>(&self, text: &'a str, columns: usize) -> Cow<'a, str> {
+        self.ellipsize_units(text, columns * UNITS_PER_COLUMN)
+    }
+
+    /// Fit `text` to fractional-column `width` in spacing units, preserving whole graphemes.
+    pub(crate) fn ellipsize_units<'a>(&self, text: &'a str, width: usize) -> Cow<'a, str> {
         let line = text.split(['\r', '\n']).next().unwrap_or_default();
-        if columns == 0 {
+        if width < UNITS_PER_COLUMN {
             return Cow::Borrowed("");
         }
-        let width = columns * UNITS_PER_COLUMN;
         let prefix_width = width - UNITS_PER_COLUMN;
         let mut prefix_end = 0;
         for cell in self.cells(line) {

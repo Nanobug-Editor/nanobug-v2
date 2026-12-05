@@ -27,9 +27,20 @@ mod loading_hint;
 mod closing;
 mod manager_input;
 #[cfg(all(test, windows))]
+mod native_checkbox_tests;
+#[cfg(all(test, windows))]
+mod ui_update_baseline;
+#[cfg(all(test, windows))]
+mod ui_publication_test;
+#[cfg(all(test, windows))]
+mod ui_delivery_tests;
+#[cfg(all(test, windows))]
+mod legacy_surface_tests;
+#[cfg(all(test, windows))]
 mod native_editing_tests;
 mod native_field;
 mod native_panel;
+mod navigation;
 #[cfg(all(test, windows))]
 mod native_notice_tests;
 mod native_syntax;
@@ -125,6 +136,8 @@ pub(super) struct PluginCoordinator {
     pending_project_surface: Option<SurfaceSnapshot>,
     /// Command-requested panel owner and old publication, preventing passive focus theft.
     pending_native_open: Option<(nanobug::plugins::session::Key, u64)>,
+    /// Suppress repeated delivery while the supervisor receives the operation acknowledgement.
+    handled_open_files: std::collections::BTreeSet<(nanobug::plugins::session::Key, u64, u64)>,
     /// Browsing state before close confirmation temporarily borrows the plugin manager.
     closing_project_windows: Option<PluginWindowsSnapshot>,
     snapshots: BTreeMap<u64, Arc<DocumentSnapshot>>,
@@ -198,6 +211,7 @@ impl PluginCoordinator {
             project_windows_scope: None,
             pending_project_surface: None,
             pending_native_open: None,
+            handled_open_files: std::collections::BTreeSet::new(),
             closing_project_windows: None,
             snapshots: BTreeMap::new(),
             open_snapshots: BTreeMap::new(),

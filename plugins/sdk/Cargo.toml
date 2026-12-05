@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 nanobug-comparison = { path = "../../crates/comparison" }
+nanobug-ui-model = { path = "../../crates/ui_model" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 roxmltree = "0.20"
@@ -24,4 +25,16 @@ crate-type = ["cdylib"]
 
 [[example]]
 name = "syntax-client"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ui-publication"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ui-recovery"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "ui-canvas"
 crate-type = ["cdylib"]

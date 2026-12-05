@@ -10,6 +10,15 @@ pub(in crate::grid) struct NativePanelSnapshot {
     focus: String,
     published_focus: Option<String>,
     panes: BTreeMap<String, PaneSnapshot>,
+    /// Optional for old sessions; source identities and text stay in the usual document checkpoint.
+    #[serde(default)]
+    folded_groups: BTreeSet<String>,
+    /// Only explicit Alt+z expansion overrides the folded default; absent in older checkpoints.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    expanded_groups: BTreeSet<String>,
+    /// Local split widths survive guest refreshes, panel reopening and editor restarts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    column_widths: Vec<resize::WidthSnapshot>,
 }
 
 #[cfg(test)]
@@ -128,6 +137,9 @@ impl NativePanel {
             panel: self.frame.id.clone(),
             focus: self.focus.clone(),
             published_focus: self.frame.focus.clone(),
+            folded_groups: self.folded_comparison_groups(),
+            expanded_groups: self.expanded_groups.clone(),
+            column_widths: self.columns.snapshot(),
             panes: self
                 .panes
                 .iter()
@@ -161,6 +173,8 @@ impl NativePanel {
         if self.frame.id != snapshot.panel {
             return;
         }
+        self.restore_comparison_folding(&snapshot.folded_groups, &snapshot.expanded_groups);
+        self.columns.restore(snapshot.column_widths);
         if self.frame.focus == snapshot.published_focus
             && self
                 .frame

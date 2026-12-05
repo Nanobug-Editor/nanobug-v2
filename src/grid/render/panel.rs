@@ -109,6 +109,7 @@ impl GridFace {
 }
 
 /// One prepared glyph run at a character-grid column.
+#[derive(Clone)]
 struct Run {
     /// First cell of this text run.
     column: usize,
@@ -309,6 +310,7 @@ impl Run {
 }
 
 /// All prepared drawing data for a row.
+#[derive(Clone)]
 struct PreparedRow {
     /// Background runs as visual start, width and RGBA color.
     backgrounds: Vec<(Pixels, Pixels, u32)>,
@@ -358,16 +360,17 @@ impl CursorText {
     }
 }
 
-/// Mutable retained rows shared by prepaint and paint closures.
+/// Retained projection; each render pins a copy of the references before prepaint starts.
+#[derive(Clone)]
 struct PanelData {
     /// Current derived cells.
-    frame: Frame,
+    frame: Arc<Frame>,
     /// Font/grid metrics.
     metrics: Metrics,
     /// Editor style used when resolving cell roles and shaping the row.
     style: Style,
     /// None marks a changed row whose text must be shaped again.
-    cache: Vec<Option<PreparedRow>>,
+    cache: Vec<Option<Arc<PreparedRow>>>,
     /// Current text waves, independent of row shaping.
     waves: Vec<Wave>,
     /// Pixel translation of workspace-anchored clips; content follows its element bounds.
@@ -380,9 +383,31 @@ struct PanelData {
 pub struct Panel {
     /// Retained character cells and text layouts.
     data: Rc<RefCell<PanelData>>,
+    /// One acknowledged visual resource; business state remains in the owning window.
+    publication: publication::Publication,
 }
 
+mod publication;
+
 impl Panel {
+    /// Inspect the document identity acknowledged by actual paint, never by preparation alone.
+    #[cfg(test)]
+    pub(in crate::grid) fn presented_document(&self) -> Option<super::DocumentBinding> {
+        self.publication.displayed().and_then(|data| data.frame.document)
+    }
+    /// Read-only test observation; never requests a frame or a GPU readback.
+    #[cfg(test)]
+    pub(in crate::grid) fn presented_terminal(&self) -> Option<((u64,u64),std::time::Instant)> {
+        Some((self.publication.displayed()?.frame.terminal?,self.publication.painted_at()?))
+    }
+    #[cfg(test)]
+    pub(in crate::grid) fn presented_at(&self) -> Option<std::time::Instant> { self.publication.painted_at() }
+    #[cfg(test)]
+    pub(in crate::grid) fn presented_times(&self) -> Option<(std::time::Instant,std::time::Instant)> { self.publication.presented_times() }
+    #[cfg(test)]
+    pub(in crate::grid) fn presented_contains(&self, text: &str) -> bool {
+        self.publication.displayed().is_some_and(|data| (0..data.frame.rows.len()).any(|row| data.frame.row_text(row).contains(text)))
+    }
     /// Share `glyphs` with title measurement through `cx`, retaining cached bounds for the same system.
     pub(in crate::grid) fn set_text_system(glyphs: Arc<dyn PlatformTextSystem>, cx: &mut App) {
         if cx
@@ -413,11 +438,17 @@ impl Panel {
             .collect()
     }
 
+    /// Observe published text cells before another paint can conceal input-ordering regressions.
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn row_text(&self, row: usize) -> String {
+        self.data.borrow().frame.row_text(row)
+    }
+
     /// Create an empty panel using shared `metrics`; the root paints the material once.
     pub fn new(metrics: Metrics) -> Self {
         Self {
             data: Rc::new(RefCell::new(PanelData {
-                frame: Frame::new(0, 0),
+                frame: Arc::new(Frame::new(0, 0)),
                 metrics,
                 style: Style::default(),
                 cache: Vec::new(),
@@ -425,6 +456,7 @@ impl Panel {
                 layout_translation: Point::default(),
                 backdrop_revision: 0,
             })),
+            publication: publication::Publication::default(),
         }
     }
 
@@ -435,7 +467,9 @@ impl Panel {
         position: Point<Pixels>,
         metrics: Metrics,
     ) -> bool {
-        let data = self.data.borrow();
+        let presented = self.publication.displayed();
+        let current = self.data.borrow();
+        let data = presented.as_deref().unwrap_or(&current);
         let columns = &data.frame.title_columns;
         let title = Rect {
             x: area.x + columns.start,
@@ -456,6 +490,7 @@ impl Panel {
         let mut data = self.data.borrow_mut();
         let changed = data.set_frame(frame);
         if data.set_style(next_style) || changed {
+            self.publication.publish(&data);
             cx.notify();
         }
     }
@@ -466,6 +501,7 @@ impl Panel {
         let mut data = self.data.borrow_mut();
         let style = data.frame.theme_style(style);
         if data.set_appearance(metrics, style) {
+            self.publication.publish(&data);
             cx.notify();
         }
     }
@@ -478,6 +514,7 @@ impl Panel {
     ) {
         let mut data = self.data.borrow_mut();
         if data.set_layout_translation(offset) {
+            self.publication.publish(&data);
             cx.notify();
         }
     }
@@ -503,6 +540,7 @@ impl Panel {
         let mut data = self.data.borrow_mut();
         if data.waves != waves {
             data.waves = waves;
+            self.publication.publish(&data);
             cx.notify();
         }
     }
@@ -590,6 +628,9 @@ impl Panel {
                 }
             }
         }
+        for (path, area) in data.frame.hatch_paths(bounds.origin, metrics, clip) {
+            raster.path(&path, area, (data.style.foreground(crate::ui::theme::TEXT) << 8) | super::hatch::OPACITY);
+        }
         for &chevron in &data.frame.chevrons {
             let area = data.frame.chevron_bounds(chevron, bounds.origin, metrics);
             raster.chevron(
@@ -615,6 +656,9 @@ impl Panel {
         for icon in &data.frame.icons {
             let origin = bounds.origin + point(px(0.), data.frame.title_offset(icon.row));
             raster.icon(icon.icon.clone(), icon.bounds(origin, metrics, scale), clip);
+        }
+        for (path, checkbox) in data.frame.checkbox_paths(bounds.origin, metrics) {
+            raster.path(&path, clip, (data.style.foreground(checkbox.ink()) << 8) | checkbox.alpha());
         }
     }
 
@@ -797,7 +841,7 @@ impl PanelData {
     /// Replace the derived `frame`, preserving prepared layouts for unchanged visible rows.
     /// Return whether the panel needs repainting.
     fn set_frame(&mut self, frame: Frame) -> bool {
-        if self.frame == frame {
+        if *self.frame == frame {
             return false;
         }
         let shift = frame.first_row.abs_diff(self.frame.first_row);
@@ -821,7 +865,7 @@ impl PanelData {
                 self.cache[i] = None;
             }
         }
-        self.frame = frame;
+        self.frame = Arc::new(frame);
         self.backdrop_revision = self.backdrop_revision.saturating_add(1);
         true
     }
@@ -838,7 +882,7 @@ impl PanelData {
         let positioned = self.frame.rows.get(row)?;
         let cached = self.cache.get_mut(row)?;
         if cached.is_some() {
-            return cached.as_ref();
+            return cached.as_deref();
         }
         let mut prepared = PreparedRow {
             backgrounds: Vec::new(),
@@ -880,8 +924,8 @@ impl PanelData {
                 &mut prepared.label_runs,
             );
         }
-        *cached = Some(prepared);
-        cached.as_ref()
+        *cached = Some(Arc::new(prepared));
+        cached.as_deref()
     }
 
     /// Merge successive cells of the same background in grid or measured-label coordinates.
@@ -1260,6 +1304,11 @@ impl PanelData {
                     );
                 }
             }
+            for (path, area) in self.frame.hatch_paths(bounds.origin, self.metrics, clip) {
+                window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+                    window.paint_path(path, rgba((self.style.foreground(crate::ui::theme::TEXT) << 8) | super::hatch::OPACITY));
+                });
+            }
             for &chevron in &self.frame.chevrons {
                 let area = self
                     .frame
@@ -1301,6 +1350,9 @@ impl PanelData {
                     window,
                     cx,
                 );
+            }
+            for (path, checkbox) in self.frame.checkbox_paths(bounds.origin, self.metrics) {
+                window.paint_path(path, rgba((self.style.foreground(checkbox.ink()) << 8) | checkbox.alpha()));
             }
         });
     }
@@ -1396,12 +1448,33 @@ impl Render for Panel {
         let mut data = self.data.borrow_mut();
         let scoped = data.frame.theme_style(style(cx));
         data.set_style(scoped);
+        let accepted = self.publication.publish(&data);
+        let frame = self.publication.begin_frame();
         drop(data);
-        let prepare = self.data.clone();
-        let paint = self.data.clone();
+        let retained = self.data.clone();
         canvas(
-            move |_, window, _| prepare.borrow_mut().prepare(window),
-            move |bounds, _, window, cx| paint.borrow().paint(bounds, window, cx),
+            move |_, window, _| {
+                let mut snapshot = (*accepted).clone();
+                {
+                    let latest = retained.borrow();
+                    if snapshot.backdrop_revision == latest.backdrop_revision {
+                        snapshot.cache.clone_from(&latest.cache);
+                    }
+                }
+                snapshot.prepare(window);
+                // A later update may already own the cache. Never install old shaping over it.
+                let mut latest = retained.borrow_mut();
+                if snapshot.backdrop_revision == latest.backdrop_revision {
+                    latest.cache.clone_from(&snapshot.cache);
+                }
+                snapshot
+            },
+            move |bounds, snapshot, window, cx| {
+                snapshot.paint(bounds, window, cx);
+                if let Some(frame) = &frame {
+                    frame.finish();
+                }
+            },
         )
         .size_full()
     }

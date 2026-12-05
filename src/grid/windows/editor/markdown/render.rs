@@ -22,7 +22,7 @@ use gpui::{
 pub(super) use images::image_revision;
 pub(in crate::grid) use images::{dependencies, invalidate, take_error};
 use images::{ImageState, Images};
-use std::{ops::Range, path::Path, rc::Rc, sync::Arc};
+use std::{collections::HashMap, ops::Range, path::Path, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
@@ -42,6 +42,8 @@ pub(in crate::grid::windows::editor) struct PreviewLayout {
     scroll_points: Vec<(f32, f32)>,
     /// Full logical height including the outer Markdown margins.
     height: Pixels,
+    /// Retained geometry accounting computed once at preparation, never by scroll frames.
+    bytes: usize,
 }
 
 impl PreviewLayout {
@@ -66,6 +68,8 @@ impl PreviewLayout {
             system.advance(font, em, '中').map_or(em, |size| size.width)
         });
         let column = Column::preview(width, em, padding, split_inset);
+        let mut images = Images::new(document_path, window, cx);
+        let mut lookup = |url: &str| images.get(url);
         Self::shape(
             markdown,
             column,
@@ -73,8 +77,39 @@ impl PreviewLayout {
             em,
             theme,
             &system,
-            Some(Images::new(document_path, window, cx)),
+            Some(&mut lookup),
         )
+    }
+
+    /// Resolve at most 64 image handles on the UI thread; decoding stays in existing workers.
+    pub(super) fn image_snapshot(markdown: &Markdown, path: Option<&Path>, window: &mut Window, cx: &mut App) -> HashMap<String, ImageState> {
+        let mut images = Images::new(path, window, cx);
+        markdown.image_urls.iter().map(|url| (url.clone(), images.get(url))).collect()
+    }
+
+    /// Prepare a complete immutable layout on a worker with its own shaper cache.
+    pub(super) fn prepared(markdown: &Markdown, key: &super::LayoutKey, system: &WindowTextSystem, images: HashMap<String, ImageState>) -> Self {
+        let em = px(key.font_size);
+        let padding = (em * 1.5).min(key.width * 0.10);
+        let inset = key.split.then(|| system.advance(system.resolve_font(&GRID_CHINESE_FONT), em, '中').map_or(em, |size| size.width));
+        let mut lookup = |url: &str| images.get(url).cloned().unwrap_or(ImageState::Failed);
+        Self::shape(markdown, Column::preview(key.width, em, padding, inset), padding, em,
+            key.style.for_component(ThemeComponent::Editor), system, Some(&mut lookup))
+    }
+
+    /// Conservatively account retained geometry, text and links; raster bytes belong to ImageCache.
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    fn measure_bytes(&self) -> usize {
+        std::mem::size_of_val(self.decorations.as_slice()) + std::mem::size_of_val(self.images.as_slice())
+            + std::mem::size_of_val(self.scroll_points.as_slice()) + self.text.iter().map(|line| {
+                std::mem::size_of::<TextLine>() + std::mem::size_of_val(line.styles.as_slice())
+                    + line.line.text.len()
+                    + line.line.unwrapped_layout.runs.iter().map(|run| std::mem::size_of_val(run.glyphs.as_slice())).sum::<usize>()
+                    + line.links.iter().map(|(_, link)| link.len()).sum::<usize>()
+            }).sum::<usize>()
     }
 
     /// Shape documentation at `width` using the panel's `font_size`, `theme` and `window`.
@@ -109,7 +144,7 @@ impl PreviewLayout {
         em: Pixels,
         theme: Style,
         system: &'a WindowTextSystem,
-        images: Option<Images<'a>>,
+        images: Option<&'a mut dyn FnMut(&str) -> ImageState>,
     ) -> Self {
         let mut builder = LayoutBuilder {
             shapes: Self {
@@ -120,6 +155,7 @@ impl PreviewLayout {
                 anchors: Anchors::default(),
                 scroll_points: vec![(0., 0.)],
                 height: px(0.),
+                bytes: 0,
             },
             system,
             colors: Colors::for_theme(theme),
@@ -142,6 +178,7 @@ impl PreviewLayout {
             bottom = bottom.max(line.bounds.bottom());
             line.last_bottom = bottom;
         }
+        builder.shapes.bytes = builder.shapes.measure_bytes();
         builder.shapes
     }
 
@@ -191,8 +228,9 @@ impl PreviewLayout {
         viewport: Bounds<Pixels>,
         clip: Bounds<Pixels>,
         offset: Pixels,
+        painted: Option<Box<dyn Fn()>>,
     ) -> AnyElement {
-        self.viewport_element(viewport, clip, offset, true)
+        self.viewport_element(viewport, clip, offset, true, painted)
     }
 
     /// Paint a documentation viewport at `offset`, with its background supplied by the popup.
@@ -201,7 +239,7 @@ impl PreviewLayout {
         viewport: Bounds<Pixels>,
         offset: Pixels,
     ) -> AnyElement {
-        self.viewport_element(viewport, viewport, offset, false)
+        self.viewport_element(viewport, viewport, offset, false, None)
     }
 
     /// Stamp visible retained content into `raster` at `viewport` and scroll `offset`.
@@ -262,6 +300,7 @@ impl PreviewLayout {
         clip: Bounds<Pixels>,
         offset: Pixels,
         paint_background: bool,
+        painted: Option<Box<dyn Fn()>>,
     ) -> AnyElement {
         let layout = Rc::clone(self);
         canvas(
@@ -313,6 +352,7 @@ impl PreviewLayout {
                         }
                     }
                 });
+                if let Some(painted) = &painted { painted(); }
             },
         )
         .absolute()
@@ -705,7 +745,7 @@ struct LayoutBuilder<'a> {
     /// Base body font size in logical pixels.
     em: Pixels,
     /// Resources for file previews that can resolve image references.
-    images: Option<Images<'a>>,
+    images: Option<&'a mut dyn FnMut(&str) -> ImageState>,
 }
 
 impl LayoutBuilder<'_> {
@@ -1043,7 +1083,7 @@ impl LayoutBuilder<'_> {
                         .images
                         .as_mut()
                         .zip(url.as_deref())
-                        .map_or(ImageState::Failed, |(images, url)| images.get(url));
+                        .map_or(ImageState::Failed, |(images, url)| images(url));
                     let image = match image_state {
                         ImageState::Ready(image) => Some(image),
                         ImageState::Pending => None,

@@ -28,6 +28,8 @@ pub(super) struct Markdown {
     pub(super) blocks: Vec<LocatedBlock>,
     /// Physical document rows, including an empty row after a terminal newline.
     pub(super) source_rows: usize,
+    /// Bounded unique image requests collected during parsing, not during a UI frame.
+    pub(super) image_urls: Vec<String>,
 }
 
 /// A block and its first physical source row when one can be identified.
@@ -138,9 +140,32 @@ pub(super) fn parse(source: &str) -> Markdown {
         0,
         &source.rows,
     );
+    let mut image_urls = Vec::new();
+    collect_images(&blocks, &mut image_urls);
     Markdown {
         blocks,
         source_rows: source.source_rows,
+        image_urls,
+    }
+}
+
+fn collect_images(blocks: &[LocatedBlock], urls: &mut Vec<String>) {
+    fn inlines(items: &[Inline], urls: &mut Vec<String>) {
+        for item in items {
+            if let Inline::Image { url: Some(url), .. } = item
+                && urls.len() < 64 && !urls.contains(url) { urls.push(url.clone()); }
+        }
+    }
+    for located in blocks {
+        if urls.len() >= 64 { break; }
+        match &located.block {
+            Block::Heading { inlines: items, .. } => inlines(items, urls),
+            Block::Paragraph(text) => inlines(&text.inlines, urls),
+            Block::Quote(blocks) => collect_images(blocks, urls),
+            Block::List { items, .. } => for blocks in items { collect_images(blocks, urls); },
+            Block::Table { headings, rows, .. } => for text in headings.iter().chain(rows.iter().flatten()) { inlines(&text.inlines, urls); },
+            _ => {}
+        }
     }
 }
 

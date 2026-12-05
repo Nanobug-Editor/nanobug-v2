@@ -244,7 +244,7 @@ impl Workspace {
         else {
             return false;
         };
-        if bounds.contains(&position) {
+        if bounds.contains(&position) && image.matches_painted_bounds(bounds) {
             let local = position - bounds.origin;
             image.press(
                 [local.x.into(), local.y.into()],

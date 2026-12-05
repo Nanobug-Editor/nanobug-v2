@@ -99,7 +99,13 @@ fn native_markdown_remote_images_replace_pending_content() -> Result<()> {
                 .timer(Duration::from_millis(60))
                 .await;
             open_preview(reference, handle, app)?;
-            let expected = capture_preview(handle, app, true)?;
+            let deadline = Instant::now() + LOAD_DEADLINE;
+            let expected = loop {
+                app.background_executor().timer(Duration::from_millis(20)).await;
+                let frame = capture_preview(handle, app, false)?;
+                if has_test_image(&frame) { break frame; }
+                ensure!(Instant::now() < deadline, "local reference raster did not repaint");
+            };
             if let Some(directory) = &capture {
                 expected.save(directory.join("remote-expected.png"))?;
             }

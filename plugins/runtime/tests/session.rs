@@ -30,8 +30,16 @@ mod git_loading;
 mod git_persistence;
 #[path = "session/git_topology.rs"]
 mod git_topology;
+#[path = "session/git_incremental.rs"]
+mod git_incremental;
 #[path = "session/native_pagination.rs"]
 mod native_pagination;
+#[path = "session/ui_publication.rs"]
+mod ui_publication;
+#[path = "session/ui_recovery.rs"]
+mod ui_recovery;
+#[path = "session/ui_canvas.rs"]
+mod ui_canvas;
 #[path = "session/sql_dialect.rs"]
 mod sql_dialect;
 

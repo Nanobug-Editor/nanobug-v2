@@ -60,6 +60,24 @@ pub struct ComparisonView {
 }
 
 impl ComparisonView {
+    /// Enable host-owned folding on read-only columns with `key` and `context` equal rows at each edge.
+    /// All text columns in the scroll group must opt in; editable three-way results are excluded.
+    /// New host views start folded, then retain the user's toggle preference across sources and sessions.
+    pub fn with_unchanged_folding(mut self, key: &str, context: usize) -> Self {
+        if self.panes.iter().any(|pane| matches!(&pane.content, Content::Text { document } if !document.read_only)) {
+            return self;
+        }
+        for pane in &mut self.panes {
+            if let Content::Text { document } = &mut pane.content {
+                // Retained sources inherit their previous presentation in the host.
+                if !document.retain_content {
+                    document.presentation.unchanged_folding = Some(crate::panel::UnchangedFolding { key: key.into(), context });
+                }
+            }
+        }
+        self
+    }
+
     /// Append this subtree's panes to `panes` and return its layout for parent composition.
     pub fn append_to(self, panes: &mut Vec<Pane>) -> Layout {
         panes.extend(self.panes);
@@ -77,16 +95,18 @@ pub fn two_way(
 ) -> ComparisonView {
     make_source_read_only(&mut new.document);
     make_source_read_only(&mut old.document);
-    let new_presentation = presentation(
+    // Retained documents already own their display map. Even building and then discarding it
+    // spends work proportional to the full file on every focus/menu key in a WASM guest.
+    let new_presentation = if new.document.retain_content { TextPresentation::default() } else { presentation(
         GutterSide::Right,
         rows.iter().map(|row| (row.new, row.kind)),
         scroll_group,
-    );
-    let old_presentation = presentation(
+    ) };
+    let old_presentation = if old.document.retain_content { TextPresentation::default() } else { presentation(
         GutterSide::Left,
         rows.iter().map(|row| (row.old, row.kind)),
         scroll_group,
-    );
+    ) };
     compose(vec![(new, new_presentation), (old, old_presentation)])
 }
 
@@ -185,6 +205,7 @@ fn presentation(
         rows,
         marks,
         scroll_group: Some(scroll_group.into()),
+        unchanged_folding: None,
     }
 }
 
@@ -239,7 +260,7 @@ fn compose(columns: Vec<(ComparisonPane, TextPresentation)>) -> ComparisonView {
             id: column.id,
             title: column.title,
             content: Content::Text {
-                document: column.document,
+                document: column.document.into(),
             },
             on_focus: column.on_focus,
             bindings: column.bindings,
@@ -258,6 +279,29 @@ fn compose(columns: Vec<(ComparisonPane, TextPresentation)>) -> ComparisonView {
 mod tests {
     use super::*;
     use crate::panel::{Content, Panel};
+
+    /// Folding is explicit, read-only and versioned; it never changes the comparison's source rows.
+    #[test]
+    fn unchanged_folding_declaration_is_bounded_and_preserves_sources() {
+        let source = "a\nb\nc\nd\ne\nf\ng\nh\ni";
+        let diff = nanobug_comparison::compare(source, source);
+        let pane = |id: &str| ComparisonPane::new(id, id, TextDocument { id: id.into(), text: source.into(), ..Default::default() });
+        let view = two_way(pane("new"), pane("old"), &diff.rows, "diff").with_unchanged_folding("Alt+z", 3);
+        let mut panel = Panel { id: "folding".into(), layout: view.layout, panes: view.panes, ..Default::default() };
+        panel.validate().unwrap();
+        for pane in &panel.panes {
+            let Content::Text { document } = &pane.content else { unreachable!() };
+            assert_eq!(document.text, source);
+            assert_eq!(document.presentation.rows.len(), diff.rows.len());
+            assert_eq!(document.presentation.unchanged_folding.as_ref().unwrap().key, "Alt+z");
+        }
+        let Content::Text { document } = &mut panel.panes[0].content else { unreachable!() };
+        document.read_only = false;
+        assert!(panel.validate().is_err());
+        assert!(!crate::panel::accepts_contract(crate::panel::NORMAL_NAVIGATION_CONTRACT, crate::panel::CONTRACT));
+        assert!(crate::panel::accepts_contract(crate::panel::CONTRACT, crate::panel::NORMAL_NAVIGATION_CONTRACT));
+        assert!(serde_json::to_value(TextPresentation::default()).unwrap().get("unchanged_folding").is_none());
+    }
 
     /// The public builder keeps real text and identities while aligning an inserted source line.
     #[test]

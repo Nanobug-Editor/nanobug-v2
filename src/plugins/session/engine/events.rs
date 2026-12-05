@@ -7,6 +7,8 @@ pub(super) enum ResultEvent {
     Installed(String, anyhow::Result<Installed>),
     Started(String, u64, anyhow::Result<Worker>),
     Asset(Key, u64, anyhow::Result<PathBuf>),
+    /// Prepared scene still needs current ownership/layout guards and atomic acceptance.
+    UiCanvas(Key, u64, nanobug_plugin_sdk::ui::Publication, Result<ui_publication::canvas::Prepared, String>),
     Frame(
         Key,
         u64,
@@ -163,6 +165,7 @@ impl Engine {
                 }
             }
             ResultEvent::Asset(key, generation, result) => self.open_asset(key, generation, result),
+            ResultEvent::UiCanvas(key, generation, publication, result) => self.ui_canvas_prepared(key, generation, publication, result),
             ResultEvent::Frame(key, generation, revision, frame, result, prepare_us) => {
                 self.last_canvas_prepare_us
                     .insert(key.namespace.clone(), prepare_us);

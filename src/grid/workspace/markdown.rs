@@ -57,6 +57,17 @@ pub(super) fn external_markdown_url(href: &str) -> Option<Url> {
 }
 
 impl Workspace {
+    /// Background parser completion wakes the existing frame loop, never a polling timer.
+    pub(super) fn prepare_markdown_sources(&mut self, cx: &mut Context<Self>) -> bool {
+        let panes = self.editor_rects();
+        let Some(project) = self.projects.active_project_mut() else { return false; };
+        let mut changed = false;
+        for (pane, _) in panes {
+            if let Some(editor) = project.editor_by_id_mut(pane) { changed |= editor.prepare_markdown_source(cx); }
+        }
+        changed
+    }
+
     /// Prepare the preview at the editor's current size, using its own UI-thread cache.
     fn prepare_editor_markdown_preview(
         &mut self,
@@ -112,6 +123,11 @@ impl Workspace {
                 Some((pane, preview))
             })
             .collect();
+        if self.projects.active_project().is_none_or(|project|
+            !previews.iter().any(|(pane, _)| *pane == project.active_editor_id()))
+            && self.projects.active_project().is_none_or(|project| project.editor.markdown_view_mode().is_none()) {
+            self.markdown_cache.clear();
+        }
         if !previews.is_empty() {
             self.schedule_scroll(window, cx);
         }

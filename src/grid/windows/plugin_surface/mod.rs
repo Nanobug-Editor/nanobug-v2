@@ -4,6 +4,11 @@ pub(in crate::grid) mod canvas;
 pub(in crate::grid) use super::native_panel as native;
 pub(in crate::grid) mod native_field;
 mod view;
+mod legacy;
+mod native_hit;
+pub(in crate::grid) use legacy::{LegacyPaint, PaintedSurface};
+#[cfg(test)]
+mod publication_tests;
 
 use crate::ui::components::grid_text_field::GridTextField;
 use nanobug::plugins::session::{Key, Surface};
@@ -54,6 +59,18 @@ pub(in crate::grid) struct NativeWindowSnapshot {
 /// Preserve confirmed text and its layout while the plugin publishes replacement scenes.
 #[derive(Default)]
 pub(in crate::grid) struct SurfaceWindow {
+    native_hits: native_hit::NativeHits,
+    legacy: BTreeMap<Key, legacy::LegacyPublication>,
+    /// Common lifetime fence even when a module replaces a native panel with a Canvas.
+    accepted_sources: BTreeMap<Key, (u64, u64)>,
+    /// Accepted native metadata supplies action guards even after a newer reply is rejected.
+    native_sources: BTreeMap<Key, Surface>,
+    /// All native snapshots pass the shared publication boundary before local state is reconciled.
+    publication: crate::ui::update::NativePublication,
+    publication_owners: BTreeMap<Key, nanobug_ui_model::OwnerContext>,
+    next_publication_owner: u64,
+    /// Adapter failures before a native pane exists still use the window's ordinary toast route.
+    publication_error: Option<String>,
     /// Native pane state retained independently for each live project/module owner.
     native_panels: BTreeMap<Key, native::NativePanel>,
     /// Cold navigation awaiting the corresponding plugin's first complete native frame.
@@ -80,6 +97,12 @@ impl SurfaceWindow {
     /// Reset the host view when leaving its owner, keeping viewport IDs monotonic.
     pub(in crate::grid) fn clear_attachment(&mut self) {
         *self = Self {
+            legacy: std::mem::take(&mut self.legacy),
+            accepted_sources: std::mem::take(&mut self.accepted_sources),
+            native_sources: std::mem::take(&mut self.native_sources),
+            publication: std::mem::take(&mut self.publication),
+            publication_owners: std::mem::take(&mut self.publication_owners),
+            next_publication_owner: self.next_publication_owner,
             native_panels: std::mem::take(&mut self.native_panels),
             pending_native: std::mem::take(&mut self.pending_native),
             viewport_id: self.viewport_id,
@@ -103,18 +126,78 @@ impl SurfaceWindow {
         self.sync_native(surface);
     }
 
-    /// Reconcile a published native scene without replacing unrelated local input state.
+    /// Accept a complete legacy scene before reconciling any local window or input state.
     pub(in crate::grid) fn sync_native(&mut self, surface: &Surface) {
         let Some(key) = self.key.clone() else {
             return;
         };
+        let source = (surface.generation, surface.revision);
+        if let Some(previous) = self.accepted_sources.get(&key) {
+            if source == *previous { return; }
+            if source < *previous {
+                self.publication_error = Some("插件场景版本已过期，保留当前界面".into());
+                return;
+            }
+        }
+        if surface.frame.panel.is_none() {
+            match self.legacy.entry(key.clone()).or_default().accept(surface) {
+                Err(error) => self.publication_error = Some(error),
+                Ok(()) => {
+                    self.accepted_sources.insert(key.clone(), source);
+                    self.native_panels.remove(&key);
+                    self.native_sources.remove(&key);
+                    if let Some(owner) = self.publication_owners.remove(&key) { self.publication.close_owner(owner); }
+                }
+            }
+            return;
+        }
         if let Some(frame) = &surface.frame.panel {
+            let generation = surface.generation.max(1);
+            let previous = self.publication_owners.get(&key).copied();
+            if previous.is_some_and(|owner| owner.generation > generation) {
+                return;
+            }
+            if let Some(panel) = self.native_panels.get_mut(&key)
+                && let Err(error) = panel.validate_publication(frame, surface.generation) {
+                panel.set_error(error);
+                return;
+            }
+            let restarting = previous.is_some_and(|owner| owner.generation != generation);
+            let owner = if let Some(owner) = previous.filter(|owner| owner.generation == generation) {
+                owner
+            } else {
+                self.next_publication_owner = self.next_publication_owner.checked_add(1).expect("UI owner exhausted");
+                nanobug_ui_model::OwnerContext::new(self.next_publication_owner, generation)
+            };
+            if surface.publication.is_some() {
+                // This declaration was atomically prepared by the same runtime in the Session.
+                // Do not create a second local transaction or independently acknowledge its pixels.
+                if let Some(previous) = previous { self.publication.close_owner(previous); }
+            } else { match self.publication.publish(owner, surface.revision, frame) {
+                Ok(false) => return,
+                Err(error) => {
+                    if let Some(panel) = self.native_panels.get_mut(&key) { panel.set_error(error); }
+                    else { self.publication_error = Some(error); }
+                    return;
+                }
+                Ok(true) => {}
+            } }
+            self.publication_owners.insert(key.clone(), owner);
+            self.accepted_sources.insert(key.clone(), source);
+            self.native_sources.insert(key.clone(), surface.clone());
+            self.legacy.remove(&key);
+            if let Some(previous) = previous.filter(|previous| *previous != owner) {
+                self.publication.close_owner(previous);
+            }
+            let retained_draft = restarting.then(|| self.native_panels.get(&key)
+                .and_then(native::NativePanel::draft_text).map(str::to_owned)).flatten();
+            let draft = retained_draft.as_deref().unwrap_or(&surface.draft);
             match self.native_panels.entry(key.clone()) {
                 std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().sync(frame, surface.generation, &surface.draft);
+                    entry.get_mut().sync(frame, surface.generation, draft);
                 }
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    let mut panel = native::NativePanel::new(frame, surface.generation, &surface.draft);
+                    let mut panel = native::NativePanel::new(frame, surface.generation, draft);
                     if let Some(snapshot) = self.pending_native.remove(&key) {
                         panel.restore_navigation(snapshot);
                     }
@@ -123,6 +206,41 @@ impl SurfaceWindow {
             }
         }
     }
+
+    pub(in crate::grid) fn begin_publication_frame(&self) -> Option<crate::ui::update::PaintCompletion> {
+        if let Some(frame) = self.accepted_surface().and_then(|source| source.publication.clone()) {
+            return Some(crate::ui::update::PaintCompletion::shared(frame));
+        }
+        self.publication.begin_frame(*self.publication_owners.get(self.key.as_ref()?)?)
+    }
+
+    /// Route local navigation to the shared presentation epoch without republishing guest data.
+    pub(in crate::grid) fn invalidate_native(&self) {
+        if let Some(owner) = self.key.as_ref().and_then(|key| self.publication_owners.get(key)) {
+            self.publication.invalidate_local(*owner);
+        }
+    }
+
+    pub(in crate::grid) fn accepted_surface(&self) -> Option<&Surface> {
+        self.native_sources.get(self.key.as_ref()?).or_else(|| self.accepted_legacy())
+    }
+
+    pub(in crate::grid) fn take_publication_error(&mut self) -> Option<String> {
+        self.publication_error.take()
+    }
+
+    pub(in crate::grid) fn accepted_legacy(&self) -> Option<&Surface> {
+        self.legacy.get(self.key.as_ref()?)?.accepted()
+    }
+    pub(in crate::grid) fn painted_legacy(&self) -> Option<PaintedSurface> {
+        self.legacy.get(self.key.as_ref()?)?.painted()
+    }
+    pub(in crate::grid) fn begin_legacy_frame(&self, bounds: gpui::Bounds<gpui::Pixels>, input: Option<gpui::Bounds<gpui::Pixels>>) -> Option<LegacyPaint> {
+        self.legacy.get(self.key.as_ref()?)?.begin_frame(bounds, input)
+    }
+
+    #[cfg(test)]
+    pub(in crate::grid) fn publication_settled(&self) -> bool { self.publication.settled() }
 
     /// Capture inactive as well as attached windows so closing a popup does not erase its position.
     pub(in crate::grid) fn native_project_snapshot(&self, project: u64) -> Vec<NativeWindowSnapshot> {
@@ -161,7 +279,13 @@ impl SurfaceWindow {
 
     /// Release pane documents when their session owner disappears; closing a live view retains them.
     pub(in crate::grid) fn retain_native(&mut self, mut live: impl FnMut(&Key) -> bool) {
+        self.legacy.retain(|key, _| live(key));
+        self.accepted_sources.retain(|key, _| live(key));
+        self.native_sources.retain(|key, _| live(key));
         self.native_panels.retain(|key, _| live(key));
+        self.publication_owners.retain(|key, owner| {
+            if live(key) { true } else { self.publication.close_owner(*owner); false }
+        });
     }
 }
 
@@ -185,7 +309,7 @@ mod native_lifecycle_tests {
                 "id":"snapshot-a", "revision":2, "text":"private text\nnext", "read_only":true
             }}}]
         })).unwrap();
-        let surface = Surface { generation: 1, revision: 1, drawing: None, draft: String::new(),
+        let surface = Surface { publication: None, generation: 1, revision: 1, drawing: None, draft: String::new(),
             frame: Arc::new(GridSurface { panel: Some(frame), ..Default::default() }) };
         let mut window = SurfaceWindow::default();
         window.attach(key.clone(), &surface, true);
@@ -231,13 +355,13 @@ mod native_lifecycle_tests {
                         id: "draft".into(),
                         draft: true,
                         ..Default::default()
-                    },
+                    }.into(),
                 },
             }],
             ..Default::default()
         };
         let surface = Surface {
-            generation: 1,
+            publication: None, generation: 1,
             revision: 1,
             frame: Arc::new(GridSurface {
                 panel: Some(panel),

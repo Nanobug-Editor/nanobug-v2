@@ -58,6 +58,15 @@ fn native_grid_view_picker_scroll_and_pointer_share_clips() -> Result<()> {
                 }
             }
             ensure!(ready, "picker scan did not finish");
+            handle.update(app,|workspace,window,cx|->Result<()> {
+                let session=workspace.file_picker.as_mut().context("picker")?;
+                let owner=session.panel.entity_id();let old=session.scan_request;
+                session.scan_request+=1;session.state.busy=true;
+                ensure!(!workspace.complete_picker_scan(owner,old,Err(anyhow::anyhow!("stale result")),window,cx));
+                let session=workspace.file_picker.as_mut().unwrap();
+                ensure!(session.state.busy&&session.state.visible.len()==80,"stale result replaced current listing");
+                session.state.busy=false;Ok(())
+            })??;
             handle.update(app, |workspace, window, cx| -> Result<()> {
                 let layout = workspace.file_picker_layout();
                 let now = workspace.scroll_epoch.elapsed().as_secs_f64();

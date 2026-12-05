@@ -24,6 +24,10 @@ use wasmtime::{
 
 /// Per-instance guest memory limit. Worker and host-owned resources have separate budgets.
 const MEMORY: usize = 64 * 1024 * 1024;
+/// Versioned UI resources allow a 64 MiB retained scene. The negotiated guest also needs its
+/// business data, input JSON and one prepared publication; reserve a bounded four-times envelope.
+/// Ordinary plugins keep the existing ceiling. This is a maximum, not an eager allocation.
+const UI_MEMORY: usize = 256 * 1024 * 1024;
 /// Work ceilings apply to start functions, allocator calls and the guest event handler together.
 const UI_FUEL: u64 = 6_000_000;
 const BUSINESS_FUEL: u64 = 60_000_000;
@@ -112,12 +116,12 @@ struct Guest {
 
 impl Guest {
     /// Instantiate verified code with private bounded memory and no native capabilities.
-    fn new(engine: &Engine, module: &Module, fuel: u64) -> Result<Self> {
+    fn new(engine: &Engine, module: &Module, fuel: u64, memory_limit: usize) -> Result<Self> {
         let limits = StoreLimitsBuilder::new()
             .instances(1)
             .memories(1)
             .tables(4)
-            .memory_size(MEMORY)
+            .memory_size(memory_limit)
             .table_elements(64 * 1024)
             .build();
         let mut store = Store::new(engine, limits);
@@ -140,6 +144,7 @@ impl Guest {
         let bytes = serde_json::to_vec(input)?;
         let native = input.has_native_panel_budget();
         let file_changes = input.file_changes_contract.as_deref() == Some(nanobug_plugin_sdk::files::CONTRACT);
+        ensure!(!matches!(input.event, PluginEvent::UiPublication { .. }) || input.ui.as_ref().is_some_and(|grant| grant.contract == nanobug_plugin_sdk::ui::CONTRACT), "UI receipts require the negotiated contract");
         ensure!(!matches!(input.event, PluginEvent::FilesChanged { .. }) || file_changes, "File events require the negotiated contract");
         let restore = input.ui_state_enabled && matches!(input.event, PluginEvent::Open);
         if let Some(state) = &input.ui_state {
@@ -155,7 +160,8 @@ impl Guest {
         let ptr = self.alloc.call(&mut self.store, len)?;
         let start = usize::try_from(ptr).context("invalid WASM allocation")?;
         self.memory.write(&mut self.store, start, &bytes)?;
-        let value = self.run.call(&mut self.store, (ptr, len))? as u64;
+        let value = self.run.call(&mut self.store, (ptr, len)).map_err(anyhow::Error::from).with_context(||
+            format!("guest execution failed at {} bytes of linear memory", self.memory.data_size(&self.store)))? as u64;
         let address = (value >> 32) as usize;
         let count = (value as u32) as usize;
         ensure!(
@@ -175,11 +181,12 @@ impl Guest {
         self.free
             .call(&mut self.store, (address as i32, count as i32))?;
         let mut decoded: nanobug_plugin_sdk::Output = serde_json::from_slice(&output).context("invalid WASM response JSON")?;
+        nanobug_plugin_sdk::ui::validate_output(input.ui.as_ref(), &decoded).map_err(anyhow::Error::msg)?;
         if let Some(watches) = &decoded.file_subscriptions {
             ensure!(file_changes, "File subscriptions require the negotiated contract");
             nanobug_plugin_sdk::files::validate(watches).map_err(anyhow::Error::msg)?;
         }
-        if !decoded.validate_syntax_wire_budget(input.syntax_highlighting, count).map_err(anyhow::Error::msg)? {
+        if !decoded.validate_publication_wire_budget(input.ui.is_some(), input.ui_state_enabled, count).map_err(anyhow::Error::msg)? && !decoded.validate_syntax_wire_budget(input.syntax_highlighting, count).map_err(anyhow::Error::msg)? {
             decoded.validate_state_wire_budget(native, input.ui_state_enabled, count).map_err(anyhow::Error::msg)?;
         }
         Ok(decoded)
@@ -259,7 +266,10 @@ fn lane(engine: Engine, requests: mpsc::Receiver<Job>, output: Output, fuel: u64
                         timing.compile_us = elapsed_us(start);
                     }
                     let start = Instant::now();
-                    let mut guest = Guest::new(&engine, &modules[&wasm], fuel)?;
+                    let memory_limit = if input.ui.as_ref().is_some_and(|grant| grant.contract == nanobug_plugin_sdk::ui::CONTRACT) {
+                        UI_MEMORY
+                    } else { MEMORY };
+                    let mut guest = Guest::new(&engine, &modules[&wasm], fuel, memory_limit)?;
                     timing.initialize_us = elapsed_us(start);
                     let start = Instant::now();
                     let result = guest.call(&input, fuel)?;

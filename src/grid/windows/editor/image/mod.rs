@@ -4,6 +4,7 @@ mod decode;
 mod render;
 mod svg;
 mod transform;
+mod publication;
 
 use decode::Decoded;
 use gpui::{App, Bounds, Pixels, RenderImage};
@@ -55,6 +56,8 @@ pub(in crate::grid) struct ImagePreview {
     presented: Option<Arc<RenderImage>>,
     /// Error delivery is passive and once per decode generation, separate from image contents.
     error_reported: bool,
+    /// Scene identity is local to this pane and decode generation.
+    publication: Arc<Mutex<publication::Publication>>,
 }
 
 impl ImagePreview {
@@ -65,6 +68,7 @@ impl ImagePreview {
         self.upload_error = Arc::new(Mutex::new(None));
         self.started = None; self.svg = Default::default(); self.presented = None;
         self.error_reported = false;
+        self.publication = Default::default();
     }
 
     /// Consume the current decode or upload failure for the owner's GridToast.
@@ -72,7 +76,8 @@ impl ImagePreview {
         if self.error_reported { return None; }
         let error = match &*self.load.lock().unwrap_or_else(|error| error.into_inner()) {
             Load::Complete(Err(error)) => Some(error.clone()), _ => None,
-        }.or_else(|| self.upload_error.lock().unwrap_or_else(|error| error.into_inner()).clone());
+        }.or_else(|| self.upload_error.lock().unwrap_or_else(|error| error.into_inner()).clone())
+            .or_else(|| self.publication.lock().unwrap_or_else(|error|error.into_inner()).take_error());
         if error.is_some() { self.error_reported = true; }
         error.map(|error| format!("{}: {error}", self.path.display()))
     }
@@ -89,6 +94,7 @@ impl ImagePreview {
             svg: Default::default(),
             presented: None,
             error_reported: false,
+            publication: Default::default(),
         }
     }
 
@@ -104,6 +110,7 @@ impl ImagePreview {
             svg: Default::default(),
             presented: None,
             error_reported: false,
+            publication: Default::default(),
         }
     }
 
@@ -146,6 +153,17 @@ impl ImagePreview {
         dpi: f32,
         cx: &mut App,
     ) -> ImageScene {
+        let mut scene = self.prepare_scene(bounds, now, dpi, cx);
+        scene.bind(self.publication.clone());
+        scene
+    }
+
+    /// Pointer capture uses only geometry already consumed by native painting.
+    pub(in crate::grid) fn matches_painted_bounds(&self, bounds: Bounds<Pixels>) -> bool {
+        self.publication.lock().unwrap_or_else(|error| error.into_inner()).matches_bounds(bounds)
+    }
+
+    fn prepare_scene(&mut self, bounds: Bounds<Pixels>, now: f64, dpi: f32, cx: &mut App) -> ImageScene {
         self.presented = None;
         let Some(minimum) = self.minimum else {
             return ImageScene::message(

@@ -4,7 +4,7 @@ use super::file_name;
 use crate::ui::{
     file_icons::EntryIcon,
     icons::Icon,
-    text::TextSpacing,
+    text::{TextSpacing, UNITS_PER_COLUMN},
     theme::{ACCENT, ACTIVE_FILE, CURRENT, GOLD, SELECTION, TEXT},
 };
 use std::{borrow::Cow, ops::Range, path::Path};
@@ -50,6 +50,8 @@ pub(crate) struct GridFileRow<'a> {
     pub(crate) columns: Range<usize>,
     /// The name slot also anchors the icon two columns to its left.
     pub(crate) name_columns: Range<usize>,
+    /// Extra leading space for both icon and name, in fixed-point text spacing units.
+    pub(crate) content_inset: usize,
     pub(crate) icon: Icon,
     name: Cow<'a, str>,
     pub(crate) state: FileRowState,
@@ -68,6 +70,7 @@ impl<'a> GridFileRow<'a> {
     ) -> Self {
         Self {
             name_columns: columns.start + 4..columns.end,
+            content_inset: 0,
             columns,
             icon: EntryIcon::for_path(path, directory, expanded).image(),
             name: file_name(path),
@@ -99,9 +102,10 @@ impl<'a> GridFileRow<'a> {
         spacing: &TextSpacing,
         overflow_width: Option<usize>,
     ) -> FileRowLabel<'_> {
-        let fitted = spacing.ellipsize(&self.name, self.name_columns.len());
+        let width_units = (self.name_columns.len() * UNITS_PER_COLUMN).saturating_sub(self.content_inset);
+        let fitted = spacing.ellipsize_units(&self.name, width_units);
         if let Some(width) = overflow_width
-            && width > self.name_columns.len()
+            && width * UNITS_PER_COLUMN > width_units
             && fitted.as_ref() != self.name.as_ref()
         {
             return FileRowLabel::Overflow(spacing.ellipsize(&self.name, width));

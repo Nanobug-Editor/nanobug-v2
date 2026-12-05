@@ -5,6 +5,10 @@ use super::*;
 impl Engine {
     pub(super) fn action(&mut self, action: Action) {
         match action {
+            Action::OpenFileHandled { key, generation, token } => {
+                self.view.open_files.retain(|request| request.key != key || request.generation != generation || request.token != token);
+                self.changed = true;
+            }
             Action::LanguageFilesChanged { key, server, revision, changes } => self.receive_language_files(&key, server, revision, changes),
             Action::FilesChanged { key, generation, revision, root, batch } => self.receive_file_changes(key, generation, revision, root, batch),
             Action::HighlightSyntax { project, request, reply } => {
@@ -178,6 +182,16 @@ impl Engine {
                 }
             }
             Action::Retry(namespace) => {
+                let broken_ui = self.ui_publications.keys().any(|key| key.namespace == namespace)
+                    && self.lifecycle.runtimes.get(&namespace).is_some_and(|runtime|
+                        runtime.instances.values().any(|module| module.failure.is_some()));
+                if broken_ui && let Some(mut runtime) = self.lifecycle.runtimes.remove(&namespace) {
+                    // Never replay a failed user command. Reopen with fresh handles and restore
+                    // separately persisted input after releasing the damaged guest and callbacks.
+                    self.runtime_lost(&namespace, &mut runtime);
+                    self.ui_publications.retain(|key, _| key.namespace != namespace);
+                    self.lifecycle.runtimes.insert(namespace.clone(), runtime);
+                }
                 if let Some(runtime) = self.lifecycle.runtimes.get_mut(&namespace) {
                     runtime.backoff = Backoff::default();
                     runtime.memory = MemoryProtection::default();
@@ -374,6 +388,8 @@ impl Engine {
                 let available = latest.filter(|surface| surface.generation == generation).is_some_and(|surface| {
                     let Some(panel) = &surface.frame.panel else { return false; };
                     if panel.id != panel_id { return false; }
+                    if surface.revision == surface_revision && panel.revision == panel_revision
+                        && panel.validated_action(&pane, &action) { return true; }
                     // Full-text edit reports may outlive a paint revision, but never their document or worker.
                     let same_document_edit = panel.panes.iter().find(|candidate| candidate.id == pane).is_some_and(|pane| {
                         matches!(&pane.content, nanobug_plugin_sdk::panel::Content::Text { document }
@@ -382,7 +398,10 @@ impl Engine {
                     });
                     // A scroll callback may race a selection repaint, but must still name the exact loaded tail.
                     let same_pagination = panel.validated_pagination(&pane, &action, &argument);
-                    same_document_edit || same_pagination || surface.revision == surface_revision && panel.revision == panel_revision && panel.validated_action(&pane, &action)
+                    let same_navigation = surface_revision <= surface.revision && panel_revision <= panel.revision
+                        && (panel.validated_navigation(&pane, &action, &argument)
+                            || panel.validated_row_activation(&pane, &action, &argument));
+                    same_document_edit || same_pagination || same_navigation
                 });
                 if available {
                     // These identities come from the displayed host pane, not guest-controlled arguments.

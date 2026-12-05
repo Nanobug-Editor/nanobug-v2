@@ -73,6 +73,44 @@ pub(super) fn column_slots(
     )
 }
 
+/// Recognize equally weighted comparison columns, including panes with internal action footers.
+/// Unrelated or deliberately unequal splits retain the ordinary remainder distribution.
+fn equal_comparison_columns(
+    children: &[nanobug_plugin_sdk::panel::LayoutItem],
+    panel: &Panel,
+) -> bool {
+    if children.len() < 2 {
+        return false;
+    }
+    let Some(Size::Flex(weight)) = children.first().map(|child| &child.size) else {
+        return false;
+    };
+    let mut group = None;
+    for child in children {
+        if !matches!(child.size, Size::Flex(value) if value == *weight) {
+            return false;
+        }
+        let id = match &child.node {
+            Layout::Pane { id } | Layout::PaneWithFooter { id, .. } => id,
+            _ => return false,
+        };
+        let Some(pane) = panel.panes.iter().find(|pane| &pane.id == id) else {
+            return false;
+        };
+        let Content::Text { document } = &pane.content else {
+            return false;
+        };
+        let Some(current) = document.presentation.scroll_group.as_deref() else {
+            return false;
+        };
+        if group.is_some_and(|group| group != current) {
+            return false;
+        }
+        group = Some(current);
+    }
+    true
+}
+
 /// Allocate weighted `columns` within `width`, reserving the cursor cell and shared `gap`.
 fn column_slots_with_gap(
     columns: &[nanobug_plugin_sdk::panel::ListColumn],
@@ -229,6 +267,7 @@ impl NativePanel {
 
     /// Recompute native split rectangles, clipping fixed children at tiny viewport sizes.
     pub(in crate::grid) fn layout(&mut self, area: Rect) {
+        self.columns.begin(area);
         self.areas.clear();
         self.footers.clear();
         self.inline.clear();
@@ -246,6 +285,7 @@ impl NativePanel {
             frames: &mut Vec<FrameArea>,
             bridges: &mut Vec<expanded::Bridge>,
             graph_cache: &mut BTreeMap<String, local_graph::Cache>,
+            columns: &mut resize::Columns,
         ) {
             match layout {
                 Layout::Pane { id } => {
@@ -287,6 +327,7 @@ impl NativePanel {
                         frames,
                         bridges,
                         graph_cache,
+                        columns,
                     );
                 }
                 Layout::ExpandedRow { row, next, child } => {
@@ -342,6 +383,7 @@ impl NativePanel {
                         frames,
                         bridges,
                         graph_cache,
+                        columns,
                     );
                 }
                 Layout::Split { axis, children } => {
@@ -370,8 +412,18 @@ impl NativePanel {
                     };
                     let gaps = gap * children.len().saturating_sub(1);
                     let available = total.saturating_sub(fixed.saturating_add(gaps));
+                    // A remainder must not turn the right comparison into a wider text viewport.
+                    // Keep fewer than one cell per column at the outside edge of this split.
+                    let available = if matches!(axis, Axis::Horizontal)
+                        && equal_comparison_columns(children, panel)
+                    {
+                        available / children.len() * children.len()
+                    } else {
+                        available
+                    };
                     let mut used = 0;
                     let mut allocated_weight = 0;
+                    let mut widths = Vec::with_capacity(children.len());
                     for child in children {
                         let amount = match child.size {
                             Size::Fixed(size) => size,
@@ -382,6 +434,14 @@ impl NativePanel {
                             }
                         }
                         .min(total.saturating_sub(used));
+                        widths.push(amount);
+                        used = (used + amount).saturating_add(gap).min(total);
+                    }
+                    let widths = if matches!(axis, Axis::Horizontal) {
+                        columns.allocate(children, widths)
+                    } else { widths };
+                    used = 0;
+                    for (child, amount) in children.iter().zip(widths) {
                         let bounds = match axis {
                             Axis::Horizontal => Rect {
                                 x: area.x + used,
@@ -405,6 +465,7 @@ impl NativePanel {
                             frames,
                             bridges,
                             graph_cache,
+                            columns,
                         );
                         used = (used + amount).saturating_add(gap).min(total);
                     }
@@ -422,6 +483,7 @@ impl NativePanel {
             &mut self.frames,
             &mut self.graph_bridges,
             &mut self.local_graph_cache,
+            &mut self.columns,
         );
         self.local_graph_cache
             .retain(|id, _| fixed_panes.contains_key(id));

@@ -14,6 +14,8 @@ use nanobug::{
 };
 use std::path::PathBuf;
 use unicode_segmentation::UnicodeSegmentation;
+#[cfg(all(test,windows))]
+mod frame_tests;
 
 #[cfg(all(test, windows))]
 mod lifecycle_tests;
@@ -207,7 +209,8 @@ impl Workspace {
             }
             let running = !terminal.exited();
             if visible {
-                self.sync(window, cx);
+                self.terminal_frame_pending = true;
+                self.schedule_scroll(window, cx);
             }
             running
         } else {

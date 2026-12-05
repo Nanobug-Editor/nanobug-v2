@@ -154,6 +154,8 @@ pub(in crate::grid) struct Buffer {
     pub(super) syntax_layers: [Option<Arc<nanobug::plugins::session::DocumentSyntax>>; 2],
     /// Isolated preview colors do not attach a filename, provider folds or language-server state.
     pub(super) preview_syntax: Option<Arc<nanobug::plugins::session::DocumentSyntax>>,
+    /// Advances only when a foreground provider publishes or clears its immutable result.
+    pub(super) syntax_generation: u64,
     /// Native Markdown markup cached independently of optional language providers.
     pub(super) markdown_source: MarkdownSource,
     /// Opening and revision whose built-in Markdown folds are installed in the document.
@@ -343,6 +345,7 @@ impl Buffer {
             markdown_fold_version: None,
             syntax_layers: Default::default(),
             preview_syntax: None,
+            syntax_generation: 0,
             message_spans: Vec::new(),
             diagnostics: Vec::new(),
             diagnostic_buffer: None,
@@ -388,6 +391,7 @@ impl Buffer {
                 .as_ref()
                 .map(|(key, data)| (key, data.generation));
         self.presentation = presentation;
+        self.syntax_generation += 1;
         let provider_folds = self
             .presentation
             .as_ref()
@@ -429,6 +433,17 @@ impl Buffer {
         });
         self.vim.doc.set_builtin_folds(folds);
         self.markdown_fold_version = version;
+    }
+
+    /// Adopt a prepared Markdown revision before publishing its source and preview together.
+    pub(super) fn prepare_markdown_source(&mut self, cx: &mut gpui::App) -> bool {
+        if self.vim.doc.path.as_deref().is_none_or(|path| !is_markdown(path)) { return false; }
+        if !self.markdown_source.prepare(&self.vim.doc, cx) { return false; }
+        self.syntax_generation += 1;
+        self.wraps.replace(None);
+        self.markdown_fold_version = None;
+        self.refresh_markdown_folds();
+        true
     }
 
     /// Identify the opening and revision of an editable Markdown file by its path extension.

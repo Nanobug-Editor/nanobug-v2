@@ -72,6 +72,10 @@ impl NativePanel {
             return Some(Vec::new());
         };
         let valid = self.focus == first.pane
+            // A contradictory reflow reply cannot authorize the old pointer capture, even
+            // when newer host navigation correctly keeps its own current focus.
+            && (body == Some(first.body)
+                || self.frame.focus.as_deref().is_none_or(|id| id == first.pane))
             && state.selected.as_deref() == Some(first.row.as_str())
             && state
                 .row_indices

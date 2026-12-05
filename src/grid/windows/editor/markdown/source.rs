@@ -8,11 +8,26 @@ use nanobug_plugin_sdk::language::SyntaxKind;
 use std::{
     cell::{Ref, RefCell},
     ops::Range,
+    sync::{Arc, Mutex},
 };
 
 /// Retain analysis of the editable Markdown source until the document changes.
 #[derive(Default)]
-pub(in crate::grid::windows::editor) struct MarkdownSource(RefCell<SourceMarkup>);
+pub(in crate::grid::windows::editor) struct MarkdownSource {
+    cache: RefCell<SourceMarkup>,
+    pending: Arc<Mutex<ParseJob>>,
+    preview: RefCell<Option<((u64, u64), Arc<super::parser::Markdown>)>>,
+}
+
+/// Short sources retain the immediate path; large sources have at most one running parse per view.
+pub(super) const BACKGROUND_BYTES: usize = 64 * 1024;
+
+#[derive(Default)]
+struct ParseJob {
+    wanted: Option<(u64, u64)>,
+    running: bool,
+    ready: Option<((u64, u64), SourceMarkup, Arc<super::parser::Markdown>)>,
+}
 
 /// Markdown markup positions produced by parsing one revision of an open document.
 #[derive(Default)]
@@ -34,13 +49,13 @@ impl MarkdownSource {
         doc: &Document,
     ) -> Ref<'_, [Highlight]> {
         self.refresh(doc);
-        Ref::map(self.0.borrow(), |cached| cached.spans.as_slice())
+        Ref::map(self.cache.borrow(), |cached| cached.spans.as_slice())
     }
 
     /// Return the list body starts on marker lines in `doc`, in source order.
     pub(in crate::grid::windows::editor) fn list_bodies(&self, doc: &Document) -> Ref<'_, [usize]> {
         self.refresh(doc);
-        Ref::map(self.0.borrow(), |cached| cached.list_bodies.as_slice())
+        Ref::map(self.cache.borrow(), |cached| cached.list_bodies.as_slice())
     }
 
     /// Return foldable source intervals for `doc`, ready to be projected onto physical lines.
@@ -49,17 +64,92 @@ impl MarkdownSource {
         doc: &Document,
     ) -> Ref<'_, [Range<usize>]> {
         self.refresh(doc);
-        Ref::map(self.0.borrow(), |cached| cached.folds.as_slice())
+        Ref::map(self.cache.borrow(), |cached| cached.folds.as_slice())
     }
 
     /// Parse the source markup once per opening and revision of `doc`.
     fn refresh(&self, doc: &Document) {
         let version = Some((doc.opening, doc.revision));
-        if self.0.borrow().version != version {
-            let mut markup = parse(&doc.text);
+        if self.cache.borrow().version != version {
+            // Never parse an unbounded source from a paint, fold or navigation getter.
+            let mut markup = if doc.text.len() < BACKGROUND_BYTES {
+                parse(&doc.text)
+            } else {
+                SourceMarkup::default()
+            };
             markup.version = version;
-            self.0.replace(markup);
+            self.cache.replace(markup);
         }
+    }
+
+    /// Consume only the requested revision, then schedule one background parse if still missing.
+    pub(in crate::grid::windows::editor) fn prepare(
+        &self,
+        doc: &Document,
+        cx: &mut gpui::App,
+    ) -> bool {
+        let version = (doc.opening, doc.revision);
+        self.pending.lock().expect("Markdown parse state").wanted = Some(version);
+        if doc.text.len() < BACKGROUND_BYTES {
+            self.refresh(doc);
+            return false;
+        }
+        let ready = self
+            .pending
+            .lock()
+            .expect("Markdown parse state")
+            .ready
+            .take();
+        let mut changed = false;
+        if let Some((parsed_version, mut markup, preview)) = ready
+            && parsed_version == version
+        {
+            markup.version = Some(version);
+            self.cache.replace(markup);
+            self.preview.replace(Some((version, preview)));
+            changed = true;
+        }
+        if self
+            .preview
+            .borrow()
+            .as_ref()
+            .is_some_and(|(old, _)| *old == version)
+            || self.pending.lock().expect("Markdown parse state").running
+        {
+            return changed;
+        }
+        self.pending.lock().expect("Markdown parse state").running = true;
+        let snapshot = doc.content_snapshot();
+        let weak = Arc::downgrade(&self.pending);
+        let task = cx.background_executor().spawn(async move {
+            // Copy on the worker and release the document pin before the expensive parsers.
+            let text = snapshot.text.clone();
+            drop(snapshot);
+            (parse(&text), Arc::new(super::parser::parse(&text)))
+        });
+        cx.spawn(async move |cx| {
+            let (markup, preview) = task.await;
+            if let Some(pending) = weak.upgrade() {
+                let mut pending = pending.lock().expect("Markdown parse state");
+                pending.running = false;
+                if pending.wanted == Some(version) {
+                    pending.ready = Some((version, markup, preview));
+                }
+                drop(pending);
+                cx.update(|cx| cx.refresh_windows());
+            }
+        })
+        .detach();
+        changed
+    }
+
+    /// Share the already parsed preview without cloning its blocks on zoom or scroll.
+    pub(super) fn preview(&self, version: (u64, u64)) -> Option<Arc<super::parser::Markdown>> {
+        self.preview
+            .borrow()
+            .as_ref()
+            .filter(|(old, _)| *old == version)
+            .map(|(_, parsed)| parsed.clone())
     }
 }
 

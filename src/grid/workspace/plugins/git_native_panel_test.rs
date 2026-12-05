@@ -2,19 +2,32 @@
 
 use super::{
     Workspace,
-    native_editing_tests::{options, step, until as wait_until, use_session},
+    native_editing_tests::options,
 };
 use crate::grid::workspace::native_test;
 use anyhow::{Context, Result, ensure};
 use gpui::{AppContext, EntityInputHandler, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent};
 use nanobug::plugins::{
     package::InstallStore,
-    session::{Action, ConfigScope, Session, SettingPatch, SettingsWrite, State},
+    session::{Action, ConfigScope, SettingPatch, SettingsWrite, State},
 };
 use nanobug_plugin_sdk::panel::Content;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::{fs, path::PathBuf, process::Command};
+
+#[path = "git_navigation_test.rs"]
+mod navigation;
+
+/// Deliver only the requested action. Session subscriptions, reconciliation and repaint must
+/// progress through production callbacks, never through a test's pre-action data pull.
+fn step<T>(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+    action: impl FnOnce(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>) -> Result<T>,
+) -> Result<T> {
+    app.update(|app| window.update(app, action))?
+}
 
 /// Exercise the actual installed WASM, leader input, native windows and project draft store.
 #[test]
@@ -126,14 +139,16 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     },
                     reply,
                 ))?;
-                Ok(revision)
+                Ok((revision, workspace.plugins.view.runtime_status[&namespace].completed))
             })?;
             applied.recv().await?.map_err(anyhow::Error::msg)?;
-            // SettingsChanged is handled while the panel is closed, so it deliberately
-            // publishes no toast. A fresh surface proves the guest consumed that event.
+            // Identical modern declarations do not publish a new frame. Observe completion of
+            // the settings invocation; legacy packages still produce a replacement frame.
             until(app, window, "Git settings adopted", |workspace| {
                 Ok(workspace.plugins.view.surfaces.iter().any(|(key, surface)| {
-                    key.namespace == namespace && surface.revision > settings_baseline
+                    key.namespace == namespace && (if surface.publication.is_some() {
+                        workspace.plugins.view.runtime_status.get(&namespace).is_some_and(|status| status.completed > settings_baseline.1 && status.pending == 0)
+                    } else { surface.revision > settings_baseline.0 })
                         && surface.frame.panel.as_ref().is_some_and(|panel| panel.closed)
                 }))
             }).await?;
@@ -198,6 +213,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             let branch_cursor = observe_native_cursor(app, window, "local", false).await?;
             step(app, window, verify_native_cursor_effect_keys)?;
             for (section, bottom_border) in [("tags", false), ("remote", true), ("local", false)] {
+                observe_native_hit_frame(app, window).await?;
                 step(app, window, |workspace, native, cx| {
                     click_collapsed_section(workspace, section, bottom_border, native, cx)
                 })?;
@@ -589,7 +605,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     } else { None }
                 }).context("complete history")?;
                 ensure!(rows.len() >= 4);
-                Ok(rows[rows.len() - 4..].iter().map(|row| row.id.clone()).collect::<Vec<_>>())
+                Ok(rows.slice(rows.len() - 4..).iter().map(|row| row.id.clone()).collect::<Vec<_>>())
             })?;
             for (up, footer_index) in [(3, 1), (2, 2)] {
                 // Each selection publishes a new action revision. Await it before the next input;
@@ -759,6 +775,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             })
             .await?;
             for section in ["local", "commit"] {
+                observe_native_hit_frame(app, window).await?;
                 let focus_revision = step(app, window, |workspace, native, cx| {
                     let focus_revision = workspace
                         .plugins
@@ -907,9 +924,13 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             observe_file_row(app, window, "work-files", "unstaged:test.txt").await?;
             step(app, window, |workspace, native, cx| {
                 focus_with_tabs(workspace, "work-files", "tab", native, cx)?;
-                native_key(workspace, "j", native, cx)?;
-                native_key(workspace, "enter", native, cx)
+                ensure!(workspace.plugins.surface.native().and_then(|panel| panel.list_navigation("work-files"))
+                    .is_some_and(|navigation| navigation.0.as_deref() == Some("unstaged:test.txt")),
+                    "entering commit mode must select the first changed file automatically");
+                Ok(())
             })?;
+            observe_stationary_git_checks(app, window).await?;
+            step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
             until(app, window, "working difference", |workspace| {
                 Ok(workspace.plugins.surface.native().is_some_and(|panel| {
                     panel.focus() == "new"
@@ -976,7 +997,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             step(app, window, |workspace, native, cx| {
                 activate_menu(workspace, "add-lines", native, cx)
             })?;
-            until(app, window, "partial selection enables commit", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && !item.disabled))) && panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "unstaged:test.txt" && row.checked == Some(true))))))).await?;
+            until(app, window, "partial selection enables commit", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && !item.disabled))) && panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().enumerate().any(|(index, row)| row.id == "unstaged:test.txt" && panel.frame().row(&pane.id, index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Mixed))))))).await?;
             observe_file_row(app, window, "work-files", "unstaged:test.txt").await?;
             step(app, window, |workspace, native, cx| {
                 native_key(workspace, "escape", native, cx)?;
@@ -1071,13 +1092,16 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 "first\nselected\nremaining\n",
             )?;
             fixture_git(&staged_project, &["reset", "--", "test.txt"])?;
-            step(app, window, |workspace, native, cx| {
-                native_key(workspace, "escape", native, cx)
-            })?;
-            observe_publication(app, window, "native close publication", |workspace| {
-                workspace.plugins.surface.native().is_none()
-            })
-            .await?;
+            // Escape follows the approved diff -> files -> draft -> close hierarchy.
+            for expected in [Some("work-files"), Some("commit"), None] {
+                step(app, window, |workspace, native, cx| native_key(workspace, "escape", native, cx))?;
+                observe_publication(app, window, "working navigation return", |workspace| {
+                    match expected {
+                        Some(focus) => workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == focus),
+                        None => workspace.plugins.surface.native().is_none(),
+                    }
+                }).await?;
+            }
             step(app, window, |workspace, _, cx| {
                 let labels = workspace.footer_panel.read(cx).row_labels(0);
                 ensure!(
@@ -1087,6 +1111,23 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 );
                 Ok(())
             })?;
+            step(app, window, |workspace, native, cx| {
+                for key in ["space", "g", "g"] { native_key(workspace, key, native, cx)?; }
+                Ok(())
+            })?;
+            until(app, window, "navigation fixture reopened", |workspace| Ok(workspace.plugins.surface.native().is_some())).await?;
+            step(app, window, |workspace, native, cx| native_key(workspace, "4", native, cx))?;
+            until(app, window, "navigation working file ready", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel|
+                panel.focus() == "work-files" && panel.frame().panes.iter().any(|pane| pane.id == "new" && matches!(&pane.content,Content::Text { document } if !document.text.is_empty())))
+                && workspace.plugins.view.runtime_status.values().all(|runtime| runtime.pending == 0))).await?;
+            step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
+            until(app, window, "navigation entered current diff", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "new" && panel.frame().focus.as_deref() == Some("new")))).await?;
+            step(app, window, |workspace, native, cx| native_key(workspace, "m", native, cx))?;
+            until(app, window, "open actual file menu", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().menu.as_ref().is_some_and(|menu| menu.items.iter().any(|item| item.action == "open-actual-file"))))).await?;
+            step(app, window, |workspace, native, cx| activate_menu_matching(workspace, |item| item.action == "open-actual-file", native, cx))?;
+            until(app, window, "business navigation opens editor independently of publication", |workspace| Ok(
+                workspace.plugins.surface.native().is_none() && workspace.projects.active().editor.vim().doc.path.as_ref().is_some_and(|path| path.file_name().is_some_and(|name| name == "test.txt"))
+            )).await?;
             Ok(())
         },
     )?;
@@ -1106,11 +1147,10 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
     git(&["checkout", "main"])?;
     fs::write(project.join("conflict.txt"), "current\n")?;
     git(&["commit", "-am", "current"])?;
-    let session = Session::start(options(&project, &profile)?).0;
     run_native(
         project.clone(),
         options(&project, &profile)?,
-        move |workspace| use_session(workspace, session),
+        |_| {},
         async move |window, app| {
             until(app, window, "merge native geometry", |workspace| {
                 Ok(workspace.layout.pane_area().h >= 18 && workspace.layout.pane_area().w >= 80)
@@ -1151,9 +1191,10 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     && verify_sidebar_windows(workspace, "local").is_ok())
             }).await?;
             step(app, window, |workspace, native, cx| {
-                native_key(workspace, "home", native, cx)?;
-                native_key(workspace, "m", native, cx)
+                native_key(workspace, "home", native, cx)
             })?;
+            observe_list_selection(app, window, "local", "refs/heads/conflict-source").await?;
+            step(app, window, |workspace, native, cx| native_key(workspace, "m", native, cx))?;
             until(app, window, "merge branch menu", |workspace| {
                 Ok(workspace.plugins.surface.native().is_some_and(|panel| {
                     panel.frame().menu.as_ref().is_some_and(|menu| {
@@ -1260,6 +1301,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
         "accepted merge creates its merge commit"
     );
     ensure!(!project.join(".git/MERGE_HEAD").exists());
+    navigation::verify_reference_and_deleted_file(&project, &profile)?;
     Ok(())
 }
 
@@ -1365,6 +1407,67 @@ fn verify_native_cursor_effect_keys(
     Ok(())
 }
 
+/// Six real WASM actions must update ancestor and button pixels without moving the selection.
+async fn observe_stationary_git_checks(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+) -> Result<()> {
+    use crate::ui::grid_geometry::Rect;
+    use nanobug_plugin_sdk::panel::CheckState;
+    use std::time::{Duration, Instant};
+    let regions = app.update(|app| window.update(app, |workspace, native, _| -> Result<_> {
+        let panel = workspace.plugins.surface.native().context("working panel")?;
+        let files = panel.pane_area("work-files").context("file list area")?;
+        let buttons = panel.pane_area("commit-buttons").context("commit button area")?;
+        // Exclude the animated caret margin; only checkbox and button pixels are under test.
+        Ok([Rect { x: files.x + 2, y: files.y + 1, w: 2, h: 1 }, buttons].map(|area| {
+            let bounds = area.pixels(workspace.metrics);
+            let pixel = |v: gpui::Pixels| (f32::from(v) * native.scale_factor()).round() as u32;
+            (pixel(bounds.left()), pixel(bounds.top()), pixel(bounds.right()), pixel(bounds.bottom()))
+        }))
+    }))??;
+    app.background_executor().timer(Duration::from_millis(350)).await;
+    let mut before = app.update(|app| app.update_window(window.into(), |_, native, _| native.render_to_image()))??;
+    let unchecked = before.clone();
+    for cycle in 0..6 {
+        let checked = cycle % 2 == 0;
+        step(app, window, |workspace, native, cx| native_key(workspace, "s", native, cx))?;
+        observe_publication(app, window, "stationary Git checkbox and buttons", |workspace| {
+            workspace.plugins.surface.native().is_some_and(|panel| {
+                panel.focus() == "work-files"
+                    && panel.list_navigation("work-files").is_some_and(|nav| nav.0.as_deref() == Some("unstaged:test.txt"))
+                    && panel.frame().panes.iter().any(|pane| matches!(&pane.content,
+                        Content::List { rows, .. } if pane.id == "work-files"
+                            && rows.iter().enumerate().filter(|(_, row)| row.id == "unstaged:test.txt" || row.id == "group:unstaged")
+                                .all(|(index, row)| panel.frame().row(&pane.id, index, row).checkbox == Some(if checked { CheckState::Checked } else { CheckState::Unchecked }))))
+                    && panel.frame().panes.iter().any(|pane| matches!(&pane.content,
+                        Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && item.disabled != checked)))
+            })
+        }).await?;
+        let started = Instant::now();
+        loop {
+            let after = app.update(|app| app.update_window(window.into(), |_, native, _| native.render_to_image()))??;
+            let changed = regions.iter().all(|&(left, top, right, bottom)|
+                (top..bottom).any(|y| (left..right).any(|x| before.get_pixel(x,y) != after.get_pixel(x,y))));
+            let restored = checked || regions.iter().all(|&(left, top, right, bottom)|
+                (top..bottom).all(|y| (left..right).all(|x| unchecked.get_pixel(x,y) == after.get_pixel(x,y))));
+            if changed && restored {
+                eprintln!("Git checkbox {cycle}: accepted-to-readback upper bound {:?}", started.elapsed());
+                before = after;
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(2) {
+                let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-output/unified-ui");
+                unchecked.save(directory.join("git-check-baseline.png"))?;
+                after.save(directory.join("git-check-after.png"))?;
+                anyhow::bail!("Git checkbox {cycle} did not repaint/restore without followup input; regions={regions:?}");
+            }
+            app.background_executor().timer(Duration::from_millis(5)).await;
+        }
+    }
+    Ok(())
+}
+
 /// Observe the installed plugin's ordinary paint path, without calling cursor synchronization in the test.
 async fn observe_native_cursor(
     app: &gpui::AsyncApp,
@@ -1397,6 +1500,11 @@ async fn observe_native_cursor(
                 let point = workspace.metrics.at(x, y);
                 ensure!(viewport.clip.contains(&point),
                     "native {focus} cursor escaped its visible viewport");
+                // A passive warning may deliberately cover this cell. Wait for normal dismissal
+                // instead of testing pixels belonging to the toast or dismissing it in the test.
+                if workspace.notification_layer(cx).is_some_and(|layer| layer.bounds.contains(&point)) {
+                    return Ok(None);
+                }
                 // Avoid the idle blink hiding a valid cursor during a pixel assertion.
                 workspace.cursor.update(cx, |cursor, cx| cursor.activity(native, cx));
                 Ok(Some(space))
@@ -1405,10 +1513,15 @@ async fn observe_native_cursor(
         if let Some(space) = ready {
             break space;
         }
-        ensure!(
-            Instant::now() < deadline,
-            "native {focus} cursor did not become visible"
-        );
+        if Instant::now() >= deadline {
+            let diagnostic = app.update(|app| window.update(app, |workspace, _, _| {
+                format!("space={:?} viewport={:?} caret={:?} focused={}",
+                    workspace.last_cursor_space.map(|space| match space { CursorSpace::NativePlugin(id) => Some(id), _ => None }),
+                    workspace.plugins.surface.native().and_then(|panel| panel.cursor_viewport(workspace.metrics)).map(|viewport| viewport.panel.entity_id()),
+                    workspace.plugin_caret(), workspace.plugins.surface.focused)
+            }))?;
+            anyhow::bail!("native {focus} cursor did not become visible: {diagnostic}");
+        }
         app.background_executor()
             .timer(Duration::from_millis(5))
             .await;
@@ -1439,12 +1552,18 @@ async fn observe_native_cursor(
                 .max(0.) as u32;
             let right = (left + (metrics.cw * scale * 0.6).ceil() as u32).min(image.width());
             let bottom = (top + (metrics.lh * scale * 0.5).ceil() as u32).min(image.height());
-            ensure!(
-                (left..right).any(|x| (top..bottom).any(|y| {
+            let cursor_painted = (left..right).any(|x| (top..bottom).any(|y| {
                     let pixel = image.get_pixel(x, y);
                     i16::from(pixel[1]) - i16::from(pixel[0]) > 25
                         && i16::from(pixel[1]) - i16::from(pixel[2]) > 10
-                })),
+                }));
+            if !cursor_painted {
+                let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-output/unified-ui");
+                fs::create_dir_all(&directory)?;
+                image.save(directory.join(format!("cursor-{focus}-{menu}.png")))?;
+                eprintln!("Cursor sample bounds {left},{top}..{right},{bottom}; scale={scale}, point={point:?}");
+            }
+            ensure!(cursor_painted,
                 "shared cursor did not paint at the native {focus} anchor (menu={menu})"
             );
             Ok(())
@@ -1461,14 +1580,26 @@ async fn observe_list_selection(
     pane_id: &str,
     selected: &str,
 ) -> Result<()> {
-    observe_publication(app, window, "guest list selection", |workspace| {
+    let result = observe_publication(app, window, &format!("{pane_id} selection {selected}"), |workspace| {
         workspace.plugins.surface.native().is_some_and(|panel| {
             panel.list_navigation(pane_id).is_some_and(|navigation| navigation.0.as_deref() == Some(selected))
                 && panel.frame().panes.iter().any(|pane| pane.id == pane_id
                     && matches!(&pane.content, Content::List { selected: published, .. }
                         if published.as_deref() == Some(selected)))
         })
-    }).await
+    }).await;
+    if result.is_err() {
+        app.update(|app| window.update(app, |workspace, _, _| {
+            if let Some(panel) = workspace.plugins.surface.native() {
+                let published = panel.frame().panes.iter().find(|pane| pane.id == pane_id).and_then(|pane| {
+                    if let Content::List { selected, .. } = &pane.content { Some(selected) } else { None }
+                });
+                eprintln!("selection failure: focus={} local={:?} guest={published:?} runtime={:?} logs={:?}",
+                    panel.focus(), panel.list_navigation(pane_id), workspace.plugins.view.runtime_status, workspace.plugins.view.logs);
+            }
+        }))?;
+    }
+    result
 }
 
 /// Observe production subscriptions without helping them reconcile Session or repaint the UI.
@@ -1483,10 +1614,19 @@ async fn observe_publication(
         if app.update(|app| window.update(app, |workspace, _, _| ready(workspace)))? {
             return Ok(());
         }
-        ensure!(
-            std::time::Instant::now() < deadline,
-            "Timed out observing {what}"
-        );
+        if std::time::Instant::now() >= deadline {
+            app.update(|app| window.update(app, |workspace, _, _| {
+                if let Some(panel) = workspace.plugins.surface.native() {
+                    let panes = panel.frame().panes.iter().map(|pane| match &pane.content {
+                        Content::Text { document } => format!("{}: doc={} path={:?} bytes={} retained={}", pane.id, document.id, document.path, document.text.len(), document.retain_content),
+                        Content::List { rows, selected, .. } => format!("{}: first={:?} selected={selected:?}", pane.id, rows.first().map(|row| &row.id)),
+                        _ => pane.id.clone(),
+                    }).collect::<Vec<_>>();
+                    eprintln!("publication timeout {what}: focus={} frame_focus={:?} panes={panes:?} runtime={:?}", panel.focus(), panel.frame().focus, workspace.plugins.view.runtime_status);
+                }
+            }))?;
+            anyhow::bail!("Timed out observing {what}");
+        }
         app.background_executor()
             .timer(std::time::Duration::from_millis(5))
             .await;
@@ -1523,6 +1663,7 @@ async fn observe_file_row(
                     .enumerate()
                     .find(|(_, row)| row.id == row_id)
                     .with_context(|| format!("file row {row_id}"))?;
+                let row = panel.frame().row(pane_id, index, row);
                 let metadata = row
                     .file
                     .as_ref()
@@ -1945,9 +2086,19 @@ async fn until(
     app: &gpui::AsyncApp,
     window: gpui::WindowHandle<Workspace>,
     what: &str,
-    ready: impl FnMut(&mut Workspace) -> Result<bool>,
+    mut ready: impl FnMut(&mut Workspace) -> Result<bool>,
 ) -> Result<()> {
-    let result = wait_until(app, window, what, ready).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let result = loop {
+        // Observe the production subscriber; polling must not pull or publish Session data.
+        if app.update(|app| window.update(app, |workspace, _, _| ready(workspace)))?? {
+            break Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            break Err(anyhow::anyhow!("Timed out waiting for {what}"));
+        }
+        app.background_executor().timer(std::time::Duration::from_millis(5)).await;
+    };
     if result.is_err() {
         step(app, window, |workspace, _, _| {
             if let Some(panel) = workspace.plugins.surface.native() {
@@ -1960,5 +2111,32 @@ async fn until(
             Ok(())
         })?;
     }
-    result
+    result?;
+    observe_native_hit_frame(app, window)
+        .await
+        .with_context(|| format!("painted layout after {what}"))
+}
+
+/// Pointer fixtures target the actual displayed layout, never a merely accepted replacement.
+/// This observation does not synchronize data, force a draw or send a compensating input.
+async fn observe_native_hit_frame(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let ready = app.update(|app| window.update(app, |workspace, _, cx| {
+            workspace.plugin_surface_area().is_none_or(|area|
+                workspace.plugins.surface.native().is_none()
+                    || workspace.plugins.surface.native_hits_current(area, workspace.metrics, cx))
+        }))?;
+        if ready { return Ok(()); }
+        if std::time::Instant::now() >= deadline {
+            let detail = app.update(|app| window.update(app, |workspace, _, cx| {
+                workspace.plugin_surface_area().map(|area| workspace.plugins.surface.native_hit_diagnostic(area, workspace.metrics, cx))
+            }))?;
+            anyhow::bail!("native pointer layout was not painted: {detail:?}");
+        }
+        app.background_executor().timer(std::time::Duration::from_millis(5)).await;
+    }
 }

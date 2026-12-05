@@ -1,4 +1,18 @@
 //! Behavior checks for real text mutations, UTF-8 boundaries, undo units and file safety.
+
+#[test]
+fn generated_listing_updates_only_changed_utf8_range_and_stays_clean() {
+    let mut document=nanobug::document::Document::new("prefix\n界甲 row\nsuffix");
+    let revision=document.revision;
+    let opening=document.opening;
+    document.refresh_listing("prefix\n界乙 row\nsuffix");
+    let (changed,inserted)=document.replacement_since(revision).unwrap();
+    assert_eq!(changed,&("prefix\n界".len().."prefix\n界甲".len()));
+    assert_eq!(inserted,"乙".len());
+    assert_eq!(document.opening,opening);assert!(!document.modified());
+    document.refresh_listing("");assert!(document.text.is_empty());
+    document.refresh_listing("追加\n✅");assert_eq!(document.text,"追加\n✅");
+}
 use nanobug::{
     document::Document,
     vim::{Action, Mode, Register, Vim},

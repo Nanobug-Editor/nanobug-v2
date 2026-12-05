@@ -25,6 +25,7 @@ pub(in crate::grid) struct ImageScene {
     message_layout: Option<MessageLayout>,
     /// Failure feedback shared with the owner to stop retrying an unsuccessful GPU upload.
     upload_error: Option<Arc<Mutex<Option<String>>>>,
+    publication: Option<Arc<Mutex<super::publication::Publication>>>,
 }
 
 /// Native placeholder glyphs with the same theme and alignment as its normal text element.
@@ -39,6 +40,9 @@ struct MessageLayout {
 }
 
 impl ImageScene {
+    pub(super) fn bind(&mut self, publication: Arc<Mutex<super::publication::Publication>>) { self.publication = Some(publication); }
+    pub(super) fn bounds(&self) -> Bounds<Pixels> { self.bounds }
+    pub(super) fn texture(&self) -> Option<Arc<RenderImage>> { self.image.as_ref().map(|(image, _, _)| image.clone()) }
     /// Build a placeholder with `message` centered inside `bounds`.
     pub(super) fn message(bounds: Bounds<Pixels>, message: String) -> Self {
         Self {
@@ -47,6 +51,7 @@ impl ImageScene {
             message: Some(message),
             message_layout: None,
             upload_error: None,
+            publication: None,
         }
     }
 
@@ -75,6 +80,7 @@ impl ImageScene {
             message: None,
             message_layout: None,
             upload_error: Some(upload_error),
+            publication: None,
         }
     }
 
@@ -194,6 +200,7 @@ impl ImageScene {
         let message = self.message.clone();
         let theme = style(cx).for_component(ThemeComponent::Editor);
         let upload_error = self.upload_error.clone();
+        let paint = self.publication.as_ref().and_then(|publication| publication.lock().unwrap_or_else(|error| error.into_inner()).frame(self));
         let drawing = canvas(
             |_, _, _| (),
             move |_, _, window, cx| {
@@ -219,6 +226,7 @@ impl ImageScene {
                         }
                     }
                 });
+                if let Some(paint) = &paint { paint.finish(); }
             },
         )
         .absolute()

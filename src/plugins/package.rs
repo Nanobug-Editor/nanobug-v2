@@ -586,6 +586,7 @@ impl HostCompatibility {
             experiments: {
                 let mut contracts = BTreeMap::from([("native_panel".into(), nanobug_plugin_sdk::panel::CONTRACT.into())]);
                 contracts.insert("ui_state".into(), nanobug_plugin_sdk::ui_state::CONTRACT.into());
+                contracts.insert("ui_update".into(), nanobug_plugin_sdk::ui::CONTRACT.into());
                 contracts.insert("file_changes".into(), nanobug_plugin_sdk::files::CONTRACT.into());
                 if development { contracts.insert("ui".into(), UI_CONTRACT.into()); }
                 contracts
@@ -666,6 +667,7 @@ impl HostCompatibility {
         ensure!(
             !manifest.modules.iter().any(|module| module.interactive)
                 || manifest.experiments.contains_key("ui")
+                || manifest.experiments.contains_key("ui_update")
                 || manifest.experiments.contains_key("native_panel"),
             "Interactive modules must declare the UI experiment"
         );
@@ -1831,6 +1833,61 @@ mod tests {
         assert!(store.object_path(&rollback.release)?.is_dir());
         assert!(store.object_path(&current.release)?.is_dir());
         assert!(archive.is_file());
+        Ok(())
+    }
+
+    /// Real release rollback changes installation ownership without touching durable user data.
+    #[test]
+    #[ignore = "requires NANOBUG_GIT_OLD_ZIP, NANOBUG_GIT_PLUGIN_ZIP and seeded NANOBUG_ROLLBACK_DATA"]
+    fn original_git_archive_rollback_preserves_drafts_sessions_and_cache() -> Result<()> {
+        let old = std::env::var_os("NANOBUG_GIT_OLD_ZIP").context("old Git ZIP")?;
+        let new = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("new Git ZIP")?;
+        let seed = PathBuf::from(std::env::var_os("NANOBUG_ROLLBACK_DATA").context("seeded app data")?);
+        let folder = tempfile::tempdir()?;
+        let data = folder.path().join("data");
+        let store = InstallStore::with_compatibility(folder.path().join("plugins"), HostCompatibility::current(true))
+            .with_state_root(data.join("plugins"));
+        let install = |archive: &std::ffi::OsStr| -> Result<Installed> {
+            let package = store.prepare(Path::new(archive))?;
+            let grants = package.release.manifest.permissions.clone();
+            store.install(package, &grants)
+        };
+        let previous = install(&old)?;
+        let namespace = previous.release.manifest.identity().namespace();
+        // Clone actual persisted JSON at its original relative paths, leaving the seed untouched.
+        let mut pending = vec![PathBuf::from("plugins/drafts.json"), PathBuf::from("plugins/ui-state"), PathBuf::from("project-sessions")];
+        let mut retained = BTreeMap::new();
+        while let Some(relative) = pending.pop() {
+            let path = seed.join(&relative);
+            let metadata = fs::symlink_metadata(&path)?;
+            ensure!(!metadata.file_type().is_symlink(), "state fixture must not follow links");
+            if metadata.is_dir() {
+                for entry in fs::read_dir(path)? {
+                    pending.push(relative.join(entry?.file_name()));
+                }
+            } else if path.extension().is_some_and(|extension| extension == "json") {
+                let bytes = fs::read(path)?;
+                let _: serde_json::Value = serde_json::from_slice(&bytes)?;
+                let destination = data.join(&relative);
+                fs::create_dir_all(destination.parent().unwrap())?;
+                fs::write(destination, &bytes)?;
+                retained.insert(relative, hash_bytes(&bytes));
+            }
+        }
+        ensure!(retained.keys().any(|path| path.starts_with("plugins/ui-state")), "missing real UI cache");
+        ensure!(retained.keys().any(|path| path.starts_with("project-sessions")), "missing real project session");
+        let current = install(&new)?;
+        assert_ne!(current.release.digest, previous.release.digest);
+        assert_eq!(current.release.manifest.identity().namespace(), namespace);
+        store.rollback(&namespace, &current.release.digest)?;
+        assert_eq!(store.list()?[0].release.digest, previous.release.digest);
+        assert!(store.object_path(&previous.release)?.is_dir());
+        let restored = install(&new)?;
+        assert_eq!(restored.release.digest, current.release.digest);
+        for (path, digest) in &retained {
+            assert_eq!(hash_bytes(&fs::read(data.join(path))?), *digest);
+        }
+        eprintln!("old/new/rollback/new preserved {} real state JSON files byte-for-byte", retained.len());
         Ok(())
     }
 }

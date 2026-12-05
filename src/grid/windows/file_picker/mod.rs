@@ -77,6 +77,7 @@ const fn text_preview_shortcuts(open: &'static str) -> [Shortcut; 12] {
 }
 
 /// One listed filesystem entry with the kind used for browsing and display.
+#[derive(Clone,PartialEq,Eq)]
 pub(in crate::grid) struct PickerEntry {
     /// Native absolute path, kept separate from the display label.
     pub path: PathBuf,
@@ -341,6 +342,8 @@ pub(in crate::grid) fn delete_buttons() -> [(bool, Mnemonic); 2] {
 /// Per-opening browser state, independent of Explorer's expanded tree.
 #[derive(Default)]
 pub(in crate::grid) struct FilePicker {
+    /// Query results shared by painting, preview selection and pointer activation.
+    publication:crate::ui::update::ListPublication<PickerEntry>,
     /// Successful listing installations, used to reject a read older than navigation.
     pub scan_generation: u64,
     /// The last completed directory scan.
@@ -388,7 +391,7 @@ impl FilePicker {
 
     /// Resolve a filtered row index to its entry.
     pub fn entry_at(&self, row: usize) -> Option<&PickerEntry> {
-        self.listing.as_ref()?.entries.get(*self.visible.get(row)?)
+        self.publication.rows().values.get(row).map(AsRef::as_ref)
     }
 
     /// Install a completed listing, keeping queries on a refresh of the same directory.
@@ -453,6 +456,13 @@ impl FilePicker {
             }
         }
         self.refresh_search();
+        let rows=self.visible.iter().filter_map(|&index|self.listing.as_ref()?.entries.get(index)).map(|entry|
+            (crate::ui::update::list_identity((&entry.path,entry.directory)),entry.clone())).collect();
+        self.publication.replace(rows,self.selected,PartialEq::eq);
+    }
+
+    pub(in crate::grid) fn begin_list_frame(&self)->Option<crate::ui::update::HostPaint<crate::ui::update::ListFrame<PickerEntry>>> {
+        self.publication.begin_frame()
     }
 
     /// Refresh the highlighted rows within the visible list without moving the selection.

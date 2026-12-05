@@ -11,6 +11,7 @@ impl NativePanel {
             editor.composition_mut().clear();
         }
         self.focus = id.clone();
+        self.local_focus = Some(id.clone());
         self.frame
             .panes
             .iter()
@@ -28,10 +29,18 @@ impl NativePanel {
 
     /// Build callback context without confusing cursor selection and persistent checks.
     pub(super) fn argument(&self, supplied: Value) -> Value {
+        self.callback_argument(supplied, true)
+    }
+
+    /// Include source text only for content actions; read-only navigation needs bounded metadata.
+    fn callback_argument(&self, supplied: Value, include_text: bool) -> Value {
         let mut argument = supplied.as_object().cloned().unwrap_or_default();
         argument.insert("pane".into(), self.focus.clone().into());
         argument.insert("focus".into(), self.focus().into());
         if let Some(state) = self.panes.get(&self.focus) {
+            if let Some(snapshot) = self.frame.list_snapshots.get(&self.focus) {
+                argument.insert("rows_revision".into(), snapshot.revision.into());
+            }
             if let Some(id) = &state.selected {
                 argument.insert("selected".into(), id.clone().into());
                 argument.insert("id".into(), id.clone().into());
@@ -47,7 +56,9 @@ impl NativePanel {
                     state.document.as_ref().map(|(id, _)| id.clone()).into(),
                 );
                 argument.insert("document_revision".into(), vim.doc.revision.into());
-                argument.insert("text".into(), vim.doc.text.clone().into());
+                if include_text {
+                    argument.insert("text".into(), vim.doc.text.clone().into());
+                }
                 if let Some(selection) = vim.selection() {
                     let first = vim.doc.location(selection.start).0;
                     let last = vim
@@ -134,6 +145,7 @@ impl NativePanel {
             return Vec::new();
         }
         let locked = self.locked_panes.contains(&self.focus);
+        if !locked && self.comparison_fold_key(&token, spacing, now) { return Vec::new(); }
         let normal = locked
             || self.editor().is_none_or(|editor| {
                 matches!(
@@ -141,6 +153,18 @@ impl NativePanel {
                     Mode::Normal | Mode::Visual | Mode::VisualLine
                 )
             });
+        // Match ordinary editor resizing only in browsing/Normal mode, before Vim consumes arrows.
+        if self.editor().is_none_or(|editor| editor.vim().mode == Mode::Normal)
+            && key.modifiers.control && !key.modifiers.shift && !key.modifiers.alt
+            && !key.modifiers.platform && !key.modifiers.function
+            && matches!(key.key.as_str(), "left" | "right")
+        {
+            self.difference_prefix = None;
+            if self.resize_columns(if key.key == "right" { 2 } else { -2 }) {
+                self.advance(spacing, ScrollInput::Advance, ScrollInput::Reveal, now);
+            }
+            return Vec::new();
+        }
         if normal
             && matches!(
                 token.as_str(),
@@ -261,6 +285,7 @@ impl NativePanel {
                 if let Some(text) = clipboard {
                     effects.push(Effect::Clipboard(text));
                 }
+                self.synchronize_comparison_folds();
                 self.advance(spacing, rows, columns, now);
                 return effects;
             }
@@ -332,6 +357,7 @@ impl NativePanel {
             }
         }
         if token == "Escape" {
+            let include_text = !matches!(&pane.content, Content::Text { document } if document.read_only);
             return self
                 .frame
                 .on_escape
@@ -340,7 +366,7 @@ impl NativePanel {
                     vec![Effect::Action {
                         pane: "@panel".into(),
                         action: action.clone(),
-                        argument: self.argument(Value::Null),
+                        argument: self.callback_argument(Value::Null, include_text),
                     }]
                 })
                 .unwrap_or_else(|| vec![Effect::Close]);
@@ -378,6 +404,7 @@ impl NativePanel {
                 vim.commit_text(&text, register)
             }
         });
+        self.synchronize_comparison_folds();
         self.changed_effects(revision)
     }
 
@@ -510,6 +537,21 @@ impl NativePanel {
             if let Some(index) = hit.filter(|index| *index < rows.len()) {
                 let same_row = state.selected.as_deref() == Some(rows[index].id.as_str());
                 state.selected = Some(rows[index].id.clone());
+                let checkbox_hit = state.tree.as_ref()
+                    .and_then(|tree| tree.visible_rows(index, 1).next())
+                    .and_then(|(_, tree)| checkbox::columns(body.w, &rows[index], &tree, spacing))
+                    .is_some_and(|columns| columns.contains(&x.saturating_sub(body.x)));
+                if checkbox_hit {
+                    self.list_press = None;
+                    GridList::follow(&mut state.scroll, rows.len(), body.h, index, now);
+                    // A control click must not also expand a directory or activate a file.
+                    if click_count == 1 && !rows[index].disabled
+                        && let Some(binding) = pane.bindings.iter().find(|binding| binding.key == "Checkbox") {
+                        effects.push(Effect::Action { pane: id, action: binding.action.clone(),
+                            argument: self.argument(binding.argument.clone()) });
+                    }
+                    return effects;
+                }
                 if click_count == 1 && !rows[index].disabled {
                     self.list_press = pane
                         .bindings
@@ -574,6 +616,10 @@ pub(super) fn difference_starts(marks: &[nanobug_plugin_sdk::panel::LineMark]) -
 
 /// Shared command notation for plugin bindings and native Vim keys.
 fn key_token(key: &Keystroke) -> String {
+    if key.modifiers.alt {
+        return format!("{}Alt+{}{}", if key.modifiers.control { "Ctrl+" } else { "" },
+            if key.modifiers.shift { "Shift+" } else { "" }, key.key);
+    }
     if key.modifiers.control {
         return format!("Ctrl+{}", key.key);
     }

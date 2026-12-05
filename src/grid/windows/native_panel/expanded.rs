@@ -72,14 +72,14 @@ pub(super) fn allocate(
     let next_rows = next
         .and_then(|id| panel.panes.iter().find(|pane| pane.id == id))
         .and_then(|pane| match &pane.content {
-            Content::List { rows, .. } => Some(rows.as_slice()),
+            Content::List { rows, .. } => Some(rows.slice(..)),
             _ => None,
         })
-        .unwrap_or(&[]);
+        .unwrap_or_default();
     let bottom_height = next_rows.len().min(MAX_EXPANDED_NEXT_ROWS).min(remaining);
     let top_rows = match content {
-        Some(Content::List { rows, .. }) => &rows[..rows.len().min(1)],
-        _ => &[],
+        Some(Content::List { rows, .. }) => rows.slice(..rows.len().min(1)),
+        _ => Default::default(),
     };
     // Only actually visible commits participate; clipped tail rows cannot add long connections.
     let graphs: Option<Vec<_>> = top_rows

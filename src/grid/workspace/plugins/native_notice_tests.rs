@@ -15,7 +15,7 @@ fn publish(
     cx: &mut Context<Workspace>,
 ) {
     let surface = session::Surface {
-        generation: 1,
+        publication: None, generation: 1,
         revision: frame.revision,
         frame: Arc::new(GridSurface {
             panel: Some(frame),

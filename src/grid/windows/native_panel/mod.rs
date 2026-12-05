@@ -109,7 +109,8 @@ impl Default for PaneState {
 
 impl PaneState {
     /// Resolve local selection inside the currently navigable prefix in constant expected time.
-    fn selected_index(&self, rows: &[nanobug_plugin_sdk::panel::Row]) -> Option<usize> {
+    fn selected_index<'a>(&self, rows: impl Into<nanobug_plugin_sdk::panel::RowSlice<'a>>) -> Option<usize> {
+        let rows = rows.into();
         self.selected
             .as_ref()
             .and_then(|id| self.row_indices.get(id))
@@ -120,9 +121,9 @@ impl PaneState {
     /// Restrict `rows` to the visible prefix pinned by the current expanded layout.
     fn visible_rows<'a>(
         &self,
-        rows: &'a [nanobug_plugin_sdk::panel::Row],
-    ) -> &'a [nanobug_plugin_sdk::panel::Row] {
-        &rows[..self.fixed_rows.unwrap_or(rows.len()).min(rows.len())]
+        rows: &'a nanobug_plugin_sdk::panel::Rows,
+    ) -> nanobug_plugin_sdk::panel::RowSlice<'a> {
+        rows.slice(..self.fixed_rows.unwrap_or(rows.len()).min(rows.len()))
     }
 }
 
@@ -131,7 +132,19 @@ pub(in crate::grid) struct NativePanel {
     frame: Panel,
     generation: u64,
     panes: BTreeMap<String, PaneState>,
+    /// Shared comparison folds survive lightweight guest publications and source refreshes.
+    fold_groups: BTreeMap<String, folding::FoldGroup>,
+    /// User folding intent survives loading frames, short files and locally revealed regions.
+    folded_groups: BTreeSet<String>,
+    /// Explicitly expanded groups override the default folded view, including across cold starts.
+    expanded_groups: BTreeSet<String>,
+    /// Structural comparison changes that require publishing retained layers before the next paint.
+    comparison_view_revision: u64,
+    /// Host-owned column widths and the current split geometry, independent of guest updates.
+    columns: resize::Columns,
     focus: String,
+    /// Latest local browse intent wins over delayed guest focus acknowledgements.
+    local_focus: Option<String>,
     /// First pointer row survives one layout-changing reply, never a keyboard or wheel action.
     list_press: Option<click::ListPress>,
     /// A requested focus token is consumed only once its pane is actually published.
@@ -175,17 +188,22 @@ pub(in crate::grid) struct NativePanel {
 }
 
 mod click;
+mod checkbox;
 mod cursor;
 mod expanded;
 mod file_tree;
 mod graph;
+mod folding;
 mod input;
+mod hit_geometry;
+pub(in crate::grid) use hit_geometry::HitGeometry;
 mod layout;
 mod list_tree;
 mod local_graph;
 mod pagination;
 mod projection;
 mod retained;
+mod resize;
 mod session;
 pub(in crate::grid) use session::NativePanelSnapshot;
 mod syntax;
@@ -196,6 +214,8 @@ mod click_tests;
 mod comparison_tests;
 #[cfg(test)]
 mod pagination_tests;
+#[cfg(test)]
+mod navigation_tests;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -208,7 +228,13 @@ impl NativePanel {
             frame: frame.clone(),
             generation,
             panes: BTreeMap::new(),
+            fold_groups: BTreeMap::new(),
+            folded_groups: BTreeSet::new(),
+            expanded_groups: BTreeSet::new(),
+            comparison_view_revision: 0,
+            columns: resize::Columns::default(),
             focus: String::new(),
+            local_focus: None,
             list_press: None,
             applied_focus_revision: None,
             areas: BTreeMap::new(),
@@ -240,7 +266,7 @@ impl NativePanel {
     /// Reconcile guest revisions without replacing an editable draft on ordinary refresh.
     pub(in crate::grid) fn sync(&mut self, frame: &Panel, generation: u64, draft: &str) {
         if frame.list_snapshots.values().any(|snapshot| {
-            snapshot.retain_rows || snapshot.append_from.is_some() || !snapshot.collapsed.is_empty()
+            snapshot.retain_rows || snapshot.append_from.is_some() || !snapshot.collapsed.is_empty() || !snapshot.row_states.is_empty()
         }) {
             self.set_error("列表内容引用尚未解析，请重新打开面板".into());
             if self.panes.is_empty() {
@@ -292,7 +318,11 @@ impl NativePanel {
             self.menu_dismissed = false;
         }
         self.locked_panes = frame.locked_panes.iter().cloned().collect();
-        if self.applied_focus_revision != Some(frame.focus_revision)
+        self.local_focus = self.local_focus.take().filter(|id| frame.panes.iter().any(|pane| &pane.id == id));
+        if let Some(id) = &self.local_focus {
+            self.focus.clone_from(id);
+            self.applied_focus_revision = Some(frame.focus_revision);
+        } else if self.applied_focus_revision != Some(frame.focus_revision)
             && let Some(id) = frame
                 .focus
                 .as_ref()
@@ -314,6 +344,7 @@ impl NativePanel {
                 .is_none_or(|previous| previous.id != notice.id)
         });
         for pane in &frame.panes {
+            let new_pane = !self.panes.contains_key(&pane.id);
             let state = self.panes.entry(pane.id.clone()).or_default();
             match &pane.content {
                 Content::List {
@@ -333,12 +364,27 @@ impl NativePanel {
                         if revision.is_some() && state.row_revision != revision {
                             state.requested_tail = None;
                         }
-                        state.row_indices = rows
-                            .iter()
-                            .enumerate()
-                            .map(|(index, row)| (row.id.clone(), index))
-                            .collect();
-                        state.tree = header.is_empty().then(|| list_tree::tree(rows)).flatten();
+                        // Resolved checkbox overlays have no immutable row revision, but their
+                        // navigation geometry is unchanged. Keep indexes and tree allocations.
+                        let appended = frame.row_appends.get(&pane.id).is_some_and(|(base,count)|
+                            !new_pane && !header.is_empty() && state.row_revision == Some(*base)
+                                && state.row_indices.len() == *count && rows.len() >= *count);
+                        let same_geometry = !appended && self.frame.panes.iter().find(|previous| previous.id == pane.id)
+                            .is_some_and(|previous| matches!(&previous.content,
+                                Content::List { rows: previous, header: previous_header, .. }
+                                    if previous_header.is_empty() == header.is_empty()
+                                        && list_tree::same_geometry(previous, rows)));
+                        if appended {
+                            let prefix = state.row_indices.len();
+                            state.row_indices.extend(rows.iter().enumerate().skip(prefix).map(|(index,row)| (row.id.clone(),index)));
+                        } else if new_pane || state.row_indices.len() != rows.len() || !same_geometry {
+                            state.row_indices = rows
+                                .iter()
+                                .enumerate()
+                                .map(|(index, row)| (row.id.clone(), index))
+                                .collect();
+                            state.tree = header.is_empty().then(|| list_tree::tree(rows)).flatten();
+                        }
                         state.row_revision = revision;
                     }
                     // A failed guest request reports a new notice; the next explicit input may retry.
@@ -420,6 +466,9 @@ impl NativePanel {
                     if !rejected {
                         state.document = Some(identity);
                     }
+                    if let Some(editor) = &mut state.editor {
+                        editor.set_normal_navigation(matches!(document.normal_mode, nanobug_plugin_sdk::panel::NormalMode::Navigation));
+                    }
                     let presentation_matches = state.editor.as_ref().is_some_and(|editor| {
                         retained.contains(&pane.id) || editor.vim().doc.text == document.text
                     });
@@ -479,11 +528,20 @@ impl NativePanel {
         for group in comparison_groups {
             self.realign_comparison_group(&group);
         }
+        self.refresh_comparison_folding();
     }
 
     /// Published identity for revision-checked callbacks.
     pub(in crate::grid) fn frame(&self) -> &Panel {
         &self.frame
+    }
+    /// The editable draft belongs to the host, and survives replacement of its plugin process.
+    pub(in crate::grid) fn draft_text(&self) -> Option<&str> {
+        self.frame.panes.iter().find_map(|pane| {
+            matches!(&pane.content, Content::Text { document } if document.draft)
+                .then(|| self.panes.get(&pane.id)?.editor.as_ref().map(|editor| editor.vim().doc.text.as_str()))
+                .flatten()
+        })
     }
     /// Drain replacement acknowledgements once through the ordinary revision-checked action path.
     pub(in crate::grid) fn take_effects(&mut self) -> Vec<Effect> {
@@ -563,6 +621,12 @@ impl NativePanel {
                 }
             }
         }
+    }
+
+    /// Explicit activation may enter another pane; selection/focus reports retain newer local intent.
+    pub(in crate::grid) fn prepare_action(&mut self, pane: &str, action: &str) {
+        if !self.frame.navigation_action(pane, action) { self.local_focus = None; }
+        self.lock_action(action);
     }
     /// Current local popup state, independent from asynchronous guest menu dismissal.
     fn menu_open(&self) -> bool {

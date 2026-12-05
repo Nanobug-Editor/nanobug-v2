@@ -270,7 +270,8 @@ impl Settings {
         self.editor = match &control.kind {
             Kind::Notice => return,
             Kind::Toggle => {
-                self.forms[self.page].draft[self.row] = json!(!value.as_bool().unwrap_or(false));
+                let next=json!(!value.as_bool().unwrap_or(false));
+                self.forms[self.page].draft.edit().expect("settings write")[self.row] = next;
                 None
             }
             Kind::Select(choices) | Kind::Multi(choices) => {
@@ -387,7 +388,7 @@ impl Settings {
             }
             None => return self.editor.is_none(),
         };
-        self.forms[self.page].draft[self.row] = next;
+        self.forms[self.page].draft.edit().expect("settings write")[self.row] = next;
         self.clear_editor();
         self.reveal = true;
         true
@@ -402,7 +403,7 @@ impl Settings {
             Button::Reset | Button::Restore => {
                 self.clear_editor();
                 let form = &mut self.forms[self.page];
-                for (field, draft) in form.page.fields.iter().zip(&mut form.draft) {
+                for (field, draft) in form.page.fields.iter().zip(form.draft.edit().expect("settings write").iter_mut()) {
                     draft.clone_from(if matches!(button, Button::Reset) {
                         &field.default
                     } else {

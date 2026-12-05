@@ -7,6 +7,7 @@ mod code;
 mod input;
 mod selector;
 mod view;
+mod controls;
 
 use crate::ui::components::{
     grid_button_row::{ButtonSlot, GridButtonRow},
@@ -20,6 +21,7 @@ use gpui::{App, AppContext, Entity};
 use nanobug::i18n;
 use serde_json::Value;
 use std::collections::HashSet;
+use nanobug_ui_model::reactive::{State, Computed, batch};
 
 pub(in crate::grid) use caret::CursorRegion;
 
@@ -118,11 +120,15 @@ pub(in crate::grid) type Changes = Vec<(String, Value)>;
 /// Keep the open-time configuration immutable, independently of later successful applications.
 struct Form {
     page: Page,
-    draft: Vec<Value>,
-    applied: Vec<Value>,
+    draft: State<Vec<Value>>,
+    applied: State<Vec<Value>>,
+    dirty: Computed<Dirty>,
     /// An explicit project override can take the same effective value as its original inheritance.
     storage_changes: HashSet<String>,
 }
+
+#[derive(PartialEq)]
+struct Dirty { rows:Vec<bool>, count:usize }
 
 impl Form {
     fn new(page: Page) -> Self {
@@ -132,11 +138,20 @@ impl Form {
             .map(|field| field.value.clone())
             .collect();
         Self {
-            applied: draft.clone(),
-            draft,
+            applied: State::new(draft.clone()),
+            draft: State::new(draft),
+            dirty: Computed::default(),
             page,
             storage_changes: HashSet::new(),
         }
+    }
+
+    /// Pure dependency tracking reuses per-field flags on navigation, scrolling and theme changes.
+    fn dirty(&self)->std::sync::Arc<Dirty> {
+        self.dirty.get(|read| {
+            let rows:Vec<_>=read.state(&self.draft).iter().zip(read.state(&self.applied)).map(|(a,b)|a!=b).collect();
+            let count=rows.iter().filter(|dirty|**dirty).count(); Ok(Dirty {rows,count})
+        }).expect("acyclic settings projection")
     }
 
     /// Compare against successful writes, so cancel can undo changes made by an earlier Apply.
@@ -169,11 +184,13 @@ impl Form {
             return false;
         };
         self.page.fields[index].default = value.clone();
-        if !refresh_value || self.draft != self.applied {
+        if !refresh_value || *self.draft != *self.applied {
             return false;
         }
-        self.draft[index] = value.clone();
-        self.applied[index] = value;
+        batch(|| {
+            self.draft.edit().expect("settings write")[index] = value.clone();
+            self.applied.edit().expect("settings write")[index] = value;
+        }).expect("settings input outside derivation");
         true
     }
 }
@@ -286,6 +303,7 @@ pub(in crate::grid) struct Settings {
     wheel_remainder: [f32; 4],
     reveal: bool,
     panels: [Entity<Panel>; 7],
+    controls: crate::ui::update::ControlPublication<controls::Controls>,
 }
 
 impl Settings {
@@ -337,6 +355,7 @@ impl Settings {
             wheel_remainder: [0.; 4],
             reveal: true,
             panels: std::array::from_fn(|_| cx.new(|_| Panel::new(metrics))),
+            controls:Default::default(),
         }
     }
 
@@ -405,7 +424,7 @@ impl Settings {
         };
         for (key, value) in changes {
             if let Some(index) = form.page.fields.iter().position(|field| field.id == *key) {
-                form.applied[index] = value.clone();
+                form.applied.edit().expect("settings write")[index] = value.clone();
             }
         }
     }
@@ -430,9 +449,9 @@ impl Settings {
             return;
         };
         if form.draft[index] == form.applied[index] {
-            form.draft[index] = value.clone();
+            form.draft.edit().expect("settings write")[index] = value.clone();
         }
-        form.applied[index] = value;
+        form.applied.edit().expect("settings write")[index] = value;
     }
 
     /// Refresh a parent's inherited default while preserving drafts, active editing and Cancel history.
@@ -459,9 +478,9 @@ impl Settings {
             for (i, (current, field)) in form.page.fields.iter_mut().zip(page.fields).enumerate() {
                 debug_assert_eq!(current.id, field.id);
                 if form.draft[i] == form.applied[i] {
-                    form.draft[i] = field.value.clone();
+                    form.draft.edit().expect("settings write")[i] = field.value.clone();
                 }
-                form.applied[i] = field.value;
+                form.applied.edit().expect("settings write")[i] = field.value;
                 current.default = field.default;
                 current.kind = field.kind;
             }
@@ -557,7 +576,7 @@ impl Settings {
         else {
             return;
         };
-        form.draft[index] = Value::String(path);
+        form.draft.edit().expect("settings write")[index] = Value::String(path);
         self.error.clear();
         self.notice = version;
         self.reveal = true;
@@ -643,12 +662,12 @@ mod inheritance_tests {
         );
 
         // Selecting a custom mode already pins the displayed code, even before editing its text.
-        form.draft[0] = json!("script");
+        form.draft.edit().expect("settings write")[0] = json!("script");
         assert!(!form.refresh_default("script", json!("return nb.exists('x');"), true));
         assert_eq!(form.draft[1], json!("return false;"));
         assert_eq!(form.applied[1], json!("return false;"));
         assert_eq!(form.page.fields[1].default, json!("return nb.exists('x');"));
-        form.draft[1] = json!("// user draft\nreturn true;");
+        form.draft.edit().expect("settings write")[1] = json!("// user draft\nreturn true;");
         assert!(!form.refresh_default("script", json!("return true;"), true));
         assert_eq!(form.draft[1], json!("// user draft\nreturn true;"));
         assert_eq!(form.page.fields[1].value, json!("return true;"));

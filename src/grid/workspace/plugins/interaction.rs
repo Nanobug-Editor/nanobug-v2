@@ -244,8 +244,7 @@ impl Workspace {
         }
         let key = &event.keystroke.key;
         let modifiers = modifiers(event.keystroke.modifiers);
-        let Some(callback) =
-            self.canvas_callback(|interaction| interaction.key_action(key, modifiers))
+        let Some(callback) = self.painted_canvas_callback(|interaction| interaction.key_action(key, modifiers))
         else {
             return false;
         };
@@ -322,18 +321,25 @@ impl Workspace {
         kind: EventKind,
         position: Point<Pixels>,
     ) -> Option<(Callback, [f32; 2])> {
-        let area = self.plugin_surface_area()?;
-        let bounds = area.pixels(self.metrics);
+        self.plugin_surface_area()?;
+        let painted = self.plugins.surface.painted_legacy()?;
+        let bounds = painted.bounds;
         if !bounds.contains(&position)
-            || self
-                .plugin_input_bounds(area)
+            || painted.input
                 .is_some_and(|input| input.contains(&position))
         {
             return None;
         }
         let position = position - bounds.origin;
         let position = [f32::from(position.x), f32::from(position.y)];
-        let callback = self.canvas_callback(|scene| scene.pointer_action(kind, position))?;
+        // Resolve against the painted scene, then let the Session reject a callback if that
+        // revision has since been replaced. New hit targets never precede their pixels.
+        let surface = &painted.surface;
+        let viewport = self.plugins.surface.viewport?.id;
+        let canvas = surface.frame.canvas.as_ref()?;
+        if canvas.viewport.is_some_and(|id| id != viewport) { return None; }
+        let callback = Callback { key:self.plugins.surface.key.clone()?, revision:surface.revision,
+            viewport, action:canvas.interaction.pointer_action(kind, position)?.into() };
         Some((callback, position))
     }
 
@@ -350,6 +356,17 @@ impl Workspace {
             revision: surface.revision,
             viewport: self.plugins.surface.viewport?.id,
         })
+    }
+
+    /// Command keys target the same declaration that the user can currently see.
+    fn painted_canvas_callback(&self, resolve: impl FnOnce(&Interaction) -> Option<&str>) -> Option<Callback> {
+        self.plugin_surface_area()?;
+        let painted = self.plugins.surface.painted_legacy()?;
+        let canvas = painted.surface.frame.canvas.as_ref()?;
+        let viewport = self.plugins.surface.viewport?.id;
+        if canvas.viewport.is_some_and(|id| id != viewport) { return None; }
+        Some(Callback { key:self.plugins.surface.key.clone()?, revision:painted.surface.revision,
+            viewport, action:resolve(&canvas.interaction)?.into() })
     }
 
     fn send_canvas_callback(&mut self, callback: Callback, kind: EventKind, argument: Value) {

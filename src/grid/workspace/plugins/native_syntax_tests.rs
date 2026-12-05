@@ -62,7 +62,7 @@ impl Fixture {
                 },
             },
             surface: Surface {
-                generation: 1,
+                publication: None, generation: 1,
                 revision: 1,
                 frame: Arc::new(GridSurface {
                     panel: Some(frame),
@@ -223,9 +223,9 @@ async fn highlighted(
             let mut ready = true;
             let mut observations = Vec::new();
             for (pane, tint) in [
-                ("old", 0xe35d6a24),
-                ("result", 0xf4d35e24),
-                ("new", 0x32a85224),
+                ("old", 0xff7b8848),
+                ("result", 0xffdf8048),
+                ("new", 0x58d68d48),
             ] {
                 let (keyword, string, background) = colors(workspace, pane)?;
                 observations.push((pane, format!("{keyword:08x}/{string:08x}/{background:08x}")));
@@ -355,7 +355,7 @@ fn native_diff_uses_installed_rust_syntax_without_editor_or_language_server_acti
                     isolated(workspace)?;
                     let (keyword, string, background) = colors(workspace, "result")?;
                     ensure!(
-                        keyword == TEXT && string == TEXT && background == 0xf4d35e24,
+                        keyword == TEXT && string == TEXT && background == 0xffdf8048,
                         "unsupported replacement path received stale syntax or lost its diff tint"
                     );
                     ensure!(colors(workspace, "old")?.0 == syntax_color(SyntaxKind::Keyword));

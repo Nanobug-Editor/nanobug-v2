@@ -71,7 +71,7 @@ const ACTIONS: [LauncherItem; 4] = [
     },
     LauncherItem {
         action: StartAction::Quit,
-        key: "X",
+        key: "q",
         caption: "start.quit",
         icon: Icon::new(include_bytes!("../../../assets/icons/start/quit.svg"), 1.),
     },
@@ -367,10 +367,13 @@ mod tests {
         assert_eq!(page.selected_action(), StartAction::Open);
         assert_eq!(StartAction::from_key("f"), None);
         assert_eq!(StartAction::from_key("n"), None);
-        assert_eq!(StartAction::from_key("q"), None);
-        for (binding, text, expected) in
-            [("x", "X", None), ("shift-x", "x", Some(StartAction::Quit))]
-        {
+        assert_eq!(StartAction::from_key("q"), Some(StartAction::Quit));
+        for (binding, text, expected) in [
+            ("q", "Q", Some(StartAction::Quit)),
+            ("shift-q", "q", Some(StartAction::Quit)),
+            ("x", "X", None),
+            ("shift-x", "x", None),
+        ] {
             let mut key = Keystroke::parse(binding).unwrap();
             key.key_char = Some(text.into());
             assert_eq!(

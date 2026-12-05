@@ -65,10 +65,7 @@ impl Workspace {
     pub(in crate::grid::workspace) fn displayed_plugin_surface(
         &self,
     ) -> Option<&nanobug::plugins::session::Surface> {
-        self.plugins
-            .view
-            .surfaces
-            .get(self.plugins.surface.key.as_ref()?)
+        self.plugins.surface.accepted_surface()
     }
 
     pub(in crate::grid::workspace) fn canvas_surface(

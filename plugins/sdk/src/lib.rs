@@ -14,6 +14,7 @@ pub use preview::FilePreview;
 pub mod sql;
 pub mod syntax;
 pub mod ui_state;
+pub mod ui;
 pub mod files;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -85,9 +86,11 @@ pub mod guest {
             let native = input.has_native_panel_budget();
             let state = input.ui_state_enabled;
             let syntax = input.syntax_highlighting;
+            let grant = input.ui.clone();
             let mut output = handler(input);
+            crate::ui::validate_output(grant.as_ref(), &output).ok()?;
             let bytes = serde_json::to_vec(&output).ok()?;
-            if !output.validate_syntax_wire_budget(syntax, bytes.len()).ok()? {
+            if !output.validate_publication_wire_budget(grant.is_some(), state, bytes.len()).ok()? && !output.validate_syntax_wire_budget(syntax, bytes.len()).ok()? {
                 output.validate_encoded_state_wire_budget(native, state, bytes.len()).ok()?;
             }
             Some(bytes)
@@ -211,7 +214,9 @@ pub struct CredentialChange {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum PluginEvent {
     Open,
-    /// Disk invalidations are separate from editable document events.
+    /// Delivered only to a negotiated UI publisher; painting and acceptance are separate events.
+    UiPublication { notice: ui::Notice },
+    /// Separate disk channel, delivered only after the file_changes contract is negotiated.
     FilesChanged { batch: files::Batch },
     DocumentChanged,
     DraftChanged,
@@ -262,7 +267,10 @@ pub enum PluginEvent {
 /// Guest input. The document is included only when the corresponding grant allows it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Input {
-    /// Present only for opted-in modules with existing project read permission.
+    /// Trusted publication handles and conditions; absent for unchanged legacy guests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<ui::Grant>,
+    /// Present only for explicitly opted-in modules with existing ReadProject permission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_changes_contract: Option<String>,
     /// Host-authorized syntax-only worker call; permits bounded large snapshots/highlight replies.
@@ -307,7 +315,17 @@ impl Input {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Output {
-    /// None keeps subscriptions; an empty list releases them.
+    /// Explicit user navigation, independent of a coalesced UI publication or its Busy retries.
+    /// The host checks project read permission; background/control callbacks cannot issue it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_file: Option<String>,
+    /// Exclusive replacement for legacy surface/canvas output after ui-update-1 negotiation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<ui::Publication>,
+    /// Request one bounded UI-resource cleanup turn; absent/false leaves no idle callback.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ui_maintenance: bool,
+    /// Replace this instance's subscriptions; absent preserves them, an empty list releases them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_subscriptions: Option<Vec<files::Watch>>,
     /// Atomic key updates to this module's local UI checkpoint; null deletes, absent keys stay.
@@ -362,6 +380,23 @@ pub struct Output {
 }
 
 impl Output {
+    /// Negotiated typed UI data owns a separate bounded envelope. Ordinary operations and services
+    /// remain within 512 KiB; UI state retains its independently negotiated validation.
+    pub fn validate_publication_wire_budget(&mut self, enabled: bool, state: bool, encoded_bytes: usize) -> Result<bool, String> {
+        if self.ui.is_none() { return Ok(false); }
+        if !enabled || encoded_bytes > MAX_NATIVE_PANEL_OUTPUT { return Err("UI publication exceeds its negotiated budget".into()); }
+        if !self.ui_state.is_empty() {
+            if !state { return Err("Plugin UI state was not negotiated".into()); }
+            ui_state::validate_patch(&self.ui_state)?;
+        }
+        let publication = self.ui.take();
+        let checkpoint = std::mem::take(&mut self.ui_state);
+        let result = serde_json::to_writer(BudgetWriter { remaining:MAX_ORDINARY_MESSAGE / 2 }, &self);
+        self.ui = publication;
+        self.ui_state = checkpoint;
+        result.map_err(|_| "Non-UI fields exceed the ordinary budget".to_owned())?;
+        Ok(true)
+    }
     /// Large syntax sources/results receive their own bounded allowance; unrelated fields retain
     /// the ordinary budget. Returning false delegates to the normal UI/ordinary validator.
     pub fn validate_syntax_wire_budget(&mut self, enabled: bool, encoded_bytes: usize) -> Result<bool, String> {

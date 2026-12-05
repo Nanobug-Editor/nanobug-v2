@@ -29,6 +29,8 @@ frame.file_row(y, &file, spacing, None);
 
 在绘制前设置 `file.name_columns = start..end` 可以改变名称槽。图标随名称移动，树枝使用 `file.icon_column()` 作为终点。
 
+需要半字符等小数间距时，设置 `file.content_inset`，单位为 `ui::text::UNITS_PER_COLUMN` 的固定精度文本坐标，默认 0。例如 `UNITS_PER_COLUMN / 2` 将图标和名称一起右移半列；名称右边界保持不变，按剩余实际宽度省略。调用方绘制长名称独立图层时，也要把这个偏移加到图层起点，并从图层可用宽度中扣除。
+
 文件管理器允许当前行的长名称延伸到相邻窗格。它向 `frame.file_row` 传入 `Some(可用列数)`。如果名称在原槽内放不下且外侧更宽，方法会画好行背景、标记和图标，然后返回按外侧宽度截断的名称。调用方用 `file.ink()` 在独立图层绘制这段名称。传入 `None` 时名称始终只在本行绘制。
 
 窗口持有目录数据、搜索、选择、标记及点击动作。[文件管理器](../../src/grid/windows/manager/view.rs) · [文件选择器](../../src/grid/windows/file_picker/view.rs) · [启动页项目预览](../../src/grid/windows/start/projects.rs)

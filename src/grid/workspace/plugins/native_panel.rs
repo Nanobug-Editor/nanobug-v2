@@ -26,6 +26,78 @@ mod tests {
     use nanobug_plugin_sdk::{GridSurface, Instance};
     use std::{collections::BTreeMap, sync::Arc};
 
+    /// A stationary caret must not be needed to repaint either side after a local fold toggle.
+    #[test]
+    #[ignore = "requires Windows DirectWrite and DirectX"]
+    fn comparison_fold_toggle_paints_without_followup_input() -> Result<()> {
+        use nanobug_plugin_sdk::{comparison::{ComparisonPane, two_way}, panel::{Panel, TextDocument}};
+        let temp = tempfile::tempdir()?;
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project)?;
+        let options = session::Options::take(
+            &mut vec!["--plugin-profile".into(), temp.path().join("profile").into_os_string(), "--no-plugins".into()],
+            temp.path(),
+        )?;
+        let old = (0..160).map(|line| format!("source line {line:03}" )).collect::<Vec<_>>().join("\n");
+        let new = old.replace("source line 080", "changed line 080");
+        let diff = nanobug_comparison::compare(&old, &new);
+        let pane = |id: &str, text: String| ComparisonPane::new(id, id, TextDocument { id: id.into(), text, ..Default::default() });
+        let view = two_way(pane("new", new), pane("old", old), &diff.rows, "diff")
+            .with_unchanged_folding("Alt+z", 3);
+        let frame = Panel { id: "immediate-fold".into(), focus: Some("new".into()), layout: view.layout, panes: view.panes, ..Default::default() };
+        native_test::run_async_visible(project, options, |workspace| workspace.plugins.options = None,
+            async move |handle, app| {
+                let _keep_project = temp;
+                app.update(|app| handle.update(app, |workspace, window, cx| {
+                    let project = workspace.projects.active().plugin_scope;
+                    let key = session::Key { namespace: "fold-repaint-test".into(), instance: Instance { project, module: "panel".into() } };
+                    let surface = session::Surface { publication: None, generation: 1, revision: 1, frame: Arc::new(GridSurface { panel: Some(frame), ..Default::default() }), drawing: None, draft: String::new() };
+                    workspace.plugins.view = Arc::new(session::View { surfaces: BTreeMap::from([(key.clone(), surface.clone())]), ..Default::default() });
+                    workspace.plugins.active = Some(project);
+                    workspace.plugins.surface.attach(key, &surface, true);
+                    workspace.sync(window, cx);
+                    // Begin this toggle regression from an explicitly expanded comparison.
+                    workspace.key_down(&KeyDownEvent { keystroke: gpui::Keystroke::parse("alt-z").unwrap(), is_held: false, prefer_character_input: false }, window, cx);
+                }))?;
+                app.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                let before = app.update_window(handle.into(), |_, window, _| window.render_to_image())??;
+                app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
+                    workspace.key_down(&KeyDownEvent { keystroke: gpui::Keystroke::parse("alt-z").unwrap(), is_held: false, prefer_character_input: false }, window, cx);
+                    for id in ["new", "old"] {
+                        let row = workspace.native_overlay().unwrap().rendered_text_row(id, 3, cx).context("retained text layer")?;
+                        ensure!(row.contains('⋯'), "{id}: fold state changed but published row is still stale: {row:?}");
+                    }
+                    Ok(())
+                }))??;
+                // Observe the production event loop. No sync, movement key, forced draw or redraw request.
+                app.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                let after = app.update_window(handle.into(), |_, window, _| window.render_to_image())??;
+                let folded = app.update(|app| handle.update(app, |workspace, _, _| {
+                    !workspace.native_overlay().unwrap().editor().unwrap().vim().doc.hidden_rows().is_empty()
+                }))?;
+                ensure!(folded, "Alt+z did not change fold state");
+                // Ignore the cursor and fixed chrome; both text columns below the header must change.
+                let width = before.width();
+                let height = before.height();
+                for (start, end) in [(width / 10, width * 4 / 10), (width * 6 / 10, width * 9 / 10)] {
+                    let changed = (height / 3..height * 2 / 3).any(|y| (start..end).any(|x| before.get_pixel(x, y) != after.get_pixel(x, y)));
+                    ensure!(changed, "comparison column {start}..{end} kept stale pixels until another input");
+                }
+                app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
+                    for token in ["3", "j", "enter"] {
+                        workspace.key_down(&KeyDownEvent { keystroke: gpui::Keystroke::parse(token).unwrap(), is_held: false, prefer_character_input: false }, window, cx);
+                    }
+                    for id in ["new", "old"] {
+                        let row = workspace.native_overlay().unwrap().rendered_text_row(id, 3, cx).context("retained text layer")?;
+                        ensure!(row.contains("source line 003"), "{id}: Enter left the collapsed row in the paint cache: {row:?}");
+                    }
+                    Ok(())
+                }))??;
+                Ok(())
+            },
+        )
+    }
+
     /// A transparent native panel replaces editor and Explorer pixels instead of tinting them.
     #[test]
     #[ignore = "requires Windows DirectWrite and DirectX"]
@@ -69,7 +141,7 @@ mod tests {
                             "panes":[{"id":"empty", "title":"Native panel", "content":{"type":"label", "text":""}}]
                         }))?;
                         let surface = session::Surface {
-                            generation: 1,
+                            publication: None, generation: 1,
                             revision: 1,
                             frame: Arc::new(GridSurface { panel: Some(frame), ..Default::default() }),
                             drawing: None,
@@ -192,11 +264,7 @@ impl Workspace {
             return;
         }
         self.plugins.surface.retain_native(|key| {
-            self.plugins
-                .view
-                .surfaces
-                .get(key)
-                .is_some_and(|surface| surface.frame.panel.is_some())
+            self.plugins.view.surfaces.contains_key(key)
         });
         if let Some((key, previous)) = self.plugins.pending_native_open.clone()
             && Some(key.instance.project) == self.plugins.active
@@ -216,11 +284,7 @@ impl Workspace {
             && let Some(surface) = self.plugins.view.surfaces.get(&key)
         {
             self.plugins.surface.sync_native(surface);
-            if surface
-                .frame
-                .panel
-                .as_ref()
-                .is_some_and(|panel| panel.closed)
+            if self.plugins.surface.native().is_some_and(|panel| panel.frame().closed)
                 && !self.native_overlay()
                     .is_some_and(|panel| panel.pending_open_file())
             {
@@ -237,7 +301,8 @@ impl Workspace {
             .unwrap_or_default();
         self.native_plugin_effects(effects);
         if let Some(key) = self.plugins.surface.key.clone()
-            && let Some(message) = self.native_overlay_mut().and_then(|panel| panel.take_notice())
+            && let Some(message) = self.plugins.surface.take_publication_error()
+                .or_else(|| self.native_overlay_mut().and_then(|panel| panel.take_notice()))
         {
             self.warn_native_panel(key, message);
         }
@@ -245,6 +310,14 @@ impl Workspace {
 
     /// Queue built-in history operations or send plugin actions through their published revisions.
     fn native_plugin_effects(&mut self, effects: Vec<Effect>) {
+        // Built-in comparisons share the same local-focus lifetime as plugin panels.
+        for effect in &effects {
+            if let Effect::Action { pane, action, .. } = effect
+                && let Some(panel) = self.native_overlay_mut()
+            {
+                panel.prepare_action(pane, action);
+            }
+        }
         if let Some(conflict) = &mut self.file_changes.conflict {
             conflict.window.pending.extend(effects);
             return;
@@ -260,13 +333,10 @@ impl Workspace {
                     action,
                     argument,
                 } => {
-                    if let Some(panel) = self.native_overlay_mut() {
-                        panel.lock_action(&action);
-                    }
                     let Some(key) = self.plugins.surface.key.clone() else {
                         continue;
                     };
-                    let Some(surface) = self.plugins.view.surfaces.get(&key) else {
+                    let Some(surface) = self.plugins.surface.accepted_surface() else {
                         continue;
                     };
                     let Some(panel) = &surface.frame.panel else {
@@ -309,7 +379,6 @@ impl Workspace {
         self.sync_native_plugin_panel();
         if self.file_history.window.as_mut().is_some_and(|history| history.prompt_key(&event.keystroke)) {
             self.plugin_refresh(window, cx);
-            self.refresh_footer(cx);
             return true;
         }
         let scroll = self.native_cursor_scroll();
@@ -340,7 +409,6 @@ impl Workspace {
                 self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
             }
             self.plugin_refresh(window, cx);
-            self.refresh_footer(cx);
             return true;
         }
         let root = self.projects.active().root.clone();
@@ -363,7 +431,6 @@ impl Workspace {
         self.cursor
             .update(cx, |cursor, cx| cursor.activity(window, cx));
         self.plugin_refresh(window, cx);
-        self.refresh_footer(cx);
         true
     }
 
@@ -381,7 +448,6 @@ impl Workspace {
         self.native_plugin_effects(effects);
         self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
         self.plugin_refresh(window, cx);
-        self.refresh_footer(cx);
         true
     }
 
@@ -401,6 +467,9 @@ impl Workspace {
         let (x, y) = self.metrics.cell(event.position);
         if !area.contains(x, y) {
             return false;
+        }
+        if !self.builtin_native_open() && !self.plugins.surface.native_hits_current(area, self.metrics, cx) {
+            return true;
         }
         // Native clicks bypass the legacy field handler, so reclaim both input ownership layers here.
         if !self.builtin_native_open() {
@@ -518,6 +587,14 @@ impl Workspace {
         changed
     }
 
+    /// Publish all dependent child layers before GPUI can reuse an ancestor's cached scene.
+    /// This is shared by local navigation, fold/resize and asynchronous guest replacement.
+    pub(in crate::grid::workspace) fn prepare_native_view(&mut self, cx: &mut Context<Self>) {
+        self.with_native_overlay(|panel, spacing, metrics, mappings, _| {
+            panel.layers(metrics, spacing, mappings, cx);
+        });
+    }
+
     /// Draw native components using their existing editor/list layers and theme material.
     pub(in crate::grid::workspace) fn native_plugin_element(
         &mut self,
@@ -558,11 +635,13 @@ impl Workspace {
         let mut clip = area.pixels(self.metrics);
         clip.size.height = (self.footer_bounds().top() - clip.top()).max(gpui::px(0.));
         let scroll = self.native_cursor_scroll();
+        let publication = self.plugins.surface.begin_publication_frame();
         let layers = self.with_native_overlay(|panel, spacing, metrics, mappings, now| {
             panel.layout(area);
             panel.advance(spacing, ScrollInput::Advance, ScrollInput::Advance, now);
             panel.layers(metrics, spacing, mappings, cx)
         })?;
+        let hits = self.plugins.surface.begin_native_hit_frame(area, self.metrics, &layers, cx);
         self.follow_native_cursor_scroll(scroll, cx);
         // New native layers must exist before the cursor selects its drawing/effect owner.
         self.update_cursor(window, cx);
@@ -575,17 +654,34 @@ impl Workspace {
                 .size_full()
                 .children(layers.into_iter().enumerate().filter_map(|(index, mut layer)| {
                     layer.clip = Some(layer.clip.unwrap_or(layer.bounds).intersect(&clip));
+                    let revision = layer.panel.read(cx).backdrop_revision();
                     // Filename previews split neighboring retained layers into independently cached strips.
-                    super::super::view::layer_element(layer, window).map(|element| {
+                    super::super::view::layer_element(layer, window, cx).map(|element| {
                         div()
                             .id(("native-panel-layer", index))
                             .absolute()
                             .left_0()
                             .top_0()
                             .size_full()
-                            .child(element)
+                            // Content can change while this parent is rendering. Give only the changed
+                            // child scene a new cache scope; a late notify alone can reuse old pixels.
+                            .child(
+                                div()
+                                    .id(("native-panel-content", revision))
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .size_full()
+                                    .child(element),
+                            )
                     })
                 }))
+                .child(gpui::canvas(|_, _, _| (), move |_, _, window, cx| {
+                    if let Some(hits) = &hits { hits.finish(cx); }
+                    if let Some(publication) = &publication {
+                        if publication.finish() { window.refresh(); }
+                    }
+                }).absolute().size_full())
                 .into_any_element(),
         )
     }

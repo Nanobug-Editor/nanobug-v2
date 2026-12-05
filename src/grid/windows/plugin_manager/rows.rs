@@ -19,7 +19,7 @@ pub(in crate::grid) struct RowContext<'a> {
     /// Window-local selection, filters and detail tab.
     pub manager: &'a ManagerWindow,
     /// Last immutable snapshot published by the plugin session.
-    pub view: &'a nanobug::plugins::session::View,
+    pub view: &'a std::sync::Arc<nanobug::plugins::session::View>,
     /// Active project identity used to resolve configuration scope.
     pub active: Option<u64>,
     /// Project identities and roots visible to the session.
@@ -81,6 +81,8 @@ pub(in crate::grid) enum Target {
 }
 
 pub(in crate::grid) struct Row {
+    /// A disabled action stays visible but routes to Target::None.
+    pub disabled: bool,
     pub label: String,
     pub description: String,
     pub target: Target,
@@ -103,6 +105,7 @@ pub(in crate::grid) fn row(
 ) -> Row {
     let label = label.into();
     Row {
+        disabled: false,
         label: if label.contains(['\r', '\n']) {
             label.lines().collect::<Vec<_>>().join(" ")
         } else {
@@ -304,8 +307,9 @@ fn retained(ui: &RowContext<'_>, namespace: &str) -> Vec<Row> {
         return vec![row("Plugin is not installed", "", Target::None)];
     };
     if ui.manager.detail_page == Detail::Cleanup {
+        let controls=ui.manager.controls.view(ui.view.credential_owners.contains(namespace));
         let mut rows = vec![row(
-            if ui.manager.clean_local {
+            if controls.local {
                 "✓ Local settings and input drafts"
             } else {
                 "○ Local settings and input drafts"
@@ -313,9 +317,9 @@ fn retained(ui: &RowContext<'_>, namespace: &str) -> Vec<Row> {
             "The project's .nb files and activation rules are kept.",
             Target::CleanLocal,
         )];
-        if ui.view.credential_owners.contains(namespace) {
+        if controls.available {
             rows.push(row(
-                if ui.manager.clean_credentials {
+                if controls.credentials {
                     "✓ Include saved credentials"
                 } else {
                     "○ Include saved credentials"
@@ -327,12 +331,13 @@ fn retained(ui: &RowContext<'_>, namespace: &str) -> Vec<Row> {
         rows.push(row(
             "Clear selected local data",
             "Delete the data shown above.",
-            Target::Action(Action::CleanLocalData {
+            if controls.enabled {Target::Action(Action::CleanLocalData {
                 namespace: namespace.into(),
-                local: ui.manager.clean_local,
-                credentials: ui.manager.clean_credentials,
-            }),
+                local: controls.local,
+                credentials: controls.credentials,
+            })}else{Target::None},
         ));
+        rows.last_mut().expect("cleanup action").disabled=!controls.enabled;
         return rows;
     }
     vec![

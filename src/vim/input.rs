@@ -58,6 +58,26 @@ impl Vim {
         self.dispatch_typed(key, register, resolve_screen)
     }
 
+    /// Run one basic Normal-mode `key` with `register` and measured `resolve_screen` motion.
+    /// Text-field navigation bypasses mappings and counts; only i/Insert may begin editing.
+    pub fn navigation_key(
+        &mut self,
+        key: &str,
+        register: &mut Register,
+        resolve_screen: &mut ScreenMotionResolver<'_>,
+    ) -> Action {
+        if self.mode != Mode::Normal { return Action::None; }
+        self.cancel_pending();
+        if !matches!(key, "h" | "j" | "k" | "l" | "Left" | "Right" | "Up" | "Down"
+            | "Home" | "End" | "Enter" | "Backspace" | " " | "PageUp" | "PageDown"
+            | "Ctrl+b" | "Ctrl+f" | "Ctrl+u" | "Ctrl+d" | "Ctrl+e" | "Ctrl+y"
+            | "i" | "Insert" | "Escape") {
+            return Action::None;
+        }
+        self.set_input_options(&register.input_maps);
+        self.dispatch(Stroke::Key(key.to_owned()), register, resolve_screen)
+    }
+
     /// Commit native `text` to the active field or pass one grapheme to a pending command.
     /// Leave the command pending for another attempt if a commit contains multiple graphemes.
     pub fn commit_text(&mut self, text: &str, register: &mut Register) -> Action {

@@ -327,10 +327,11 @@ impl FilePicker {
                 );
             }
         }
+        let published=self.publication.frame(self.selected);
         for (row, index) in
             (self.views[1].y().first_cell()..self.views[1].y().first_cell() + current.h).enumerate()
         {
-            let Some(entry) = self.entry_at(index) else {
+            let Some(entry) = published.rows.values.get(index) else {
                 break;
             };
             self.draw_row(
@@ -338,7 +339,7 @@ impl FilePicker {
                 entry,
                 current,
                 row,
-                index == self.selected,
+                index == published.selected,
                 active,
                 self.search_rows.binary_search(&index).is_ok(),
                 spacing,

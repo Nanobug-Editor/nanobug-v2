@@ -183,7 +183,7 @@ fn native_double_click_does_not_activate_invalidated_reflow_targets() {
         };
         match invalidation {
             "removed" => {
-                rows.remove(0);
+                rows.drain(..1);
             }
             "disabled" => rows[0].disabled = true,
             "selection" => *selected = Some("ref-1".into()),

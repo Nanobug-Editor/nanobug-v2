@@ -129,6 +129,7 @@ fn input(event: PluginEvent) -> Input {
         ui_state_enabled: false,
         ui_state: None,
         file_changes_contract: None,
+        ui: None,
         native_panel_contract: Some(nanobug_plugin_sdk::panel::CONTRACT.into()),
         settings: BTreeMap::from([("git-path".into(), json!("C:/Git/git.exe"))]),
         draft: String::new(),
@@ -222,6 +223,8 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
         !panel(&snapshot)?.closed,
         "snapshot must keep the panel open"
     );
+    let mut baselines = nanobug_plugin_sdk::panel::ListSnapshotCache::default();
+    baselines.resolve(&mut panel(&snapshot)?.clone()).map_err(anyhow::Error::msg)?;
 
     let work = worker.call(
         3,
@@ -230,7 +233,9 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
             argument: json!({"pane":"commit"}),
         },
     )?;
-    let work = panel(&work)?;
+    let mut work = panel(&work)?.clone();
+    ensure!(work.list_snapshots["work-files"].retain_rows, "entry must reuse the data callback's baseline");
+    baselines.resolve(&mut work).map_err(anyhow::Error::msg)?;
     ensure!(
         !work.closed,
         "entering the working tree must not close the panel"
@@ -260,7 +265,7 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
             .as_ref()
             .context("file row lost native Explorer metadata")?;
         ensure!(
-            file.decoration == "M" && row.checked == Some(false),
+            file.decoration == "M" && row.checked.is_none() && !row.current,
             "status and persistent selection must remain independent of filenames"
         );
         published.insert(file.path.as_str());
@@ -285,16 +290,202 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
             if selected.as_deref() == Some(format!("unstaged:{}", paths[0]).as_str()))),
         "file selection must still work after the large tree renders"
     );
-    let escaped = worker.call(
+    let marked = worker.call(
         5,
+        PluginEvent::Ui {
+            action: "check-file".into(),
+            argument: json!({"pane":"work-files", "id":format!("unstaged:{}", paths[0])}),
+        },
+    )?;
+    let mut marked = panel(&marked)?.clone();
+    ensure!(marked.list_snapshots["work-files"].retain_rows, "selection must not republish file geometry");
+    baselines.resolve(&mut marked).map_err(anyhow::Error::msg)?;
+    ensure!(marked.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
+        Content::List { rows, .. } if rows.iter().any(|row| row.checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked) && row.id == format!("unstaged:{}", paths[0])))),
+        "marking a file must fit the same interactive budget");
+    let all = worker.call(6, PluginEvent::Ui { action: "check-directory".into(),
+        argument: json!({"pane":"work-files","id":"group:unstaged"}) })?;
+    let mut all = panel(&all)?.clone();
+    baselines.resolve(&mut all).map_err(anyhow::Error::msg)?;
+    ensure!(all.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
+        Content::List { rows, .. } if rows.iter().filter(|row| row.expanded.is_none() && row.checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked)).count() == paths.len())),
+        "selecting a directory must include all descendants without exhausting the UI budget");
+    let cleared = worker.call(7, PluginEvent::Ui { action: "check-directory".into(),
+        argument: json!({"pane":"work-files","id":"group:unstaged"}) })?;
+    let mut cleared = panel(&cleared)?.clone();
+    ensure!(cleared.list_snapshots["work-files"].retain_rows,
+        "deselecting a directory must reuse the published file geometry");
+    baselines.resolve(&mut cleared).map_err(anyhow::Error::msg)?;
+    ensure!(cleared.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
+        Content::List { rows, .. } if rows.iter().all(|row| row.checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Unchecked)))),
+        "a second directory toggle must clear all descendants within the UI budget");
+    let escaped = worker.call(
+        8,
         PluginEvent::Ui {
             action: "escape".into(),
             argument: json!({}),
         },
     )?;
     ensure!(
-        panel(&escaped)?.closed,
-        "Escape must remain responsive after the large tree"
+        !panel(&escaped)?.closed && panel(&escaped)?.focus.as_deref() == Some("commit"),
+        "Escape must return from the large working tree to the commit draft"
+    );
+    Ok(())
+}
+
+/// A large changed-file tree must not consume the interactive budget before a deleted diff opens.
+#[test]
+#[ignore = "requires NANOBUG_GIT_PLUGIN_ZIP"]
+fn real_git_deleted_file_in_large_commit_keeps_ui_responsive() -> Result<()> {
+    let archive = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("built Git ZIP")?;
+    let temp = tempfile::tempdir()?;
+    let wasm = temp.path().join("git.wasm");
+    extract_guest(Path::new(&archive), &wasm)?;
+    let mut worker = Worker::start()?;
+    let event = |action: &str, argument| PluginEvent::Ui {
+        action: action.into(),
+        argument,
+    };
+    let call = |worker: &mut Worker, id, event| {
+        let mut input = input(event);
+        input.ui_state_enabled = true;
+        worker.result(
+            id,
+            Request::Call {
+                id,
+                instance: instance(),
+                input: Box::new(input),
+                interactive: true,
+            },
+        )
+    };
+    let response = |token, reply| PluginEvent::ServiceResult {
+        result: ServiceResult {
+            token,
+            value: Ok(json!({"code":0,"truncated":false,"stderr":"",
+            "stdout":json!({"result":{"Ok":reply}}).to_string()})),
+        },
+    };
+    let mut initial = input(PluginEvent::Command {
+        id: "open".into(),
+        argument: json!(null),
+    });
+    initial.ui_state_enabled = true;
+    worker.result(
+        1,
+        Request::Open {
+            id: 1,
+            instance: instance(),
+            wasm,
+            interactive: true,
+            input: Box::new(initial),
+        },
+    )?;
+    let oid = "a".repeat(40);
+    let commit = json!({"oid":oid,"subject":"delete file","message":"delete file","author":"Test",
+        "time":"2026-12-04 00:00:00","references":"","parents":["b".repeat(40)]});
+    let history = call(
+        &mut worker,
+        2,
+        event(
+            "enter-reference",
+            json!({"pane":"local","id":"refs/heads/main"}),
+        ),
+    )?;
+    call(
+        &mut worker,
+        3,
+        response(
+            history.services[0].token,
+            json!({"kind":"history","commits":[commit],"more":false}),
+        ),
+    )?;
+    let detail = call(
+        &mut worker,
+        4,
+        event("open-commit", json!({"pane":"history","id":oid})),
+    )?;
+    let files: Vec<_> = (0..350)
+        .map(|index| {
+            json!({
+        "path":format!("src/grid/windows/feature-{}/components/module-{index}.rs", index % 30),
+        "status":"D"})
+        })
+        .collect();
+    let path = files[0]["path"].as_str().unwrap();
+    call(
+        &mut worker,
+        5,
+        response(
+            detail.services[0].token,
+            json!({"kind":"commit_detail",
+        "detail":{"commit":commit,"parent":0,"files":files}}),
+        ),
+    )?;
+    let opened = call(
+        &mut worker,
+        6,
+        event("open-file", json!({"pane":"files","id":path})),
+    )?;
+    ensure!(
+        panel(&opened)?.focus.as_deref() == Some("new"),
+        "Enter did not enter the deleted file diff"
+    );
+    ensure!(
+        opened.services.len() == 1,
+        "Enter did not request the deleted version"
+    );
+    let diff = json!({"path":path,"source":{"kind":"history","commit":oid,"parent":0},"version":"deleted",
+        "new":{"exists":false,"mode":"100644","text":""},
+        "old":{"exists":true,"mode":"100644","text":"deleted\n"},
+        "rows":[[null,0,"deletion",null]],"changes":[]});
+    let preview = call(
+        &mut worker,
+        7,
+        response(opened.services[0].token, json!({"kind":"diff","diff":diff})),
+    )?;
+    ensure!(
+        panel(&preview)?.notice.is_none(),
+        "deleted preview failed: {:?}",
+        panel(&preview)?.notice
+    );
+    ensure!(
+        panel(&preview)?.panes.iter().any(|pane| pane.id == "old"
+            && matches!(&pane.content, Content::Text { document } if document.text == "deleted\n")),
+        "deleted preview did not publish the parent's text"
+    );
+    let escaped = call(
+        &mut worker,
+        8,
+        event("escape", json!({"pane":"new","focus":"new"})),
+    )?;
+    ensure!(
+        panel(&escaped)?.focus.as_deref() == Some("files"),
+        "Escape did not return to the file tree"
+    );
+    let start = std::time::Instant::now();
+    for id in 9..109 {
+        let selected = call(
+            &mut worker,
+            id,
+            event("select", json!({"pane":"files","id":path})),
+        )?;
+        ensure!(
+            selected.services.is_empty(),
+            "cached selection must not re-read Git"
+        );
+        ensure!(
+            panel(&selected)?.list_snapshots["files"].retain_rows,
+            "selection resent the file tree"
+        );
+        ensure!(
+            serde_json::to_vec(&selected)?.len() < 16 * 1024,
+            "selection payload grew with the file tree"
+        );
+    }
+    eprintln!(
+        "350-file tree: 100 cached selections in {:?}, each below 16 KiB under unchanged UI fuel",
+        start.elapsed()
     );
     Ok(())
 }

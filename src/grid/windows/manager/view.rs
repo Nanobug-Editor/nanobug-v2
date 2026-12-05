@@ -135,7 +135,10 @@ impl ManagerWindow {
         let first = self.scroll.y().first_cell();
         let mut tree_body = Frame::viewport(tree_rect.w, tree_rect.h + 1, first);
         tree_body.set_theme_component(ThemeComponent::ExplorerTree);
-        let viewport = self.viewport(context.area);
+        let Some(snapshot) = self.publication.borrow_mut().prepare(&self.tree) else {
+            return ManagerFrames { chrome: tree, body: tree_body, pinned: Frame::new(tree_rect.w, 0), preview: None };
+        };
+        let viewport = snapshot.geometry.viewport(self.scroll.y().position(), tree_rect.h);
         let mut pinned = Frame::new(tree_rect.w, viewport.pinned_count());
         pinned.set_theme_component(ThemeComponent::ExplorerTree);
         let mut tree_name_preview = None;
@@ -148,8 +151,8 @@ impl ManagerWindow {
             let tree_body = if fixed { &mut pinned } else { &mut tree_body };
             let slot = row.content_columns(tree_rect.w.saturating_sub(1), 6);
             tree_body.tree_row(y, &row, slot, |tree_body, slot| {
-                let entry = &self.tree.entries[row.id()];
-                let selected = row.id() == self.tree.selected;
+                let entry = &snapshot.entries[row.id()];
+                let selected = row.id() == snapshot.selected;
                 if entry.path == self.tree.root {
                     if selected && let Some(tint) = FileRowState::selection(!modal_open).tint() {
                         tree_body.tint(y, 0, tree_rect.w, tint);
@@ -161,7 +164,7 @@ impl ManagerWindow {
                 let mut file = GridFileRow::new(
                     &entry.path,
                     entry.directory,
-                    self.tree.expanded.contains(&entry.path),
+                    snapshot.expanded.contains(&entry.path),
                     0..tree_rect.w,
                 );
                 file.name_columns = x..slot.end;
@@ -175,7 +178,7 @@ impl ManagerWindow {
                 } else {
                     FileRowState::Normal
                 };
-                file.mark = self.tree.marked.contains(&entry.path).then_some(0);
+                file.mark = snapshot.marked.contains(&entry.path).then_some(0);
                 let left = tree_rect.x + x;
                 let available = cols.saturating_sub(left + 1);
                 let overflow = (selected && tree_focused && !fixed).then_some(available);

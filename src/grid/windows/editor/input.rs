@@ -115,6 +115,14 @@ impl Buffer {
 }
 
 impl EditorWindow {
+    /// Set the native text field's Normal-mode policy, cancelling any old operator/count prefix.
+    pub(in crate::grid) fn set_normal_navigation(&mut self, enabled: bool) {
+        if enabled && !self.normal_navigation && self.vim().mode == Mode::Normal {
+            self.buffers[self.active].vim.cancel_pending();
+        }
+        self.normal_navigation = enabled;
+    }
+
     /// Supply plugin-provided candidates for the active buffer's native Ex prompt.
     pub(in crate::grid) fn set_language_completion(
         &mut self,
@@ -381,7 +389,11 @@ impl EditorWindow {
         let raw = keystroke.key.as_str();
         let modifiers = keystroke.modifiers;
         let character = normal_character(keystroke);
-        let mapped_chord = self.native_mapping_key(keystroke);
+        let navigation = self.normal_navigation && self.vim().mode == Mode::Normal;
+        if navigation && self.vim().awaiting_key() {
+            self.buffers[self.active].vim.cancel_pending();
+        }
+        let mapped_chord = if navigation { None } else { self.native_mapping_key(keystroke) };
         let mapped = mapped_chord.is_some();
         if help_chord && mapped {
             return None;
@@ -497,11 +509,17 @@ impl EditorWindow {
                     spacing,
                     &self.composition.text,
                 );
-                buffer
-                    .vim
-                    .key_with_screen_rows(&key, &mut self.register, &mut resolve)
+                if navigation {
+                    buffer.vim.navigation_key(&key, &mut self.register, &mut resolve)
+                } else {
+                    buffer.vim.key_with_screen_rows(&key, &mut self.register, &mut resolve)
+                }
             } else {
-                buffer.vim.key(&key, &mut self.register)
+                if navigation {
+                    buffer.vim.navigation_key(&key, &mut self.register, &mut |_, _, _, _| None)
+                } else {
+                    buffer.vim.key(&key, &mut self.register)
+                }
             }
         });
         let buffer = &mut self.buffers[self.active];
@@ -522,6 +540,7 @@ impl EditorWindow {
                 }
             });
         let view_top = buffer.vim.take_view_top();
+        self.refresh_native_folds();
         let view_top = if wrapped || self.native_presentation.is_some() {
             view_top.map(|top| {
                 let rows = self.visual_rows(width, spacing);

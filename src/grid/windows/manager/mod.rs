@@ -6,6 +6,7 @@ mod pointer;
 mod session;
 pub(in crate::grid) mod shortcuts;
 mod tree;
+mod publication;
 mod view;
 mod observation;
 
@@ -22,6 +23,7 @@ pub(in crate::grid) use tree::{Entry, Explorer};
 
 /// The manager window owns filesystem selection, transfer history and scrolling.
 pub(in crate::grid) struct ManagerWindow {
+    publication: std::cell::RefCell<publication::TreePublication>,
     /// Lazily expanded tree rooted at the current project.
     tree: Explorer,
     /// Navigation epoch is separate from the tree's content publication revision.
@@ -52,6 +54,7 @@ impl ManagerWindow {
         Self {
             tree: Explorer::new(project),
             observation_epoch: Default::default(),
+            publication: Default::default(),
             transfers: FileTransfers::default(),
             scroll: GridView::default(),
             count: 0,

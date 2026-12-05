@@ -157,8 +157,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.flush_file_history_actions(window, cx);
-        self.flush_file_conflict_actions(window, cx);
         if let Some(trace) = &self.plugins.trace {
             trace.mark(
                 "manager_input",
@@ -175,10 +173,7 @@ impl Workspace {
             );
         }
         self.advance_plugin_list();
-        self.sync_text_input(window, cx);
-        self.update_cursor(window, cx);
-        self.schedule_scroll(window, cx);
-        cx.notify();
+        self.publish_plugin_ui(window, cx);
     }
 
     pub(in crate::grid::workspace) fn advance_install_review(
@@ -218,6 +213,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.native_plugin_key(event, window, cx) { return true; }
+        if self.plugins.open {
+            let _=self.plugin_manager_view().rows();
+            self.plugins.manager.reconcile_result_selection();
+        }
         if self.plugins.open
             && self.plugins.close_draft.as_ref().is_some_and(|close| close.waiting)
             && event.keystroke.key == "escape"
@@ -259,8 +258,10 @@ impl Workspace {
                     self.finish_plugin_prompt(false, window, cx);
                 } else if let Some(key) = self.plugins.surface.key.clone()
                     && let Some(revision) = self
-                        .current_plugin_surface()
-                        .map(|surface| surface.revision)
+                        .plugins.surface.painted_legacy()
+                        .filter(|painted| painted.surface.frame.canvas.as_ref().and_then(|scene| scene.viewport)
+                            .is_none_or(|id| self.plugins.surface.viewport.is_some_and(|viewport| viewport.id == id)))
+                        .map(|painted| painted.surface.revision)
                 {
                     self.plugins.send(Action::SurfaceAction {
                         key,
@@ -487,7 +488,7 @@ impl Workspace {
             return true;
         }
         if let Some(area) = self.plugin_surface_area()
-            && area.contains(x, y)
+            && self.plugins.surface.painted_legacy().is_some_and(|painted| painted.bounds.contains(&event.position))
         {
             if self
                 .plugin_input_bounds(area)
@@ -498,10 +499,10 @@ impl Workspace {
                 let input = self.plugin_surface_input_area(area);
                 self.press_plugin_field(input, event.position, event.modifiers.shift);
             } else if !self.plugin_canvas_down(event)
-                && let Some(surface) = self.canvas_surface()
+                && let Some(painted) = self.plugins.surface.painted_legacy()
             {
-                let bounds = area.pixels(self.metrics);
-                let position = event.position - bounds.origin;
+                let surface = &painted.surface;
+                let position = event.position - painted.bounds.origin;
                 let (px, py) = (f32::from(position.x), f32::from(position.y));
                 if let Some(hit) = surface.frame.canvas.as_ref().and_then(|canvas| {
                     canvas.hits.iter().rev().find(|hit| {
@@ -695,6 +696,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A result publication can arrive between paint and Enter. Reconcile the stable selection
+        // before rebuilding the owned action, rather than activating a different positional row.
+        let _=self.plugin_manager_view().rows();
+        self.plugins.manager.reconcile_result_selection();
         if self.plugin_manager_view().comparison_preview().is_some() {
             return;
         }
@@ -792,8 +797,7 @@ impl Workspace {
                         .send(Action::ReviewToolOperations(namespace.clone()));
                 }
                 if detail == Detail::Cleanup {
-                    self.plugins.manager.clean_credentials = false;
-                    self.plugins.manager.clean_local = true;
+                    self.plugins.manager.reset_cleanup();
                 }
             }
             Target::Compare(source) => {
@@ -809,10 +813,10 @@ impl Workspace {
                 self.plugins.manager.retained_open = !self.plugins.manager.retained_open
             }
             Target::CleanCredentials => {
-                self.plugins.manager.clean_credentials = !self.plugins.manager.clean_credentials
+                self.plugins.manager.toggle_cleanup(true);
             }
             Target::CleanLocal => {
-                self.plugins.manager.clean_local = !self.plugins.manager.clean_local
+                self.plugins.manager.toggle_cleanup(false);
             }
             Target::Prompt(input) => self.plugins.manager.prompt = Some(input),
             Target::RetryDraftClose => self.advance_plugin_close(window, cx),

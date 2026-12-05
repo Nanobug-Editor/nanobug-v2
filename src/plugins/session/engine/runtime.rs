@@ -63,6 +63,8 @@ pub(super) enum CallKind {
     Open,
     Refresh,
     Explicit,
+    /// Publication acknowledgements and bounded cleanup carry no business-write authority.
+    UiControl,
     /// Read-only automatic Diagnose invocation and its single awaited-service callback.
     BackgroundDiagnose,
     BackgroundDiagnoseResult,
@@ -151,6 +153,7 @@ pub(super) struct Runtime {
     pub(super) closing: BTreeSet<u64>,
     pub(super) calls: BTreeMap<u64, Call>,
     pub(super) completed: u64,
+    pub(super) service_requests: u64,
     pub(super) errors: u64,
     pub(super) last_ms: u64,
     pub(super) last_worker_timing: Option<nanobug_plugin_sdk::WorkerTiming>,
@@ -450,6 +453,11 @@ impl Engine {
     }
 
     pub(super) fn publish_status(&mut self) {
+        let navigation_count = self.view.open_files.len();
+        self.view.open_files.retain(|request| self.projects.contains_key(&request.key.instance.project)
+            && self.lifecycle.wanted.contains_key(&request.key)
+            && self.lifecycle.runtimes.get(&request.key.namespace).is_some_and(|runtime| runtime.generation == request.generation));
+        self.changed |= navigation_count != self.view.open_files.len();
         let waiting = self.installation.pending_change.is_some();
         if self.view.waiting_for_operations != waiting {
             self.view.waiting_for_operations = waiting;
@@ -500,6 +508,7 @@ impl Engine {
                                 .copied()
                                 .unwrap_or(0),
                         completed: runtime.completed,
+                        service_requests: runtime.service_requests,
                         errors: runtime.errors,
                         last_ms: runtime.last_ms,
                         private_bytes: runtime.memory.private_bytes,
@@ -700,6 +709,7 @@ impl Engine {
             {
                 continue;
             }
+            if self.ui_control_pending(&key) { continue; }
             let Some(event) = self.refresh_event(&key, live) else {
                 continue;
             };

@@ -1,6 +1,6 @@
 //! Validate adjacent list rows used as the boundaries of an expanded detail layout.
 
-use super::{Content, MAX_EXPANDED_NEXT_ROWS, Pane, Row};
+use super::{Content, MAX_EXPANDED_NEXT_ROWS, Pane};
 
 /// Require one top row and up to three following rows with matching columns and continuous lanes.
 pub(super) fn validate(row: &str, next: Option<&str>, panes: &[Pane]) -> Result<(), String> {
@@ -39,7 +39,7 @@ pub(super) fn validate(row: &str, next: Option<&str>, panes: &[Pane]) -> Result<
 }
 
 /// Return complete plain rows from `id`; a bottom list omits headings and contains at most three rows.
-fn boundary<'a>(id: &str, bottom: bool, panes: &'a [Pane]) -> Result<&'a [Row], String> {
+fn boundary<'a>(id: &str, bottom: bool, panes: &'a [Pane]) -> Result<&'a super::Rows, String> {
     let Some(Pane {
         content: Content::List { rows, header, .. },
         ..
@@ -50,7 +50,11 @@ fn boundary<'a>(id: &str, bottom: bool, panes: &'a [Pane]) -> Result<&'a [Row], 
     if !(1..=if bottom { MAX_EXPANDED_NEXT_ROWS } else { 1 }).contains(&rows.len())
         || bottom && !header.is_empty()
         || rows.iter().any(|row| {
-            row.file.is_some() || row.depth != 0 || row.expanded.is_some() || row.checked.is_some()
+            row.file.is_some()
+                || row.depth != 0
+                || row.expanded.is_some()
+                || row.checked.is_some()
+                || row.checkbox.is_some()
         })
     {
         return Err(

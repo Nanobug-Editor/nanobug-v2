@@ -4,6 +4,7 @@ use super::{Metrics, Panel, Rect};
 use gpui::{Bounds, Entity, Pixels, point, px, size};
 
 /// Placement of a retained workspace panel and its optional clip.
+#[derive(Clone)]
 pub(in crate::grid) struct GridLayer {
     /// Panel that owns the shaped content.
     pub panel: Entity<Panel>,

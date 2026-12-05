@@ -302,7 +302,7 @@ impl HistoryWindow {
                             read_only: false,
                             on_change: Some("label_changed".into()),
                             ..Default::default()
-                        },
+                        }.into(),
                     },
                     on_focus: None,
                     bindings: vec![],

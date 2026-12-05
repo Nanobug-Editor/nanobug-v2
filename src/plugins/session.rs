@@ -101,6 +101,8 @@ pub struct CatalogEntry {
 /// One complete surface and the last host-confirmed input for its owner.
 #[derive(Clone, Debug)]
 pub struct Surface {
+    /// New publishers carry their already accepted immutable frame to the actual paint callback.
+    pub publication: Option<Arc<nanobug_ui_model::PublishedFrame>>,
     pub generation: u64,
     pub revision: u64,
     pub frame: Arc<GridSurface>,
@@ -115,6 +117,8 @@ pub struct RuntimeStatus {
     pub ready_modules: usize,
     pub pending: usize,
     pub completed: u64,
+    /// Host services dispatched from plugin outputs; UI receipts do not increment this counter.
+    pub service_requests: u64,
     pub errors: u64,
     pub last_ms: u64,
     pub private_bytes: Option<u64>,
@@ -335,9 +339,21 @@ fn language_server_configs<'a>(
         .collect()
 }
 
+/// An authorized user operation kept outside coalesced scene declarations until acknowledged.
+#[derive(Clone)]
+pub struct OpenFileIntent {
+    pub key: Key,
+    pub generation: u64,
+    /// Host invocation identity; never a guest-selected acknowledgement token.
+    pub token: u64,
+    pub path: PathBuf,
+}
+
 /// Read-only state published as a whole. The native renderer never waits for a reply.
 #[derive(Clone, Default)]
 pub struct View {
+    /// Bounded ordered user operations, consumed separately from replaceable view state.
+    pub open_files: Vec<OpenFileIntent>,
     pub language_file_subscriptions: BTreeMap<Key, LanguageFileSubscriptions>,
     /// Explicit disk interests of live opted-in instances, fenced by runtime and replacement.
     pub file_subscriptions: BTreeMap<Key, FileSubscriptions>,
@@ -447,6 +463,7 @@ const MAX_INSTALL_ZIPS: usize = 256;
 
 /// User and editor events queued on the supervisor.
 pub enum Action {
+    OpenFileHandled { key: Key, generation: u64, token: u64 },
     LanguageFilesChanged { key: Key, server: u64, revision: u64, changes: Vec<crate::filesystem::changes::ScopeChange> },
     /// Confirmed disk invalidations; a late batch cannot cross instance/subscription lifetimes.
     FilesChanged { key: Key, generation: u64, revision: u64, root: PathBuf, batch: nanobug_plugin_sdk::files::Batch },

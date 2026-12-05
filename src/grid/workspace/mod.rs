@@ -57,6 +57,7 @@ mod sleep;
 mod start_page;
 mod tabs;
 mod terminal;
+mod ui_updates;
 mod view;
 mod viewport;
 mod vim_config;
@@ -215,6 +216,8 @@ pub(crate) struct Workspace {
     spacing: TextSpacing,
     /// Cell layout for the current native window.
     layout: Layout,
+    /// A single presentation identity for the shell's coordinated retained layers and actions.
+    shell_publication: ui_updates::ShellPublication,
     /// Pixel geometry of the currently displayed panes, independent of saved grid sizes.
     layout_motion: layout_motion::LayoutMotion,
     /// Project, page and grid configuration owning the current transition.
@@ -244,7 +247,9 @@ pub(crate) struct Workspace {
     /// Monotonic clock shared by viewport animations.
     scroll_epoch: Instant,
     /// Whether one viewport frame callback is pending.
-    scroll_scheduled: bool,
+    scroll_scheduled: crate::ui::update::FrameRequest,
+    /// Output wakes coalesce into the same next-frame callback as viewport and layout animation.
+    terminal_frame_pending: bool,
     /// Last logical cursor space, distinguishing viewport motion from focus jumps.
     last_cursor_space: Option<CursorSpace>,
     /// Last displayed pane origin used to carry the cursor with layout motion.
@@ -386,6 +391,7 @@ impl Workspace {
         style.update_ex_highlight_palette(&input_mappings);
         let mut workspace = Self {
             focus_handle,
+            shell_publication: Default::default(),
             projects,
             tabs: TabBar::new(metrics, cx),
             recent_projects,
@@ -468,7 +474,8 @@ impl Workspace {
             tree_name_preview: cx.new(|_| Panel::new(metrics)),
             tree_name_preview_rect: None,
             scroll_epoch: Instant::now(),
-            scroll_scheduled: false,
+            scroll_scheduled: Default::default(),
+            terminal_frame_pending: false,
             last_cursor_space: None,
             last_cursor_pane_origin: None,
             cursor: cx.new(|_| Cursor::new(cursor_effect, config)),

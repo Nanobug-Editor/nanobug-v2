@@ -56,6 +56,8 @@ fn editor_appearance_changes_reach_the_same_grid_and_canvas() -> Result<()> {
                 .as_mut()
                 .context("Canvas input")?
                 .font = None;
+                Arc::make_mut(&mut workspace.plugins.view).surfaces.get_mut(key).unwrap().revision += 1;
+                workspace.sync_native_plugin_panel();
                 workspace.invalidate_plugin_appearance();
                 workspace.sync(window, cx);
                 Ok((
@@ -93,8 +95,13 @@ fn editor_appearance_changes_reach_the_same_grid_and_canvas() -> Result<()> {
                 ensure!(AppearanceSettings::load(saved)? == workspace.appearance);
                 ensure!(style(cx).light && style(cx).font == GridFont::MapleMono);
                 ensure!(workspace.metrics.font_size == 22.5 && workspace.metrics != before.0);
-                ensure!(workspace.editor_panels.text.read(cx).metrics() == workspace.metrics);
-                ensure!(workspace.plugin_panel().read(cx).metrics() == workspace.metrics);
+                // Retained panels use their element bounds for placement; the workspace
+                // independently centers its grid origin after measuring the shared font.
+                for panel in [&workspace.editor_panels.text, workspace.plugin_panel()] {
+                    let metrics = panel.read(cx).metrics();
+                    ensure!((metrics.cw, metrics.lh, metrics.font_size) ==
+                        (workspace.metrics.cw, workspace.metrics.lh, workspace.metrics.font_size));
+                }
                 ensure!(window.scale_factor() == before.4);
                 ensure!(workspace.plugins.surface.draft == before.1);
                 ensure!(workspace.projects.active().editor.vim().doc.text == before.2);
@@ -204,6 +211,8 @@ fn plugin_field_reflows_after_native_dpi_notification() -> Result<()> {
                         .as_mut()
                         .context("Canvas frame")?
                         .viewport = Some(1);
+                        Arc::make_mut(&mut workspace.plugins.view).surfaces.get_mut(&key).unwrap().revision += 1;
+                        workspace.sync_native_plugin_panel();
                         workspace.plugins.surface.viewport = Some(viewport(2));
                         ensure!(workspace.current_plugin_surface().is_none());
                         ensure!(
@@ -245,8 +254,11 @@ fn plugin_field_reflows_after_native_dpi_notification() -> Result<()> {
                         ensure!((logical * scale - (logical * scale).round()).abs() < 0.001);
                     }
                     ensure!(metrics != before.0 && metrics.font_size == before.0.font_size);
-                    ensure!(workspace.editor_panels.text.read(cx).metrics() == metrics);
-                    ensure!(workspace.plugin_panel().read(cx).metrics() == metrics);
+                    for panel in [&workspace.editor_panels.text, workspace.plugin_panel()] {
+                        let retained = panel.read(cx).metrics();
+                        ensure!((retained.cw, retained.lh, retained.font_size) ==
+                            (metrics.cw, metrics.lh, metrics.font_size));
+                    }
                     ensure!(workspace.accepts_native_text());
                     ensure!(workspace.projects.active().editor.vim().doc.text == before.1);
                     ensure!(workspace.plugins.surface.draft == before.2);
@@ -392,6 +404,11 @@ fn verify(handle: WindowHandle<Workspace>, cx: &mut App) -> Result<()> {
                 semantic_field(workspace, window, "Segoe UI", 17., 3.5)?;
             }
             workspace.sync(window, cx);
+            Ok(())
+        })??;
+        // A pointer can target only a scene already painted, just as in the production window.
+        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+        handle.update(cx, |workspace, window, cx| -> Result<()> {
             let area = workspace.plugin_surface_area().context("visible surface")?;
             let label = area.pixels(workspace.metrics).origin + point(px(15.), px(2.));
             ensure!(workspace.plugin_click(
@@ -552,6 +569,7 @@ fn semantic_field(
         "font": font, "size": size,
     }))?);
     surface.revision += 1;
+    workspace.sync_native_plugin_panel();
     workspace.update_canvas_text_layout(window);
     Ok(())
 }
@@ -594,6 +612,7 @@ fn install_surface(workspace: &mut Workspace, canvas: bool) -> Result<()> {
             module: "field".into(),
         },
     };
+    let revision = workspace.plugins.view.surfaces.get(&key).map_or(1, |surface| surface.revision + 1);
     let drawing = canvas.then(|| {
         Arc::new(PreparedCanvas {
             paths: Vec::new(),
@@ -623,8 +642,8 @@ fn install_surface(workspace: &mut Workspace, canvas: bool) -> Result<()> {
         surfaces: BTreeMap::from([(
             key.clone(),
             session::Surface {
-                generation: 1,
-                revision: 1,
+                publication: None, generation: 1,
+                revision,
                 frame,
                 drawing,
                 draft: draft.clone(),
@@ -638,6 +657,7 @@ fn install_surface(workspace: &mut Workspace, canvas: bool) -> Result<()> {
     workspace.plugins.surface.focused = false;
     workspace.plugins.surface.field = Default::default();
     workspace.plugins.surface.draft = draft;
+    workspace.sync_native_plugin_panel();
     Ok(())
 }
 
@@ -1114,6 +1134,8 @@ fn native_grid_view_wheel_burst_retains_cursor_owner_and_clip() -> Result<()> {
                 };
                 let key = ws.plugins.surface.key.clone().context("wheel owner")?;
                 let surface = Arc::make_mut(&mut ws.plugins.view).surfaces.get_mut(&key).unwrap();
+                // install_surface already published its own revision; this replacement must advance.
+                let revision = revision.max(surface.revision + 1);
                 surface.revision = revision;
                 let frame = Arc::make_mut(&mut surface.frame);
                 frame.input = None;
@@ -1195,6 +1217,8 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                 workspace.plugins.view = Arc::new(manager_list_view()?);
                 workspace.plugins.open = true;
                 workspace.sync(window, cx);
+                let view=workspace.plugin_manager_view();let initial=view.rows();
+                for _ in 0..1000 {let next=view.rows();ensure!(std::ptr::eq(&initial[0],&next[0]),"unchanged list rebuilt on navigation read");}
                 let area = workspace.plugin_manager_area();
                 let list = workspace.plugin_manager_view().plugin_list_layout(area);
                 ensure!(list.entries.h > 1 && list.entries.h < 30);
@@ -1223,6 +1247,8 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                 click_manager(workspace, (overview_end + 2, 2), 1, window, cx)?;
                 ensure!(workspace.plugins.manager.detail_page == super::Detail::Modules);
                 click_manager(workspace, (overview_end, 2), 1, window, cx)?;
+                ensure!(workspace.plugins.manager.detail_page == super::Detail::Modules,"title divider is inert");
+                click_manager(workspace, (overview_end-1, 2), 1, window, cx)?;
                 ensure!(workspace.plugins.manager.detail_page == super::Detail::Overview);
                 press(workspace, "q", window, cx)?;
                 ensure!(
@@ -1435,6 +1461,37 @@ fn manager_list_view() -> Result<session::View> {
     })
 }
 
+/// The cleanup action changes with its checkbox in one real native frame, without executing it.
+#[test]
+#[ignore = "requires Windows DirectWrite/DirectX"]
+fn native_reactive_cleanup_paints_and_disables_action_without_an_extra_key() -> Result<()> {
+    run_workspace(async |handle, app| {
+        app.update(|app| {
+            handle.update(app, |ws, window, cx| -> Result<()> {
+                let fixture=manager_list_view()?;
+                let release=fixture.installed[0].release.clone();
+                let namespace=release.manifest.identity().namespace();
+                ws.plugins.view=Arc::new(session::View {retained:Arc::new(BTreeMap::from([(namespace.clone(),release)])),..Default::default()});
+                ws.plugins.open=true;
+                ws.plugins.manager.detail=Some(namespace);
+                ws.plugins.manager.detail_page=super::Detail::Cleanup;
+                ws.plugins.manager.reset_cleanup();
+                ws.sync(window,cx);
+                ensure!(!ws.plugin_manager_view().rows()[1].disabled);
+                press(ws,"enter",window,cx)?;
+                let view=ws.plugin_manager_view();let rows=view.rows();
+                ensure!(rows[1].disabled&&matches!(rows[1].target,super::rows::Target::None));
+                Ok(())
+            })??;
+            app.update_window(handle.into(),|_,window,cx|window.draw(cx).clear(cx))?;
+            handle.update(app,|ws,_,_|->Result<()> {
+                ensure!(ws.plugin_controls_frame().is_none(),"actual paint did not finish control publication");Ok(())
+            })??;
+            Ok(())
+        })
+    })
+}
+
 /// Save the full workspace for `handle` through DirectX in `evidence` using the native app `cx`.
 async fn capture_plugin_manager(
     handle: WindowHandle<Workspace>,
@@ -1632,7 +1689,9 @@ fn verify_svg_release(handle: WindowHandle<Workspace>, cx: &mut App) -> Result<(
                 resource_bytes: svg.len(),
                 reports_underlines: false,
             }));
+            surface.revision += 1;
             window.set_scale_factor(scale);
+            workspace.sync_native_plugin_panel();
             workspace.sync(window, cx);
             Ok(key)
         })??;
@@ -1662,6 +1721,8 @@ fn verify_svg_release(handle: WindowHandle<Workspace>, cx: &mut App) -> Result<(
                 .as_mut()
                 .context("Canvas drawing")?
                 .draw = draw(1)?;
+            surface.revision += 1;
+            workspace.sync_native_plugin_panel();
             workspace.sync(window, cx);
             Ok(())
         })??;
@@ -1688,6 +1749,7 @@ fn verify_svg_release(handle: WindowHandle<Workspace>, cx: &mut App) -> Result<(
             } else {
                 workspace.plugins.surface.key = None;
             }
+            workspace.sync_native_plugin_panel();
             workspace.sync(window, cx);
             Ok(())
         })??;
@@ -1799,10 +1861,12 @@ fn verify_image_release(handle: WindowHandle<Workspace>, cx: &mut App) -> Result
                 resource_bytes: 4 * 4 * 4 * 2,
                 reports_underlines: false,
             }));
+            surface.revision += 1;
             let mut other = key.clone();
             other.instance.project += 1;
             let retained = surface.clone();
             view.surfaces.insert(other.clone(), retained);
+            workspace.sync_native_plugin_panel();
             workspace.plugins.collect_retired_images();
             workspace.sync(window, cx);
             Ok((key, other))
@@ -1835,6 +1899,7 @@ fn verify_image_release(handle: WindowHandle<Workspace>, cx: &mut App) -> Result
                 "the currently painted scene still holds frame textures until its replacement"
             );
             workspace.plugins.surface.key = None;
+            workspace.sync_native_plugin_panel();
             workspace.sync(window, cx);
             Ok(())
         })??;

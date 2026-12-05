@@ -24,13 +24,24 @@ pub(super) fn action(session: &Session, key: &Key, pane: &str, action: &str, arg
     let view = session.view();
     let surface = &view.surfaces[key];
     let panel = surface.frame.panel.as_ref().unwrap();
+    eprintln!("Git action {pane}::{action}, panel={}, revision={}", panel.id, panel.revision);
     session.send(Action::PanelAction { key: key.clone(), generation: surface.generation, surface_revision: surface.revision,
         panel_id: panel.id.clone(), panel_revision: panel.revision, pane: pane.into(), action: action.into(), argument }).unwrap();
 }
 
 /// Wait for a committed native view rather than sleeping for an assumed worker duration.
 pub(super) fn panel(session: &Session, key: &Key, predicate: impl Fn(&Panel) -> bool) -> Arc<View> {
-    wait(session, |view| view.surfaces.get(key).and_then(|surface| surface.frame.panel.as_ref()).is_some_and(&predicate))
+    let started = Instant::now();
+    loop {
+        let view = session.view();
+        let native = view.surfaces.get(key).and_then(|surface| surface.frame.panel.as_ref());
+        if native.is_some_and(&predicate) { return view; }
+        assert!(started.elapsed() < Duration::from_secs(20), "native view timed out: {:?}; runtime={:?}; logs={:?}",
+            native.map(|panel| (&panel.focus, panel.revision, panel.closed, panel.panes.iter().map(|pane| {
+                (&pane.id, if let Content::List { selected, .. } = &pane.content { selected.as_deref() } else { None })
+            }).collect::<Vec<_>>())), view.runtime_status, view.logs);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// Configure the declared executable through the same atomic setting write used by Apply.
@@ -84,7 +95,9 @@ fn installed_git_plugin_reads_references_history_and_diff() {
     assert_eq!(git(&project.root, &["symbolic-ref", "HEAD"]), "refs/heads/main");
     let previous_revision = session.view().surfaces[&key].frame.panel.as_ref().unwrap().revision;
     action(&session, &key, "local", "enter-reference", json!({"id":"refs/heads/feat/xiaoming/v1.0.8"}));
-    // The default branch already has the same two commits: wait for the newly entered branch frame.
+    // Preserved history rows are visible before the new branch has reconciled. Wait for that
+    // transition to finish before activating a commit from the replacement reference.
+    super::git_incremental::settled(&session, &key, previous_revision, true);
     panel(&session, &key, |panel| panel.revision > previous_revision && panel.focus.as_deref() == Some("history")
         && panel.panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content, Content::List { rows, .. } if rows.len() == 2)));
     action(&session, &key, "history", "open-commit", json!({"id":head}));
@@ -100,9 +113,11 @@ fn installed_git_plugin_reads_references_history_and_diff() {
     action(&session, &key, "@menu", "close-menu", Value::Null);
     panel(&session, &key, |panel| panel.menu.is_none());
     action(&session, &key, "@panel", "escape", json!({"focus":"new"}));
+    // Guest omission preserves the host's local cursor. Runtime-only tests observe the valid
+    // file baseline; the native regression checks that its painted selection survives Esc.
     panel(&session, &key, |panel| panel.focus.as_deref() == Some("files")
-        && panel.panes.iter().any(|pane| pane.id == "files" && matches!(&pane.content, Content::List { selected, .. }
-            if selected.as_deref() == Some("中文 文件.txt"))));
+        && panel.panes.iter().any(|pane| pane.id == "files" && matches!(&pane.content, Content::List { rows, .. }
+            if rows.iter().any(|row| row.id == "中文 文件.txt"))));
     action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
     panel(&session, &key, |panel| panel.focus.as_deref() == Some("history")
         && !panel.panes.iter().any(|pane| pane.id == "files")
@@ -140,7 +155,9 @@ fn installed_git_plugin_commits_selection_and_clears_only_successful_draft() {
     panel(&session, &key, |panel| panel.panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.current))));
     session.send(Action::SetDraft(key.clone(), "只提交所选文件".into())).unwrap();
     action(&session, &key, "local", "section", json!({"section":"commit"}));
-    let view = panel(&session, &key, |panel| panel.panes.iter().any(|pane| pane.id == "work-files"));
+    // The working tree baseline is also present while history is visible. Wait for its visible
+    // commit controls, rather than accepting that hidden baseline before the section action.
+    let view = panel(&session, &key, |panel| panel.panes.iter().any(|pane| pane.id == "commit-buttons"));
     let native = view.surfaces[&key].frame.panel.as_ref().unwrap();
     assert!(native.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && item.disabled))));
     action(&session, &key, "work-files", "check-file", json!({"id":"unstaged:chosen.txt"}));

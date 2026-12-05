@@ -17,7 +17,7 @@ pub struct Cursor {
     /// Origin of monotonic animation timestamps.
     epoch: Instant,
     /// Whether a next-frame callback is already queued.
-    scheduled: bool,
+    scheduled: crate::ui::update::FrameRequest,
     /// Whether the logical caret is inside a visible region.
     visible: bool,
     /// Pending delayed wake and its absolute deadline.
@@ -42,7 +42,7 @@ impl Cursor {
         Self {
             motion,
             epoch: Instant::now(),
-            scheduled: false,
+            scheduled: Default::default(),
             visible: false,
             timer: None,
             body: None,
@@ -232,7 +232,7 @@ impl Cursor {
             self.timer = None;
             return;
         };
-        if self.scheduled {
+        if self.scheduled.pending() {
             return;
         }
         if delay > 0.001 {
@@ -263,11 +263,10 @@ impl Cursor {
             return;
         }
         self.timer = None;
-        self.scheduled = true;
         let weak = cx.entity().downgrade();
-        window.on_next_frame(move |window, cx| {
+        self.scheduled.schedule(window, move |window, cx| {
             let _ = weak.update(cx, |cursor, cx| {
-                cursor.scheduled = false;
+                cursor.scheduled.begin();
                 cursor.motion.advance(cursor.epoch.elapsed().as_secs_f64());
                 cursor.refresh(window, cx);
             });

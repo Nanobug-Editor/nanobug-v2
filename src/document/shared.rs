@@ -37,6 +37,12 @@ impl BufferDocument {
 }
 
 impl Document {
+    /// Pin the current immutable revision for bounded background preparation.
+    /// Workers should release it promptly; retaining it makes a later edit detach this content.
+    pub fn content_snapshot(&self) -> Arc<DocumentContent> {
+        self.content.clone()
+    }
+
     /// Get the stable buffer number used by Ex across that buffer's views.
     pub fn buffer_number(&self) -> u64 {
         self.shared.number

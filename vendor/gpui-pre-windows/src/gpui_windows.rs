@@ -8,6 +8,8 @@ mod direct_write;
 mod directx_atlas;
 mod directx_devices;
 mod directx_renderer;
+#[cfg(feature = "test-support")]
+pub mod presentation_trace;
 mod dispatcher;
 mod display;
 mod events;

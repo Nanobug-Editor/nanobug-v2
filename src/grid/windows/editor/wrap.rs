@@ -5,6 +5,7 @@ use super::{
     buffer::LineSource,
     markdown::{MarkdownSource, is_markdown},
 };
+use super::native_presentation::NativeRows;
 use crate::ui::text::{TextCell, TextSpacing, UNITS_PER_COLUMN};
 use gpui::FontId;
 use nanobug::{
@@ -77,7 +78,7 @@ pub(in crate::grid) struct VisualRows<'a> {
     /// The measured Markdown rows when this pane has a text width.
     wrapped: Option<Arc<[VisualRow]>>,
     /// 原生差异的显示行映射；None 元素表示不对应文档字符的对齐空行。
-    projected: Option<Arc<[Option<usize>]>>,
+    projected: Option<Arc<NativeRows>>,
 }
 
 impl EditorWindow {
@@ -371,7 +372,7 @@ impl<'a> VisualRows<'a> {
     }
 
     /// 构造由源行或空占位组成的显示视图；空映射沿用普通物理行。
-    pub(super) fn projected(doc: &'a Document, rows: Arc<[Option<usize>]>) -> Self {
+    pub(super) fn projected(doc: &'a Document, rows: Arc<NativeRows>) -> Self {
         Self {
             doc,
             wrapped: None,
@@ -419,10 +420,7 @@ impl<'a> VisualRows<'a> {
     /// First visual row of physical `line` or of the header hiding it.
     pub(in crate::grid) fn first_row(&self, line: usize) -> usize {
         if let Some(rows) = &self.projected {
-            return rows
-                .iter()
-                .position(|value| *value == Some(line))
-                .unwrap_or(rows.len());
+            return rows.first_row(line);
         }
         let Some(rows) = &self.wrapped else {
             return self.doc.display_row(line);
@@ -496,7 +494,10 @@ impl<'a> VisualRows<'a> {
     /// Whether remeasuring this view changed any visual row or source byte boundary.
     pub(super) fn same_geometry(&self, other: &Self) -> bool {
         if self.projected.is_some() || other.projected.is_some() {
-            return self.projected == other.projected;
+            return match (&self.projected, &other.projected) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right) || left == right,
+                _ => false,
+            };
         }
         match (&self.wrapped, &other.wrapped) {
             (Some(lhs), Some(rhs)) => Arc::ptr_eq(lhs, rhs) || lhs == rhs,

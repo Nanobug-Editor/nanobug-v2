@@ -281,7 +281,7 @@ impl ManagerView<'_> {
         }
 
         let rows = self.rows();
-        let selected = manager.selection.min(rows.len().saturating_sub(1));
+        let selected = rows.selected(manager.selection);
         let visible = self.plugin_list(layout.entries.h, rows.len()).range();
         let first = visible.start;
         let mut body = Frame::viewport(layout.entries.w, layout.entries.h + 1, first);
@@ -290,7 +290,8 @@ impl ManagerView<'_> {
             columns.start.saturating_sub(layout.entries.x)
                 ..columns.end.saturating_sub(layout.entries.x)
         };
-        for (offset, row) in rows[visible].iter().enumerate() {
+        for (offset, index) in visible.enumerate() {
+            let row=&rows[index];
             let y = offset;
             let color = if first + offset == selected {
                 body.tint(y, 0, layout.entries.w, SELECTION);

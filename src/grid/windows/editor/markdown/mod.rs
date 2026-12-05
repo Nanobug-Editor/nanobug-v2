@@ -7,6 +7,8 @@ mod parser;
 mod render;
 mod source;
 mod sync;
+mod publication;
+mod preparation;
 pub(in crate::grid) use render::{dependencies as markdown_dependencies, invalidate as invalidate_markdown_resource, take_error as take_markdown_resource_error};
 
 use std::{
@@ -14,6 +16,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
 };
 
 use gpui::{AnyElement, App, Bounds, Pixels, Point, Window, point, px};
@@ -77,7 +80,7 @@ pub(super) struct MarkdownViewport {
 const MIN_SOURCE_COLUMNS: usize = 8;
 
 /// Identifies shaped preview content, including metrics and foreground styles.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct LayoutKey {
     /// Opening identity and revised source text.
     document: (u64, u64),
@@ -103,9 +106,24 @@ struct LayoutKey {
 #[derive(Default)]
 pub(in crate::grid) struct MarkdownCache {
     /// Parsed source and the opening/revision that produced it.
-    parsed: Option<((u64, u64), parser::Markdown)>,
+    parsed: Option<((u64, u64), Arc<parser::Markdown>)>,
     /// Width-dependent text and background geometry.
     layout: Option<(LayoutKey, Rc<PreviewLayout>)>,
+    pending: preparation::Preparation,
+    publication: Rc<RefCell<publication::Publication>>,
+}
+
+impl MarkdownCache {
+    pub(in crate::grid) fn take_error(&self) -> Option<String> { self.publication.borrow_mut().take_error() }
+    /// Release closed/hidden preview resources and invalidate any weak asynchronous recipient.
+    pub(in crate::grid) fn clear(&mut self) {
+        if self.parsed.is_some() || self.layout.is_some() { *self = Self::default(); }
+    }
+
+    #[cfg(test)]
+    pub(in crate::grid) fn displayed_version(&self) -> Option<(u64, u64)> {
+        self.publication.borrow().displayed_version()
+    }
 }
 
 /// Parsed Markdown for an embedded documentation panel, with its latest native layout.
@@ -157,6 +175,7 @@ impl MarkdownSnippet {
                     source_row: Some(0),
                 }],
                 source_rows: text.lines().count(),
+                image_urls: Vec::new(),
             },
             text,
             layout: RefCell::new(None),
@@ -211,6 +230,9 @@ impl MarkdownSnippet {
 
 /// Visible preview positioned in the workspace and ready to paint through an overlay clip.
 pub(in crate::grid) struct MarkdownPreview {
+    /// Identity actually represented by the layout, which may lag an in-flight edit.
+    document: (u64, u64),
+    publication: Rc<RefCell<publication::Publication>>,
     /// Displayed viewport before intersecting it with any popup cutouts.
     bounds: Bounds<Pixels>,
     /// Current animated offset in logical pixels.
@@ -256,17 +278,21 @@ impl MarkdownPreview {
     /// Paint the preview inside the optional workspace overlay clip.
     pub(in crate::grid) fn element(&self, clip: Option<Bounds<Pixels>>) -> Option<AnyElement> {
         let clip = clip.map_or(self.bounds, |clip| self.bounds.intersect(&clip));
-        (!clip.is_empty()).then(|| self.layout.element(self.bounds, clip, self.offset))
+        if clip.is_empty() { return None; }
+        let frame = self.publication.borrow_mut().frame(self).ok()?;
+        Some(self.layout.element(self.bounds, clip, self.offset, Some(Box::new(move || { if let Some(frame) = &frame { frame.finish(); } }))))
     }
 
     /// Return a parsed link destination under the workspace pointer `position`.
     pub(in crate::grid) fn link_at(&self, position: Point<Pixels>) -> Option<&str> {
-        if !self.bounds.contains(&position) {
+        if !self.bounds.contains(&position) || !self.publication.borrow().is_displayed(self) {
             return None;
         }
         self.layout
             .link_at(position - self.bounds.origin + point(px(0.), self.offset))
     }
+
+    pub(in crate::grid) fn document_version(&self) -> (u64, u64) { self.document }
 
     /// Resolve a URL `fragment` to the preview scroll offset in logical pixels.
     pub(in crate::grid) fn anchor_top(&self, fragment: &str) -> Option<usize> {
@@ -316,6 +342,11 @@ mod tests {
 }
 
 impl EditorWindow {
+    /// Accept background Markdown analysis through the same editor source publication path.
+    pub(in crate::grid) fn prepare_markdown_source(&mut self, cx: &mut App) -> bool {
+        self.buffers[self.active].prepare_markdown_source(cx)
+    }
+
     /// Identify Markdown from the active file extension and return its window-local mode.
     pub(in crate::grid) fn markdown_view_mode(&self) -> Option<MarkdownViewMode> {
         if self.vim().is_read_only() {
@@ -415,21 +446,19 @@ impl EditorWindow {
                 .as_ref()
                 .is_none_or(|(old, _)| *old != key.document)
             {
-                cache.parsed = Some((key.document, parser::parse(&doc.text)));
+                cache.parsed = if doc.text.len() >= source::BACKGROUND_BYTES {
+                    buffer.markdown_source.preview(key.document).map(|parsed| (key.document, parsed))
+                } else { Some((key.document, Arc::new(parser::parse(&doc.text)))) };
             }
-            let (_, blocks) = cache.parsed.as_ref().expect("parsed active Markdown");
-            let layout = PreviewLayout::new(
-                blocks,
-                key.width,
-                key.split,
-                key.font_size,
-                key.path.as_deref(),
-                window,
-                cx,
-            );
-            cache.layout = Some((key, Rc::new(layout)));
+            if let Some((_, blocks)) = &cache.parsed {
+                let prepared = if doc.text.len() >= source::BACKGROUND_BYTES {
+                    cache.pending.prepare(key.clone(), blocks.clone(), window, cx)
+                } else { Some(PreviewLayout::new(blocks, key.width, key.split, key.font_size, key.path.as_deref(), window, cx)) };
+                if let Some(layout) = prepared { cache.layout = Some((key, Rc::new(layout))); }
+            }
         }
-        let (_, layout) = cache.layout.as_ref().expect("laid out active Markdown");
+        let (displayed_key, layout) = cache.layout.as_ref()?;
+        if displayed_key.document.0 != doc.opening { return None; }
         let maximum = f32::from(layout.height() - bounds.size.height).ceil() as usize;
         let preview_top = (split && !preview_leads)
             .then(|| {
@@ -455,6 +484,8 @@ impl EditorWindow {
             view.scroll.y_mut().request(target, maximum, now);
         }
         Some(MarkdownPreview {
+            document: displayed_key.document,
+            publication: cache.publication.clone(),
             bounds,
             offset: px(view.scroll.y().position()),
             layout: layout.clone(),

@@ -21,10 +21,14 @@ fn install_git(session: &Session) -> String {
         std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").expect("select the built Git ZIP"),
     );
     session.send(Action::InspectZip(archive)).unwrap();
-    let review = wait(session, |view| view.review.is_some())
-        .review
-        .clone()
-        .unwrap();
+    let inspection = Instant::now();
+    let review = loop {
+        let view = session.view();
+        if let Some(review) = &view.review { break review.clone(); }
+        assert!(!view.message.starts_with("Install rejected:"), "{}",view.message);
+        assert!(inspection.elapsed() < Duration::from_secs(40), "cold ZIP inspection timed out: {}",view.message);
+        std::thread::sleep(Duration::from_millis(30));
+    };
     let namespace = review.manifest.identity().namespace();
     let version = review.manifest.version.clone();
     session.send(Action::Approve(review.token)).unwrap();
@@ -40,12 +44,12 @@ fn install_git(session: &Session) -> String {
 }
 
 /// Return published list rows for `pane`, without inspecting guest state or rendering internals.
-fn rows<'a>(panel: &'a Panel, pane: &str) -> Option<&'a [Row]> {
+fn rows<'a>(panel: &'a Panel, pane: &str) -> Option<Vec<Row>> {
     panel.panes.iter().find_map(|entry| {
         if entry.id == pane
             && let Content::List { rows, .. } = &entry.content
         {
-            Some(rows.as_slice())
+            Some(rows.to_vec())
         } else {
             None
         }
@@ -61,9 +65,9 @@ fn await_count(session: &Session, key: &Key, count: usize) -> Arc<View> {
             view.runtime_status
                 .get(&key.namespace)
                 .is_none_or(|status| status.errors == 0),
-            "paging runtime error waiting for {count} rows: status={:?}, logs={:?}",
+            "paging runtime error waiting for {count} rows: status={:?}, logs={:?}, message={}, notices={:?}",
             view.runtime_status,
-            view.logs
+            view.logs,view.message,view.surfaces.get(key).map(|surface| (&surface.frame.lines,surface.frame.panel.as_ref().map(|panel| &panel.notice)))
         );
         if view
             .surfaces
@@ -224,7 +228,7 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
             .iter()
             .all(|row| (1..=2).contains(&row.graph.as_ref().unwrap().lanes))
     );
-    let first_wire = serde_json::to_value(first_rows).unwrap();
+    let first_wire = serde_json::to_value(&first_rows).unwrap();
 
     action(
         &session,
@@ -324,13 +328,11 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
                 "git-topology: boundary revision={} focus={:?} history={} summary={:?} next={:?} notice={:?}",
                 panel.revision,
                 panel.focus,
-                rows(panel, "history").map_or(0, <[Row]>::len),
+                rows(panel, "history").map_or(0, |rows| rows.len()),
                 rows(panel, "history-summary")
-                    .and_then(|rows| rows.first())
-                    .map(|row| &row.id),
+                    .and_then(|rows| rows.first().map(|row| row.id.clone())),
                 rows(panel, "history-next")
-                    .and_then(|rows| rows.first())
-                    .map(|row| &row.id),
+                    .and_then(|rows| rows.first().map(|row| row.id.clone())),
                 panel.notice
             );
         }

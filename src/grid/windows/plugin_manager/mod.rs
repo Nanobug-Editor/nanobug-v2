@@ -8,6 +8,9 @@ pub(in crate::grid) mod layout;
 pub(in crate::grid) mod rows;
 mod session;
 mod view;
+mod controls;
+mod list;
+pub(in crate::grid) use controls::Cleanup;
 
 pub(in crate::grid) use input::ListTabClose;
 pub(in crate::grid) use layout::{
@@ -132,8 +135,8 @@ pub(in crate::grid) struct ManagerWindow {
     pub(in crate::grid) feedback: Option<String>,
     pub(in crate::grid) confirm_remove: Option<String>,
     pub(in crate::grid) retained_open: bool,
-    pub(in crate::grid) clean_credentials: bool,
-    pub(in crate::grid) clean_local: bool,
+    controls: controls::Controls,
+    list:list::ListCache,
 }
 
 impl ManagerWindow {

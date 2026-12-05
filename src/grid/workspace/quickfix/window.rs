@@ -67,6 +67,47 @@ impl Project {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::model::{List,Entry};
+    use crate::grid::workspace::native_test;
+    use nanobug::{plugins::session::Options,vim::QuickfixCommand};
+    use nanobug_plugin_sdk::DiagnosticSeverity;
+    use gpui::{AppContext,KeyDownEvent,Keystroke};
+    use anyhow::{Result,ensure};
+
+    #[test]
+    #[ignore="requires Windows DirectWrite/DirectX"]
+    fn native_result_list_reorders_filters_and_keeps_document_and_paint_versions() -> Result<()> {
+        let temp=tempfile::tempdir()?;let root=temp.path().join("project");std::fs::create_dir(&root)?;
+        let options=Options::take(&mut vec!["--no-plugins".into(),"--plugin-profile".into(),temp.path().join("profile").into_os_string()],temp.path())?;
+        native_test::run_async_visible(root,options,|_|{},async move |handle,app| {
+            let _keep=temp;
+            handle.update(app,|ws,window,cx|->Result<()> {
+                let entries=(0..100).map(|line|Entry {buffer:1,path:None,revision:0,offset:line,line,column:0,severity:DiagnosticSeverity::Warning,message:format!("中文 warning {line}"),source:"fixture".into()}).collect();
+                ws.projects.active_mut().result_lists.history(ResultList::Quickfix).push(List {entries,..Default::default()});
+                ws.quickfix_command(false,QuickfixCommand::Open(Some(8)),window,cx);
+                let opening=ws.projects.active().editor.vim().doc.opening;
+                for _ in 0..5 {ws.key_down(&KeyDownEvent {keystroke:Keystroke::parse("j")?,is_held:false,prefer_character_input:false},window,cx);}
+                let before=ws.projects.active().editor.vim();let row=before.doc.location(before.doc.cursor).0;
+                ensure!(row==5);
+                ws.projects.active_mut().result_lists.history(ResultList::Quickfix).current_mut().unwrap().entries.reverse();
+                ws.update_result_list_windows(ResultList::Quickfix,None);
+                let editor=&ws.projects.active().editor;
+                ensure!(editor.vim().doc.opening==opening&&!editor.vim().doc.modified());
+                ensure!(editor.vim().doc.location(editor.vim().doc.cursor).0==94,"stable selected entry lost after reorder");
+                ws.filter_result_list(false,"filtered".into(),|entry|entry.line<3,window,cx);
+                ensure!(ws.projects.active().editor.vim().doc.starts.len()==3);
+                Ok(())
+            })??;
+            app.update_window(handle.into(),|_,window,cx|window.draw(cx).clear(cx))?;
+            handle.update(app,|ws,_,_|->Result<()> {ensure!(ws.projects.active().editor.begin_result_frame().is_none(),"result frame did not complete");Ok(())})??;
+            Ok(())
+        })
+    }
+}
+
 impl Workspace {
     /// Materialize the selected results in each open view, preserving independent scroll positions.
     pub(super) fn update_result_list_windows(&mut self, kind: ResultList, row: Option<usize>) {
@@ -82,10 +123,10 @@ impl Workspace {
         if panes.is_empty() {
             return;
         }
-        let rows = list.rows(&project.root);
+        let rows = list.keyed_rows(&project.root);
         for pane in panes {
             if let Some(editor) = project.editor_by_id_mut(pane) {
-                editor.update_result_rows(&rows, row);
+                editor.update_result_entries(rows.clone(), row);
             }
         }
     }
@@ -153,6 +194,7 @@ impl Workspace {
                 nanobug::vim::Action::None
             });
         }
+        self.update_result_list_windows(kind,None);
         self.sync(window, cx);
     }
 
@@ -263,7 +305,8 @@ impl Workspace {
                     vim.publish_ex_message("", false);
                     nanobug::vim::Action::None
                 });
-                self.update_result_list_windows(kind, Some(index));
+                let panes:Vec<_>=self.projects.active().editors().filter(|(_,editor)|editor.buffer().list_owner().is_some_and(|(list,_)|list==kind)).map(|(id,_)|id).collect();
+                for pane in panes {if let Some(editor)=self.projects.active_mut().editor_by_id_mut(pane) {editor.select_result_row(index);}}
                 self.capture_ex_message(&entry.message);
             }
             Ok(false) => self.set_status(i18n::text("quickfix.stale").into()),

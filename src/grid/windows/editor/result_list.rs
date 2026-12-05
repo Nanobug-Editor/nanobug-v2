@@ -45,10 +45,52 @@ impl Buffer {
 impl EditorWindow {
     /// Update a displayed list in place and retain its caret unless a target row was requested.
     pub(in crate::grid) fn update_result_rows(&mut self, text: &str, row: Option<usize>) {
+        let mut occurrences = std::collections::HashMap::new();
+        let rows = text
+            .lines()
+            .map(|line| {
+                let count = occurrences.entry(line).or_insert(0usize);
+                let id = crate::ui::update::list_identity((line, *count));
+                *count += 1;
+                (id, line.to_owned())
+            })
+            .collect();
+        self.update_result_entries(rows, row);
+    }
+
+    /// Result identity is supplied by Quickfix, so line-number changes keep the selected entry.
+    pub(in crate::grid) fn update_result_entries(
+        &mut self,
+        rows: Vec<(String, String)>,
+        row: Option<usize>,
+    ) {
         let vim = &mut self.buffers[self.active].vim;
-        let row = row.unwrap_or_else(|| vim.doc.location(vim.doc.cursor).0);
-        vim.doc.refresh_listing(text);
+        let current = vim.doc.location(vim.doc.cursor).0;
+        let retained = self.result_rows.replace(rows, current, PartialEq::eq);
+        let row = row.unwrap_or(retained);
+        let published = self.result_rows.frame(row);
+        let text = published
+            .rows
+            .values
+            .iter()
+            .map(|line| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        vim.doc.refresh_listing(&text);
         let row = row.min(vim.doc.starts.len() - 1);
         vim.set_cursor(vim.doc.starts[row]);
+    }
+    pub(in crate::grid) fn begin_result_frame(
+        &self,
+    ) -> Option<crate::ui::update::HostPaint<crate::ui::update::ListFrame<String>>> {
+        self.buffer().list_owner()?;
+        self.result_rows.begin_frame()
+    }
+    /// Moving through :cnext/:cprevious never re-formats or replaces the immutable result body.
+    pub(in crate::grid) fn select_result_row(&mut self, row: usize) {
+        let vim = &mut self.buffers[self.active].vim;
+        let row = row.min(vim.doc.starts.len() - 1);
+        vim.set_cursor(vim.doc.starts[row]);
+        self.result_rows.frame(row);
     }
 }

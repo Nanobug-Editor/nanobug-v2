@@ -2,6 +2,7 @@
 
 pub(crate) mod comparison;
 pub(crate) mod grid_button_row;
+pub(crate) mod grid_checkbox;
 pub(crate) mod grid_confirm;
 pub(crate) mod grid_dialog;
 pub(crate) mod grid_file_row;

@@ -3753,6 +3753,7 @@ dependencies = [
  "nanobug-comparison",
  "nanobug-plugin-sdk",
  "nanobug-probe-wire",
+ "nanobug-ui-model",
  "notify",
  "objc2-core-foundation",
  "objc2-core-video",
@@ -3850,6 +3851,7 @@ name = "nanobug-plugin-sdk"
 version = "1.0.0"
 dependencies = [
  "nanobug-comparison",
+ "nanobug-ui-model",
  "roxmltree 0.20.0",
  "serde",
  "serde_json",
@@ -3871,6 +3873,16 @@ dependencies = [
  "nanobug-probe-wire",
  "rquickjs",
  "wasmtime",
+]
+
+[[package]]
+name = "nanobug-ui-model"
+version = "0.1.0"
+dependencies = [
+ "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

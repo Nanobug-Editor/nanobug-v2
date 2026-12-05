@@ -129,7 +129,7 @@ fn native_image_input_routes_keys_wheel_drag_and_ime() -> Result<()> {
     let original_image = std::fs::read(&image_path)?;
     let options = super::open_tests::declared_preview_options(&root)?;
     let admission = options.clone();
-    native_test::run_async(
+    native_test::run_async_visible(
         root,
         options,
         |workspace| {
@@ -144,8 +144,8 @@ fn native_image_input_routes_keys_wheel_drag_and_ime() -> Result<()> {
             app.background_executor()
                 .timer(std::time::Duration::from_millis(40))
                 .await;
-            app.update(|app| {
-                handle.update(app, |workspace, window, cx| -> Result<()> {
+            let (image_pane, position) = app.update(|app| {
+                handle.update(app, |workspace, window, cx| -> Result<_> {
                     // Only the installed declaration is needed here; this test owns its image policy.
                     workspace.plugins.options = Some(admission.clone());
                     workspace
@@ -281,6 +281,22 @@ fn native_image_input_routes_keys_wheel_drag_and_ime() -> Result<()> {
                             .animating()
                     );
 
+                    // The split geometry has not been painted in this event turn yet.
+                    ensure!(!workspace.projects.active().editor_by_id(image_pane).unwrap().image().unwrap().matches_painted_bounds(EditorWindow::image_area(area).pixels(workspace.metrics)));
+                    workspace.plugins.open = false;
+                    workspace.plugins.options = None;
+                    workspace.plugins.session = None;
+                    workspace.sync(window, cx);
+                    Ok((image_pane, position))
+                })?
+            })?;
+            super::super::native_editing_tests::until(app, handle, "painted image geometry", |workspace| {
+                let area=workspace.editor_rects().into_iter().find(|(pane,_)| *pane==image_pane).unwrap().1;
+                Ok(workspace.projects.active().editor_by_id(image_pane).unwrap().image().unwrap().matches_painted_bounds(EditorWindow::image_area(area).pixels(workspace.metrics)))
+            }).await?;
+            app.update(|app| {
+                handle.update(app, |workspace, window, cx| -> Result<()> {
+                    workspace.projects.active_mut().editor_by_id_mut(image_pane).unwrap().image_mut().unwrap().configure(Some(240.));
                     workspace.mouse_down(
                         &MouseDownEvent {
                             button: MouseButton::Left,

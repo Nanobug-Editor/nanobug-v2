@@ -6,7 +6,7 @@ use crate::{
     ui::{
         file_icons::EntryIcon,
         components::{grid_file_row::FileRowState, grid_tree::{GridTree, TreeRow}},
-        text::TextSpacing,
+        text::{TextSpacing, UNITS_PER_COLUMN},
         theme::{ACCENT, TEXT},
     },
 };
@@ -14,19 +14,26 @@ use nanobug_plugin_sdk::panel::Row;
 #[cfg(test)]
 use crate::ui::theme::SELECTION;
 
+/// Row decorations do not affect navigation; hierarchy, order and table/graph kind do.
+pub(super) fn same_geometry(previous: &nanobug_plugin_sdk::panel::Rows, next: &nanobug_plugin_sdk::panel::Rows) -> bool {
+    previous.len() == next.len() && previous.iter().zip(next).all(|(a, b)|
+        a.id == b.id && a.depth == b.depth && a.graph.is_some() == b.graph.is_some()
+            && a.columns.is_empty() == b.columns.is_empty())
+}
+
 /// Index non-tabular `rows` without changing legacy lists that use depth only as indentation.
 /// The caller excludes fixed table headers; valid preorder includes flat and empty trees.
-pub(super) fn tree(rows: &[Row]) -> Option<GridTree> {
+pub(super) fn tree<'a>(rows: impl IntoIterator<Item = &'a Row, IntoIter: Clone>) -> Option<GridTree> {
+    let rows = rows.into_iter();
     let mut next_depth = 0;
-    for row in rows {
+    for row in rows.clone() {
         if row.graph.is_some() || !row.columns.is_empty() || row.depth > next_depth {
             return None;
         }
         next_depth = row.depth + 1;
     }
     Some(GridTree::from_preorder(
-        rows.iter()
-            .enumerate()
+        rows.enumerate()
             .map(|(index, row)| (index, row.depth)),
     ))
 }
@@ -46,19 +53,24 @@ mod tests {
         let row = Row { id: "tag".into(), text: "v1.0".into(), svg_icon: Some("tag".into()), ..Default::default() };
         let tree = GridTree::from_preorder([(0, 0)]);
         let (_, tree_row) = tree.visible_rows(0, 1).next().unwrap();
-        for width in [2, 30] {
+        for (width, current) in [0, 1, 2, 6, 30].into_iter().flat_map(|width| [(width, false), (width, true)]) {
+            let row = Row { current, ..row.clone() };
             let mut actual = Frame::new(width, 1);
             paint_row(&mut actual, 0, width, &row, &tree_row, Some(true), &spacing, Some(svg));
             let slot = tree_row.content_columns(width, 6);
             let mut slot = slot.start.max(1).min(width)..slot.end;
             let mut expected = Frame::new(width, 1);
             expected.tint(0, 0, width, SELECTION);
+            if current && width > 1 {
+                expected.styled_label(0, width - 1..width, "●", ACCENT, &spacing, LabelStyle::Text);
+                slot.end = width.saturating_sub(2).max(slot.start);
+            }
             if slot.len() >= 3 {
                 expected.icon(slot.start, 0, crate::ui::icons::Icon::svg(svg));
                 slot.start += 2;
             }
             expected.styled_label(0, slot.clone(), &spacing.ellipsize("v1.0", slot.len()), ACCENT, &spacing, LabelStyle::Text);
-            assert!(actual == expected, "width={width}");
+            assert!(actual == expected, "width={width}, current={current}");
         }
     }
 
@@ -107,30 +119,43 @@ pub(super) fn paint_row(
         {
             frame.tint(y, 0, width, tint);
         }
+        // Keep the current-reference indicator at the pane edge, outside clipped names and icons.
+        if row.current && width > 1 {
+            frame.styled_label(y, width - 1..width, "●", ACCENT, spacing,
+                if row.disabled { LabelStyle::Dimmed } else { LabelStyle::Text });
+            slot.end = width.saturating_sub(2).max(slot.start);
+        }
+        let mut inset = 0;
+        if let Some(state) = row.checkbox
+            && let Some(columns) = super::checkbox::columns(width, row, tree_row, spacing) {
+            super::checkbox::paint(frame, columns.start, y, state, !row.disabled);
+            slot.start = columns.end;
+            if row.icon.is_some() || svg.is_some() { inset = super::checkbox::ICON_GAP; }
+        }
         if let Some(nanobug_plugin_sdk::panel::HostIcon::Folder) = row.icon {
             if slot.len() >= 3 {
-                frame.icon(slot.start, y, EntryIcon::folder(row.expanded == Some(true)).image());
+                frame.inset_icon(slot.start, y, EntryIcon::folder(row.expanded == Some(true)).image(), inset);
                 slot.start += 2;
             }
         } else if let Some(svg) = svg {
             if slot.len() >= 3 {
-                frame.icon(slot.start, y, crate::ui::icons::Icon::svg(svg));
+                frame.inset_icon(slot.start, y, crate::ui::icons::Icon::svg(svg), inset);
                 slot.start += 2;
             }
         }
         let text = format!(
-            "{}{}{}{}",
+            "{}{}{}",
             row.expanded.filter(|_| row.icon.is_none() && svg.is_none())
                 .map_or("", |open| if open { "▾ " } else { "▸ " }),
             row.checked
                 .map_or("", |checked| if checked { "[x] " } else { "[ ] " }),
-            if row.current { "● " } else { "" },
             row.text,
         );
-        frame.styled_label(
+        frame.inset_label(
             y,
             slot.clone(),
-            &spacing.ellipsize(&text, slot.len()),
+            inset,
+            &spacing.ellipsize_units(&text, (slot.len() * UNITS_PER_COLUMN).saturating_sub(inset)),
             if selection == Some(true) {
                 ACCENT
             } else {

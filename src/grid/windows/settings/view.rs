@@ -339,25 +339,8 @@ impl Settings {
             area.w.saturating_sub(2),
         );
         let edit = self.editing_value().and_then(Result::ok);
-        let dirty = |page: usize, row: usize| {
-            let form = &self.forms[page];
-            let value = if page == self.page && row == self.row {
-                edit.as_ref().unwrap_or(&form.draft[row])
-            } else {
-                &form.draft[row]
-            };
-            value != &form.applied[row]
-        };
-        let pending = self
-            .forms
-            .iter()
-            .enumerate()
-            .map(|(page, form)| {
-                (0..form.draft.len())
-                    .filter(|&row| dirty(page, row))
-                    .count()
-            })
-            .sum::<usize>();
+        let controls=self.publish_controls(edit.as_ref(), layout.body.h);
+        let pending=controls.pending;
         let earliest = layout
             .buttons
             .iter()
@@ -425,7 +408,7 @@ impl Settings {
             );
         }
         let tree = self.tree_frame(layout.tree, spacing);
-        let body = self.form_frame(layout.body, spacing, edit.as_ref());
+        let body = self.form_frame(layout.body, spacing, edit.as_ref(), &controls.dirty);
         for (panel, frame) in self.panels.iter().zip([chrome, tree, body]) {
             panel.update(cx, |panel, cx| panel.set(frame, cx));
         }
@@ -484,7 +467,7 @@ impl Settings {
         frame
     }
 
-    fn form_frame(&self, bounds: Rect, spacing: &TextSpacing, edit: Option<&Value>) -> Frame {
+    fn form_frame(&self, bounds: Rect, spacing: &TextSpacing, edit: Option<&Value>, dirty:&[bool]) -> Frame {
         let height = bounds.h + 1;
         let mut frame = Frame::new(bounds.w, height);
         frame.hide_theme_background();
@@ -543,12 +526,7 @@ impl Settings {
                             },
                         );
                     }
-                    let displayed = if i == self.row {
-                        edit.unwrap_or(&form.draft[i])
-                    } else {
-                        &form.draft[i]
-                    };
-                    if &form.applied[i] != displayed {
+                    if dirty[i] {
                         frame.text(0, y, "*", GOLD, 1);
                     }
                     frame.label(y, 2..col.saturating_sub(1), &f.label, TEXT, spacing);
@@ -742,7 +720,7 @@ impl Settings {
     }
 }
 
-fn display_value(kind: &Kind, value: &Value) -> String {
+pub(super) fn display_value(kind: &Kind, value: &Value) -> String {
     match kind {
         Kind::Code => "JavaScript".into(),
         Kind::Color { .. } if value.as_str() == Some("") => {

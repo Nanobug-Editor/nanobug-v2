@@ -16,7 +16,6 @@ use crate::{
     },
 };
 use nanobug::i18n;
-use std::ops::Deref;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Row of the four plugin detail tabs, below the scope or prompt row.
@@ -53,16 +52,17 @@ pub(in crate::grid) struct ManagerView<'a> {
 /// Ordinary browser rows are derived lazily; operation rows are already prepared by the host.
 pub(in crate::grid) enum VisibleRows<'a> {
     Browser(Vec<Row>),
+    Cached(std::sync::Arc<crate::ui::update::ListFrame<Row>>),
     Operation(&'a [Row]),
 }
-impl Deref for VisibleRows<'_> {
-    type Target = [Row];
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Browser(rows) => rows,
-            Self::Operation(rows) => rows,
-        }
-    }
+impl VisibleRows<'_> {
+    pub fn len(&self)->usize {match self {Self::Browser(rows)=>rows.len(),Self::Operation(rows)=>rows.len(),Self::Cached(frame)=>frame.rows.values.len()}}
+    pub fn is_empty(&self)->bool {self.len()==0}
+    pub fn get(&self,index:usize)->Option<&Row> {match self {Self::Browser(rows)=>rows.get(index),Self::Operation(rows)=>rows.get(index),Self::Cached(frame)=>frame.rows.values.get(index).map(AsRef::as_ref)}}
+    pub fn selected(&self,fallback:usize)->usize {match self {Self::Cached(frame)=>frame.selected,_=>fallback.min(self.len().saturating_sub(1))}}
+}
+impl std::ops::Index<usize> for VisibleRows<'_> {
+    type Output=Row;fn index(&self,index:usize)->&Row {self.get(index).expect("visible result row")}
 }
 
 impl ManagerView<'_> {
@@ -134,7 +134,7 @@ impl ManagerView<'_> {
     pub(in crate::grid) fn rows(&self) -> VisibleRows<'_> {
         match &self.presentation.rows {
             Some(rows) => VisibleRows::Operation(rows),
-            None => VisibleRows::Browser(rows::build(&self.data)),
+            None => self.manager.list.rows(&self.data).map_or_else(||VisibleRows::Browser(rows::build(&self.data)),VisibleRows::Cached),
         }
     }
     pub(in crate::grid) fn plugin_prompt_text(&self, columns: usize) -> (String, String) {
@@ -341,6 +341,10 @@ impl ManagerView<'_> {
                 (Some(preview), Some(lines)) => preview.line(lines[index].clone()),
                 _ => &rows[index].label,
             };
+            if preview.is_none() && rows[index].disabled {
+                body.styled_label(index-offset,0..entries.w,text,TEXT,self.spacing,crate::grid::render::LabelStyle::Dimmed);
+                continue;
+            }
             body.label(
                 index - offset,
                 0..entries.w,

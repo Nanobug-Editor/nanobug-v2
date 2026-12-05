@@ -10,10 +10,20 @@ pub(super) fn install_current_git(session: &Session) -> String {
     let archive =
         PathBuf::from(std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").expect("select built Git ZIP"));
     session.send(Action::InspectZip(archive)).unwrap();
-    let review = wait(session, |view| view.review.is_some())
+    // Package inspection may compile an original guest into a fresh profile cache. Its host
+    // deadline is 30 s, unlike the 20 s interactive UI wait used after installation.
+    let inspection_started = Instant::now();
+    let review = loop {
+        let view = session.view();
+        if view.review.is_some() { break view; }
+        assert!(!view.message.starts_with("Install rejected:"), "{}", view.message);
+        assert!(inspection_started.elapsed() < Duration::from_secs(40), "ZIP inspection did not finish: {}", view.message);
+        std::thread::sleep(Duration::from_millis(30));
+    }
         .review
         .clone()
         .unwrap();
+    eprintln!("original Git ZIP inspection: {:?}", inspection_started.elapsed());
     let namespace = review.manifest.identity().namespace();
     let version = review.manifest.version.clone();
     session.send(Action::Approve(review.token)).unwrap();
@@ -34,7 +44,17 @@ fn measured_panel(
     start: Instant,
     predicate: impl Fn(&Panel) -> bool,
 ) -> Arc<View> {
+    let diagnostic = std::cell::Cell::new(false);
     let view = wait(session, |view| {
+        if start.elapsed() > Duration::from_secs(2) && !diagnostic.replace(true) {
+            let state = view.surfaces.get(key).and_then(|surface| surface.frame.panel.as_ref());
+            eprintln!("pending {label}: {:?}", state.map(|panel| (&panel.focus, panel.revision,
+                panel.panes.iter().map(|pane| (&pane.id, match &pane.content {
+                    Content::List { selected, rows, .. } => format!("{selected:?}; {} rows", rows.len()),
+                    Content::Text { document } => format!("{}; {} bytes", document.id, document.text.len()),
+                    _ => String::new(),
+                })).collect::<Vec<_>>())));
+        }
         view.runtime_status
             .get(&key.namespace)
             .is_some_and(|status| status.pending == 0)
@@ -73,11 +93,226 @@ fn document<'a>(panel: &'a Panel, pane_id: &str) -> Option<&'a TextDocument> {
         if pane.id == pane_id
             && let Content::Text { document } = &pane.content
         {
-            Some(document)
+            Some(document.as_ref())
         } else {
             None
         }
     })
+}
+
+/// Entry, cursor reads and inward/outward navigation must work through the real host service gate.
+#[test]
+#[ignore = "requires matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
+fn installed_git_working_flow_automatically_previews_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = project(temp.path(), 1);
+    git(&project.root, &["init", "-b", "main"]);
+    git(&project.root, &["config", "user.name", "Working flow test"]);
+    git(&project.root, &["config", "user.email", "working@example.invalid"]);
+    git(&project.root, &["config", "core.autocrlf", "false"]);
+    for path in ["a.txt", "b.txt"] { fs::write(project.root.join(path), "before\n").unwrap(); }
+    git(&project.root, &["add", "."]);
+    git(&project.root, &["commit", "-m", "base"]);
+    fs::write(project.root.join("a.txt"), "after a\n").unwrap();
+    fs::write(project.root.join("b.txt"), "after b\n").unwrap();
+    let session = session(&temp.path().join("profile"), false);
+    session.projects(Some(1), vec![project.clone()]);
+    let namespace = install_current_git(&session);
+    configure(&session, &namespace);
+    session.send(Action::SampleRuntime(namespace.clone(), true)).unwrap();
+    session.send(Action::SetProjectExecution(1, true)).unwrap();
+    let key = Key { namespace, instance: Instance { project: 1, module: "git".into() } };
+    wait(&session, |view| view.modules.get(&key) == Some(&State::Ready)
+        && view.project_execution.get(&1) == Some(&true) && view.sampling.contains(&key.namespace));
+    session.send(Action::Invoke { key: key.clone(), event: PluginEvent::Command {
+        id: "open".into(), argument: Value::Null }, reply: None, timeout: Duration::from_secs(2) }).unwrap();
+    measured_panel(&session, &key, "working-ready", Instant::now(), |panel|
+        panel.panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content,
+            Content::List { rows, .. } if !rows.is_empty())));
+    action(&session, &key, "local", "section", json!({"section":"commit"}));
+    measured_panel(&session, &key, "working-first", Instant::now(), |panel|
+        panel.focus.as_deref() == Some("work-files")
+            && document(panel, "new").is_some_and(|doc| doc.text == "after a\n"));
+    action(&session, &key, "work-files", "select", json!({"id":"unstaged:b.txt"}));
+    let checking = Instant::now();
+    action(&session, &key, "work-files", "check-file", json!({"id":"unstaged:b.txt"}));
+    let checked = wait(&session, |view| view.surfaces.get(&key).and_then(|surface| surface.frame.panel.as_ref())
+        .is_some_and(|panel| panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
+            Content::List { rows, .. } if rows.iter().enumerate().any(|(index, row)| row.id == "unstaged:b.txt"
+                && panel.row(&pane.id, index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked))))));
+    eprintln!("git-loading checkbox-during-preview: wall_ms={:.2}, pending={}",
+        checking.elapsed().as_secs_f64() * 1000., checked.runtime_status[&key.namespace].pending);
+    assert!(checked.runtime_status[&key.namespace].pending > 0,
+        "checkbox feedback must not wait for the pending file preview");
+    measured_panel(&session, &key, "working-next", Instant::now(), |panel|
+        panel.focus.as_deref() == Some("work-files")
+            && document(panel, "new").is_some_and(|doc| doc.text == "after b\n"));
+    action(&session, &key, "work-files", "check-directory", json!({"id":"unstaged:b.txt"}));
+    measured_panel(&session, &key, "working-directory-selection", Instant::now(), |panel|
+        panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
+            Content::List { rows, .. } if rows.iter().enumerate().filter(|(index, row)| row.expanded.is_none() && panel.row(&pane.id, *index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked)).count() == 2)));
+    // Once the preview is loaded, s must publish only selection state, with no helper round trip.
+    for checked in [false, true, false, true] {
+        let service_requests = session.view().runtime_status[&key.namespace].service_requests;
+        let started = Instant::now();
+        action(&session, &key, "work-files", "check-file", json!({"id":"unstaged:b.txt"}));
+        let view = measured_panel(&session, &key, "working-checkbox", started, |panel|
+            document(panel, "new").is_some_and(|doc| doc.text == "after b\n")
+                && panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
+                    Content::List { rows, .. } if rows.iter().enumerate().any(|(index, row)| row.id == "unstaged:b.txt"
+                        && (panel.row(&pane.id, index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked)) == checked))));
+        assert_eq!(view.runtime_status[&key.namespace].service_requests, service_requests,
+            "checkbox-only input must not run Git or reload the comparison");
+    }
+    action(&session, &key, "work-files", "open-working-file", json!({"id":"unstaged:b.txt"}));
+    measured_panel(&session, &key, "working-enter", Instant::now(), |panel|
+        panel.focus.as_deref() == Some("new")
+            && document(panel, "new").is_some_and(|doc| doc.text == "after b\n"));
+    action(&session, &key, "@panel", "escape", json!({"focus":"new"}));
+    measured_panel(&session, &key, "working-back-files", Instant::now(), |panel|
+        panel.focus.as_deref() == Some("work-files"));
+    action(&session, &key, "@panel", "escape", json!({"focus":"work-files"}));
+    measured_panel(&session, &key, "working-back-draft", Instant::now(), |panel|
+        panel.focus.as_deref() == Some("commit"));
+    action(&session, &key, "commit", "enter-work-files", Value::Null);
+    measured_panel(&session, &key, "working-draft-enter", Instant::now(), |panel|
+        panel.focus.as_deref() == Some("work-files"));
+    action(&session, &key, "work-files", "stage-file", json!({"id":"unstaged:b.txt"}));
+    measured_panel(&session, &key, "working-stage", Instant::now(), |panel|
+        document(panel, "new").is_some_and(|doc| doc.text == "after a\n")
+            && panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
+                Content::List { rows, .. } if rows.iter().any(|row| row.id == "staged:b.txt"))));
+    assert_eq!(git(&project.root, &["diff", "--cached", "--name-only"]), "b.txt");
+    assert_eq!(git(&project.root, &["diff", "--name-only"]), "a.txt");
+}
+
+/// Deleting a file must replace the previous preview and keep Enter/Escape callbacks usable.
+#[test]
+#[ignore = "requires matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
+fn installed_git_deleted_file_preview_and_enter_remain_responsive() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = project(temp.path(), 1);
+    git(&project.root, &["init", "-b", "main"]);
+    git(&project.root, &["config", "user.name", "Deletion test"]);
+    git(
+        &project.root,
+        &["config", "user.email", "deletion@example.invalid"],
+    );
+    git(&project.root, &["config", "core.autocrlf", "false"]);
+    let deleted = (0..2_000)
+        .map(|line| format!("fn line_{line}() {{}}\n"))
+        .collect::<String>();
+    fs::write(project.root.join("a.txt"), "before\n").unwrap();
+    fs::write(project.root.join("deleted.rs"), &deleted).unwrap();
+    for index in 0..350 {
+        let directory = project.root.join(format!(
+            "src/grid/windows/feature-{}/components",
+            index % 30
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join(format!("module-{index}.rs")), "before\n").unwrap();
+    }
+    git(&project.root, &["add", "."]);
+    git(&project.root, &["commit", "-m", "base"]);
+    fs::write(project.root.join("a.txt"), "after\n").unwrap();
+    fs::remove_file(project.root.join("deleted.rs")).unwrap();
+    for index in 0..350 {
+        fs::write(
+            project.root.join(format!(
+                "src/grid/windows/feature-{}/components/module-{index}.rs",
+                index % 30
+            )),
+            "after\n",
+        )
+        .unwrap();
+    }
+    git(&project.root, &["commit", "-am", "delete file"]);
+    let head = git(&project.root, &["rev-parse", "HEAD"]);
+    let session = session(&temp.path().join("profile"), false);
+    session.projects(Some(1), vec![project.clone()]);
+    let namespace = install_current_git(&session);
+    configure(&session, &namespace);
+    session
+        .send(Action::SampleRuntime(namespace.clone(), true))
+        .unwrap();
+    session.send(Action::SetProjectExecution(1, true)).unwrap();
+    let key = Key {
+        namespace,
+        instance: Instance {
+            project: 1,
+            module: "git".into(),
+        },
+    };
+    wait(&session, |view| {
+        view.modules.get(&key) == Some(&State::Ready)
+            && view.project_execution.get(&1) == Some(&true)
+            && view.sampling.contains(&key.namespace)
+    });
+    session
+        .send(Action::Invoke {
+            key: key.clone(),
+            event: PluginEvent::Command {
+                id: "open".into(),
+                argument: Value::Null,
+            },
+            reply: None,
+            timeout: Duration::from_secs(2),
+        })
+        .unwrap();
+    measured_panel(
+        &session,
+        &key,
+        "automatic-history",
+        Instant::now(),
+        |panel| {
+            panel.panes.iter().any(|pane| {
+                pane.id == "history"
+                    && matches!(&pane.content,
+            Content::List { rows, .. } if rows.first().is_some_and(|row| row.id == head))
+            })
+        },
+    );
+    action(&session, &key, "history", "open-commit", json!({"id":head}));
+    measured_panel(&session, &key, "before-deletion", Instant::now(), |panel| {
+        document(panel, "new").is_some_and(|doc| doc.text == "after\n")
+    });
+    action(
+        &session,
+        &key,
+        "files",
+        "select",
+        json!({"id":"deleted.rs"}),
+    );
+    let view = measured_panel(&session, &key, "deleted-preview", Instant::now(), |panel| {
+        panel.focus.as_deref() == Some("files")
+            && document(panel, "new")
+                .is_some_and(|doc| doc.path.as_deref() == Some("deleted.rs") && doc.text.is_empty())
+            && document(panel, "old").is_some_and(|doc| doc.text == deleted)
+    });
+    let requests_before = view.runtime_status[&key.namespace].service_requests;
+    action(
+        &session,
+        &key,
+        "files",
+        "open-file",
+        json!({"id":"deleted.rs"}),
+    );
+    let entered = measured_panel(&session, &key, "deleted-enter", Instant::now(), |panel| {
+        panel.focus.as_deref() == Some("new")
+            && document(panel, "old").is_some_and(|doc| doc.text == deleted)
+    });
+    assert_eq!(
+        entered.runtime_status[&key.namespace].service_requests,
+        requests_before
+    );
+    action(&session, &key, "@panel", "escape", json!({"focus":"new"}));
+    measured_panel(&session, &key, "deleted-escape", Instant::now(), |panel| {
+        panel.focus.as_deref() == Some("files")
+    });
+    action(&session, &key, "files", "select", json!({"id":"a.txt"}));
+    measured_panel(&session, &key, "after-deletion", Instant::now(), |panel| {
+        document(panel, "new").is_some_and(|doc| doc.text == "after\n")
+    });
 }
 
 /// Large helper replies must finish, retain every line, and leave Escape and later requests usable.
@@ -93,12 +328,13 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         &["config", "user.email", "loading@example.invalid"],
     );
     git(&project.root, &["config", "core.autocrlf", "false"]);
-    let before: String = (0..20_000)
-        .map(|line| format!("let value_{line:05} = \"fixture line text\";\n"))
+    let sparse_lines = std::env::var("NANOBUG_GIT_DIFF_LINES").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(20_000);
+    let before: String = (0..sparse_lines)
+        .map(|line| format!("let x{line}=0;//中\n"))
         .collect();
     let after = before.replace(
-        "let value_00375 = \"fixture line text\";",
-        "let value_00375 = \"modified line text\";",
+        "let x375=0;//中",
+        "let x375=1;//文",
     );
     // Both sparse and all-line replacements must cross the old 60 KiB/1,500-line boundary.
     let maximum_text = |fill: &str| -> String {
@@ -197,11 +433,11 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
     for pane in ["new", "old"] {
         let document = document(panel, pane).unwrap();
         assert_eq!(document.path.as_deref(), Some("large.rs"));
-        assert_eq!(document.text.lines().count(), 20_000);
+        assert_eq!(document.text.lines().count(), sparse_lines);
         assert!(document.read_only);
         assert_eq!(
             document.presentation.rows,
-            (0..20_000).map(Some).collect::<Vec<_>>()
+            (0..sparse_lines).map(Some).collect::<Vec<_>>()
         );
         assert!(
             document
@@ -212,22 +448,33 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         );
     }
 
-    let completed = view.runtime_status[&key.namespace].completed;
+    let requests_before = view.runtime_status[&key.namespace].service_requests;
     let start = Instant::now();
-    action(&session, &key, "files", "open-file", json!({"id":"large.rs"}));
+    action(
+        &session,
+        &key,
+        "files",
+        "open-file",
+        json!({"id":"large.rs"}),
+    );
     let entered = measured_panel(&session, &key, "cached-first-file-enter", start, |panel| {
         panel.focus.as_deref() == Some("new")
             && document(panel, "new").is_some_and(|document| document.text == after)
     });
-    assert_eq!(entered.runtime_status[&key.namespace].completed, completed + 1,
-        "Enter on the loaded immutable preview must not invoke the helper again");
+    assert_eq!(
+        entered.runtime_status[&key.namespace].service_requests,
+        requests_before,
+        "Enter on the loaded immutable preview must not invoke the helper again"
+    );
     let start = Instant::now();
     action(&session, &key, "@panel", "escape", json!({"focus":"new"}));
     measured_panel(&session, &key, "first-diff-back-to-files", start, |panel| {
         panel.focus.as_deref() == Some("files")
-            && panel.panes.iter().any(|pane| pane.id == "files"
-                && matches!(&pane.content, Content::List { selected, .. }
-                    if selected.as_deref() == Some("large.rs")))
+            && panel.panes.iter().any(|pane| {
+                pane.id == "files"
+                    && matches!(&pane.content, Content::List { selected, .. }
+                    if selected.as_deref() == Some("large.rs"))
+            })
             && document(panel, "new").is_some_and(|document| document.text == after)
     });
     let start = Instant::now();
@@ -274,15 +521,18 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         }
     }
     let maximum_document_id = document(panel, "new").unwrap().id.clone();
-    let completed = view.runtime_status[&key.namespace].completed;
+    let requests_before = view.runtime_status[&key.namespace].service_requests;
     let start = Instant::now();
     action(&session, &key, "files", "open-file", json!({"id":"max.rs"}));
     let entered = measured_panel(&session, &key, "cached-maximum-enter", start, |panel| {
         panel.focus.as_deref() == Some("new")
             && document(panel, "new").is_some_and(|document| document.id == maximum_document_id)
     });
-    assert_eq!(entered.runtime_status[&key.namespace].completed, completed + 1,
-        "Entering the selected large preview must publish focus without another helper result");
+    assert_eq!(
+        entered.runtime_status[&key.namespace].service_requests,
+        requests_before,
+        "Entering the selected large preview must publish focus without another helper result"
+    );
     let start = Instant::now();
     action(&session, &key, "new", "menu", json!({}));
     measured_panel(&session, &key, "maximum-menu", start, |panel| {
@@ -307,9 +557,11 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
     action(&session, &key, "@panel", "escape", json!({"focus":"new"}));
     measured_panel(&session, &key, "maximum-back-to-files", start, |panel| {
         panel.focus.as_deref() == Some("files")
-            && panel.panes.iter().any(|pane| pane.id == "files"
-                && matches!(&pane.content, Content::List { selected, .. }
-                    if selected.as_deref() == Some("max.rs")))
+            && panel.panes.iter().any(|pane| {
+                pane.id == "files"
+                    && matches!(&pane.content, Content::List { selected, .. }
+                    if selected.as_deref() == Some("max.rs"))
+            })
             && document(panel, "new").is_some_and(|document| document.id == maximum_document_id)
     });
     let start = Instant::now();
@@ -329,30 +581,37 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         panel.panes.iter().any(|pane| pane.id == "files")
     });
     let start = Instant::now();
+    action(&session, &key, "files", "select", json!({"id":"small.rs"}));
+    measured_panel(&session, &key, "small-diff-after-large", start, |panel| {
+        panel.focus.as_deref() == Some("files")
+            && document(panel, "new").is_some_and(|document| {
+                document.path.as_deref() == Some("small.rs")
+                    && document.text == "new small\nsecond line\n"
+            })
+            && document(panel, "old").is_some_and(|document| document.text == "old small\n")
+    });
     action(
         &session,
         &key,
         "files",
-        "select",
+        "open-file",
         json!({"id":"small.rs"}),
     );
-    measured_panel(&session, &key, "small-diff-after-large", start, |panel| {
-        panel.focus.as_deref() == Some("files") && document(panel, "new").is_some_and(|document| {
-            document.path.as_deref() == Some("small.rs")
-                && document.text == "new small\nsecond line\n"
-        }) && document(panel, "old").is_some_and(|document| document.text == "old small\n")
+    super::git_plugin::panel(&session, &key, |panel| {
+        panel.focus.as_deref() == Some("new")
     });
-    action(&session, &key, "files", "open-file", json!({"id":"small.rs"}));
-    super::git_plugin::panel(&session, &key, |panel| panel.focus.as_deref() == Some("new"));
     // The native pane supplies its actual owner on Escape, including the old comparison side.
     let start = Instant::now();
     action(&session, &key, "@panel", "escape", json!({"focus":"old"}));
     measured_panel(&session, &key, "old-diff-back-to-files", start, |panel| {
         panel.focus.as_deref() == Some("files")
-            && panel.panes.iter().any(|pane| pane.id == "files"
-                && matches!(&pane.content, Content::List { selected, .. }
-                    if selected.as_deref() == Some("small.rs")))
-            && document(panel, "new").is_some_and(|document| document.path.as_deref() == Some("small.rs"))
+            && panel.panes.iter().any(|pane| {
+                pane.id == "files"
+                    && matches!(&pane.content, Content::List { selected, .. }
+                    if selected.as_deref() == Some("small.rs"))
+            })
+            && document(panel, "new")
+                .is_some_and(|document| document.path.as_deref() == Some("small.rs"))
     });
     assert_eq!(git(&project.root, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&project.root, &["status", "--porcelain"]), "");

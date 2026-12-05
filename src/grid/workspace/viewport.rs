@@ -967,6 +967,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // PTY damage joins this frame without revealing the cursor or resetting review scroll.
+        let terminal_dirty = std::mem::take(&mut self.terminal_frame_pending);
         self.layout_motion
             .advance(self.scroll_epoch.elapsed().as_secs_f64());
         self.sync_pane_translations(cx);
@@ -987,7 +989,7 @@ impl Workspace {
             if self.advance_help_scrolling(ScrollInput::Advance, cx) {
                 self.refresh_help_panels(cx);
             }
-        } else if self.advance_scrolling(inputs, cx) {
+        } else if self.advance_scrolling(inputs, cx) || terminal_dirty {
             self.refresh_panels(cx);
         }
         self.finish_scroll_frame(window, cx);
@@ -1042,8 +1044,8 @@ impl Workspace {
         } else {
             false
         };
-        if self.scroll_scheduled
-            || !(active
+        if self.scroll_scheduled.pending()
+            || !(self.terminal_frame_pending || active
                 || self.layout_motion.is_active()
                 || self.image_previews_animating()
                 || (self.completion_scrolling() && self.completion_menu(window).is_some())
@@ -1051,11 +1053,10 @@ impl Workspace {
         {
             return;
         }
-        self.scroll_scheduled = true;
         let weak = cx.entity().downgrade();
-        window.on_next_frame(move |window, cx| {
+        self.scroll_scheduled.schedule(window, move |window, cx| {
             let _ = weak.update(cx, |workspace, cx| {
-                workspace.scroll_scheduled = false;
+                workspace.scroll_scheduled.begin();
                 workspace.scroll_frame([ScrollInput::Advance; 3], window, cx);
             });
         });

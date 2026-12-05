@@ -61,6 +61,8 @@ pub(super) struct TabPress {
     revision: u64,
     /// Page count and selection when the press was captured.
     pages: (usize, usize),
+    /// Input owner and geometry shown when the press began, independent of the tab index.
+    shell: super::ui_updates::ShellStamp,
 }
 
 /// Keyboard actions that operate on tab order without focusing the strip.
@@ -121,6 +123,7 @@ impl Workspace {
             return None;
         }
         Some(TabPress {
+            shell: self.shell_stamp(),
             position,
             target,
             revision: self.projects.revision,
@@ -137,7 +140,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if press.revision == self.projects.revision
+        if self.shell_action_is_current(&press.shell)
+            && press.revision == self.projects.revision
             && press.pages == self.tabpage_selection()
             && (position - press.position).magnitude() <= TAB_CLICK_TOLERANCE
             && self.tabs.tab_at(position, self.tab_metrics()) == Some(press.target)

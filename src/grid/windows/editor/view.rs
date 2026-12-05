@@ -19,7 +19,7 @@ use crate::{
         },
     },
 };
-use nanobug::vim::InputMappings;
+use nanobug::vim::{InputMappings, Mode};
 use nanobug_plugin_sdk::language::{Highlight, SyntaxKind};
 
 /// Empty source columns between the rendered text and the Markdown split divider.
@@ -126,11 +126,13 @@ impl EditorWindow {
 
     /// Resolve the current buffer's line-number and sign columns inside the source viewport.
     fn gutter(&self, available: usize) -> EditorGutter {
+        if self.hidden_gutter() {
+            return EditorGutter { width: 0, number: 0..0, diagnostic: None };
+        }
         let options = self.window_options();
         let number_width =
             if self.native_presentation.is_some() || options.number || options.relativenumber {
-                self.vim()
-                    .line_count()
+                self.line_number_rows()
                     .to_string()
                     .len()
                     .max(MIN_LINE_NUMBER_COLUMNS)
@@ -199,12 +201,27 @@ impl EditorWindow {
                 edit.vertical_rule(divider, row, MUTED);
             }
         }
-        let (numbers, text) = self.content_frames_with_mappings(context, |_| None, mappings);
+        let (mut numbers, mut text) = self.content_frames_with_mappings(context, |_| None, mappings);
+        if !self.is_image() && self.terminal().is_none() {
+            self.bind_document_frame(&mut numbers);
+            self.bind_document_frame(&mut text);
+        }
         EditorLayers {
             chrome: edit,
             numbers,
             text,
         }
+    }
+
+    /// The immutable visible resource pins versions, while Document/Vim keeps ownership of edits.
+    pub(in crate::grid) fn bind_document_frame(&self, frame: &mut Frame) {
+        let buffer = &self.buffers[self.active];
+        frame.bind_document(crate::grid::render::DocumentBinding {
+            opening: buffer.vim.doc.opening,
+            revision: buffer.vim.doc.revision,
+            syntax: buffer.syntax_generation,
+            comparison: self.native_presentation.as_ref().filter(|p| p.comparison).map(|_|self.projection_generation),
+        });
     }
 
     /// Draw text and line numbers for `context`, using `color_at` for optional syntax colors by byte offset.
@@ -226,6 +243,7 @@ impl EditorWindow {
         mappings: &InputMappings,
     ) -> (Frame, Frame) {
         let buffer = &self.buffers[self.active];
+        if buffer.list_owner().is_some() {self.result_rows.frame(buffer.vim.doc.location(buffer.vim.doc.cursor).0);}
         if buffer.image.is_some() {
             return (Frame::new(0, 0), Frame::new(0, 0));
         }
@@ -237,7 +255,7 @@ impl EditorWindow {
             };
             return (
                 Frame::new(0, 0),
-                terminal.frame(self.text_area(context.area), composition),
+                terminal.frame(self.text_area(context.area), composition, self.vim().doc.opening),
             );
         }
         let vim = &buffer.vim;
@@ -255,6 +273,10 @@ impl EditorWindow {
         let number_width = gutter.number.len();
         // Comparison panes reuse the fold reserve as one cell of padding on either side.
         let comparison_gutter = self.native_presentation.as_ref().is_some_and(|view| !view.soft_wrap);
+        // Aligned comparisons use hybrid relative numbers in Normal mode. Document display
+        // rows count a closed fold once and omit non-navigable alignment spacers, just like j/k.
+        let comparison_relative = vim.mode == Mode::Normal
+            && self.native_presentation.as_ref().is_some_and(|view| !view.rows.is_empty());
         let number_column = gutter.number.start
             + usize::from(comparison_gutter && gutter.number.end < gutter.width);
         let divider_padding = if self.right_gutter() {
@@ -401,6 +423,9 @@ impl EditorWindow {
             let display_row = first + visible;
             let Some(visual_row) = rows.row(display_row).filter(|row| row.line <= last_line) else {
                 if self.native_presentation.is_some() {
+                    if self.native_presentation.as_ref().is_some_and(|view| view.rows.get(display_row) == Some(&None)) {
+                        text.hatch_row(visible);
+                    }
                     continue;
                 }
                 gutter.paint_sign(&mut numbers, visible, None, sign_column);
@@ -461,10 +486,11 @@ impl EditorWindow {
             );
             if first_segment {
                 let distance = vim.doc.display_row(line).abs_diff(caret_logical_row);
-                if self.native_presentation.is_some() || options.number || options.relativenumber {
-                    let number = if self.native_presentation.is_none()
-                        && options.relativenumber
-                        && (!options.number || distance != 0)
+                if number_width > 0 && (self.native_presentation.is_some() || options.number || options.relativenumber) {
+                    let number = if (comparison_relative && distance != 0)
+                        || (self.native_presentation.is_none()
+                            && options.relativenumber
+                            && (!options.number || distance != 0))
                     {
                         distance
                     } else {
@@ -506,6 +532,12 @@ impl EditorWindow {
                         numbers.text(column, visible, "!", WARNING_TEXT, 1);
                     }
                 }
+            }
+            if let Some(count) = self.native_folded_lines(line) {
+                // Structural fold marker, never inserted into source text or syntax coordinates.
+                text.tint(visible, 0, width, row_tint);
+                text.text(0, visible, &format!("⋯ {count} ⋯"), MUTED, width);
+                continue;
             }
             let (fragment, byte_start, tab_column, indent_units) =
                 visual_row

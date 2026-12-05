@@ -40,6 +40,8 @@ pub(super) mod sql_dialect;
 mod startup;
 mod tool_control;
 mod ui_state;
+mod ui_publication;
+mod navigation;
 
 use super::{
     Action, CallResult, CatalogEntry, InstallReview, Key, Project, Projects, RuntimeStatus,
@@ -127,6 +129,8 @@ struct Engine {
     package_prune_due: Instant,
     layouts: BTreeMap<Key, Viewport>,
     frames: canvas::Frames,
+    /// Authenticated per-instance UI protocol. Its pure runtime is shared with host windows.
+    ui_publications: BTreeMap<Key, ui_publication::Channel>,
     /// The last Canvas revision that received its single next-frame callback.
     frame_callbacks: BTreeMap<Key, u64>,
     serial: u64,
@@ -284,6 +288,7 @@ impl Engine {
             package_prune_due: Instant::now() + Duration::from_secs(5),
             layouts: BTreeMap::new(),
             frames: canvas::Frames::default(),
+            ui_publications: BTreeMap::new(),
             frame_callbacks: BTreeMap::new(),
             serial: 0,
             finish,
@@ -567,6 +572,7 @@ impl Engine {
             }
         }
         self.sync_builtin_syntax();
+        self.advance_ui_publications();
         self.publish_file_subscriptions();
         self.sync_analyzers();
         self.sync_guest_diagnostics();

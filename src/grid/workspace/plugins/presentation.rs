@@ -47,6 +47,12 @@ impl PluginSurfaceBackdrop {
 }
 
 impl Workspace {
+    pub(in crate::grid::workspace) fn plugin_list_frame(&self)->Option<crate::ui::update::HostPaint<crate::ui::update::ListFrame<rows::Row>>> {
+        (self.plugins.open&&self.plugin_manager_view().uses_plugin_list_layout()).then(||self.plugins.manager.begin_list_frame()).flatten()
+    }
+    pub(in crate::grid::workspace) fn plugin_controls_frame(&self)->Option<crate::ui::update::HostPaint<crate::grid::windows::plugin_manager::Cleanup>> {
+        self.plugins.open.then(||self.plugins.manager.begin_controls_frame()).flatten()
+    }
     /// Retain the embedded scene underneath a modal without exposing its input hit targets.
     pub(in crate::grid::workspace) fn plugin_surface_backdrop(
         &self,
@@ -75,7 +81,6 @@ impl Workspace {
         );
         let frame = self.plugins.surface.frame(
             area,
-            &self.plugins.view,
             &self.plugins.composition,
             self.metrics,
             &self.spacing,
@@ -261,7 +266,6 @@ impl Workspace {
         self.schedule_canvas_frame(window, cx);
         let frame = self.plugins.surface.frame(
             area,
-            &self.plugins.view,
             &self.plugins.composition,
             self.metrics,
             &self.spacing,
@@ -272,6 +276,8 @@ impl Workspace {
         let bounds = area.pixels(self.metrics);
         let input = self.plugin_surface_input_area(area);
         let report = self.canvas_underline_report(cx);
+        let paint = self.plugins.surface.begin_legacy_frame(bounds, self.plugin_input_bounds(area));
+        let weak = cx.entity().downgrade();
         Some(
             div()
                 .absolute()
@@ -308,6 +314,11 @@ impl Workspace {
                             .size_full(),
                     ),
                 )
+                .children(paint.map(|paint| gpui::canvas(|_, _, _| (), move |_, _, window, cx| {
+                    if paint.finish() {
+                        window.defer(cx, move |_, cx| { let _ = weak.update(cx, |_, cx| cx.notify()); });
+                    }
+                }).absolute().left_0().top_0().size_full()))
                 .into_any_element(),
         )
     }
@@ -336,6 +347,7 @@ impl Workspace {
                     self.metrics,
                 ),
                 window,
+                cx,
             )
         });
         let panel = self.plugins.panel.clone();
@@ -398,6 +410,7 @@ impl Workspace {
         let count = view.plugin_row_count(area);
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         let manager = &mut self.plugins.manager;
+        manager.reconcile_result_selection();
         if manager.offset != manager.list_scroll.y().target() {
             manager.list_scroll.y_mut().follow(
                 manager.offset as f32,

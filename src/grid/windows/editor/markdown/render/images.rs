@@ -28,7 +28,7 @@ const IMAGE_LIMIT: usize = 64;
 
 /// What the current preview can display for an image.
 #[derive(Clone)]
-pub(super) enum ImageState {
+pub(in crate::grid::windows::editor::markdown) enum ImageState {
     /// Decoded first frame available to paint.
     Ready(Arc<RenderImage>),
     /// A remote request is queued or still in progress.

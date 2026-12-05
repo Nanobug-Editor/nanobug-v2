@@ -4,6 +4,28 @@ use super::*;
 use std::borrow::Cow;
 
 impl NativePanel {
+    /// Check the local document guard before committing any of a prepared multi-pane update.
+    /// Draft acknowledgements use guest revisions; manual editable buffers use host revisions.
+    pub(in crate::grid) fn validate_publication(&self, next: &Panel, generation: u64) -> Result<(), String> {
+        if self.generation != generation || self.frame.id != next.id { return Ok(()); }
+        for pane in &next.panes {
+            let Content::Text { document } = &pane.content else { continue; };
+            let Some(state) = self.panes.get(&pane.id) else { continue; };
+            let Some((id, revision)) = &state.document else { continue; };
+            if *id != document.id { continue; }
+            if document.revision < *revision {
+                return Err("忽略已过期的文档更新，保留当前内容".into());
+            }
+            if !document.read_only && !document.draft && *revision != document.revision
+                && state.editor.as_ref().is_some_and(|editor|
+                    document.expected_revision != Some(editor.vim().doc.revision)
+                    && editor.vim().doc.text != document.text) {
+                return Err("文本已更新，未覆盖新的手动修改；请刷新后重试".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Preserve immutable list allocations when a publication changes only selection or chrome.
     pub(super) fn accept_resolved(&mut self, next: Cow<'_, Panel>) -> Panel {
         let Cow::Borrowed(next) = next else { return next.into_owned(); };
@@ -29,6 +51,8 @@ impl NativePanel {
             retained_selections:next.retained_selections.clone(),
             on_escape:next.on_escape.clone(), open_file:next.open_file.clone(), action_locks:next.action_locks.clone(),
             locked_panes:next.locked_panes.clone(),
+            row_overlays:next.row_overlays.clone(),
+            row_appends:next.row_appends.clone(),
         }
     }
 

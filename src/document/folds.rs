@@ -285,6 +285,17 @@ impl Document {
         self.replace_automatic_folds(ranges, FoldSource::Provider, retain_state);
     }
 
+    /// Replace ordered, disjoint view-owned `ranges` and their closed flags without text edits.
+    /// Comparison windows own these ranges; ordinary language folds keep using `set_provider_folds`.
+    pub fn set_view_folds(&mut self, ranges: &[(Range<usize>, bool)]) {
+        let lines = self.starts.len();
+        self.folds.definitions.clear();
+        self.folds.definitions.extend(ranges.iter().filter(|(range, _)| range.len() > 1 && range.end <= lines)
+            .map(|(rows, closed)| Fold { rows: rows.clone(), source: FoldSource::Provider, closed: Some(*closed), search_open: false }));
+        self.folds.enabled = true;
+        self.folds.refresh();
+    }
+
     /// Set built-in fold `ranges`, retaining the state of matching built-in ranges.
     pub fn set_builtin_folds(&mut self, ranges: Vec<Range<usize>>) {
         self.replace_automatic_folds(ranges, FoldSource::Builtin, true);

@@ -269,7 +269,13 @@ impl Document {
     /// Refresh a generated listing in place, preserving its buffer identity and clean state.
     pub fn refresh_listing(&mut self, text: &str) {
         if self.text != text {
-            self.replace(0..self.text.len(), text, false);
+            // Generated lists often append or alter one result. Retain the unchanged UTF-8 prefix
+            // and suffix so syntax/layout invalidation starts at the actual edited range.
+            let mut prefix=self.text.bytes().zip(text.bytes()).take_while(|(a,b)|a==b).count();
+            while !self.text.is_char_boundary(prefix)||!text.is_char_boundary(prefix) {prefix-=1;}
+            let mut suffix=self.text.as_bytes()[prefix..].iter().rev().zip(text.as_bytes()[prefix..].iter().rev()).take_while(|(a,b)|a==b).count();
+            while !self.text.is_char_boundary(self.text.len()-suffix)||!text.is_char_boundary(text.len()-suffix) {suffix-=1;}
+            self.replace(prefix..self.text.len()-suffix,&text[prefix..text.len()-suffix],false);
             self.acknowledge_scratch_edit();
         }
     }

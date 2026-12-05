@@ -116,7 +116,8 @@ fn native_file_sync_real_git_updates_without_input() -> Result<()> {
                     .surfaces
                     .get(&key)
                     .map_or(0, |surface| surface.revision);
-                Ok((key, baseline))
+                let completed = workspace.plugins.view.runtime_status[&namespace].completed;
+                Ok((key, (baseline, completed)))
             })?;
             applied.recv().await?.map_err(anyhow::Error::msg)?;
             until(app, window, "Git settings adopted", |workspace| {
@@ -126,7 +127,12 @@ fn native_file_sync_real_git_updates_without_input() -> Result<()> {
                     .surfaces
                     .get(&key)
                     .is_some_and(|surface| {
-                        surface.revision > baseline
+                        // Modern unchanged declarations may acknowledge settings without a new frame.
+                        (if surface.publication.is_some() {
+                            workspace.plugins.view.runtime_status.get(&namespace).is_some_and(|status| {
+                                status.completed > baseline.1 && status.pending == 0
+                            })
+                        } else { surface.revision > baseline.0 })
                             && surface
                                 .frame
                                 .panel

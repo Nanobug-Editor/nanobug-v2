@@ -81,6 +81,8 @@ pub(super) struct PickerSession {
     message_panel: Entity<Panel>,
     /// Pending directory load, canceled when the session closes.
     scan: Option<Task<()>>,
+    /// Independent query generation; cancelling a task does not retract an already queued reply.
+    scan_request:u64,
     /// Path of the pending or displayed preview.
     preview_path: Option<PathBuf>,
     /// Same-path refreshes invalidate pending loads without changing selection or scroll position.
@@ -128,6 +130,7 @@ impl PickerSession {
             footer_panel: cx.new(|_| Panel::new(metrics)),
             message_panel: cx.new(|_| Panel::new(metrics)),
             scan: None,
+            scan_request:0,
             preview_path: None,
             preview_invalidated: false,
             preview_generation: 0,
@@ -524,6 +527,9 @@ impl Workspace {
         session.state.busy = true;
         session.state.goto = false;
         let extensions = session.extensions();
+        session.scan_request=session.scan_request.checked_add(1).expect("picker query generation exhausted");
+        let request_generation=session.scan_request;
+        let owner=session.panel.entity_id();
         let load = cx
             .background_executor()
             .spawn(async move { Listing::read(request, extensions) });
@@ -531,30 +537,22 @@ impl Workspace {
             let listing = load.await;
             let _ = cx.update(|window, cx| {
                 let _ = view.update(cx, |workspace, cx| {
-                    let Some(session) = &mut workspace.file_picker else {
-                        return;
-                    };
-                    session.state.busy = false;
-                    match listing {
-                        Ok(listing) => {
-                            session.install_listing(
-                                listing,
-                                false,
-                                &mut workspace.file_picker_directory,
-                            );
-                        }
-                        Err(error) => workspace.show_picker_message(
-                            MessageLevel::Error,
-                            format!("{error:#}"),
-                            window,
-                            cx,
-                        ),
-                    }
-                    workspace.update_picker(window, cx);
+                    workspace.complete_picker_scan(owner,request_generation,listing,window,cx);
                 });
             });
         }));
         self.sync(window, cx);
+    }
+
+    /// Stale replies cannot clear a newer query's busy state, rows, prompt, or preview.
+    fn complete_picker_scan(&mut self,owner:gpui::EntityId,generation:u64,listing:anyhow::Result<Listing>,window:&mut Window,cx:&mut Context<Self>)->bool {
+        let Some(session)=self.file_picker.as_mut().filter(|session|session.panel.entity_id()==owner&&session.scan_request==generation) else {return false;};
+        session.state.busy=false;
+        match listing {
+            Ok(listing)=>session.install_listing(listing,false,&mut self.file_picker_directory),
+            Err(error)=>self.show_picker_message(MessageLevel::Error,format!("{error:#}"),window,cx),
+        }
+        self.update_picker(window,cx);true
     }
 
     /// Read the newly selected preview and then apply any installed language service colors.

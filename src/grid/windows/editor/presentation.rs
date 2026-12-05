@@ -16,7 +16,9 @@ impl EditorWindow {
         {
             return false;
         }
-        replace_syntax(&mut buffer.preview_syntax, next)
+        let changed = replace_syntax(&mut buffer.preview_syntax, next);
+        buffer.syntax_generation += u64::from(changed);
+        changed
     }
 
     /// Apply syntax and the project's diagnostics grouped by shared buffer to this pane.
@@ -56,7 +58,9 @@ impl EditorWindow {
                         .filter(|data| data.grammar == grammar && matches(data))
                         .cloned()
                 });
-            changed |= replace_syntax(&mut buffer.syntax_layers[0], native) && active;
+            let updated = replace_syntax(&mut buffer.syntax_layers[0], native);
+            buffer.syntax_generation += u64::from(updated);
+            changed |= updated && active;
             if !focused {
                 continue;
             }
@@ -107,7 +111,9 @@ impl EditorWindow {
                 .iter()
                 .find(|(key, data)| key.instance.project == scope && matches(data))
                 .map(|(_, data)| data.clone());
-            changed |= replace_syntax(&mut buffer.syntax_layers[1], semantic) && active;
+            let updated = replace_syntax(&mut buffer.syntax_layers[1], semantic);
+            buffer.syntax_generation += u64::from(updated);
+            changed |= updated && active;
             if keep_folds {
                 buffer.retain_highlights();
             } else {
@@ -140,6 +146,58 @@ mod tests {
     use super::*;
     use nanobug::document::Document;
     use nanobug_plugin_sdk::language::{ByteRange, Highlight, SyntaxKind};
+
+    #[test]
+    fn visible_editor_publication_tracks_offscreen_edits_and_late_syntax() {
+        use crate::{
+            grid::{render::Rect, windows::WindowFrame},
+            ui::text::TextSpacing,
+        };
+        let mut editor = EditorWindow::new(Document::new(&"first 中文🙂\n".repeat(50_000)));
+        let spacing = TextSpacing::new(
+            Arc::new(gpui::NoopTextSystem::new()),
+            gpui::FontId(0),
+            16.,
+            8.,
+        );
+        let context = WindowFrame {
+            area: Rect {
+                w: 80,
+                h: 30,
+                ..Default::default()
+            },
+            selected: true,
+            modal_open: false,
+            controls_hovered: false,
+            spacing: &spacing,
+        };
+        let render = |editor: &EditorWindow| {
+            editor
+                .frames(context, 80, editor.register.input_mappings())
+                .text
+        };
+        let before = render(&editor);
+        let old = Arc::new(DocumentSyntax {
+            grammar: None,
+            path: "preview.rs".into(),
+            version: (editor.vim().doc.opening, editor.vim().doc.revision),
+            highlights: vec![],
+        });
+        let len = editor.vim().doc.text.len();
+        editor.buffers[0].vim.doc.replace(len..len, "tail", true);
+        editor.buffers[0].vim.doc.cursor = 0;
+        let after = render(&editor);
+        assert!(
+            before != after,
+            "an offscreen edit must advance the bound document resource"
+        );
+        assert!(!editor.set_preview_syntax(Some(old)));
+        assert!(
+            after == render(&editor),
+            "late syntax must leave the accepted projection alone"
+        );
+        assert_eq!(editor.vim().doc.text.lines().count(), 50_001);
+    }
 
     /// Preview colors must not take ownership of native folding, diagnostics or a backing file.
     #[test]

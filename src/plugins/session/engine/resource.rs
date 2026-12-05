@@ -283,7 +283,7 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
                             on_activate,
                             on_reach_end,
                         } => {
-                            vec_bytes(rows)
+                            rows.len() * std::mem::size_of::<nanobug_plugin_sdk::panel::Row>()
                                 + vec_bytes(header)
                                 + header
                                     .iter()
@@ -438,7 +438,7 @@ mod native_column_tests {
     fn native_topology_heap_is_included_in_resource_estimates() {
         use nanobug_plugin_sdk::panel::{GraphEdge, GraphRow};
         let mut panel = Panel { panes: vec![Pane { id:"history".into(), title:String::new(),
-            on_focus:None, bindings:vec![], content:Content::List { rows:vec![Row::default()],
+            on_focus:None, bindings:vec![], content:Content::List { rows:vec![Row::default()].into(),
                 header:vec![], selected:None, on_select:None, on_activate:None, on_reach_end:None } }], ..Default::default() };
         let before = native_panel_bytes(&panel);
         let Content::List { rows, .. } = &mut panel.panes[0].content else { unreachable!() };
@@ -456,7 +456,7 @@ mod native_column_tests {
                 on_focus: None,
                 bindings: vec![],
                 content: Content::List {
-                    rows: vec![Row::default()],
+                    rows: vec![Row::default()].into(),
                     header: vec![],
                     selected: None,
                     on_select: None,
@@ -486,7 +486,7 @@ mod native_column_tests {
                 on_focus: None,
                 bindings: vec![],
                 content: Content::List {
-                    rows: vec![Row::default()],
+                    rows: vec![Row::default()].into(),
                     header: vec![],
                     selected: None,
                     on_select: None,
@@ -518,7 +518,7 @@ mod native_column_tests {
                 on_focus: None,
                 bindings: vec![],
                 content: Content::List {
-                    rows: vec![],
+                    rows: vec![].into(),
                     header: vec![],
                     selected: None,
                     on_select: None,

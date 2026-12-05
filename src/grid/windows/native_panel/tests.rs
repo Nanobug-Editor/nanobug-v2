@@ -3,6 +3,62 @@ use super::input::difference_starts;
 use super::*;
 use nanobug_plugin_sdk::panel::{ChangeKind, LineMark};
 
+/// Checkbox-only updates must not rebuild deep-tree navigation on the UI thread.
+#[test]
+fn checkbox_updates_reuse_multilevel_tree_navigation() {
+    use nanobug_plugin_sdk::panel::{CheckState, Content, ListRowState, ListSnapshot, ListSnapshotCache, Row};
+    let mut rows = Vec::new();
+    for group in 0..100 {
+        for depth in 0..8 {
+            rows.push(Row { id: format!("dir:{group}/{depth}"), depth, expanded: Some(true),
+                checkbox: Some(CheckState::Unchecked), ..Default::default() });
+        }
+        for file in 0..20 {
+            rows.push(Row { id: format!("file:{group}/{file}"), depth: 8,
+                checkbox: Some(CheckState::Unchecked), ..Default::default() });
+        }
+    }
+    let mut source: Panel = serde_json::from_value(json!({
+        "id":"checks", "revision":1, "focus":"work-files", "layout":{"type":"pane","id":"work-files"},
+        "panes":[{"id":"work-files","title":"Pending","content":{"type":"list","rows":[],"selected":"file:99/19"}}]
+    })).unwrap();
+    let Content::List { rows: target, .. } = &mut source.panes[0].content else { panic!() };
+    *target = rows.into();
+    source.list_snapshots.insert("work-files".into(), ListSnapshot { revision: 1, ..Default::default() });
+    let mut cache = ListSnapshotCache::default();
+    cache.resolve(&mut source).unwrap();
+    let mut native = NativePanel::new(&source, 1, "");
+    let indexed_id = native.panes["work-files"].row_indices.get_key_value("file:99/19").unwrap().0.as_ptr();
+    let Content::List { rows, .. } = &mut source.panes[0].content else { panic!() };
+    rows.clear();
+    source.list_snapshots.get_mut("work-files").unwrap().retain_rows = true;
+    let mut resolve_time = std::time::Duration::ZERO;
+    let mut sync_time = std::time::Duration::ZERO;
+    for step in 0..12 {
+        source.revision += 1;
+        let marks = &mut source.list_snapshots.get_mut("work-files").unwrap().row_states;
+        marks.clear();
+        if step % 2 == 0 {
+            marks.insert(2799, ListRowState { checkbox: Some(CheckState::Checked), ..Default::default() });
+            for index in 2772..2780 {
+                marks.insert(index, ListRowState { checkbox: Some(CheckState::Mixed), ..Default::default() });
+            }
+        }
+        let mut resolved = source.clone();
+        let start = std::time::Instant::now();
+        cache.resolve(&mut resolved).unwrap();
+        resolve_time += start.elapsed();
+        let start = std::time::Instant::now();
+        native.sync(&resolved, 1, "");
+        sync_time += start.elapsed();
+        let Content::List { rows, .. } = &native.frame.panes[0].content else { panic!() };
+        assert_eq!(rows[2799].checkbox, Some(if step % 2 == 0 { CheckState::Checked } else { CheckState::Unchecked }));
+    }
+    eprintln!("checkbox updates: 2800 rows, 12 toggles; resolve={resolve_time:?}, native_sync={sync_time:?}");
+    assert_eq!(native.panes["work-files"].row_indices.get_key_value("file:99/19").unwrap().0.as_ptr(), indexed_id,
+        "unchanged row identity/depth must keep the native navigation index");
+}
+
 /// Native caret fixtures use the same row and font measurements as their border geometry.
 fn cursor_metrics() -> Metrics {
     Metrics {
@@ -113,7 +169,7 @@ fn native_preview_syntax_tracks_each_live_text_revision_without_file_attachment(
     );
     assert_eq!(
         paint(&panel, "new").background,
-        0xf4d35e24,
+        0xffdf8048,
         "diff tint survives syntax colors"
     );
     for pane in ["old", "new"] {
@@ -956,7 +1012,7 @@ fn unresolved_list_snapshots_preserve_the_previous_native_view() {
             id: "one".into(),
             text: "first".into(),
             ..Default::default()
-        }],
+        }].into(),
         header: vec![],
         selected: Some("one".into()),
         on_select: None,
@@ -1034,7 +1090,7 @@ fn frame() -> Panel {
                 document: nanobug_plugin_sdk::panel::TextDocument {
                     id: "doc".into(),
                     ..Default::default()
-                },
+                }.into(),
             },
             bindings: vec![],
             on_focus: None,

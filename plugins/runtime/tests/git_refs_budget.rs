@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use nanobug_plugin_sdk::{
     Input, Instance, Output, PluginEvent, Reply, Request, ServiceResult, WIRE,
-    panel::{Content, ListSnapshotCache, Panel, Row},
+    panel::{Content, ListSnapshotCache, Panel},
     receive, send,
 };
 use serde_json::json;
@@ -147,6 +147,7 @@ fn input(event: PluginEvent) -> Input {
         ui_state_enabled: false,
         ui_state: None,
         file_changes_contract: None,
+        ui: None,
         native_panel_contract: Some(nanobug_plugin_sdk::panel::CONTRACT.into()),
         settings: BTreeMap::from([("git-path".into(), json!("C:/Git/git.exe"))]),
         draft: String::new(),
@@ -285,7 +286,7 @@ fn fixture() -> serde_json::Value {
 }
 
 /// Inspect fully resolved native rows; this catches invalid retained selections after folding.
-fn rows<'a>(output: &'a Output, id: &str) -> Result<&'a [Row]> {
+fn rows<'a>(output: &'a Output, id: &str) -> Result<&'a nanobug_plugin_sdk::panel::Rows> {
     let pane = panel(output)?.panes.iter().find(|pane| pane.id == id).context("reference pane")?;
     let Content::List { rows, .. } = &pane.content else { bail!("expected reference list") };
     Ok(rows)

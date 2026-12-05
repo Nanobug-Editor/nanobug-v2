@@ -20,6 +20,8 @@ cx.notify();
 
 ## 绘制
 
+Toast 的 `Frame` 由原生 `Panel` 的统一版本发布器接收，实际 paint 后才记录呈现。替换消息只替换可见资源，不重建底层编辑器或输入状态；隐藏后不会凭空确认一份未绘制的新消息。计时与所属窗口仍由 `GridToast` 管理。
+
 ```rust
 use crate::grid::render::Frame;
 

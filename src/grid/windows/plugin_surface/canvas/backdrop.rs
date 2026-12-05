@@ -706,7 +706,7 @@ mod tests {
 
     fn surface() -> Surface {
         Surface {
-            generation: 1,
+            publication: None, generation: 1,
             revision: 2,
             frame: Arc::new(nanobug_plugin_sdk::GridSurface::default()),
             drawing: Some(Arc::new(PreparedCanvas {

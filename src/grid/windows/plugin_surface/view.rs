@@ -2,21 +2,20 @@
 use super::SurfaceWindow;
 use crate::{
     grid::render::{Frame, Rect},
-    ui::theme::{GOLD, TEXT},
+    ui::theme::TEXT,
 };
 impl SurfaceWindow {
     /// Render the published grid scene, adding host text only when no native field draws it.
     pub(in crate::grid) fn frame(
         &self,
         area: Rect,
-        view: &nanobug::plugins::session::View,
         composition: &crate::ui::ime::Composition,
         metrics: crate::grid::render::Metrics,
         spacing: &crate::ui::text::TextSpacing,
         native: bool,
     ) -> Frame {
         let mut frame = Frame::new(area.w, area.h);
-        let surface = self.key.as_ref().and_then(|key| view.surfaces.get(key));
+        let surface = self.accepted_legacy();
         let title = surface.map_or("Plugin", |surface| surface.frame.title.as_str());
         frame.border(title, self.focused, false, spacing);
         let right = area.w.saturating_sub(2);
@@ -24,17 +23,6 @@ impl SurfaceWindow {
             for (index, line) in surface.frame.lines.iter().take(area.h - 3).enumerate() {
                 frame.label(1 + index, 2..right, line, TEXT, spacing);
             }
-        } else {
-            let state = self.key.as_ref().and_then(|key| view.modules.get(key));
-            frame.label(
-                1,
-                2..right,
-                state.map_or("Module unavailable", |state| {
-                    state.label().lines().next().unwrap_or("")
-                }),
-                GOLD,
-                spacing,
-            );
         }
         if !native
             && (self.focused

@@ -6,6 +6,16 @@
 
 通过 `PluginEvent::FilesChanged { batch }` 接收磁盘变化。批次是重新查询依据，不是事务日志；重复路径会合并，超过 256 个积压路径或提示丢失时 `rescan` 要求重新查询所订阅范围。此通道独立于文档草稿，不能据此覆盖插件编辑区。保持面板、文档和选择身份稳定；取消、模块重启、项目关闭及权限撤销释放订阅，宿主拒绝旧代次的迟到输出。旧插件原始产物无需重编译，缺少新字段使用旧行为。详见[文件同步实现](../../docs/文件变更同步实现与验收.md)。
 
+统一 UI 更新实验通道声明 `[experiments] ui_update = "ui-update-1"`，由 `Input.ui` 授予 opening，公共 `ui::UiPublisher` 批量发布 `Output.ui`，并处理 `PluginEvent::UiPublication`。Accepted 只确认逻辑基线，按需 Presented 仅由实际窗口 paint 产生，均不代表保存成功。模块只选一种活动发布通道，旧包无需重编译。详见 [UI 更新组件](../../docs/ui_components/ui_update.md) 与 [真实 WASM 示例](examples/ui-publication.rs)。
+
+原生组合面板可使用 `panel::PanelPublisher`：首次 `update` 分离布局和 Rows 资源；勾选调用 `patch_row_states`，传变化行、精确行基线和按钮状态。处理 Receipt 后才推进基线，在途期间合并目标视图。新 `PatchRowStates` 省略行保留、Reset 还原；旧 `ListSnapshot.row_states` 仍是完整覆盖。宿主只对可见行读取覆盖，保持 GridTree 几何与编辑器文档。协商后的 UI 输出独立限制为 16 MiB，其余普通业务字段仍限 512 KiB。
+
+历史追加由 `append_from` 转为 `PatchRows`，不重复传输已有行；正文使用独立 Document 资源，保留时只引用版本。Rust `Content::List.rows` 和 `Content::Text.document` 改用写时复制的 `Shared<T>`，构造时用 `.into()`；旧 JSON 和已编译 WASM 协议形状保持兼容。单次传输预算与 owner 的 64 MiB 资源保留预算分别检查，分页累积不放宽单次传输限制。
+
+原生面板 `native-panel-2026-12-05-3` 支持 `Row.checkbox = Some(CheckState::Unchecked/Checked/Mixed)`，通过 `ListRowState.checkbox` 更新状态。它占树项前一列，由宿主 Canvas 绘制；通过 pane 的 `Checkbox` 绑定处理点击，目录三态由调用方按完整后代集合聚合。已发布基线必须先声明控制，增量状态不能引入新控制，不能与旧 `Row.checked` 或表格列混用。详见 [GridCheckbox](../../docs/ui_components/grid_checkbox.md)。
+
+原生面板 `native-panel-2026-12-05-2` 支持 `ListSnapshot.row_states`：以从零开始的完整基线行索引映射到 `ListRowState { current, decoration }`，覆盖持久标记及文件状态文本。索引与当前 `revision` 绑定；每帧提供完整覆盖集合，空集合恢复基线。由 `ListSnapshotCache::resolve` 校验并投影，不能把解析后的显示帧重新当作插件基线输入。普通光标移动及批量选择无需重新传输文件树。详见 [原生面板](../../docs/ui_components/native_panel.md)。
+
 ## 插件 UI 本地状态
 
 在 manifest 的 `[experiments]` 中声明 `ui_state = "ui-state-1"`，可使用编辑器管理的本地存储。宿主按插件命名空间、规范项目路径和模块隔离数据，插件不提供文件路径。`Input.ui_state_enabled` 表示本次调用支持该服务；仅 `PluginEvent::Open` 携带 `Input.ui_state: Option<ui_state::Snapshot>`，普通 UI 调用不重传缓存。
@@ -14,7 +24,15 @@
 
 此存储是可重建的 UI 缓存，不保存凭据、执行许可或待执行写操作。插件负责数据版本、缓存失效和后台校验；旧版本或不可解析数据应回退到正常读取。缓存不会自动授予工具权限。原生面板的光标、滚动和焦点由宿主项目会话独立保存；插件应保持 pane/document 身份稳定，以便恢复后匹配。
 
-当前原生面板契约为 `native-panel-2026-12-03-5`。`Panel.retained_selections` 声明失焦后继续显示所选行背景的列表 pane id（最多 64 个），光标、边框和展开名称仍只跟随当前焦点；默认空集合保留原行为。列表元数据更新继续复用不可变行快照，新宿主兼容此前契约。
+当前原生面板契约为 `native-panel-2026-12-05-1`。`TextDocument.placeholder` 为可选的单行占位提示（最多 1024 字节，无控制字符），由宿主在文档和输入法预编辑均为空时以 50% 不透明度绘制，不写入文本或草稿。更新提示无需修改文档 revision，输入后立即隐藏，清空后重新显示。新宿主兼容此前契约，详情见 [原生面板](../../docs/ui_components/native_panel.md)。
+
+双栏只读比较可调用 `comparison::two_way(...).with_unchanged_folding("Alt+z", 3)`，通过 `TextPresentation.unchanged_folding` 向宿主声明快捷键与上下文行数（自 `native-panel-2026-12-04-3` 支持）。宿主同步折叠同组未改行、保存导航状态，保留原文与真实源行坐标；按键无需插件回调。调用方随包提供对应按键配置，详情见 [Comparison](../../docs/ui_components/comparison.md)。
+
+契约 `native-panel-2026-12-04-2` 的 `TextDocument.normal_mode = NormalMode::Navigation`（JSON `"navigation"`）限制普通模式为方向、行首尾及翻页移动，并允许 `i`/Insert 进入输入；忽略数字次数、Vim 操作符与普通模式映射。插入模式、面板声明的 bindings 与 Esc 返回流程保留。默认 `Vim` 省略该字段。
+
+契约 `native-panel-2026-12-04-1` 的 `TextPresentation.gutter = GutterSide::Hidden`（JSON `"hidden"`）隐藏整个行号、标记和折叠槽，正文、软换行、光标与点击定位共同使用释放的宽度。默认仍为 `Left`，差异窗格仍可选 `Left` 或 `Right`。
+
+契约 `native-panel-2026-12-03-5` 的 `Panel.retained_selections` 声明失焦后继续显示所选行背景的列表 pane id（最多 64 个），光标、边框和展开名称仍只跟随当前焦点；默认空集合保留原行为。列表元数据更新继续复用不可变行快照。
 
 契约 `native-panel-2026-12-03-3` 支持 `TextPresentation.soft_wrap`：非对齐文本可按窗格宽度软换行，保持原始文本不变；不能同时设置对齐 `rows` 或 `scroll_group`。默认关闭。
 
@@ -190,3 +208,7 @@ executable = "bin/helper.exe"
 宿主向持有 `read_document` 权限的服务发送该项目的当前正文，包括未保存的修改。单次同步最多 16 份文档和 120 KiB 文本，`omitted_documents` 指示未送出的快照数量。插件用 `BackgroundToolStatus` 取得当前状态和仍有效的结果。工具必须先确认一次快照才会自动恢复，恢复时只发送最新快照。Windows 发现进程持续超出 384 MiB 私有内存时会先通过 `discard_rebuildable_cache` 请求释放可重建缓存，再暂停超额服务。用户可以从模块状态发起重试。
 
 语法高亮：调用 Service::HighlightSyntax，使用 syntax::SyntaxRequest / SyntaxResponse。无需打开普通编辑文档或启动 LSP；原生 TextDocument 通过 path/filetype 自动接入。示例 examples/syntax-client.rs，完整契约见 ../../docs/语法高亮服务.md。
+
+Negotiated Canvas publishers can register `ui::canvas_content(&canvas)` under a `ResourceKind::Canvas` reference and bind it to `NodeKind::Canvas` / `ResourceSlot::Content`. One complete Canvas owns the native region; package assets and hit targets are prepared asynchronously and accepted atomically. Rebinding unchanged references reuses prepared assets. Observe `Presented` only for actual paint; `Accepted` does not mean pixels have been drawn. See `examples/ui-canvas.rs` for resource replacement and property-only reuse. Encoded scenes are limited to 8 MiB; failed preparation retains the prior scene. Use current viewport and guard versions so delayed work cannot replace a resized view.
+
+`ui-update-1` 的显式打开文件行为使用 `Output.open_file: Option<String>`，传入来源项目内路径。它独立于 `Output.ui`；即使 PanelPublisher 正等待 Accepted 或 Busy/Ready，也应在最初用户调用中返回该业务字段。控制回执、后台刷新和维护回调没有文件导航权限。不要将新协议的导航放进可合并的 `Panel.open_file`，该旧字段只供旧协议兼容。

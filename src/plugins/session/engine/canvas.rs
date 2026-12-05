@@ -114,15 +114,16 @@ impl Frames {
 
     /// Checkpoint-enabled panels may seed or retain immutable row baselines while hidden.
     fn resolve_lists_with_retention(&mut self, key: &Key, generation: u64, panel: &mut nanobug_plugin_sdk::panel::Panel, keep_closed: bool) -> Result<(), String> {
-        if self.lists.get(key).is_some_and(|saved| saved.generation != generation || saved.panel != panel.id) {
-            self.lists.remove(key);
-        }
         if panel.closed && !keep_closed && panel.list_snapshots.is_empty() {
             self.lists.remove(key);
             return Ok(());
         }
         if panel.list_snapshots.is_empty() && !self.lists.contains_key(key) { return Ok(()); }
-        let mut cache = self.lists.get(key).map(|saved| saved.cache.clone()).unwrap_or_default();
+        // A replacement identity must establish its own baseline. Failed preparation must not
+        // destroy the still-visible owner's cache; install the new cache only after success.
+        let mut cache = self.lists.get(key)
+            .filter(|saved| saved.generation == generation && saved.panel == panel.id)
+            .map(|saved| saved.cache.clone()).unwrap_or_default();
         // The shared legacy resolver drops closed baselines. Opted-in checkpoints retain them;
         // the restored closed flag remains part of the published surface, never opening its UI.
         let closed = panel.closed;
@@ -477,7 +478,7 @@ impl Engine {
         self.view.surfaces.insert(
             key.clone(),
             Surface {
-                generation,
+                publication: None, generation,
                 revision,
                 frame: Arc::new(frame),
                 drawing,
@@ -634,6 +635,17 @@ mod tests {
         })).unwrap()
     }
 
+    #[test]
+    fn failed_native_identity_switch_preserves_the_last_valid_baseline() {
+        let key = Key { namespace:"fixture".into(), instance:nanobug_plugin_sdk::Instance { project:1, module:"ui".into() } };
+        let mut frames = Frames::default();
+        frames.resolve_lists(&key, 4, &mut list_panel(false)).unwrap();
+        let mut wrong_panel = list_panel(true);
+        wrong_panel.id = "replacement".into();
+        assert!(frames.resolve_lists(&key, 4, &mut wrong_panel).is_err());
+        frames.resolve_lists(&key, 4, &mut list_panel(true)).expect("failure must not consume the current baseline");
+    }
+
     /// Latest frames are complete even if the UI misses the baseline and an intermediate detail page.
     #[test]
     fn checkpoint_panels_seed_closed_baselines_and_reopen_without_republishing_rows() {
@@ -680,7 +692,7 @@ mod tests {
         assert!(frames.resolve_lists(&key, 4, &mut stale).is_err());
         assert_eq!(serde_json::to_value(&latest).unwrap(), original);
         assert!(frames.resolve_lists(&key, 5, &mut list_panel(true)).is_err());
-        assert!(!frames.lists.contains_key(&key), "a new runtime generation discards old rows");
+        assert_eq!(frames.lists[&key].generation, 4, "a failed new generation cannot consume the accepted baseline");
         frames.resolve_lists(&key, 5, &mut list_panel(false)).unwrap();
         frames.remove_plugin("fixture.graph");
         assert!(!frames.lists.contains_key(&key));
@@ -705,7 +717,7 @@ mod tests {
             }}}]
         })).unwrap();
         let mut latest = Surface {
-            generation: 4,
+            publication: None, generation: 4,
             revision: 1,
             frame: Arc::new(GridSurface {
                 panel: Some(panel),
@@ -730,7 +742,7 @@ mod tests {
                     reveal_line: Some(1),
                     reveal_revision: revision,
                     ..Default::default()
-                },
+                }.into(),
             };
             panel.validate().unwrap();
             resolve_native_references(&mut compact, 4, Some(&latest)).unwrap();
@@ -759,7 +771,7 @@ mod tests {
         let Content::Text { document } = &mut stale.panel.as_mut().unwrap().panes[0].content else {
             panic!()
         };
-        *document = TextDocument {
+        **document = TextDocument {
             id: "version-a".into(),
             revision: 7,
             read_only: true,
@@ -789,7 +801,7 @@ mod tests {
             ]
         })).unwrap();
         let latest = Surface {
-            generation: 1,
+            publication: None, generation: 1,
             revision: 1,
             frame: Arc::new(GridSurface {
                 panel: Some(panel),
@@ -807,7 +819,7 @@ mod tests {
                 read_only: true,
                 retain_content: true,
                 ..Default::default()
-            },
+            }.into(),
         };
         panel.panes[1].content = Content::Label {
             text: "x".repeat(40),

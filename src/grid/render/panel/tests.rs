@@ -1,11 +1,59 @@
 //! Retained-grid regressions for measured text, clipping and row-cache reuse.
 
 use super::*;
+
+#[test]
+fn document_bindings_survive_a_b_a_empty_and_comparison_transitions() {
+    let metrics = Metrics { cw: 10., lh: 20., font_size: 16., origin: point(px(0.), px(0.)) };
+    let mut panel = Panel::new(metrics);
+    for binding in [Some((1, false)), Some((2, false)), Some((1, false)), None, Some((1, true)), Some((1, false))] {
+        let mut frame = Frame::new(20, 2);
+        if let Some((opening, comparison)) = binding {
+            frame.bind_document(super::super::DocumentBinding { opening, revision: 0, syntax: 0, comparison: comparison.then_some(1) });
+        }
+        panel.data.borrow_mut().set_frame(frame);
+        panel.publication.publish(&panel.data.borrow());
+        panel.publication.begin_frame().unwrap().finish();
+        assert_eq!(panel.publication.displayed().unwrap().frame.document.map(|b| b.opening), binding.map(|(id, _)| id));
+    }
+}
 use crate::ui::{
     text::TextSpacing,
     theme::{ACCENT, CURRENT, GOLD, GRID_FONT_SIZE, SELECTION, TEXT},
 };
 use std::sync::Arc;
+
+/// Rapid dialog replacement must not move an already painted title's click target early.
+#[test]
+fn published_grid_pins_content_and_title_until_the_replacement_is_painted() {
+    let metrics = Metrics { cw: 10., lh: 20., font_size: 16., origin: point(px(0.), px(0.)) };
+    let mut panel = Panel::new(metrics);
+    let mut first = Frame::new(30, 2);
+    first.title_columns = 1..5;
+    first.text(0, 1, "第一项", TEXT, 20);
+    panel.data.borrow_mut().set_frame(first);
+    let old = panel.publication.publish(&panel.data.borrow());
+    let first_paint = panel.publication.begin_frame().unwrap();
+    first_paint.finish();
+    let same = panel.publication.publish(&panel.data.borrow());
+    assert!(Arc::ptr_eq(&old, &same));
+    assert!(panel.publication.begin_frame().is_none());
+    let mut next = Frame::new(30, 2);
+    next.title_columns = 12..18;
+    next.text(0, 1, "第二项", TEXT, 20);
+    panel.data.borrow_mut().set_frame(next);
+    let new = panel.publication.publish(&panel.data.borrow());
+    let area = Rect { x:0, y:0, w:30, h:2 };
+    assert!(panel.title_at(area, point(px(25.), px(10.)), metrics));
+    assert!(!panel.title_at(area, point(px(145.), px(10.)), metrics));
+    assert!(old.frame.row_text(1).starts_with("第一项"));
+    assert!(new.frame.row_text(1).starts_with("第二项"));
+    let next_paint = panel.publication.begin_frame().unwrap();
+    next_paint.finish();
+    first_paint.finish();
+    assert!(!panel.title_at(area, point(px(25.), px(10.)), metrics));
+    assert!(panel.title_at(area, point(px(145.), px(10.)), metrics));
+}
 
 /// Every visible file icon, including its left edge, belongs to the tab painted underneath it.
 #[test]
@@ -614,7 +662,7 @@ fn tree_names_keep_glyph_positions_when_selected() {
         }
         frame.label(0, 5..23, name, color, &spacing);
         let mut data = PanelData {
-            frame,
+            frame: Arc::new(frame),
             metrics,
             style: Style::default(),
             cache: vec![None],
@@ -681,7 +729,7 @@ fn shell_labels_use_measured_widths_with_fixed_anchors() {
         24 * UNITS_PER_COLUMN
     );
     let mut data = PanelData {
-        frame,
+        frame: Arc::new(frame),
         metrics,
         style: Style::default(),
         cache: vec![None, None, None],
@@ -749,6 +797,13 @@ fn scrolled_panel_keeps_prepared_rows_that_stay_visible() {
         data.prepare_row(row, &text_system).unwrap();
     }
 
+    let mut rebound = data.frame.as_ref().clone();
+    rebound.bind_document(super::super::DocumentBinding { opening: 7, revision: 2, syntax: 1, comparison: None });
+    let retained = data.cache[0].as_ref().unwrap().clone();
+    assert!(data.set_frame(rebound));
+    assert_eq!(data.cache.iter().flatten().count(), height);
+    assert!(Arc::ptr_eq(&retained, data.cache[0].as_ref().unwrap()), "new source binding must retain unchanged glyphs");
+
     let mut next = make_frame(1);
     next.tint(3, 0, 24, CURRENT);
     data.set_frame(next);
@@ -785,7 +840,7 @@ fn wide_cursor_uses_ink_without_counting_grid_padding() {
     let mut frame = Frame::new(7, 1);
     frame.text(0, 0, "a定位\u{3000}", TEXT, 7);
     let mut data = PanelData {
-        frame,
+        frame: Arc::new(frame),
         metrics,
         style: Style::default(),
         cache: vec![None],

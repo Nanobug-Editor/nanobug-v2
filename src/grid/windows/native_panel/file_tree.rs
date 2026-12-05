@@ -4,11 +4,12 @@ use crate::{
     grid::render::{Frame, LabelStyle},
     ui::{
         components::{
+            grid_checkbox::GridCheckbox,
             grid_file_row::{FileRowLabel, FileRowState, GridFileRow},
             grid_tree::TreeRow,
         },
-        text::TextSpacing,
-        theme::{TEXT, ThemeComponent},
+        text::{TextSpacing, UNITS_PER_COLUMN},
+        theme::{ACCENT, TEXT, ThemeComponent},
     },
 };
 use nanobug_plugin_sdk::panel::Row;
@@ -16,17 +17,24 @@ use std::path::Path;
 
 /// Filename and trailing marker slots within one tree row, shared by its clipped and expanded views.
 struct RowSlots {
+    /// Leading columns for the Canvas control, before the existing file icon.
+    leading_check: Option<std::ops::Range<usize>>,
     /// Filename columns after the icon and tree connectors.
     name: std::ops::Range<usize>,
     /// Git status or partial-selection annotation, ahead of the checkbox.
     decoration: std::ops::Range<usize>,
     /// Optional checked-state text and its fixed trailing columns.
     checkbox: Option<(std::ops::Range<usize>, &'static str)>,
+    /// A persistent current/commit marker shares the trailing accent dot used by reference trees.
+    mark: Option<std::ops::Range<usize>>,
 }
 
 /// Allocate row `width` to markers first, then let `tree_row` fit its icon and name using `spacing`.
 fn row_slots(width: usize, row: &Row, tree_row: &TreeRow<'_>, spacing: &TextSpacing) -> RowSlots {
-    let right = width.saturating_sub(1);
+    let mark = (row.current && width > 0).then(|| width - 1..width);
+    let right = mark
+        .as_ref()
+        .map_or(width.saturating_sub(1), |slot| slot.start.saturating_sub(1));
     let checkbox = row
         .checked
         .filter(|_| right >= 3)
@@ -46,29 +54,42 @@ fn row_slots(width: usize, row: &Row, tree_row: &TreeRow<'_>, spacing: &TextSpac
         decoration_end
     };
     let slot = tree_row.content_columns(name_end, 6);
+    let start = if row.checkbox.is_some() { slot.start.max(1) } else { slot.start };
+    let leading_check = row.checkbox
+        .filter(|_| slot.end.saturating_sub(start) >= GridCheckbox::COLUMNS)
+        .map(|_| start..start + GridCheckbox::COLUMNS);
+    let check_width = leading_check.as_ref().map_or(0, |slot| slot.len());
     RowSlots {
-        name: (slot.start + 2).min(slot.end)..slot.end,
+        leading_check,
+        name: (start + 2 + check_width).min(slot.end)..slot.end,
         decoration,
         checkbox,
+        mark,
     }
+}
+
+/// Shared drawing/hit-test columns for a file row's checkbox, respecting narrow tree geometry.
+pub(super) fn checkbox_columns(width: usize, row: &Row, tree: &TreeRow<'_>, spacing: &TextSpacing) -> Option<std::ops::Range<usize>> {
+    row_slots(width, row, tree, spacing).leading_check
 }
 
 /// Reveal an elided file name using Explorer's measurement, starting at the original name column.
 /// `available` is the total row width up to the panel's right edge; markers follow the revealed name.
+/// Return integer columns, preview frame and fractional-column inset for the owning layer.
 pub(super) fn name_preview(
     width: usize,
     available: usize,
     row: &Row,
     tree_row: &TreeRow<'_>,
     spacing: &TextSpacing,
-) -> Option<(std::ops::Range<usize>, Frame)> {
+) -> Option<(std::ops::Range<usize>, Frame, usize)> {
     let metadata = row.file.as_ref()?;
     let slots = row_slots(width, row, tree_row, spacing);
     if slots.name.is_empty() {
         return None;
     }
     let suffix = format!(
-        "{}{}{}{}",
+        "{}{}{}{}{}",
         if metadata.decoration.is_empty() {
             ""
         } else {
@@ -77,9 +98,11 @@ pub(super) fn name_preview(
         metadata.decoration,
         if row.checked.is_some() { " " } else { "" },
         row.checked
-            .map_or("", |checked| if checked { "[x]" } else { "[ ]" })
+            .map_or("", |checked| if checked { "[x]" } else { "[ ]" }),
+        if row.current { " ●" } else { "" }
     );
-    let max_name = available.saturating_sub(slots.name.start + spacing.columns(&suffix) + 1);
+    let inset = if slots.leading_check.is_some() { super::checkbox::ICON_GAP } else { 0 };
+    let max_name = available.saturating_sub(slots.name.start + spacing.columns(&suffix) + 1 + inset.div_ceil(UNITS_PER_COLUMN));
     let mut file = GridFileRow::new(
         Path::new(&metadata.path),
         row.expanded.is_some(),
@@ -87,6 +110,7 @@ pub(super) fn name_preview(
         0..width,
     );
     file.name_columns = slots.name.clone();
+    file.content_inset = inset;
     file.state = FileRowState::Selected;
     let FileRowLabel::Overflow(name) = file.label(spacing, Some(max_name)) else {
         return None;
@@ -99,10 +123,11 @@ pub(super) fn name_preview(
         preview.tint(0, 0, preview_width, tint);
     }
     preview.label(0, 0..name_width, &name, file.ink(), spacing);
-    preview.styled_label(
+    let suffix_text = suffix.strip_suffix('●').unwrap_or(&suffix);
+    let end = preview.styled_label(
         0,
         name_width..preview_width,
-        &suffix,
+        suffix_text,
         TEXT,
         spacing,
         if row.disabled {
@@ -111,7 +136,21 @@ pub(super) fn name_preview(
             LabelStyle::Text
         },
     );
-    Some((slots.name.start..slots.name.start + preview_width, preview))
+    if row.current {
+        preview.styled_label(
+            0,
+            end..preview_width,
+            "●",
+            ACCENT,
+            spacing,
+            if row.disabled {
+                LabelStyle::Dimmed
+            } else {
+                LabelStyle::Text
+            },
+        );
+    }
+    Some((slots.name.start..slots.name.start + preview_width, preview, inset))
 }
 
 /// Draw `row` in `frame` at relative `y` within `width`, supplying file content to `tree_row`'s slot.
@@ -130,13 +169,15 @@ pub(super) fn paint_row(
         return false;
     };
     let RowSlots {
+        leading_check,
         name,
         decoration,
         checkbox,
+        mark,
     } = row_slots(width, row, tree_row, spacing);
     let decoration_width = decoration.len();
     let name_end = name.end;
-    let has_markers = checkbox.is_some() || decoration_width > 0;
+    let has_markers = leading_check.is_some() || checkbox.is_some() || mark.is_some() || decoration_width > 0;
     let slot = tree_row.content_columns(name_end, 6);
     frame.tree_row(y, tree_row, slot, |frame, _| {
         let mut file = GridFileRow::new(
@@ -146,15 +187,18 @@ pub(super) fn paint_row(
             0..width,
         );
         file.name_columns = name;
+        file.content_inset = if leading_check.is_some() { super::checkbox::ICON_GAP } else { 0 };
         file.state = selection.map_or(FileRowState::Normal, FileRowState::selection);
-        file.mark = row.current.then_some(0);
-        if has_markers && name_end < 3 {
+        if has_markers && (name_end < 3 || file.name_columns.is_empty()) {
             // At extreme widths only the status/check state fits; no icon may overlap its labels.
             if let Some(tint) = file.state.tint() {
                 frame.tint(y, 0, width, tint);
             }
         } else {
             frame.file_row(y, &file, spacing, None);
+        }
+        if let (Some(columns), Some(state)) = (leading_check, row.checkbox) {
+            super::checkbox::paint(frame, columns.start, y, state, !row.disabled);
         }
         let style = if row.disabled {
             LabelStyle::Dimmed
@@ -173,6 +217,9 @@ pub(super) fn paint_row(
         }
         if let Some((slot, text)) = checkbox {
             frame.styled_label(y, slot, text, TEXT, spacing, style);
+        }
+        if let Some(slot) = mark {
+            frame.styled_label(y, slot, "●", ACCENT, spacing, style);
         }
     });
     true
@@ -197,6 +244,74 @@ mod tests {
     use nanobug_plugin_sdk::panel::FileRow;
     use std::sync::Arc;
 
+    /// A checked tree's overflow keeps the same quarter-column anchor and stays within the preview area.
+    #[test]
+    fn checkbox_name_preview_retains_fractional_gap_and_right_boundary() {
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        let row = Row {
+            checkbox: Some(nanobug_plugin_sdk::panel::CheckState::Mixed),
+            file: Some(FileRow {
+                path: "src/很长的文件名称-for-comparison.rs".into(), decoration: "M".into(),
+            }),
+            ..Row::default()
+        };
+        let tree = GridTree::from_preorder([(0, 0)]);
+        let (_, tree_row) = tree.visible_rows(0, 1).next().unwrap();
+        let slots = row_slots(24, &row, &tree_row, &spacing);
+        let (columns, _, inset) = name_preview(24, 40, &row, &tree_row, &spacing).unwrap();
+        assert_eq!(columns.start, slots.name.start);
+        assert_eq!(inset, UNITS_PER_COLUMN / 4);
+        assert!(columns.end * UNITS_PER_COLUMN + inset <= 40 * UNITS_PER_COLUMN);
+        assert!(slots.leading_check.unwrap().end < columns.start);
+    }
+
+    /// Selected files use an accent dot after their status, including the full-name overlay.
+    #[test]
+    fn persistent_file_mark_is_trailing_and_separate_from_status() {
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        let row = Row {
+            current: true,
+            file: Some(FileRow {
+                path: "src/a-very-long-selected-file.rs".into(),
+                decoration: "M".into(),
+            }),
+            ..Row::default()
+        };
+        let tree = GridTree::from_preorder([(0, 0)]);
+        let (_, tree_row) = tree.visible_rows(0, 1).next().unwrap();
+        for width in [1, 4, 24, 60] {
+            let slots = row_slots(width, &row, &tree_row, &spacing);
+            assert_eq!(slots.mark, Some(width - 1..width));
+            assert!(slots.name.end <= slots.decoration.start);
+            assert!(slots.checkbox.is_none());
+            let mut frame = Frame::new(width, 1);
+            paint_row(&mut frame, 0, width, &row, &tree_row, None, &spacing);
+            let mut expected = Frame::new(width, 1);
+            expected.label(0, width - 1..width, "●", ACCENT, &spacing);
+            // Width one contains only the dot, even when neither the name nor status can fit.
+            if width == 1 {
+                assert!(frame == expected);
+            }
+        }
+        let (columns, preview, _) = name_preview(24, 90, &row, &tree_row, &spacing).unwrap();
+        let mut expected = Frame::new(columns.len(), 1);
+        expected.set_theme_component(ThemeComponent::ExplorerTree);
+        expected.tint(0, 0, columns.len(), SELECTION);
+        let end = expected.label(
+            0,
+            0..columns.len(),
+            "a-very-long-selected-file.rs",
+            ACCENT,
+            &spacing,
+        );
+        let end = expected.label(0, end..columns.len(), " M ", TEXT, &spacing);
+        expected.label(0, end..columns.len(), "●", ACCENT, &spacing);
+        assert!(
+            preview == expected,
+            "overflow must retain the green dot and full status"
+        );
+    }
+
     /// The transient row reuses Explorer's full-name measurement and keeps Git state visible.
     #[test]
     fn selected_name_preview_preserves_full_name_and_trailing_markers() {
@@ -211,7 +326,7 @@ mod tests {
         };
         let tree = GridTree::from_preorder([(0, 0)]);
         let (_, tree_row) = tree.visible_rows(0, 1).next().unwrap();
-        let (columns, preview) = name_preview(24, 90, &row, &tree_row, &spacing).unwrap();
+        let (columns, preview, _) = name_preview(24, 90, &row, &tree_row, &spacing).unwrap();
         assert_eq!(columns.start, 3);
         let name_width = spacing.columns("很长的文件名称-for-comparison.rs");
         let mut expected = Frame::new(columns.len(), 1);
@@ -239,7 +354,7 @@ mod tests {
             name_preview(24, 15, &row, &tree_row, &spacing).is_none(),
             "no extra space must keep the inline row"
         );
-        let (columns, preview) = name_preview(24, 32, &row, &tree_row, &spacing).unwrap();
+        let (columns, preview, _) = name_preview(24, 32, &row, &tree_row, &spacing).unwrap();
         assert!(columns.end <= 32);
         let mut expected = Frame::new(columns.len(), 1);
         expected.set_theme_component(ThemeComponent::ExplorerTree);
@@ -353,7 +468,7 @@ mod tests {
                     actual.set_theme_component(ThemeComponent::ExplorerTree);
                     for (y, tree_row) in tree.visible_rows(0, body.h) {
                         if tree_row.id() == 0 {
-                            // The project's configured root scrolls with the rest of the tree.
+                            // Explorer's root follows its current scrolling geometry and title style.
                             let slot = tree_row.content_columns(body.w.saturating_sub(1), 6);
                             actual.tree_row(y, &tree_row, slot, |frame, slot| {
                                 frame.label(y, slot, &rows[0].text, crate::ui::theme::GOLD, &spacing);

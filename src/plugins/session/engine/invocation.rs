@@ -93,6 +93,7 @@ impl Engine {
         let canvas_sync = self.canvas_sync_for(key, &event);
         let ui_state = matches!(event, PluginEvent::Open).then(|| self.restore_ui_state(key)).flatten();
         Some(Input {
+            ui: self.ui_grant(key),
             file_changes_contract: self.file_changes_enabled(key).then(|| nanobug_plugin_sdk::files::CONTRACT.into()),
             syntax_highlighting: matches!(&event, PluginEvent::ServiceResult { result }
                 if result.value.as_ref().ok().is_some_and(|value|
@@ -124,6 +125,7 @@ impl Engine {
         timeout: Duration,
     ) {
         let kind = match event {
+            PluginEvent::UiPublication { .. } => CallKind::UiControl,
             PluginEvent::ServiceResult { .. } => CallKind::Service,
             PluginEvent::ServiceCall { .. } => CallKind::PeerService,
             PluginEvent::Command { .. } | PluginEvent::Ui { .. } => CallKind::User,
@@ -149,7 +151,7 @@ impl Engine {
             && self.lifecycle.wanted.contains_key(&key)
             && (matches!(kind, CallKind::Service | CallKind::Continued)
                 || !self.installation.ready_candidates.contains(&key.namespace));
-        let quiet = matches!(kind, CallKind::CanvasPassive(_) | CallKind::Continued);
+        let quiet = matches!(kind, CallKind::CanvasPassive(_) | CallKind::Continued | CallKind::UiControl);
         let passive = matches!(kind, CallKind::CanvasPassive(_));
         if passive
             && self
@@ -176,9 +178,13 @@ impl Engine {
                     | CallKind::Continued
                     | CallKind::PeerService
                     | CallKind::CredentialChange
+                    | CallKind::UiControl
             ))
             && self.is_draining(key.instance.project);
-        let input = self.input(&key, event, kind == CallKind::User);
+        if allowed && !closing && kind == CallKind::User { self.ui_request(&key, &event, id); }
+        let input = if kind == CallKind::UiControl {
+            self.input_with_document(&key, event, false, None)
+        } else { self.input(&key, event, kind == CallKind::User) };
         let sql_generation = self.sql_generation(&key);
         let send = || -> anyhow::Result<()> {
             anyhow::ensure!(
@@ -203,7 +209,7 @@ impl Engine {
             if !settings_ui
                 && !matches!(
                     kind,
-                    CallKind::Service | CallKind::CredentialReply | CallKind::CredentialChange
+                    CallKind::Service | CallKind::CredentialReply | CallKind::CredentialChange | CallKind::UiControl
                 )
             {
                 anyhow::ensure!(
@@ -220,7 +226,7 @@ impl Engine {
             let worker = runtime.worker.as_ref().context("Plugin is recovering")?;
             anyhow::ensure!(
                 runtime.calls.len()
-                    < MAX_RUNTIME_CALLS + usize::from(kind == CallKind::CredentialReply),
+                    < MAX_RUNTIME_CALLS + usize::from(matches!(kind, CallKind::CredentialReply | CallKind::UiControl)),
                 "Plugin is busy"
             );
             let version = if matches!(kind, CallKind::CredentialChange | CallKind::CredentialReply)
@@ -456,6 +462,12 @@ impl Engine {
                 self.changed = true;
             }
             Reply::Error { kind, message, .. } => {
+                // A failed negotiated guest may have trapped mid-mutation. Keep its last frame,
+                // stop control feedback, and require a fresh incarnation on explicit retry.
+                if kind != ErrorKind::Busy && self.ui_publications.contains_key(&key)
+                    && let Some(live) = runtime.instances.get_mut(&call.instance) {
+                    live.failure = Some(message.clone());
+                }
                 if call.kind == CallKind::Open
                     && let Some(live) = runtime.instances.get_mut(&call.instance)
                 {
@@ -467,16 +479,8 @@ impl Engine {
                 if let Some(reply) = call.reply {
                     let _ = reply.try_send(Err(message.clone()));
                 }
-                if !call.kind.is_service() {
-                    // Provider errors can carry values from an invocation. Log its outcome only.
-                    self.log(
-                        namespace,
-                        &format!(
-                            "Module {} · request failed ({kind:?})",
-                            call.instance.module
-                        ),
-                    );
-                }
+                // Include continuation failures, but never provider messages or input data.
+                self.log(namespace, &format!("Module {} · request failed ({kind:?}, continuation={})", call.instance.module, call.kind.is_service()));
             }
             Reply::Result { output, .. } => {
                 let Some(live) = runtime.instances.get_mut(&call.instance) else {
@@ -508,6 +512,16 @@ impl Engine {
                     return;
                 }
                 let mut output = *output;
+                if call.kind == CallKind::UiControl {
+                    // Presentation feedback cannot acknowledge a save, mutate a draft or start
+                    // another business operation. Those results retain their original channel.
+                    output.services.clear();
+                    output.await_service = false;
+                    output.draft_edit = None;
+                    output.ui_state.clear();
+                    output.file_subscriptions = None;
+                    output.document_features = None;
+                }
                 // Definition jumps can open files outside the project. Only the native language
                 // server, under the project's execution grant, supplies locations for that action.
                 output.definitions.clear();
@@ -589,6 +603,7 @@ impl Engine {
                         && live.settings_error.is_none()
                         && let Some(request) = request
                     {
+                        runtime.service_requests = runtime.service_requests.saturating_add(1);
                         let settings_revision = live.last.as_ref().map_or_else(
                             || self.config.settings_revision(key.instance.project),
                             |last| last.4,
@@ -626,15 +641,23 @@ impl Engine {
                 if call.kind != CallKind::User {
                     if let Some(panel) = output.surface.as_mut().and_then(|surface| surface.panel.as_mut()) { panel.open_file = None; }
                 }
+                if let Some(path) = output.open_file.take()
+                    && let Err(error) = self.open_file_intent(&key, runtime.generation, id, path, call.kind == CallKind::User && !rejected_settings) {
+                    output.message = error;
+                }
                 let surface = output.surface.take();
                 let delta = output.canvas_delta.take();
+                let publication = output.ui.take();
+                self.request_ui_maintenance(&key, runtime.generation, output.ui_maintenance, call.kind == CallKind::UiControl);
                 if live.module.interactive && !rejected_settings
                     && !self.installation.ready_candidates.contains(namespace)
                 {
                     self.record_ui_state(&key, std::mem::take(&mut output.ui_state));
                 }
                 if live.module.interactive && (!rejected_settings || live.module.settings_ui) {
-                    match (surface, delta) {
+                    if let Some(publication) = publication {
+                        if surface.is_none() && delta.is_none() { self.publish_ui(&key, runtime.generation, publication, call.kind == CallKind::User); }
+                    } else { match (surface, delta) {
                         (Some(frame), None)
                             if self.installation.ready_candidates.contains(namespace) =>
                         {
@@ -648,7 +671,7 @@ impl Engine {
                         }
                         (Some(_), Some(_)) => self.reject_canvas_delta(&key, runtime.generation),
                         _ => {}
-                    }
+                    } }
                 }
                 if !rejected_settings {
                     for request in std::mem::take(&mut output.services)
@@ -660,6 +683,7 @@ impl Engine {
                         })
                         .take(4)
                     {
+                        runtime.service_requests = runtime.service_requests.saturating_add(1);
                         self.service(
                             key.clone(),
                             runtime.generation,

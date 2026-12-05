@@ -123,6 +123,7 @@ fn input(event: PluginEvent) -> Input {
         ui_state_enabled: false,
         ui_state: None,
         file_changes_contract: None,
+        ui: None,
         native_panel_contract: None,
         open_documents: vec![],
     }
@@ -143,6 +144,42 @@ fn ui() -> PluginEvent {
     PluginEvent::Ui {
         action: "select".into(),
         argument: json!(null),
+    }
+}
+
+/// Large retained scenes use only the negotiated envelope; both old and new guests remain bounded.
+#[test]
+fn negotiated_ui_memory_envelope_does_not_change_ordinary_plugins() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut worker = Worker::start();
+    for (module, negotiated, pages, allowed) in [
+        ("ordinary-large", false, 1280, false),
+        ("ui-large", true, 1280, true),
+        ("ui-over-limit", true, 4096, false),
+    ] {
+        let wasm = temp.path().join(format!("{module}.wasm"));
+        let output = serde_json::to_vec(&Output::default()).unwrap();
+        let encoded = output.iter().map(|byte| format!("\\{byte:02x}")).collect::<String>();
+        let source = format!(r#"(module
+            (memory (export "memory") 1)
+            (data (i32.const 0) "{encoded}")
+            (func (export "nb_alloc") (param i32) (result i32) i32.const 8192)
+            (func (export "nb_free") (param i32 i32))
+            (func (export "nb_run") (param i32 i32) (result i64)
+                i32.const {pages} memory.grow i32.const -1 i32.eq if unreachable end
+                i64.const {}))"#, output.len());
+        std::fs::write(&wasm, wat::parse_str(source).unwrap()).unwrap();
+        let mut value = input(PluginEvent::Open);
+        if negotiated {
+            value.ui = Some(nanobug_plugin_sdk::ui::Grant {
+                contract: nanobug_plugin_sdk::ui::CONTRACT.into(), session: 1,
+                surfaces: vec![], guards: vec![],
+            });
+        }
+        let reply = worker.request(Request::Open {
+            id: 1, instance: instance(module), wasm, input: Box::new(value), interactive: true,
+        });
+        assert_eq!(matches!(reply, Reply::Result { .. }), allowed, "{module}: {reply:?}");
     }
 }
 

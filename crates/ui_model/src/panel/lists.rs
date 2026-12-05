@@ -41,9 +41,12 @@ impl Baseline {
         let memory =
             rows_bytes(&rows) + ids.capacity() * size_of::<usize>() + index_bytes(&svg_keys);
         let wire = wire_size(&rows)?;
-        let plain_header = rows
-            .iter()
-            .any(|row| row.file.is_some() || row.icon.is_some() || row.svg_icon.is_some());
+        let plain_header = rows.iter().any(|row| {
+            row.file.is_some()
+                || row.icon.is_some()
+                || row.svg_icon.is_some()
+                || row.checkbox.is_some()
+        });
         Ok(Self {
             revision,
             rows: Arc::new(rows),
@@ -81,9 +84,12 @@ impl Baseline {
         let wire = self.wire + wire_size(&suffix)? - 2
             + usize::from(!self.rows.is_empty() && !suffix.is_empty());
         let plain_header = self.plain_header
-            || suffix
-                .iter()
-                .any(|row| row.file.is_some() || row.icon.is_some() || row.svg_icon.is_some());
+            || suffix.iter().any(|row| {
+                row.file.is_some()
+                    || row.icon.is_some()
+                    || row.svg_icon.is_some()
+                    || row.checkbox.is_some()
+            });
         let mut rows = self.rows.as_ref().clone();
         // Fixed-size pages must not double retained row capacity near the memory ceiling.
         rows.reserve_exact(suffix.len());
@@ -250,7 +256,7 @@ impl ListSnapshotCache {
                     &resolved.svg_icons,
                 )?;
                 expanded_wire = expanded_wire.saturating_add(previous.wire + 64);
-                *rows = previous.rows.as_ref().clone();
+                *rows = previous.rows.clone().into();
                 snapshot.retain_rows = false;
             } else if let Some(base) = snapshot.append_from.take() {
                 let previous = staged
@@ -261,7 +267,8 @@ impl ListSnapshotCache {
                         "Native list append baseline is stale; reload the list".to_owned()
                     })?;
                 expanded_wire = expanded_wire.saturating_add(previous.wire + 64);
-                let baseline = previous.appended(snapshot.revision, std::mem::take(rows))?;
+                let baseline =
+                    previous.appended(snapshot.revision, std::mem::take(rows).into_inner())?;
                 baseline.validate_context(
                     selected.as_deref(),
                     header.is_empty(),
@@ -269,27 +276,60 @@ impl ListSnapshotCache {
                 )?;
                 validate_expanded |=
                     baseline.plain_header || is_expanded_boundary(&resolved.layout, &pane.id);
-                *rows = baseline.rows.as_ref().clone();
+                *rows = baseline.rows.clone().into();
                 staged.panes.insert(pane.id.clone(), baseline);
             } else if let Some(previous) = staged.panes.get(&pane.id)
                 && snapshot.revision <= previous.revision
             {
-                if snapshot.revision != previous.revision || rows != previous.rows.as_ref() {
+                if snapshot.revision != previous.revision || !rows.iter().eq(previous.rows.iter())
+                {
                     return Err("Native list row revision was reused for different content or moved backwards".into());
                 }
             } else {
                 staged.panes.insert(
                     pane.id.clone(),
-                    Baseline::new(snapshot.revision, rows.clone())?,
+                    Baseline::new(snapshot.revision, rows.to_vec())?,
                 );
+            }
+            if !snapshot.row_states.is_empty() {
+                for (index, state) in &snapshot.row_states {
+                    let row = rows
+                        .get_mut(*index)
+                        .ok_or("Native row state does not identify a baseline row")?;
+                    row.current = state.current;
+                    if let Some(checkbox) = state.checkbox {
+                        if row.checkbox.is_none() {
+                            return Err("Native checkbox state requires a baseline checkbox".into());
+                        }
+                        row.checkbox = Some(checkbox);
+                    }
+                    if let Some(decoration) = &state.decoration {
+                        let file = row
+                            .file
+                            .as_mut()
+                            .ok_or("Native row decorations require a file row")?;
+                        if decoration.len() > 256 {
+                            return Err(
+                                "Native file annotations need at most 256 bytes without controls"
+                                    .into(),
+                            );
+                        }
+                        file.decoration.clone_from(decoration);
+                    }
+                }
             }
             if !snapshot.collapsed.is_empty() {
                 project_tree(rows, &snapshot.collapsed)?;
-                projected.push(pane.id.clone());
                 validate_expanded = true;
             }
+            if !snapshot.collapsed.is_empty() || !snapshot.row_states.is_empty() {
+                projected.push(pane.id.clone());
+                // Checkbox/decoration overrides cannot change validated row geometry or identities.
+                // Raw override bytes plus cached baseline bytes bound their expanded wire size.
+                validate_expanded |= is_expanded_boundary(&resolved.layout, &pane.id);
+            }
         }
-        // The display subset must not claim the immutable identity of its complete source tree.
+        // Projected states/subsets must not claim the immutable identity of their source rows.
         for id in projected {
             resolved.list_snapshots.remove(&id);
         }
@@ -313,7 +353,10 @@ impl ListSnapshotCache {
 }
 
 /// Apply directory folds to a full preorder tree; invalid IDs and hidden selections remain errors.
-fn project_tree(rows: &mut Vec<Row>, collapsed: &[String]) -> Result<(), String> {
+pub(super) fn project_tree(rows: &mut super::Rows, collapsed: &[String]) -> Result<(), String> {
+    if collapsed.is_empty() {
+        return Ok(());
+    }
     super::validate_file_rows(rows, &[])?;
     let folders: BTreeSet<_> = rows
         .iter()
@@ -744,7 +787,7 @@ mod tests {
                     id: "sibling".into(),
                     ..Default::default()
                 },
-            ];
+            ].into();
         }
         value
     }
@@ -856,13 +899,14 @@ mod tests {
                 on_focus: None,
                 content: Content::List {
                     rows: if retained {
-                        vec![]
+                        vec![].into()
                     } else {
                         vec![Row {
                             id: "one".into(),
                             text: "message".into(),
                             ..Default::default()
                         }]
+                        .into()
                     },
                     header: vec![],
                     selected: Some("one".into()),
@@ -933,6 +977,100 @@ mod tests {
         closing.closed = true;
         cache.resolve(&mut closing).unwrap();
         assert!(cache.resolve(&mut panel(2, true)).is_err());
+    }
+
+    /// Clearing a live mark restores immutable state; malformed updates leave the cache intact.
+    #[test]
+    fn compact_row_states_project_and_clear_without_replacing_baselines() {
+        let mut cache = ListSnapshotCache::default();
+        let mut base = panel(1, false);
+        let Content::List { rows, .. } = &mut base.panes[0].content else {
+            panic!()
+        };
+        rows[0].file = Some(super::super::FileRow {
+            path: "file.rs".into(),
+            decoration: "M".into(),
+        });
+        rows[0].checkbox = Some(super::super::CheckState::Unchecked);
+        cache.resolve(&mut base).unwrap();
+        let memory = cache.memory_bytes();
+        let mut marked = panel(1, true);
+        marked
+            .list_snapshots
+            .get_mut("history")
+            .unwrap()
+            .row_states
+            .insert(
+                0,
+                super::super::ListRowState {
+                    current: true,
+                    decoration: Some("M [2处]".into()),
+                    checkbox: Some(super::super::CheckState::Mixed),
+                },
+            );
+        let raw: Panel = serde_json::from_value(serde_json::to_value(&marked).unwrap()).unwrap();
+        let encoded = serde_json::to_string(&raw).unwrap();
+        marked = serde_json::from_str(&encoded).unwrap();
+        cache.resolve(&mut marked).unwrap();
+        assert!(!marked.list_snapshots.contains_key("history"));
+        let Content::List { rows, .. } = &marked.panes[0].content else {
+            panic!()
+        };
+        assert!(rows[0].current);
+        assert_eq!(rows[0].checkbox, Some(super::super::CheckState::Mixed));
+        assert_eq!(rows[0].file.as_ref().unwrap().decoration, "M [2处]");
+        assert_eq!(cache.memory_bytes(), memory);
+        let mut invalid = raw;
+        invalid
+            .list_snapshots
+            .get_mut("history")
+            .unwrap()
+            .row_states
+            .insert(999, Default::default());
+        let before = serde_json::to_value(&invalid).unwrap();
+        assert!(cache.resolve(&mut invalid).is_err());
+        assert_eq!(serde_json::to_value(&invalid).unwrap(), before);
+        let mut oversized = panel(1, true);
+        oversized
+            .list_snapshots
+            .get_mut("history")
+            .unwrap()
+            .row_states
+            .insert(
+                0,
+                super::super::ListRowState {
+                    decoration: Some("x".repeat(257)),
+                    ..Default::default()
+                },
+            );
+        assert!(
+            cache.resolve(&mut oversized).is_err(),
+            "compact updates retain file annotation limits"
+        );
+        let mut cleared = panel(1, true);
+        cache.resolve(&mut cleared).unwrap();
+        let Content::List { rows, .. } = &cleared.panes[0].content else {
+            panic!()
+        };
+        assert!(!rows[0].current);
+        assert_eq!(rows[0].checkbox, Some(super::super::CheckState::Unchecked));
+        assert_eq!(rows[0].file.as_ref().unwrap().decoration, "M");
+        assert!(super::super::accepts_contract(
+            super::super::CONTRACT,
+            super::super::PLACEHOLDER_CONTRACT
+        ));
+        assert!(!super::super::accepts_contract(
+            super::super::PLACEHOLDER_CONTRACT,
+            super::super::CONTRACT
+        ));
+        assert!(super::super::accepts_contract(
+            super::super::CONTRACT,
+            super::super::ROW_STATES_CONTRACT
+        ));
+        assert!(!super::super::accepts_contract(
+            super::super::ROW_STATES_CONTRACT,
+            super::super::CONTRACT
+        ));
     }
 
     #[test]

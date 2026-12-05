@@ -297,14 +297,40 @@ impl History {
         restored
     }
 
-    /// Keep the same snapshot count and approximate byte budget as ordinary undo.
+    /// Evict oldest branches within the budget, preserving the nearest active undo/redo boundary.
     fn trim(&mut self) {
         while self.entries.len() > 2 && (self.entries.len() > 129 || self.bytes > 16 * 1024 * 1024)
         {
-            let oldest = self.entries.keys().copied().find(|&id| id != self.current);
+            // Repeated edit/undo can keep the original root as the immediate parent for years.
+            // Its creation ID is old, but deleting it here would erase the latest undo operation.
+            let current = &self.entries[&self.current];
+            let neighbor = current
+                .parent
+                .filter(|id| self.entries.contains_key(id))
+                .or_else(|| current.child.filter(|id| self.entries.contains_key(id)));
+            let oldest = self
+                .entries
+                .keys()
+                .copied()
+                .find(|&id| id != self.current && Some(id) != neighbor);
             let Some(oldest) = oldest else { break };
             let evicted = self.entries.remove(&oldest).expect("oldest history entry");
             self.bytes -= evicted.snapshot.map_or(0, |snapshot| snapshot.text.len());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Document;
+    #[test]
+    fn branch_eviction_keeps_the_most_recent_undo_after_repeated_rewinds() {
+        let mut doc = Document::new("baseline");
+        for n in 0..260 {
+            doc.replace(0..doc.text.len(), &format!("change {n}"), true);
+            doc.undo(false);
+            assert_eq!(doc.text, "baseline", "latest undo was evicted at {n}");
+            assert!(doc.history.entries.len() <= 129);
         }
     }
 }

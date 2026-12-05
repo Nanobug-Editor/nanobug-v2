@@ -653,6 +653,7 @@ impl Workspace {
     /// Paint the hint in `area`, attaching footer hit targets through `cx`.
     pub(super) fn sequence_hint_element(&self, area: Rect, cx: &Context<Self>) -> impl IntoElement {
         let bounds = area.pixels(self.metrics);
+        let scope = self.shell_stamp();
         let mut hint = div()
             .id("sequence-hint")
             .absolute()
@@ -697,7 +698,9 @@ impl Workspace {
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |workspace, _, window, cx| {
-                            workspace.activate_leader_entry(menu.prefix, &entry.key, window, cx);
+                            if workspace.shell_action_is_current(&scope) {
+                                workspace.activate_leader_entry(menu.prefix, &entry.key, window, cx);
+                            }
                             cx.stop_propagation();
                         })),
                 );
@@ -729,6 +732,7 @@ impl Workspace {
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |workspace, _, window, cx| {
+                            if !workspace.shell_action_is_current(&scope) { cx.stop_propagation(); return; }
                             let key = char::from(key).to_string();
                             workspace.key_down(
                                 &KeyDownEvent {
@@ -775,6 +779,7 @@ impl Workspace {
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |workspace, _, window, cx| {
+                        if !workspace.shell_action_is_current(&scope) { cx.stop_propagation(); return; }
                         workspace.apply_hint_control(control, cx);
                         workspace.sync_text_input(window, cx);
                         cx.stop_propagation();

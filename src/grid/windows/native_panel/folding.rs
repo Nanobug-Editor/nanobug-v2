@@ -1,0 +1,323 @@
+//! Host-owned comparison folds: immutable alignment stays in the frame; input changes only views.
+
+use super::*;
+use nanobug_plugin_sdk::panel::UnchangedFolding;
+use std::ops::Range;
+
+#[cfg(test)]
+mod tests;
+
+/// One immutable comparison generation and its local fold choices, shared by every source pane.
+pub(super) struct FoldGroup {
+    columns: Vec<(String, String, u64)>,
+    options: UnchangedFolding,
+    ranges: Vec<Range<usize>>,
+    closed: Vec<bool>,
+}
+
+impl NativePanel {
+    /// Let the workspace detect a local row-projection change without inspecting fold state.
+    pub(in crate::grid) fn comparison_view_revision(&self) -> u64 {
+        self.comparison_view_revision
+    }
+
+    /// Rebuild candidates only for changed source identities; retained guest updates reuse the cache.
+    pub(super) fn refresh_comparison_folding(&mut self) {
+        let mut candidates = BTreeMap::<String, Vec<(String, String, u64)>>::new();
+        for pane in &self.frame.panes {
+            if let Content::Text { document } = &pane.content
+                && let Some(group) = &document.presentation.scroll_group
+            {
+                candidates.entry(group.clone()).or_default().push((
+                    pane.id.clone(),
+                    document.id.clone(),
+                    document.revision,
+                ));
+            }
+        }
+        let mut previous = std::mem::take(&mut self.fold_groups);
+        for (name, columns) in candidates {
+            let Some(options) = self.fold_options(&columns) else {
+                continue;
+            };
+            let old = previous.remove(&name);
+            if old
+                .as_ref()
+                .is_some_and(|old| old.columns == columns && old.options == options)
+            {
+                self.fold_groups.insert(name, old.unwrap());
+                continue;
+            }
+            let ranges = self.unchanged_ranges(&columns, options.context);
+            let folded = !self.expanded_groups.contains(&name);
+            if folded {
+                self.folded_groups.insert(name.clone());
+            }
+            let closed = vec![folded; ranges.len()];
+            self.fold_groups.insert(
+                name.clone(),
+                FoldGroup {
+                    columns,
+                    options,
+                    ranges,
+                    closed,
+                },
+            );
+            self.apply_comparison_folding(&name, false);
+        }
+    }
+
+    /// Require matching declarations on all immutable, equally aligned columns in a group.
+    fn fold_options(&self, columns: &[(String, String, u64)]) -> Option<UnchangedFolding> {
+        if columns.len() < 2 {
+            return None;
+        }
+        let mut options = None;
+        let mut rows = None;
+        for (id, _, _) in columns {
+            let pane = self.frame.panes.iter().find(|pane| &pane.id == id)?;
+            let Content::Text { document } = &pane.content else {
+                return None;
+            };
+            let declaration = document.presentation.unchanged_folding.as_ref()?;
+            let mut previous = None;
+            let ordered = document.presentation.rows.iter().flatten().all(|line| {
+                let ordered = previous.is_none_or(|previous| *line == previous + 1);
+                previous = Some(*line);
+                ordered
+            });
+            if !document.read_only
+                || document.presentation.rows.is_empty()
+                || !ordered
+                || options
+                    .as_ref()
+                    .is_some_and(|options| options != declaration)
+                || rows.is_some_and(|rows| rows != document.presentation.rows.len())
+            {
+                return None;
+            }
+            options = Some(declaration.clone());
+            rows = Some(document.presentation.rows.len());
+        }
+        options
+    }
+
+    /// Intersect unmarked real rows in `columns`, keeping `context` rows at both ends of every run.
+    fn unchanged_ranges(
+        &self,
+        columns: &[(String, String, u64)],
+        context: usize,
+    ) -> Vec<Range<usize>> {
+        let mut equal = Vec::new();
+        for (id, _, _) in columns {
+            let pane = self.frame.panes.iter().find(|pane| &pane.id == id).unwrap();
+            let Content::Text { document } = &pane.content else {
+                unreachable!()
+            };
+            let lines = self.panes[id]
+                .editor
+                .as_ref()
+                .unwrap()
+                .vim()
+                .doc
+                .starts
+                .len();
+            let mut changed = vec![false; lines];
+            for mark in &document.presentation.marks {
+                changed[mark.start..mark.end].fill(true);
+            }
+            if equal.is_empty() {
+                equal.resize(document.presentation.rows.len(), true);
+            }
+            for (equal, line) in equal.iter_mut().zip(&document.presentation.rows) {
+                *equal &= line.is_some_and(|line| !changed[line]);
+            }
+        }
+        let mut ranges = Vec::new();
+        let mut start = 0;
+        while start < equal.len() {
+            if !equal[start] {
+                start += 1;
+                continue;
+            }
+            let end = start + equal[start..].iter().take_while(|equal| **equal).count();
+            if end - start > context.saturating_mul(2) + 1 {
+                ranges.push(start + context..end - context);
+            }
+            start = end;
+        }
+        ranges
+    }
+
+    /// Translate shared display ranges to each document and apply them without changing text/revisions.
+    fn apply_comparison_folding(&mut self, name: &str, skip_focus: bool) {
+        let Some(group) = self.fold_groups.get(name) else {
+            return;
+        };
+        self.comparison_view_revision = self.comparison_view_revision.wrapping_add(1);
+        // Remap the focused source first. A spacer may have different nearest real rows in
+        // its peers; sharing this display anchor keeps their next animation origins aligned.
+        let mut top = None;
+        for (id, _, _) in group
+            .columns
+            .iter()
+            .filter(|(id, _, _)| id == &self.focus)
+            .chain(group.columns.iter().filter(|(id, _, _)| id != &self.focus))
+        {
+            if skip_focus && id == &self.focus {
+                top = self
+                    .panes
+                    .get(id)
+                    .and_then(|pane| pane.editor.as_ref())
+                    .map(|editor| editor.buffer().scroll.y().target());
+                continue;
+            }
+            let pane = self.frame.panes.iter().find(|pane| &pane.id == id).unwrap();
+            let Content::Text { document } = &pane.content else {
+                unreachable!()
+            };
+            let rows = &document.presentation.rows;
+            let folds: Vec<_> = group
+                .ranges
+                .iter()
+                .zip(&group.closed)
+                .map(|(range, closed)| {
+                    (
+                        rows[range.start].unwrap()..rows[range.end - 1].unwrap() + 1,
+                        *closed,
+                    )
+                })
+                .collect();
+            if let Some(editor) = self.panes.get_mut(id).and_then(|pane| pane.editor.as_mut()) {
+                editor.set_comparison_folds(&folds, top);
+                top.get_or_insert(editor.buffer().scroll.y().target());
+            }
+        }
+    }
+
+    /// Consume the declared `key` in the focused comparison, toggling all its unchanged runs together.
+    pub(super) fn comparison_fold_key(
+        &mut self,
+        key: &str,
+        spacing: &TextSpacing,
+        now: f64,
+    ) -> bool {
+        // Empty/loading documents still declare the shortcut and group. Their lack of ranges
+        // must not prevent changing or remembering the preference for the next loaded file.
+        let name = self.frame.panes.iter().find_map(|pane| {
+            let Content::Text { document } = &pane.content else {
+                return None;
+            };
+            (pane.id == self.focus
+                && document.read_only
+                && document
+                    .presentation
+                    .unchanged_folding
+                    .as_ref()
+                    .is_some_and(|options| options.key == key))
+            .then(|| document.presentation.scroll_group.clone())
+            .flatten()
+        });
+        let Some(name) = name else {
+            return false;
+        };
+        let close = self.expanded_groups.remove(&name);
+        if close {
+            self.folded_groups.insert(name.clone());
+        } else {
+            self.folded_groups.remove(&name);
+            self.expanded_groups.insert(name.clone());
+        }
+        if let Some(group) = self.fold_groups.get_mut(&name) {
+            group.closed.fill(close);
+        }
+        self.difference_prefix = None;
+        self.apply_comparison_folding(&name, false);
+        self.advance(spacing, ScrollInput::Reveal, ScrollInput::Advance, now);
+        // Revealing a caret outside the expanded viewport can rebase only the focused spring.
+        // Complete this structural remap at one final top before the next frame is published.
+        if let Some(top) = self
+            .editor()
+            .map(|editor| editor.buffer().scroll.y().target())
+        {
+            for (id, _, _) in self
+                .fold_groups
+                .get(&name)
+                .into_iter()
+                .flat_map(|group| &group.columns)
+            {
+                if let Some(editor) = self.panes.get_mut(id).and_then(|pane| pane.editor.as_mut()) {
+                    editor.rebase_comparison_top(top, now);
+                }
+            }
+        }
+        true
+    }
+
+    /// Propagate Vim fold/search reveals from the input owner to its aligned peers before rendering.
+    pub(super) fn synchronize_comparison_folds(&mut self) {
+        if let Some(editor) = self.editor_mut() {
+            editor.refresh_native_folds();
+        }
+        let Some((name, group)) = self
+            .fold_groups
+            .iter_mut()
+            .find(|(_, group)| group.columns.iter().any(|(id, _, _)| id == &self.focus))
+        else {
+            return;
+        };
+        let pane = self
+            .frame
+            .panes
+            .iter()
+            .find(|pane| pane.id == self.focus)
+            .unwrap();
+        let Content::Text { document } = &pane.content else {
+            return;
+        };
+        let Some(editor) = self
+            .panes
+            .get(&self.focus)
+            .and_then(|pane| pane.editor.as_ref())
+        else {
+            return;
+        };
+        let mut changed = false;
+        for (range, closed) in group.ranges.iter().zip(&mut group.closed) {
+            let next = editor
+                .vim()
+                .doc
+                .folded_at(document.presentation.rows[range.start].unwrap());
+            changed |= next != *closed;
+            *closed = next;
+        }
+        let name = name.clone();
+        if changed {
+            self.apply_comparison_folding(&name, true);
+        }
+    }
+
+    /// Persist the user's group preference even when no foldable source is currently published.
+    pub(super) fn folded_comparison_groups(&self) -> BTreeSet<String> {
+        self.folded_groups.clone()
+    }
+
+    /// Restore saved group choices before navigation; old snapshots without an explicit expansion fold.
+    pub(super) fn restore_comparison_folding(
+        &mut self,
+        names: &BTreeSet<String>,
+        expanded: &BTreeSet<String>,
+    ) {
+        self.folded_groups.clone_from(names);
+        self.expanded_groups.clone_from(expanded);
+        self.folded_groups.retain(|name| !expanded.contains(name));
+        for name in self.fold_groups.keys().cloned().collect::<Vec<_>>() {
+            let closed = !expanded.contains(&name);
+            if closed {
+                self.folded_groups.insert(name.clone());
+            }
+            self.fold_groups.get_mut(&name).unwrap().closed.fill(closed);
+            self.apply_comparison_folding(&name, false);
+        }
+    }
+}

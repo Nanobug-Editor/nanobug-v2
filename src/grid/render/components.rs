@@ -20,6 +20,25 @@ use crate::ui::{
 use std::{borrow::Cow, ops::Range};
 
 impl Frame {
+    /// Place a Canvas `checkbox` at `(column, row)` in its reserved two-column slot.
+    pub(in crate::grid) fn checkbox(&mut self, column: usize, row: usize,
+        checkbox: crate::ui::components::grid_checkbox::GridCheckbox) {
+        if self.rows.get(row).is_some_and(|line| column.saturating_add(
+            crate::ui::components::grid_checkbox::GridCheckbox::COLUMNS) <= line.cells.len()) {
+            self.checkboxes.push((column, row, checkbox));
+        }
+    }
+
+    /// Build paths for only the visible controls using the same cell bounds in both renderers.
+    pub(super) fn checkbox_paths(&self, origin: gpui::Point<gpui::Pixels>, metrics: super::Metrics)
+        -> impl Iterator<Item = (gpui::Path<gpui::Pixels>, crate::ui::components::grid_checkbox::GridCheckbox)> + '_ {
+        self.checkboxes.iter().filter_map(move |&(column, row, checkbox)| {
+            let area = gpui::Bounds::new(origin + gpui::point(gpui::px(column as f32 * metrics.cw), gpui::px(row as f32 * metrics.lh)),
+                gpui::size(gpui::px(metrics.cw * crate::ui::components::grid_checkbox::GridCheckbox::COLUMNS as f32), gpui::px(metrics.lh)));
+            checkbox.path(area, metrics.font_size).map(|path| (path, checkbox))
+        })
+    }
+
     /// Draw complete hints with the footer's label and separator inks at half opacity.
     pub(in crate::grid) fn key_hints(
         &mut self,
@@ -82,11 +101,11 @@ impl Frame {
         }
         let icon = row.icon_column();
         if row.columns.contains(&icon) {
-            self.icon(icon, y, row.icon.clone());
+            self.inset_icon(icon, y, row.icon.clone(), row.content_inset);
         }
         match row.label(spacing, overflow_width) {
             FileRowLabel::Inline(name) => {
-                self.label(y, row.name_columns.clone(), &name, row.ink(), spacing);
+                self.inset_label(y, row.name_columns.clone(), row.content_inset, &name, row.ink(), spacing, LabelStyle::Text);
                 None
             }
             FileRowLabel::Overflow(name) => Some(name),
@@ -134,9 +153,23 @@ impl Frame {
         ink: u32,
         spacing: &TextSpacing,
     ) {
+        self.button_enabled(row, button, ink, spacing, true);
+    }
+
+    /// Disabled buttons retain mnemonic underlines while all caption spans use half opacity.
+    pub(in crate::grid) fn button_enabled<A>(
+        &mut self,
+        row: usize,
+        button: &crate::ui::components::grid_button_row::BorrowedButtonSlot<'_, A>,
+        ink: u32,
+        spacing: &TextSpacing,
+        enabled: bool,
+    ) {
         let mut start = button.columns.start;
         for (text, style) in button.caption.spans() {
-            start = self.styled_label(row, start..button.columns.end, text, ink, spacing, style);
+            start = self.place_label(row, start..button.columns.end, text, spacing, style, |_| {
+                super::CellPaint::new(ink, 0, !enabled)
+            });
         }
     }
 
@@ -167,6 +200,35 @@ mod tests {
     use crate::ui::{components::grid_file_row::FileRowState, theme::CURRENT};
     use gpui::{FontId, NoopTextSystem};
     use std::{path::Path, sync::Arc};
+
+    /// Both locales keep mnemonic spans underlined when the entire disabled caption is dimmed.
+    #[test]
+    fn disabled_buttons_dim_all_spans_without_losing_mnemonics() {
+        use crate::ui::{
+            components::grid_button_row::{BorrowedButtonRow, ButtonAlign},
+            mnemonic::BorrowedMnemonic,
+        };
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        for text in ["&Commit", "提交(&C)"] {
+            let buttons = BorrowedButtonRow::new([(0, BorrowedMnemonic::parse(text))]);
+            let slot = &buttons.slots(0..40, ButtonAlign::Start, 1, &spacing)[0];
+            for enabled in [false, true] {
+                let mut frame = Frame::new(40, 1);
+                frame.button_enabled(0, slot, TEXT, &spacing, enabled);
+                assert!(
+                    frame.labels[0]
+                        .iter()
+                        .any(|label| label.style == LabelStyle::Key)
+                );
+                assert!(
+                    frame.labels[0]
+                        .iter()
+                        .flat_map(|label| &label.text.cells)
+                        .all(|cell| cell.paint.dimmed == !enabled)
+                );
+            }
+        }
+    }
 
     /// Text-only slots draw no implicit file content, and connectors never enter the slot.
     #[test]
@@ -237,5 +299,25 @@ mod tests {
         assert_eq!(frame.icons.len(), 2);
         assert!(frame.labels[2].is_empty());
         assert_eq!(frame.rows[2].cells[11].text, " ");
+    }
+
+    /// Fractional leading space moves both icon and name without writing into the status column.
+    #[test]
+    fn file_row_half_column_inset_keeps_elision_inside_the_name_slot() {
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        let mut row = GridFileRow::new(Path::new("a\u{301}文-very-long.rs"), false, false, 0..16);
+        row.name_columns = 5..13;
+        row.content_inset = UNITS_PER_COLUMN / 2;
+        let mut frame = Frame::new(16, 1);
+        frame.file_row(0, &row, &spacing, None);
+        frame.label(0, 14..16, "M", TEXT, &spacing);
+        assert_eq!(frame.icons[0].column, 3);
+        assert_eq!(frame.icons[0].offset_x, (UNITS_PER_COLUMN / 2) as isize);
+        let name = &frame.labels[0][0];
+        assert_eq!(name.x, 5 * UNITS_PER_COLUMN + UNITS_PER_COLUMN / 2);
+        assert!(name.x + name.width() <= 13 * UNITS_PER_COLUMN);
+        let text = name.text.cells.iter().map(|cell| cell.text.as_str()).collect::<String>();
+        assert!(text.starts_with("a\u{301}文") && text.ends_with('…'));
+        assert_eq!(frame.labels[0][1].x, 14 * UNITS_PER_COLUMN);
     }
 }
