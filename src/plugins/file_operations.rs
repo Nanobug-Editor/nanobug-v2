@@ -28,6 +28,8 @@ pub struct FileContents {
 }
 
 impl FileContents {
+    /// Stable checksum for immutable file-operation proposals.
+    pub fn sha256(&self)->String{self.sha256.iter().map(|byte|format!("{byte:02x}")).collect()}
     /// Record the expected contents of a proposed new file.
     pub fn from_bytes(data: &[u8]) -> Self {
         Self {

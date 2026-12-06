@@ -29,11 +29,16 @@ impl NativePanel {
 
     /// Build callback context without confusing cursor selection and persistent checks.
     pub(super) fn argument(&self, action: &str, supplied: Value) -> Value {
-        self.callback_argument(supplied, !self.frame.metadata_actions.iter().any(|id| id == action))
+        let mut argument=self.callback_argument(supplied, !self.frame.metadata_actions.iter().any(|id| id == action));
+        if self.frame.panes.iter().find(|pane|pane.id==self.focus).is_some_and(|pane|
+            pane.bindings.iter().any(|binding|binding.key=="ContextMenu" && binding.action==action)) {
+            self.attach_selection(&mut argument);
+        }
+        argument
     }
 
     /// Include source text only for content actions; read-only navigation needs bounded metadata.
-    fn callback_argument(&self, supplied: Value, include_text: bool) -> Value {
+    pub(super) fn callback_argument(&self, supplied: Value, include_text: bool) -> Value {
         let mut argument = supplied.as_object().cloned().unwrap_or_default();
         argument.insert("pane".into(), self.focus.clone().into());
         argument.insert("focus".into(), self.focus().into());
@@ -74,7 +79,7 @@ impl NativePanel {
     }
 
     /// Handle native pane keys; editor modal commands run before pane commands where applicable.
-    pub(in crate::grid) fn key(
+    pub(super) fn key_inner(
         &mut self,
         key: &Keystroke,
         spacing: &TextSpacing,
@@ -83,6 +88,14 @@ impl NativePanel {
     ) -> Vec<Effect> {
         self.list_press = None;
         let token = key_token(key);
+        if token=="Ctrl+s" && self.panes.get(&self.focus).is_some_and(|state|state.bound_handle.is_some())
+            && self.frame.panes.iter().any(|pane|pane.id==self.focus && matches!(&pane.content,Content::Text{document} if !document.read_only)) {
+            if self.locked_panes.contains(&self.focus) { return Vec::new(); }
+            let result=self.editor_mut().map(|editor|editor.save(0,None,false));
+            if let Some(Err(error))=result {self.error=Some(format!("保存失败：{error:#}"));}
+            return Vec::new();
+        }
+        if self.context_open() { return self.context_key(&token, spacing, now); }
         if self.menu_open() {
             let menu = self.frame.menu.as_ref().unwrap();
             if let Some(item) = menu
@@ -253,6 +266,7 @@ impl NativePanel {
         }
         if normal {
             if let Some(binding) = pane.bindings.iter().find(|binding| binding.key == token) {
+                if binding.action=="@comparison-append" {self.apply_nearest_hunk(true);return Vec::new();}
                 return vec![Effect::Action {
                     pane: pane.id.clone(),
                     action: binding.action.clone(),
@@ -275,6 +289,10 @@ impl NativePanel {
                 let revision = editor.vim().doc.revision;
                 let yank = editor.register().yank_revision();
                 let result = editor.key(key, area, spacing, directory, false);
+                if self.frame.panes.iter().any(|pane|pane.id==self.focus && matches!(&pane.content,Content::Text{document} if document.binding.is_some() && !document.read_only))
+                    && result.as_ref().is_some_and(|result|matches!(result.edit.action,nanobug::vim::Action::Save(None))) {
+                    if let Err(error)=editor.save(0,None,false){self.error=Some(format!("保存失败：{error:#}"));}
+                }
                 let rows = result
                     .as_ref()
                     .and_then(|result| result.view_top)
@@ -473,6 +491,7 @@ impl NativePanel {
             return effects;
         }
         let (x, y) = metrics.cell(position);
+        if self.context_open() { return self.context_press(position, metrics, spacing); }
         if self.menu_open() {
             let area = self.menu_area();
             if area.contains(x, y) && y > area.y && y < area.y + area.h - 1 {
@@ -503,6 +522,7 @@ impl NativePanel {
             }
             return Vec::new();
         }
+        if self.hunk_press(x,y){return Vec::new();}
         let Some(id) = self.pane_at(x, y) else {
             return Vec::new();
         };
@@ -637,7 +657,7 @@ pub(super) fn difference_starts(marks: &[nanobug_plugin_sdk::panel::LineMark]) -
 }
 
 /// Shared command notation for plugin bindings and native Vim keys.
-fn key_token(key: &Keystroke) -> String {
+pub(super) fn key_token(key: &Keystroke) -> String {
     if key.modifiers.alt {
         return format!("{}Alt+{}{}", if key.modifiers.control { "Ctrl+" } else { "" },
             if key.modifiers.shift { "Shift+" } else { "" }, key.key);

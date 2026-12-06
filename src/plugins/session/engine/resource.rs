@@ -80,6 +80,10 @@ impl Engine {
                 .or_default()
                 .layout_queue_bytes += measurement_bytes(&request.lines, &request.prepared);
         }
+        for request in self.view.repository_tools.values() {
+            by_scope.entry(request.owner.clone()).or_default().layout_queue_bytes += request.stdin.len()
+                + request.root.as_os_str().len()*2 + request.args.iter().map(String::len).sum::<usize>();
+        }
         for (key, bytes) in self.requests.pending_measurements.values() {
             by_scope.entry(key.clone()).or_default().layout_queue_bytes += bytes;
         }

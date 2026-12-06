@@ -3,6 +3,16 @@
 use super::*;
 
 impl Panel {
+    /// Opening a menu may follow a cursor acknowledgement, but must retain the exact row snapshot.
+    pub fn validated_row_menu(&self, pane: &str, action: &str, argument: &Value) -> bool {
+        !self.closed && self.panes.iter().find(|entry| entry.id == pane).is_some_and(|entry|
+            entry.bindings.iter().any(|binding| binding.key == "ContextMenu" && binding.action == action)
+                && self.list_snapshots.get(pane).is_some_and(|snapshot|
+                    argument.get("rows_revision").and_then(Value::as_u64) == Some(snapshot.revision))
+                && matches!(&entry.content, Content::List { rows, .. } if argument.get("id")
+                    .and_then(Value::as_str).is_some_and(|id| rows.iter().any(|row| row.id==id && !row.disabled))))
+    }
+
     /// Classify callbacks that report navigation rather than activate an operation.
     pub fn navigation_action(&self, pane: &str, action: &str) -> bool {
         self.panes.iter().find(|entry| entry.id == pane).is_some_and(|entry| {

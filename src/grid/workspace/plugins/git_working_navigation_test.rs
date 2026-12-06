@@ -153,10 +153,9 @@ fn native_git_working_files_reenter_after_escape() -> Result<()> {
                 observe_publication(app, window, "working diff entered", |workspace| {
                     workspace.plugins.surface.native().is_some_and(|panel| {
                         panel.focus() == "new"
-                            && panel.frame().panes.iter().any(|pane| {
-                                pane.id == "new"
-                                    && matches!(&pane.content, Content::Text { document }
-                        if document.text.contains(&format!("file_{index}_line_0")))
+                            // Bound local text lives in the host editor, not in the guest frame.
+                            && panel.editor().is_some_and(|editor| {
+                                editor.vim().doc.text.contains(&format!("file_{index}_line_0"))
                             })
                     })
                 })

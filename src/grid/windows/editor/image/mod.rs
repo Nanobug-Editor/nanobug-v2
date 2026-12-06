@@ -38,6 +38,7 @@ enum Load {
 
 /// One file preview with shared pixels and pane-local controls.
 pub(in crate::grid) struct ImagePreview {
+    snapshot:Option<(Arc<Vec<u8>>,bool)>,
     /// The current file's authoritative path; plugins cannot substitute an arbitrary path.
     path: PathBuf,
     /// Shared asynchronous result, retained by all split views.
@@ -61,6 +62,11 @@ pub(in crate::grid) struct ImagePreview {
 }
 
 impl ImagePreview {
+    /// Native comparison snapshots share the standard bounded decoder and rendering controls.
+    pub(in crate::grid) fn snapshot(bytes:Vec<u8>,svg:bool)->Self{
+        let mut preview=Self::new(PathBuf::from("Git snapshot"));
+        preview.snapshot=Some((Arc::new(bytes),svg));preview.minimum=Some(64.);preview
+    }
     /// Retire the decode generation while retaining this pane's zoom, pan and provider policy.
     /// Late work holds a weak reference to the old generation and cannot publish into this one.
     pub(in crate::grid) fn invalidate(&mut self) {
@@ -85,6 +91,7 @@ impl ImagePreview {
     /// Retain `path` without reading the file until a preview plugin authorizes decoding.
     pub(in crate::grid) fn new(path: PathBuf) -> Self {
         Self {
+            snapshot:None,
             path,
             load: Arc::new(Mutex::new(Load::Waiting)),
             upload_error: Arc::new(Mutex::new(None)),
@@ -101,6 +108,7 @@ impl ImagePreview {
     /// Share only immutable decoded pixels with a new independently controlled pane.
     pub(in crate::grid) fn shared_view(&self) -> Self {
         Self {
+            snapshot:self.snapshot.clone(),
             path: self.path.clone(),
             load: Arc::clone(&self.load),
             upload_error: Arc::clone(&self.upload_error),
@@ -131,10 +139,11 @@ impl ImagePreview {
         *state = Load::Loading;
         drop(state);
         let path = self.path.clone();
+        let snapshot=self.snapshot.clone();
         let weak = Arc::downgrade(&self.load);
         let task = cx
             .background_executor()
-            .spawn(async move { decode::decode(&path).map(Arc::new) });
+            .spawn(async move { snapshot.map_or_else(||decode::decode(&path),|(bytes,svg)|decode::snapshot(&bytes,svg)).map(Arc::new) });
         cx.spawn(async move |cx| {
             let result = task.await;
             if let Some(state) = weak.upgrade() {
@@ -188,7 +197,7 @@ impl ImagePreview {
             _ => {
                 return ImageScene::message(
                     bounds,
-                    nanobug::i18n::text("image_preview.loading").into(),
+                    if self.snapshot.is_some(){String::new()}else{nanobug::i18n::text("image_preview.loading").into()},
                 );
             }
         };

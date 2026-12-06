@@ -3750,6 +3750,7 @@ dependencies = [
  "keyring-core",
  "libc",
  "lyon_path",
+ "nanobug-change-store",
  "nanobug-comparison",
  "nanobug-plugin-sdk",
  "nanobug-probe-wire",
@@ -3794,6 +3795,17 @@ dependencies = [
  "zbus",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "nanobug-change-store"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

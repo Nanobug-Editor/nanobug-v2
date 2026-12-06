@@ -4,6 +4,8 @@ mod listing;
 mod history;
 mod transfer;
 pub mod changes;
+/// Durable raw-byte shelves shared with native helpers; restore decisions remain with each caller.
+pub use nanobug_change_store as shelf;
 #[cfg(test)]
 mod history_tests;
 

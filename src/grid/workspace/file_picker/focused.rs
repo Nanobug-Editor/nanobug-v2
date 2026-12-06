@@ -288,7 +288,9 @@ impl PickerSession {
                 push(i18n::text("picker.hint_jump"), "n/N");
             }
             let [first, second] = if self.choosing_file() {
-                let activate = if self.state.entry().is_some_and(|entry| entry.directory) {
+                let activate = if matches!(self.mode, super::PickerMode::ChooseDirectory { .. }) {
+                    if self.state.entry().is_some_and(|entry|entry.directory) { "picker.hint_select_directory" } else { "picker.hint_select_current_directory" }
+                } else if self.state.entry().is_some_and(|entry| entry.directory) {
                     "picker.hint_enter"
                 } else {
                     "picker.hint_select"

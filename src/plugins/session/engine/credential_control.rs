@@ -204,6 +204,9 @@ impl Engine {
             self.event(ResultEvent::Service(owner, generation, result));
         } else if private {
             self.finish_service(&owner.namespace);
+            // Private credentials keep their dedicated, non-authorizing callback, but still
+            // consume the token so a subsequent explicit read may safely reuse it.
+            self.requests.continuations.remove(&(owner.clone(),generation,result.token));
             let current = self
                 .lifecycle
                 .runtimes

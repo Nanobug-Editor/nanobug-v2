@@ -103,6 +103,82 @@ fn document<'a>(panel: &'a Panel, pane_id: &str) -> Option<&'a TextDocument> {
     })
 }
 
+/// A real service callback must continue through compare -> diff -> shared-document binding.
+#[test]
+#[ignore = "requires matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
+fn installed_git_local_compare_continuation_keeps_user_provenance() {
+    let temp=tempfile::tempdir().unwrap();let project=project(temp.path(),1);
+    for args in [vec!["init","-b","main"],vec!["config","user.name","Test"],vec!["config","user.email","test@example.invalid"],vec!["config","core.autocrlf","false"]] {git(&project.root,&args);}
+    fs::write(project.root.join("a.txt"),"before\n").unwrap();git(&project.root,&["add","."]);git(&project.root,&["commit","-m","base"]);
+    fs::write(project.root.join("a.txt"),"local edit\n").unwrap();
+    let session=session(&temp.path().join("profile"),false);session.projects(Some(1),vec![project.clone()]);
+    let namespace=install_current_git(&session);configure(&session,&namespace);
+    session.send(Action::SetProjectExecution(1,true)).unwrap();
+    let key=Key{namespace,instance:Instance{project:1,module:"git".into()}};
+    wait(&session,|view|view.modules.get(&key)==Some(&State::Ready)&&view.project_execution.get(&1)==Some(&true));
+    session.send(Action::Invoke{key:key.clone(),event:PluginEvent::Command{id:"open".into(),argument:Value::Null},reply:None,timeout:Duration::from_secs(2)}).unwrap();
+    super::git_plugin::panel(&session,&key,|panel|panel.panes.iter().any(|pane|pane.id=="history"&&matches!(&pane.content,Content::List{rows,..} if !rows.is_empty())));
+    action(&session,&key,"local","menu",json!({"id":"refs/heads/main"}));
+    let view=super::git_plugin::panel(&session,&key,|panel|panel.context_menu.is_some());
+    let menu=view.surfaces[&key].frame.panel.as_ref().unwrap().context_menu.as_ref().unwrap();
+    let entry=menu.tree.levels["root"].items.iter().find(|entry|entry.id=="root:work-diff").unwrap();
+    let nanobug_plugin_sdk::panel::MenuKind::Action{action:command,argument}=&entry.kind else {panic!("work comparison action")};
+    action(&session,&key,"@menu",command,json!({"menu_instance":menu.id,"menu_target":menu.target,"menu_entry":entry.id,"menu_payload":argument}));
+    let view=wait(&session,|view|view.surfaces.get(&key).and_then(|surface|surface.frame.panel.as_ref()).is_some_and(|panel|
+        document(panel,"new").is_some_and(|document|document.binding.is_some()&&!document.read_only)));
+    let handle=document(view.surfaces[&key].frame.panel.as_ref().unwrap(),"new").unwrap().binding.unwrap();
+    assert!(view.document_bindings.contains_key(&handle));
+    assert_eq!(fs::read_to_string(project.root.join("a.txt")).unwrap(),"local edit\n");
+    assert_eq!(view.runtime_status[&key.namespace].errors,0,"{:?}",view.logs);
+}
+
+/// Disk hints defer native reads; the next menu action completes one authorized refresh chain.
+#[test]
+#[ignore = "requires matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
+fn installed_git_file_invalidation_waits_for_authorized_refresh() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = project(temp.path(), 1);
+    git(&project.root, &["init", "-b", "main"]);
+    git(&project.root, &["config", "user.name", "Invalidation Test"]);
+    git(&project.root, &["config", "user.email", "invalidation@example.invalid"]);
+    fs::write(project.root.join("a.txt"), "base\n").unwrap();
+    git(&project.root, &["add", "."]);
+    git(&project.root, &["commit", "-m", "base"]);
+    let head = git(&project.root, &["rev-parse", "HEAD"]);
+    let session = session(&temp.path().join("profile"), false);
+    session.projects(Some(1), vec![project.clone()]);
+    let namespace = install_current_git(&session);
+    configure(&session, &namespace);
+    session.send(Action::SetProjectExecution(1, true)).unwrap();
+    let key = Key { namespace, instance: Instance { project: 1, module: "git".into() } };
+    wait(&session, |view| view.modules.get(&key) == Some(&State::Ready)
+        && view.project_execution.get(&1) == Some(&true));
+    session.send(Action::Invoke { key: key.clone(), event: PluginEvent::Command {
+        id: "open".into(), argument: Value::Null }, reply: None, timeout: Duration::from_secs(2) }).unwrap();
+    measured_panel(&session, &key, "automatic-history", Instant::now(), |panel|
+        panel.panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content,
+            Content::List { rows, .. } if !rows.is_empty())));
+    session.send(Action::SetDraft(key.clone(), "keep my draft".into())).unwrap();
+    fs::write(project.root.join("new.txt"), "changed on disk\n").unwrap();
+    let (reply, answer) = async_channel::bounded(1);
+    session.send(Action::Invoke { key: key.clone(), event: PluginEvent::FilesChanged {
+        batch: nanobug_plugin_sdk::files::Batch { sequence: 1, rescan: true, changes: vec![] }
+    }, reply: Some(reply), timeout: Duration::from_secs(2) }).unwrap();
+    answer.recv_blocking().unwrap().unwrap();
+    let view = wait(&session, |view| view.runtime_status[&key.namespace].pending == 0);
+    assert!(view.surfaces[&key].frame.panel.as_ref().unwrap().notice.is_none(),
+        "passive invalidation tried to execute a native tool: {:?}", view.surfaces[&key].frame.panel.as_ref().unwrap().notice);
+    action(&session, &key, "local", "menu", json!({"id":"refs/heads/main"}));
+    let view = measured_panel(&session, &key, "menu-after-invalidation", Instant::now(), |panel|
+        panel.context_menu.is_some() && panel.panes.iter().any(|pane| pane.id == "work-files"
+            && matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "unstaged:new.txt"))));
+    let surface = &view.surfaces[&key];
+    let panel = surface.frame.panel.as_ref().unwrap();
+    assert!(panel.notice.is_none(), "authorized continuation failed: {:?}", panel.notice);
+    assert_eq!(surface.draft, "keep my draft");
+    assert_eq!(git(&project.root, &["rev-parse", "HEAD"]), head);
+}
+
 /// Entry, cursor reads and inward/outward navigation must work through the real host service gate.
 #[test]
 #[ignore = "requires matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]

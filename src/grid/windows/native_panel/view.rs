@@ -24,6 +24,19 @@ fn paint_placeholder(
 }
 
 impl NativePanel {
+    /// Snapshot image decoding completes off-thread and never changes native text or focus.
+    pub(in crate::grid) fn image_scenes(&mut self,metrics:Metrics,now:f64,dpi:f32,cx:&mut App)->Vec<super::super::editor::image::ImageScene>{
+        if self.menu_open(){return vec![];}
+        let areas=self.panes.keys().filter_map(|id|self.content_area(id).map(|area|(id.clone(),area))).collect::<Vec<_>>();
+        let mut scenes=vec![];
+        for (id,area) in areas {
+            if let Some(image)=self.panes.get_mut(&id).and_then(|state|state.image.as_mut()) {
+                scenes.push(image.prepare(area.pixels(metrics),now,dpi,cx));
+                if let Some(error)=image.take_error(){self.error=Some(error);}
+            }
+        }
+        scenes
+    }
     /// Read the retained text layer without rebuilding it, for first-frame input regressions.
     #[cfg(all(test, windows))]
     pub(in crate::grid) fn rendered_text_row(
@@ -153,6 +166,7 @@ impl NativePanel {
             let content = self.content_area(&pane.id).unwrap_or_default();
             let body = self.body_area(&pane.id).unwrap_or_default();
             let editor_area = self.editor_area(&pane.id).unwrap_or(area);
+            let selection_members=self.frame.selection_groups.get(&pane.id).and_then(|group|self.selections.get(group));
             let state = self.panes.get_mut(&pane.id).unwrap();
             let list_rows = match &pane.content {
                 Content::List { rows, .. } => Some(state.visible_rows(rows)),
@@ -177,7 +191,7 @@ impl NativePanel {
             let selected = pane.id == self.focus && !modal;
             // Context lists retain their selected row without a second cursor or active border.
             let row_selected =
-                selected || (!modal && self.frame.retained_selections.contains(&pane.id));
+                selected || (!modal && self.frame.retained_selections.contains(&pane.id)) || selection_members.is_some();
             if let Content::Buttons { items } = &pane.content {
                 let mut frame = Frame::new(area.w, area.h);
                 for slot in buttons(items).trailing(0..area.w, 0..area.h, 1, spacing) {
@@ -361,7 +375,9 @@ impl NativePanel {
                             continue;
                         }
                         if row_selected
-                            && state.selected.as_ref() == Some(&row.id)
+                            && selection_members.map_or_else(
+                                || state.selected.as_ref() == Some(&row.id),
+                                |selection| selection.ids.contains(&row.id))
                             && let Some(tint) = FileRowState::selection(true).tint()
                         {
                             frame.tint(offset, 0, body.w, tint);
@@ -460,7 +476,14 @@ impl NativePanel {
                 clip: Some(clip),
             });
         }
-        if modal {
+        result.extend(self.hunk_layers(metrics,spacing,cx));
+        if self.context_open() {
+            self.anchor_context_menu();
+            let viewport = self.context_viewport();
+            let menu = self.context_menu.as_mut().unwrap();
+            menu.refresh(viewport, spacing, metrics, cx);
+            result = menu.layers_over(result, viewport, spacing, metrics);
+        } else if modal {
             let area = self.menu_area();
             let menu = self.frame.menu.as_ref().unwrap();
             let mut frame = Frame::new(area.w, area.h);

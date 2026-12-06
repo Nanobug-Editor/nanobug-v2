@@ -196,7 +196,8 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.builtin_native_open() && self.native_plugin_click(event, window, cx) {
+        if (self.builtin_native_open() || self.native_overlay().is_some_and(|panel| panel.context_open()))
+            && self.native_plugin_click(event, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -627,6 +628,10 @@ impl Workspace {
         }
         if self.vim_menu.is_some() {
             self.hover_vim_menu(event.position, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.hover_native_context_menu(event.position, window, cx) {
             cx.stop_propagation();
             return;
         }

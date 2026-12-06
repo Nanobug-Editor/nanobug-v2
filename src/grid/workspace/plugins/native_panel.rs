@@ -3,7 +3,7 @@
 use super::*;
 use crate::grid::windows::native_panel::{Effect, NativePanel};
 use crate::grid::workspace::viewport::CursorSpace;
-use gpui::{ClipboardItem, InteractiveElement, ScrollEvent};
+use gpui::{ClipboardItem, InteractiveElement, ScrollEvent, Point, Pixels};
 use nanobug::animation::scroll::ScrollInput;
 
 /// Scroll origin captured before a native pane processes an input or advances an animation frame.
@@ -188,6 +188,30 @@ mod tests {
 }
 
 impl Workspace {
+    /// Resolve grants against their exact module generation and join the owning Session buffer.
+    fn bind_native_documents(&mut self){
+        let Some(key)=self.plugins.surface.key.clone()else{return};
+        let Some(generation)=self.plugins.view.surfaces.get(&key).map(|surface|surface.generation)else{return};
+        let requests=self.plugins.surface.native().map(|panel|panel.document_bindings()).unwrap_or_default();
+        for (pane,handle) in requests {
+            let grant=self.plugins.view.document_bindings.get(&handle).filter(|grant|grant.owner==key&&grant.generation==generation).cloned();
+            if grant.is_some() && self.plugins.surface.native().is_some_and(|panel|panel.bound_document(&pane,handle)) {
+                if let Some(panel)=self.plugins.surface.native_mut(){panel.refresh_bound_document(&pane);}continue;
+            }
+            let tab=self.projects.indexed().find(|(_,project)|project.plugin_scope==key.instance.project).map(|(tab,_)|tab);
+            let doc=grant.zip(tab).and_then(|(grant,tab)|{
+                let scope=self.projects.project_mut(tab).root.clone();
+                let mut doc=self.projects.project_mut(tab).comparison_document(&grant.path).ok()?;
+                match self.recovery.restore_shared(&scope,&mut doc){
+                    Ok(Some(message))=>if let Some(panel)=self.plugins.surface.native_mut(){panel.queue_notice(message);},
+                    Err(error)=>if let Some(panel)=self.plugins.surface.native_mut(){panel.queue_notice(format!("{error:#}"));},
+                    _=>{}
+                }
+                Some(doc)
+            });
+            if let Some(panel)=self.plugins.surface.native_mut(){panel.bind_document(&pane,handle,doc);}
+        }
+    }
     /// Borrow the active native panel with its independent `spacing`, metrics, mappings and clock.
     /// `apply` receives shared host services without cloning their retained caches.
     fn with_native_overlay<R>(
@@ -291,6 +315,7 @@ impl Workspace {
                 self.close_plugin_surface();
             }
         }
+        self.bind_native_documents();
         if let Some(area) = self.plugin_surface_area()
             && let Some(panel) = self.native_overlay_mut()
         {
@@ -358,10 +383,14 @@ impl Workspace {
                     self.plugins.surface.draft = text;
                     self.plugins.request_draft();
                 }
-                Effect::Clipboard(_) => {}
+                Effect::Clipboard(_) | Effect::OpenUrl(_) => {}
                 Effect::Close => self.close_plugin_surface(),
             }
         }
+        // Native comparison edits share the buffer store, but the covered editor view may not
+        // receive a normal workspace sync while the panel is open. Refresh its text/dirty state
+        // after every native input (including undo and save), before any follow-up operation.
+        if let Some(project)=self.projects.active_project_mut(){project.refresh_shared_documents();}
     }
 
     /// Route command keys to native panes before the legacy one-line surface input.
@@ -413,6 +442,7 @@ impl Workspace {
             return true;
         }
         let root = self.projects.active().root.clone();
+        let menu_was_open = self.native_overlay().is_some_and(|panel| panel.context_open());
         let effects = self.with_native_overlay(|panel, spacing, _, _, now| {
                 panel.key(
                     &event.keystroke,
@@ -422,10 +452,14 @@ impl Workspace {
                 )
             })
             .unwrap_or_default();
+        if menu_was_open && self.native_overlay().is_none_or(|panel| !panel.context_open()) {
+            self.held_close_key = Some(event.keystroke.key.clone());
+        }
         for effect in &effects {
             if let Effect::Clipboard(text) = effect {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             }
+            if let Effect::OpenUrl(url)=effect {cx.open_url(url);}
         }
         self.native_plugin_effects(effects);
         self.follow_native_cursor_scroll(scroll, cx);
@@ -466,7 +500,7 @@ impl Workspace {
             return false;
         };
         let (x, y) = self.metrics.cell(event.position);
-        if !area.contains(x, y) {
+        if !area.contains(x, y) && !self.native_overlay().is_some_and(|panel| panel.context_open()) {
             return false;
         }
         if !self.builtin_native_open() && !self.plugins.surface.native_hits_current(area, self.metrics, cx) {
@@ -480,13 +514,66 @@ impl Workspace {
         let scroll = self.native_cursor_scroll();
         let effects = self.with_native_overlay(|panel, spacing, metrics, _, now| {
             panel.layout(area);
-            panel.press(event.position, event.click_count, metrics, spacing, now)
+            panel.press_select(event.position, event.click_count, event.modifiers, metrics, spacing, now)
         }).unwrap_or_default();
+        for effect in &effects {
+            if let Effect::Clipboard(text) = effect {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            }
+            if let Effect::OpenUrl(url)=effect {cx.open_url(url);}
+        }
         self.native_plugin_effects(effects);
         self.follow_native_cursor_scroll(scroll, cx);
         self.cursor
             .update(cx, |cursor, cx| cursor.activity(window, cx));
         self.plugin_refresh(window, cx);
+        true
+    }
+
+    /// A right click freezes the pointed row without invoking its selection or activation callback.
+    pub(in crate::grid::workspace) fn native_plugin_context_click(
+        &mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>,
+    ) -> bool {
+        if self.plugins.open || self.native_overlay().is_none() { return false; }
+        let Some(area) = self.plugin_surface_area() else { return false; };
+        let (x, y) = self.metrics.cell(event.position);
+        if !area.contains(x, y) && !self.native_overlay().is_some_and(|panel| panel.context_open()) {
+            return false;
+        }
+        if !self.builtin_native_open() && !self.plugins.surface.native_hits_current(area, self.metrics, cx) {
+            return true;
+        }
+        if !self.builtin_native_open() { self.plugins.surface.focused = true; }
+        window.focus(&self.focus_handle, cx);
+        let effects = self.with_native_overlay(|panel, _, metrics, _, _| {
+            panel.layout(area);
+            panel.context_request(event.position, metrics)
+        }).unwrap_or_default();
+        self.native_plugin_effects(effects);
+        self.plugin_refresh(window, cx);
+        true
+    }
+
+    /// One cancellable timer belongs to each open native menu; movement never starts Git reads.
+    pub(in crate::grid::workspace) fn hover_native_context_menu(
+        &mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.native_overlay().is_some_and(|panel| panel.context_open()) { return false; }
+        let ticket = self.with_native_overlay(|panel, spacing, metrics, _, _|
+            panel.context_hover(position, metrics, spacing)).flatten();
+        self.plugin_refresh(window, cx);
+        if let Some(ticket) = ticket {
+            let task = cx.spawn(async move |workspace, cx| {
+                cx.background_executor().timer(ticket.deadline.saturating_duration_since(std::time::Instant::now())).await;
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if workspace.native_overlay_mut().is_some_and(|panel| panel.finish_context_hover(ticket)) {
+                        workspace.prepare_native_view(cx);
+                        cx.notify();
+                    }
+                });
+            });
+            if let Some(panel) = self.native_overlay_mut() { panel.retain_context_hover(task); }
+        }
         true
     }
 

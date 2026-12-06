@@ -19,7 +19,7 @@ pub(in crate::grid) use crate::ui::{components::grid_toast::MessageLevel, text::
 pub(in crate::grid) use cursor::Cursor;
 pub(crate) use geometry::Metrics;
 pub(in crate::grid) use geometry::exposed_regions;
-pub(in crate::grid) use layer::GridLayer;
+pub(crate) use layer::GridLayer;
 pub(in crate::grid) use outline::{OutlineStyle, outline_path, solid_stroke_width};
 pub(in crate::grid) use pane_geometry::{
     PANE_BOTTOM_INSET_ROWS, PANE_COLUMN_GAP, pane_border_offsets, stacked_path_insets,
@@ -564,7 +564,7 @@ impl Frame {
     }
 
     /// Apply the colors of `component` to this frame.
-    pub(in crate::grid) fn set_theme_component(&mut self, component: ThemeComponent) {
+    pub(crate) fn set_theme_component(&mut self, component: ThemeComponent) {
         self.theme_component = Some(component);
     }
 
@@ -574,7 +574,7 @@ impl Frame {
     }
 
     /// Leave `interior` in frame-local grid coordinates for independent child panels.
-    pub(in crate::grid) fn exclude_theme_background(&mut self, interior: Rect) {
+    pub(crate) fn exclude_theme_background(&mut self, interior: Rect) {
         self.theme_background = ThemeBackground::Excluding(interior);
     }
 
@@ -676,7 +676,7 @@ impl Frame {
 
     /// Retain `text` with `color` and `style` inside `slot` on row `y`.
     /// Fit with `spacing` and return the next grid column.
-    pub(in crate::grid) fn styled_label(
+    pub(crate) fn styled_label(
         &mut self,
         y: usize,
         slot: Range<usize>,

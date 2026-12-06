@@ -19,6 +19,9 @@ use std::{fs, path::PathBuf, process::Command};
 #[path = "git_navigation_test.rs"]
 mod navigation;
 
+#[path = "git_menu_test.rs"]
+mod menus;
+
 #[path = "git_working_navigation_test.rs"]
 mod working_navigation;
 
@@ -1112,10 +1115,12 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             until(app, window, "navigation fixture reopened", |workspace| Ok(workspace.plugins.surface.native().is_some())).await?;
             step(app, window, |workspace, native, cx| native_key(workspace, "4", native, cx))?;
             until(app, window, "navigation working file ready", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel|
-                panel.focus() == "work-files" && panel.frame().panes.iter().any(|pane| pane.id == "new" && matches!(&pane.content,Content::Text { document } if !document.text.is_empty())))
+                panel.focus() == "work-files" && panel.frame().panes.iter().any(|pane| pane.id == "new" && matches!(&pane.content,Content::Text { document }
+                    if document.binding.map_or(!document.text.is_empty(), |handle| panel.bound_document("new", handle)))))
                 && workspace.plugins.view.runtime_status.values().all(|runtime| runtime.pending == 0))).await?;
             step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
-            until(app, window, "navigation entered current diff", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "new" && panel.frame().focus.as_deref() == Some("new")))).await?;
+            until(app, window, "navigation entered current diff", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "new" && panel.frame().focus.as_deref() == Some("new")
+                && panel.editor().is_some_and(|editor| editor.vim().doc.text.contains("first"))))).await?;
             step(app, window, |workspace, native, cx| native_key(workspace, "m", native, cx))?;
             until(app, window, "open actual file menu", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().menu.as_ref().is_some_and(|menu| menu.items.iter().any(|item| item.action == "open-actual-file"))))).await?;
             step(app, window, |workspace, native, cx| activate_menu_matching(workspace, |item| item.action == "open-actual-file", native, cx))?;
@@ -1191,29 +1196,21 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             step(app, window, |workspace, native, cx| native_key(workspace, "m", native, cx))?;
             until(app, window, "merge branch menu", |workspace| {
                 Ok(workspace.plugins.surface.native().is_some_and(|panel| {
-                    panel.frame().menu.as_ref().is_some_and(|menu| {
-                        menu.items.iter().any(|item| {
-                            item.argument
-                                .pointer("/operation/kind")
-                                .and_then(serde_json::Value::as_str)
-                                == Some("start_merge")
-                        })
+                    panel.frame().context_menu.as_ref().is_some_and(|menu| {
+                        menu.tree.levels["root"].items.iter().any(|entry|
+                            entry.id == "root:merge" && entry.enabled)
                     })
                 }))
             })
             .await?;
             step(app, window, |workspace, native, cx| {
-                activate_menu_matching(
-                    workspace,
-                    |item| {
-                        item.argument
-                            .pointer("/operation/kind")
-                            .and_then(serde_json::Value::as_str)
-                            == Some("start_merge")
-                    },
-                    native,
-                    cx,
-                )
+                let menu = workspace.plugins.surface.native().unwrap().frame().context_menu.as_ref().unwrap();
+                let moves = menu.tree.levels["root"].items.iter()
+                    .filter(|entry| entry.enabled && !matches!(entry.kind, nanobug_plugin_sdk::panel::MenuKind::Separator))
+                    .position(|entry| entry.id == "root:merge").context("enabled merge action")?;
+                native_key(workspace, "home", native, cx)?;
+                for _ in 0..moves { native_key(workspace, "j", native, cx)?; }
+                native_key(workspace, "enter", native, cx)
             })?;
             until(app, window, "conflict file list", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "conflicts" && panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if pane.id == "conflicts" && rows.iter().any(|row| row.id == "conflict.txt")))))).await?;
             step(app, window, |workspace, native, cx| {
@@ -1585,6 +1582,9 @@ async fn observe_list_selection(
     if result.is_err() {
         app.update(|app| window.update(app, |workspace, _, _| {
             if let Some(panel) = workspace.plugins.surface.native() {
+                eprintln!("Runtime counters: {:?}; binding handles: {:?}; bound panes: {:?}",
+                    workspace.plugins.view.runtime_status, workspace.plugins.view.document_bindings.keys(),
+                    panel.document_bindings().iter().map(|(pane, handle)| (pane, handle, panel.bound_document(pane, *handle))).collect::<Vec<_>>());
                 let published = panel.frame().panes.iter().find(|pane| pane.id == pane_id).and_then(|pane| {
                     if let Content::List { selected, .. } = &pane.content { Some(selected) } else { None }
                 });
@@ -2096,6 +2096,9 @@ async fn until(
     if result.is_err() {
         step(app, window, |workspace, _, _| {
             if let Some(panel) = workspace.plugins.surface.native() {
+                eprintln!("Runtime counters: {:?}; binding handles: {:?}; bound panes: {:?}",
+                    workspace.plugins.view.runtime_status, workspace.plugins.view.document_bindings.keys(),
+                    panel.document_bindings().iter().map(|(pane, handle)| (pane, handle, panel.bound_document(pane, *handle))).collect::<Vec<_>>());
                 eprintln!(
                     "Native focus {}: {}",
                     panel.focus(),

@@ -718,7 +718,8 @@ fn native_cursor_menu_owns_navigation_and_restores_the_editor() {
     panel.advance(&spacing, ScrollInput::Wheel(10), ScrollInput::Advance, 1.);
     panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 5.);
     assert!(panel.caret(&spacing, cursor_metrics()).unwrap().4);
-    assert!(panel.menu_selected > 1, "menu wheel navigation carries its selected row into the viewport");
+    assert!(panel.context_menu.as_ref().unwrap().row_position(panel.context_viewport(), &spacing).unwrap().1 > 1,
+        "menu wheel navigation carries its selected row into the viewport");
     panel.key(
         &Keystroke::parse("escape").unwrap(),
         &spacing,

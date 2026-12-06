@@ -21,8 +21,12 @@ pub use lists::ListSnapshotCache;
 pub use resources::NativeResourceAdapter;
 pub use shared::Shared;
 
+/// Native panels with shared editable documents, file actions, and workspace services.
+pub const CONTRACT: &str = "native-panel-2026-12-06-2";
+/// Native panels with fixed-target cascading context menus and pointer context events.
+pub const CONTEXT_MENU_CONTRACT: &str = "native-panel-2026-12-06-1";
 /// Native panels with bounded metadata-only action callbacks for navigation commands.
-pub const CONTRACT: &str = "native-panel-2026-12-05-4";
+pub const METADATA_ACTIONS_CONTRACT: &str = "native-panel-2026-12-05-4";
 /// Native panels with compact row-state projections and Canvas tri-state checkboxes.
 pub const CHECKBOX_CONTRACT: &str = "native-panel-2026-12-05-3";
 /// Earlier row-state overrides without Canvas tri-state checkboxes.
@@ -69,7 +73,9 @@ pub const LEGACY_CONTRACT: &str = "native-panel-2026-12-01-1";
 /// Accept only known panel generations no newer than the advertised host contract.
 pub fn accepts_contract(host: &str, requested: &str) -> bool {
     match host {
-        CONTRACT => requested == CONTRACT || accepts_contract(CHECKBOX_CONTRACT, requested),
+        CONTRACT => requested == CONTRACT || accepts_contract(CONTEXT_MENU_CONTRACT, requested),
+        CONTEXT_MENU_CONTRACT => requested == CONTEXT_MENU_CONTRACT || accepts_contract(METADATA_ACTIONS_CONTRACT, requested),
+        METADATA_ACTIONS_CONTRACT => requested == METADATA_ACTIONS_CONTRACT || accepts_contract(CHECKBOX_CONTRACT, requested),
         CHECKBOX_CONTRACT => requested == CHECKBOX_CONTRACT || accepts_contract(ROW_STATES_CONTRACT, requested),
         ROW_STATES_CONTRACT => {
             requested == ROW_STATES_CONTRACT || accepts_contract(PLACEHOLDER_CONTRACT, requested)
@@ -225,6 +231,9 @@ pub struct Panel {
     /// List pane IDs whose selected row keeps its background when unfocused; borders and cursors still follow focus.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub retained_selections: Vec<String>,
+    /// List pane -> full baseline list. Related inline lists share one stable host-owned selection.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub selection_groups: BTreeMap<String, String>,
     /// Contextual shortcuts drawn by the host using its dimmed footer style.
     pub hints: String,
     /// Passive warning shown once for each notice identity, without allocating a content row.
@@ -232,6 +241,9 @@ pub struct Panel {
     pub notice: Option<Notice>,
     /// Optional native action menu, layered over this panel.
     pub menu: Option<Menu>,
+    /// Fixed-target cascading menu. Mutually exclusive with the legacy flat declaration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_menu: Option<crate::menu::ContextMenu>,
     /// Action to invoke when Escape is not consumed by a local editor mode or menu.
     pub on_escape: Option<String>,
     /// Up to 64 action IDs whose callbacks omit document text but retain focus, identity and selection.
@@ -546,10 +558,21 @@ pub struct ListColumn {
     pub weight: usize,
 }
 
+/// An immutable image snapshot; it cannot name a path or trigger filesystem reads.
+#[derive(Clone,Debug,Deserialize,Serialize,PartialEq,Eq,Hash)]
+#[serde(deny_unknown_fields)]
+pub struct ImageDocument { pub bytes:Vec<u8>, pub format:String }
+
 /// Host-owned native text and its optional view-only presentation.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextDocument {
+    /// Bounded immutable image bytes; decoded by the host, never treated as editable text.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub image:Option<ImageDocument>,
+    /// Opaque host grant for a shared project document; a syntax path alone grants no access.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding: Option<u64>,
     /// Stable identity distinct from the pane and any backing file.
     pub id: String,
     /// Revision of guest-provided text. Editable replacements require acknowledgement.
@@ -750,6 +773,18 @@ impl Panel {
         if self.metadata_actions.len() > 64 || self.metadata_actions.iter().any(|action|
             action.is_empty() || action.len() > 256 || action.chars().any(char::is_control)) {
             return Err("Metadata-only actions need at most 64 bounded action IDs".into());
+        }
+        if let Some(menu) = &self.context_menu {
+            menu.validate()?;
+            if self.menu.is_some() || !self.panes.iter().any(|pane| pane.id == menu.source) {
+                return Err("Context menu needs an existing source pane and cannot coexist with a flat menu".into());
+            }
+        }
+        for (source, baseline) in &self.selection_groups {
+            if ![source,baseline].iter().all(|id| self.panes.iter().any(|pane|
+                &pane.id==*id && matches!(pane.content,Content::List{..}))) {
+                return Err("Selection groups must reference existing list panes".into());
+            }
         }
         if self.list_snapshots.len() > 64
             || self.list_snapshots.keys().any(|id| {
@@ -983,6 +1018,12 @@ impl Panel {
                     if document.id.is_empty() || document.draft && document.read_only {
                         return Err("Native text needs an identity; drafts must be editable".into());
                     }
+                    if document.image.as_ref().is_some_and(|image|image.bytes.len()>1024*1024 || !matches!(image.format.as_str(),"raster"|"svg") || !document.read_only || document.binding.is_some() || document.draft || !document.text.is_empty()) {
+                        return Err("Invalid immutable image document".into());
+                    }
+                    if document.binding.is_some() && (document.draft || !document.text.is_empty() || document.on_change.is_some() || document.expected_revision.is_some()) {
+                        return Err("Bound documents cannot carry replacement text or draft callbacks".into());
+                    }
                     if document.retain_content
                         && (!document.read_only
                             || document.draft
@@ -1002,7 +1043,7 @@ impl Panel {
                         );
                     }
                     if let Some(folding) = &document.presentation.unchanged_folding {
-                        if !document.read_only
+                        if (!document.read_only && document.binding.is_none())
                             || document.presentation.soft_wrap
                             || document
                                 .presentation
@@ -1016,7 +1057,7 @@ impl Panel {
                             return Err("Unchanged folding requires a read-only scroll group, a key and bounded context".into());
                         }
                     }
-                    let lines = document.text.bytes().filter(|b| *b == b'\n').count() + 1;
+                    let lines = if document.binding.is_some(){1_000_000}else{document.text.bytes().filter(|b| *b == b'\n').count() + 1};
                     if document.presentation.rows.len() > 1_000_000
                         || document
                             .presentation
@@ -1084,6 +1125,11 @@ impl Panel {
             return self.on_escape.as_deref() == Some(action);
         }
         if pane == "@menu" {
+            if let Some(menu) = &self.context_menu {
+                return menu.on_close.as_deref() == Some(action) || menu.tree.levels.values()
+                    .flat_map(|level| &level.items).any(|entry| entry.selectable()
+                        && matches!(&entry.kind, crate::menu::MenuKind::Action { action: declared, .. } if declared == action));
+            }
             return self.menu.as_ref().is_some_and(|menu| {
                 menu.on_close.as_deref() == Some(action)
                     || menu

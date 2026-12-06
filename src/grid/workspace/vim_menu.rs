@@ -15,7 +15,7 @@ use nanobug::{animation::scroll::ScrollInput, i18n};
 
 impl Workspace {
     /// The grid viewport below the caption and above the status line.
-    fn vim_menu_viewport(&self) -> Rect {
+    pub(super) fn vim_menu_viewport(&self) -> Rect {
         let y = self.layout.editor.y.min(self.layout.visible_rows);
         let bottom = self
             .layout
@@ -33,6 +33,7 @@ impl Workspace {
     pub(super) fn vim_menu_area(&self) -> Option<Rect> {
         self.vim_menu
             .as_ref()?
+            .menu
             .area(self.vim_menu_viewport(), &self.spacing)
     }
 
@@ -77,20 +78,15 @@ impl Workspace {
         if entries.is_empty() {
             return false;
         }
-        let opening = editor.vim().doc.opening;
+        let Ok(menu) = VimMenu::new(editor.vim(), editor.register(), path, anchor) else {
+            return false;
+        };
         editor.stop_drag();
         self.prefix = None;
         self.dismiss_completion(cx);
         self.dismiss_definition_hover(cx);
         self.dismiss_sequence_hint(cx);
-        self.vim_menu = Some(VimMenu::new(
-            opening,
-            anchor,
-            path,
-            entries,
-            self.metrics,
-            cx,
-        ));
+        self.vim_menu = Some(menu);
         self.sync(window, cx);
         true
     }
@@ -108,6 +104,10 @@ impl Workspace {
         }
         if self.vim_menu.is_some() {
             self.close_vim_menu(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.native_plugin_context_click(event, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -151,7 +151,8 @@ impl Workspace {
             return;
         }
         if entry.submenu {
-            self.show_vim_menu(entry.path, menu.anchor, window, cx);
+            self.vim_menu.as_mut().unwrap().menu.open_submenu();
+            self.sync(window, cx);
             return;
         }
         self.vim_menu = None;
@@ -184,7 +185,11 @@ impl Workspace {
         let raw = key.key.as_str();
         if (!mods.modified() && raw == "escape") || mods.control && !mods.alt && raw == "c" {
             self.held_close_key = Some(raw.into());
-            self.close_vim_menu(window, cx);
+            if raw == "escape" && menu.menu.back() {
+                self.sync(window, cx);
+            } else {
+                self.close_vim_menu(window, cx);
+            }
             return;
         }
         if !mods.modified() {
@@ -198,7 +203,7 @@ impl Workspace {
                 _ => 0,
             };
             if delta != 0 {
-                menu.move_selection(delta);
+                menu.menu.move_selection(delta);
                 self.scroll_frame(
                     [
                         ScrollInput::Advance,
@@ -211,17 +216,14 @@ impl Workspace {
                 return;
             }
             if matches!(raw, "left" | "h" | "backspace") {
-                let mut path = menu.path.clone();
-                let anchor = menu.anchor;
-                if path.pop().is_none() {
-                    self.close_vim_menu(window, cx);
-                } else {
-                    self.show_vim_menu(path, anchor, window, cx);
-                }
+                menu.menu.back();
+                self.sync(window, cx);
                 return;
             }
             if matches!(raw, "enter" | "right" | "l") {
-                if !event.is_held {
+                if !event.is_held
+                    && (raw == "enter" || menu.selected().is_some_and(|entry| entry.submenu))
+                {
                     self.held_close_key = Some(raw.into());
                     self.activate_vim_menu(window, cx);
                 }
@@ -234,7 +236,7 @@ impl Workspace {
             && !mods.function
             && let [letter] = raw.as_bytes()
             && letter.is_ascii_alphabetic()
-            && menu.select_mnemonic(char::from(*letter))
+            && menu.menu.select_mnemonic(char::from(*letter))
         {
             self.held_close_key = Some(raw.into());
             self.activate_vim_menu(window, cx);
@@ -243,18 +245,48 @@ impl Workspace {
 
     /// Select the menu item pointed at by `point` in the currently painted, scrolling rows.
     fn point_at_vim_menu(&mut self, point: Point<Pixels>) -> bool {
-        let area = self.vim_menu_area();
-        self.vim_menu
-            .as_mut()
-            .zip(area)
-            .is_some_and(|(menu, area)| menu.select_point(point, area, self.metrics))
+        let viewport = self.vim_menu_viewport();
+        self.vim_menu.as_mut().is_some_and(|menu| {
+            menu.menu
+                .select_point(point, viewport, &self.spacing, self.metrics)
+        })
     }
 
     /// Hover over an item under `point`, keeping other editor pointer handling suspended.
     pub(super) fn hover_vim_menu(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.point_at_vim_menu(point) {
-            self.refresh_vim_menu(cx);
-            cx.notify();
+        let viewport = self.vim_menu_viewport();
+        let ticket = self.vim_menu.as_mut().and_then(|menu| {
+            menu.menu.hover(
+                point,
+                viewport,
+                &self.spacing,
+                self.metrics,
+                std::time::Instant::now(),
+            )
+        });
+        self.refresh_vim_menu(cx);
+        cx.notify();
+        if let Some(ticket) = ticket {
+            let task = cx.spawn(async move |workspace, cx| {
+                cx.background_executor()
+                    .timer(
+                        ticket
+                            .deadline
+                            .saturating_duration_since(std::time::Instant::now()),
+                    )
+                    .await;
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if workspace.vim_menu.as_mut().is_some_and(|menu| {
+                        menu.menu.finish_hover(ticket, std::time::Instant::now())
+                    }) {
+                        workspace.refresh_vim_menu(cx);
+                        cx.notify();
+                    }
+                });
+            });
+            if let Some(menu) = &mut self.vim_menu {
+                menu.hover_task = Some(task);
+            }
         }
     }
 
@@ -267,10 +299,11 @@ impl Workspace {
     ) {
         if self.point_at_vim_menu(point) {
             self.activate_vim_menu(window, cx);
-        } else if self
-            .vim_menu_area()
-            .is_none_or(|area| !area.pixels(self.metrics).contains(&point))
-        {
+        } else if self.vim_menu.as_ref().is_none_or(|menu| {
+            !menu
+                .menu
+                .contains(point, self.vim_menu_viewport(), &self.spacing, self.metrics)
+        }) {
             self.close_vim_menu(window, cx);
         }
     }
@@ -282,16 +315,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let area = self.vim_menu_area();
-        if !area.is_some_and(|area| area.pixels(self.metrics).contains(&event.position)) {
-            return;
-        }
+        let viewport = self.vim_menu_viewport();
         let delta = f32::from(event.delta.pixel_delta(px(self.metrics.lh)).y);
-        let rows = self
+        let Some(rows) = self
             .vim_menu
             .as_mut()
             .expect("visible Vim menu")
-            .wheel_rows(-delta / self.metrics.lh);
+            .menu
+            .wheel_rows(
+                event.position,
+                -delta / self.metrics.lh,
+                viewport,
+                &self.spacing,
+                self.metrics,
+            )
+        else {
+            return;
+        };
         self.scroll_frame(
             [
                 ScrollInput::Advance,
@@ -305,16 +345,22 @@ impl Workspace {
 
     /// Advance menu scroll from the shared frame loop with the row `input`.
     pub(super) fn advance_vim_menu(&mut self, input: ScrollInput) {
-        let area = self.vim_menu_area();
-        if let Some((menu, area)) = self.vim_menu.as_mut().zip(area) {
-            menu.advance(input, area, self.scroll_epoch.elapsed().as_secs_f64());
+        let viewport = self.vim_menu_viewport();
+        if let Some(menu) = self.vim_menu.as_mut() {
+            menu.menu.advance(
+                input,
+                viewport,
+                &self.spacing,
+                self.scroll_epoch.elapsed().as_secs_f64(),
+            );
         }
     }
 
     /// Redraw the retained menu frames for the current position and geometry through `cx`.
     pub(super) fn refresh_vim_menu(&mut self, cx: &mut Context<Self>) {
-        if let Some((menu, area)) = self.vim_menu.as_ref().zip(self.vim_menu_area()) {
-            menu.refresh(area, &self.spacing, cx);
+        let viewport = self.vim_menu_viewport();
+        if let Some(menu) = self.vim_menu.as_mut() {
+            menu.menu.refresh(viewport, &self.spacing, self.metrics, cx);
         }
     }
 }
@@ -392,6 +438,198 @@ mod tests {
             cx,
         );
         Ok(())
+    }
+
+    /// Keep the parent menu reachable while a child is open, consuming navigation locally.
+    #[test]
+    #[ignore = "opens a native Windows workspace"]
+    fn native_vim_cascade_navigation_keeps_parent_and_does_not_activate_on_right() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = temp.path().join("project");
+        fs::create_dir(&project)?;
+        fs::write(project.join("README.md"), "abcdef\n")?;
+        let options = Options::take(&mut vec!["--no-plugins".into()], temp.path())?;
+        native_test::run_async(
+            project,
+            options,
+            |workspace| workspace.projects.active_mut().focus_pane(Focus::Editor),
+            async move |handle, app| {
+                let _keep_temp = temp;
+                app.update_window(handle.into(), |_, window, _| {
+                    window.resize(size(px(1600.), px(800.)));
+                })?;
+                app.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                handle.update(app, |workspace, window, cx| -> Result<()> {
+                    workspace.sync(window, cx);
+                    ex(workspace, "nnoremenu Tools.Edit.Step l", window, cx)?;
+                    ex(workspace, "popup Tools", window, cx)?;
+                    let parent = workspace.vim_menu_area().context("Parent menu missing")?;
+                    press(workspace, "right", window, cx)?;
+                    let child = workspace.vim_menu_area().context("Child menu missing")?;
+                    ensure!(
+                        child.x >= parent.x + parent.w,
+                        "Submenu must appear beside its parent"
+                    );
+                    press(workspace, "right", window, cx)?;
+                    ensure!(
+                        workspace.vim_menu.is_some(),
+                        "Right on a leaf must not execute it"
+                    );
+                    ensure!(workspace.projects.active().editor.vim().doc.cursor == 0);
+                    press(workspace, "escape", window, cx)?;
+                    ensure!(
+                        workspace.vim_menu.is_some(),
+                        "Esc must return to the parent menu"
+                    );
+                    let restored = workspace.vim_menu_area().context("Parent not restored")?;
+                    ensure!(restored == parent);
+                    press(workspace, "left", window, cx)?;
+                    ensure!(workspace.vim_menu.is_some(), "Left at root is consumed");
+                    press(workspace, "enter", window, cx)?;
+                    press(workspace, "enter", window, cx)?;
+                    ensure!(workspace.vim_menu.is_none());
+                    ensure!(
+                        workspace.projects.active().editor.vim().doc.cursor == 1,
+                        "Action must execute once"
+                    );
+                    Ok(())
+                })?
+            },
+        )
+    }
+
+    /// Hover opens a side menu without another key, and outside clicks never reach the editor.
+    #[test]
+    #[ignore = "opens a native Windows workspace"]
+    fn native_vim_cascade_hover_flip_and_outside_click() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = temp.path().join("project");
+        fs::create_dir(&project)?;
+        fs::write(project.join("README.md"), "abcdef\nsecond line\n")?;
+        let options = Options::take(&mut vec!["--no-plugins".into()], temp.path())?;
+        native_test::run_async(
+            project,
+            options,
+            |workspace| workspace.projects.active_mut().focus_pane(Focus::Editor),
+            async move |handle, app| {
+                let _keep_temp = temp;
+                app.update_window(handle.into(), |_, window, _| {
+                    window.resize(size(px(1200.), px(700.)))
+                })?;
+                app.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
+                let parent = handle.update(app, |workspace, window, cx| -> Result<Rect> {
+                    workspace.sync(window, cx);
+                    for command in [
+                        "nnoremenu PopUp.Disabled l",
+                        "nmenu disable PopUp.Disabled",
+                        "nnoremenu PopUp.-sep- l",
+                        "nnoremenu PopUp.Child.Step l",
+                    ] {
+                        ex(workspace, command, window, cx)?;
+                    }
+                    let editor = workspace.active_editor_area();
+                    workspace.right_mouse_down(
+                        &MouseDownEvent {
+                            button: MouseButton::Right,
+                            position: workspace.metrics.at(
+                                (editor.x + editor.w - 3) as f32,
+                                (editor.y + editor.h - 3) as f32,
+                            ),
+                            click_count: 1,
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                    let parent = workspace.vim_menu_area().context("Root missing")?;
+                    ensure!(
+                        workspace
+                            .vim_menu
+                            .as_ref()
+                            .unwrap()
+                            .selected()
+                            .unwrap()
+                            .label
+                            == "Child",
+                        "Initial selection must skip disabled rows and separators"
+                    );
+                    let position = workspace
+                        .metrics
+                        .at(parent.x as f32 + 2.5, parent.y as f32 + 3.5);
+                    workspace.mouse_move(
+                        &gpui::MouseMoveEvent {
+                            position,
+                            pressed_button: None,
+                            modifiers: Default::default(),
+                        },
+                        window,
+                        cx,
+                    );
+                    ensure!(
+                        workspace.vim_menu_area() == Some(parent),
+                        "Hover opens after its delay"
+                    );
+                    Ok(parent)
+                })??;
+                app.background_executor()
+                    .timer(Duration::from_millis(260))
+                    .await;
+                handle.update(app, |workspace, window, cx| -> Result<()> {
+                    let child = workspace.vim_menu_area().context("Hover submenu missing")?;
+                    ensure!(
+                        child.x + child.w <= parent.x,
+                        "Right-edge submenu must flip left"
+                    );
+                    let viewport = workspace.vim_menu_viewport();
+                    ensure!(child.y >= viewport.y && child.y + child.h <= viewport.y + viewport.h);
+                    // Menus expose the window material; no underlying retained glyphs may
+                    // survive under either level, including a left-flipped child.
+                    let owner = workspace.footer_panel.entity_id();
+                    let menu = &workspace.vim_menu.as_ref().unwrap().menu;
+                    let underlay = crate::grid::render::GridLayer {
+                        panel: workspace.footer_panel.clone(), bounds: viewport.pixels(workspace.metrics), clip: None,
+                    };
+                    let layers = menu.layers_over(vec![underlay], viewport, &workspace.spacing, workspace.metrics);
+                    for area in menu.areas(viewport, &workspace.spacing) {
+                        ensure!(layers.iter().filter(|layer| layer.panel.entity_id() == owner)
+                            .all(|layer| {
+                                let overlap = layer.clip.unwrap_or(layer.bounds).intersect(&area.pixels(workspace.metrics));
+                                // Fractional DPI subtraction can leave less than 0.001 logical pixel.
+                                overlap.size.width <= px(0.001) || overlap.size.height <= px(0.001)
+                            }),
+                            "retained content must be clipped outside every menu level: area={:?} remaining={:?}", area.pixels(workspace.metrics), layers.iter().filter(|layer| layer.panel.entity_id()==owner).map(|layer| layer.clip.unwrap_or(layer.bounds)).collect::<Vec<_>>());
+                    }
+                    let editor_cursor = workspace.projects.active().editor.vim().doc.cursor;
+                    workspace.mouse_down(
+                        &MouseDownEvent {
+                            button: MouseButton::Left,
+                            position: workspace
+                                .metrics
+                                .at(viewport.x as f32 + 4.5, viewport.y as f32 + 2.5),
+                            click_count: 1,
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                    ensure!(workspace.vim_menu.is_none());
+                    ensure!(
+                        workspace.projects.active().editor.vim().doc.cursor == editor_cursor,
+                        "Dismissal click must not move the underlying editor caret"
+                    );
+                    press(workspace, "l", window, cx)?;
+                    ensure!(
+                        workspace.projects.active().editor.vim().doc.cursor == editor_cursor + 1,
+                        "First normal-mode key after dismissal must reach the editor"
+                    );
+                    Ok(())
+                })?
+            },
+        )
     }
 
     /// Exercise actual right-click activation in Select mode, then open a nested menu via :popup.

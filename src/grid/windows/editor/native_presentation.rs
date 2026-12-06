@@ -87,6 +87,10 @@ pub(super) struct NativePresentation {
 }
 
 impl EditorWindow {
+    /// Locate a source line in the live aligned/folded projection for adjacent hunk controls.
+    pub(in crate::grid) fn comparison_line_row(&self,line:usize)->usize {
+        self.native_presentation.as_ref().map_or_else(||self.vim().doc.display_row(line),|view|view.rows.first_row(line))
+    }
     /// Capture the caret in the visible comparison alignment and measured text-column units.
     pub(in crate::grid) fn comparison_caret(&self, spacing: &TextSpacing) -> Option<(usize, usize)> {
         self.native_presentation.as_ref().filter(|view| view.comparison)?;

@@ -45,6 +45,7 @@ struct Observed {
 impl Entry {
     fn intent(&self) -> FileOperationIntent {
         let check = match &self.operation {
+            FileOperation::SetContents{path,contents,..}=>contents.as_ref().map(|bytes|DestinationCheck{target:path.clone(),absent_source:None,contents:FileContents::from_bytes(bytes)}),
             FileOperation::Create { path, text } => Some(DestinationCheck {
                 target: path.clone(),
                 absent_source: None,
@@ -80,6 +81,20 @@ impl Entry {
     fn apply(&self, root: &Path) -> Result<PathChange> {
         let from = &self.sources[0].path;
         match &self.operation {
+            FileOperation::SetContents{contents,expected_sha256,executable,..}=>{
+                if let Some(bytes)=contents {
+                    let mut file=tempfile::NamedTempFile::new_in(from.parent().context("Invalid file destination")?)?;
+                    file.write_all(bytes)?;file.as_file().sync_all()?;
+                    self.verify(root)?;
+                    if expected_sha256.is_some(){file.persist(from)?;}else{file.persist_noclobber(from)?;}
+                    #[cfg(unix)] {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(from,fs::Permissions::from_mode(if *executable{0o755}else{0o644}))?;
+                    }
+                    #[cfg(not(unix))] let _=executable;
+                }else{trash::delete(from)?;}
+                Ok(PathChange{from:from.clone(),to:contents.as_ref().map(|_|from.clone())})
+            }
             FileOperation::Create { text, .. } => {
                 let mut file = tempfile::NamedTempFile::new_in(
                     from.parent().context("Invalid file destination")?,
@@ -125,6 +140,12 @@ impl Plan {
         let mut entries = Vec::new();
         for operation in operations {
             let (paths, label) = match &operation {
+                FileOperation::SetContents{path,expected_sha256,contents,..}=>{
+                    ensure!(contents.as_ref().is_none_or(|bytes|bytes.len()<=1024*1024),"File snapshot exceeds 1 MiB");
+                    ensure!(expected_sha256.as_ref().is_none_or(|hash|hash.len()==64&&hash.bytes().all(|byte|byte.is_ascii_hexdigit())),"Invalid expected checksum");
+                    ensure!(contents.is_some()||expected_sha256.is_some(),"Cannot remove an absent file");
+                    (vec![(path.as_str(),expected_sha256.is_some())],format!("{} {path}",if contents.is_none(){"Move to trash"}else if expected_sha256.is_some(){"Replace with snapshot"}else{"Create from snapshot"}))
+                }
                 FileOperation::Create { path, text } => {
                     ensure!(
                         text.len() <= 256 * 1024 && !text.contains('\0'),
@@ -174,6 +195,9 @@ impl Plan {
                 };
                 ensure!(seen.insert(unique), "A file appears twice in the same plan");
                 let stamp = stamp(&path)?;
+                if let FileOperation::SetContents{expected_sha256,..}=&operation {
+                    ensure!(stamp.map(|stamp|stamp.contents.sha256())==*expected_sha256,"File changed since comparison; reopen it before applying");
+                }
                 ensure!(
                     stamp.is_some() == exists,
                     "File operation would overwrite a file or has a missing source"
@@ -219,6 +243,7 @@ impl Plan {
     fn execute(self, profile: &Path, history: Option<&OperationHistory>) -> (Vec<PathChange>, Vec<String>) {
         let history = match history.map(|history| {
             let operations = self.entries.iter().map(|entry| match &entry.operation {
+                FileOperation::SetContents{contents,..}=>if contents.is_some(){HistoryOperation::Create(entry.sources[0].path.clone())}else{HistoryOperation::Delete(entry.sources[0].path.clone())},
                 FileOperation::Create { .. } => HistoryOperation::Create(entry.sources[0].path.clone()),
                 FileOperation::Remove { .. } => HistoryOperation::Delete(entry.sources[0].path.clone()),
                 FileOperation::Move { .. } => HistoryOperation::Move {
@@ -267,6 +292,19 @@ impl Plan {
             }
             let mut attempted = false;
             match entry.verify(&self.root).and_then(|()| {
+                if matches!(entry.operation,FileOperation::SetContents{expected_sha256:Some(_),..}) {
+                    // Text also enters local history. Binary originals retain exact recovery bytes.
+                    let bytes=fs::read(&entry.sources[0].path)?;
+                    let backup=profile.join("file-operation-backups");fs::create_dir_all(&backup)?;
+                    let destination=backup.join(FileContents::from_bytes(&bytes).sha256());
+                    if !destination.exists(){
+                        let mut temporary=tempfile::NamedTempFile::new_in(&backup)?;
+                        temporary.write_all(&bytes)?;temporary.as_file().sync_all()?;
+                        match temporary.persist_noclobber(&destination){Ok(_)=>{},Err(error) if destination.exists()=>{drop(error);},Err(error)=>return Err(error.into())}
+                    }
+                    ensure!(fs::read(&destination)?==bytes,"Original backup failed verification");
+                    entry.verify(&self.root)?;
+                }
                 attempted = true;
                 entry.apply(&self.root)
             }) {
@@ -441,6 +479,28 @@ mod tests {
     use super::*;
     use nanobug::plugins::session::Key;
     use nanobug_plugin_sdk::Instance;
+
+    #[test]
+    fn fixed_binary_file_plan_preserves_original_and_refuses_stale_bytes()->Result<()> {
+        let directory=tempfile::tempdir()?;let root=directory.path().canonicalize()?;let profile=tempfile::tempdir()?;
+        let old=b"\0original\xff";fs::write(root.join("picture.bin"),old)?;
+        let hash=FileContents::from_bytes(old).sha256();
+        let operation=FileOperation::SetContents{path:"picture.bin".into(),expected_sha256:Some(hash.clone()),contents:Some(b"\0replacement\xfe".to_vec()),executable:false};
+        let plan=Plan::prepare(owner(),root.clone(),vec![operation.clone()])?;
+        fs::write(root.join("picture.bin"),b"external")?;
+        let (changes,_)=plan.execute(profile.path(),None);assert!(changes.is_empty());assert_eq!(fs::read(root.join("picture.bin"))?,b"external");
+        assert!(Plan::prepare(owner(),root.clone(),vec![operation.clone()]).is_err());
+        fs::write(root.join("picture.bin"),old)?;
+        let plan=Plan::prepare(owner(),root.clone(),vec![operation])?;
+        let (changes,report)=plan.execute(profile.path(),None);assert_eq!(changes.len(),1,"{report:?}");
+        assert_eq!(fs::read(root.join("picture.bin"))?,b"\0replacement\xfe");
+        assert_eq!(fs::read(profile.path().join("file-operation-backups").join(hash))?,old);
+        let create=FileOperation::SetContents{path:"absent.bin".into(),expected_sha256:None,contents:Some(old.to_vec()),executable:false};
+        let plan=Plan::prepare(owner(),root.clone(),vec![create])?;
+        fs::write(root.join("absent.bin"),b"collision")?;
+        assert!(plan.execute(profile.path(),None).0.is_empty());assert_eq!(fs::read(root.join("absent.bin"))?,b"collision");
+        Ok(())
+    }
 
     /// One approved plugin batch becomes one grouped history event after its exact effects succeed.
     #[test]

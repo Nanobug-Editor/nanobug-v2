@@ -45,6 +45,12 @@ pub(super) fn decode(path: &Path) -> std::result::Result<Decoded, String> {
     decode_file(path).map_err(|error| format!("{error:#}"))
 }
 
+/// Decode a bounded immutable plugin snapshot without interpreting any external path.
+pub(super) fn snapshot(bytes:&[u8],svg:bool)->std::result::Result<Decoded,String>{
+    if bytes.len()>1024*1024{return Err("Image snapshot exceeds 1 MiB".into());}
+    if svg {decode_svg(bytes)}else{decode_raster(bytes)}.map_err(|error|format!("{error:#}"))
+}
+
 /// Read a bounded snapshot of `path`, choosing SVG by extension and rasters by their signature.
 fn decode_file(path: &Path) -> Result<Decoded> {
     let file = File::open(path).context("Could not open image")?;

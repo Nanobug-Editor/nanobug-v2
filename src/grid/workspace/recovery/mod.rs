@@ -26,6 +26,8 @@ pub(super) struct Recovery {
     unavailable: Option<String>,
     generation: u64,
     reported_error: bool,
+    /// Reopening a view must not resurrect a draft explicitly discarded during this run.
+    restored_shared:HashSet<PathBuf>,
 }
 
 /// Serializes file publication, cleanup and explicit commands within one workspace.
@@ -53,6 +55,22 @@ struct Batch {
 }
 
 impl Recovery {
+    /// Reattach an abandoned host draft before granting a new comparison view; never write the file.
+    pub(in crate::grid::workspace) fn restore_shared(&mut self,scope:&Path,document:&mut Document)->anyhow::Result<Option<String>>{
+        let Some(path)=document.path.clone() else{return Ok(None)};
+        if document.modified() || !self.restored_shared.insert(path.clone()){return Ok(None);}
+        let Some(writer)=self.writer.clone()else{return Ok(None);};
+        let generation=self.next_generation();
+        let mut writer=writer.lock().expect("recovery writer");
+        let Some(candidate)=writer.store.find(scope,Some(&path))?else{return Ok(None);};
+        if candidate.is_owned() || candidate.draft.buffer.written_to_disk().unwrap_or(false){return Ok(None);}
+        let matches=candidate.draft.buffer.matches_disk().unwrap_or(false);
+        document.recover_draft(&candidate.draft.buffer)?;
+        writer.generation=generation;
+        writer.write(document.buffer_number(),Record::new(scope,document),&Draft{scope:scope.to_owned(),buffer:document.recovery_draft()})?;
+        candidate.remove()?;
+        Ok(Some(i18n::text(if matches{"ex.recovery_applied"}else{"ex.recovery_conflict"}).into()))
+    }
     /// Open a separate run beneath `root`; `None` denotes an isolated workspace.
     pub(super) fn new(root: Option<anyhow::Result<PathBuf>>) -> Self {
         match root.map(|path| path.and_then(Store::new)) {

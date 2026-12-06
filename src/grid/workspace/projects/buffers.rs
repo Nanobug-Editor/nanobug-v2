@@ -430,6 +430,16 @@ impl Project {
             .or_else(|| detached_view(self.detached_buffers.values(), None, Some(path)))
     }
 
+    /// A plugin comparison joins the Session's existing document without creating an editor tab.
+    pub(in crate::grid::workspace) fn comparison_document(&mut self,path:&Path)->anyhow::Result<Document>{
+        let path=path.canonicalize()?;
+        self.refresh_shared_documents();
+        if let Some(view)=self.shared_file_view(&path){return Ok(view.vim.doc.shared_view());}
+        let number=self.list_unloaded_file(path.clone(),None);
+        self.load_detached_buffer(number)?;
+        self.shared_file_view(&path).map(|view|view.vim.doc.shared_view()).ok_or_else(||anyhow::anyhow!("共享文档不可用"))
+    }
+
     /// Navigate in the active pane using the same Session's open file contents.
     pub(in crate::grid::workspace) fn jump_file(
         &mut self,

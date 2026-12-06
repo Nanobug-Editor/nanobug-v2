@@ -19,6 +19,8 @@ pub(in crate::grid) struct NativePanelSnapshot {
     /// Local split widths survive guest refreshes, panel reopening and editor restarts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     column_widths: Vec<resize::WidthSnapshot>,
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    selections: BTreeMap<String,super::selection::Checkpoint>,
 }
 
 #[cfg(test)]
@@ -140,6 +142,7 @@ impl NativePanel {
             folded_groups: self.folded_comparison_groups(),
             expanded_groups: self.expanded_groups.clone(),
             column_widths: self.columns.snapshot(),
+            selections: self.selection_snapshots(),
             panes: self
                 .panes
                 .iter()
@@ -175,6 +178,7 @@ impl NativePanel {
         }
         self.restore_comparison_folding(&snapshot.folded_groups, &snapshot.expanded_groups);
         self.columns.restore(snapshot.column_widths);
+        self.restore_selections(snapshot.selections);
         if self.frame.focus == snapshot.published_focus
             && self
                 .frame

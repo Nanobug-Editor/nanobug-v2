@@ -76,6 +76,12 @@ pub(super) enum CallKind {
     CanvasPassive(EventKind),
     Close,
     Service,
+    /// Failure delivered for a rejected continuation; no further work may originate here.
+    RejectedService,
+    /// Service-only authority inherited from one explicit gesture, bounded in time and depth.
+    UserContinuation { remaining: u8, expires: Instant },
+    /// Background read chains share the same finite budget without gaining gesture authority.
+    ReadContinuation { remaining: u8, expires: Instant },
     /// Completes a version-bound invocation that is waiting for an awaited service.
     Continued,
     CredentialChange,
@@ -84,10 +90,23 @@ pub(super) enum CallKind {
 }
 
 impl CallKind {
+    pub(super) fn service_authority(self) -> Option<(bool, u8, Instant)> {
+        match self {
+            Self::User => Some((true,16, Instant::now() + Duration::from_secs(300))),
+            Self::UserContinuation { remaining, expires } if remaining > 0 && Instant::now() < expires => Some((true,remaining, expires)),
+            Self::ReadContinuation { remaining, expires } if remaining > 0 && Instant::now() < expires => Some((false,remaining, expires)),
+            kind if !kind.is_service() => Some((false,16,Instant::now()+Duration::from_secs(300))),
+            _ => None,
+        }
+    }
+
     pub(super) fn is_service(self) -> bool {
         matches!(
             self,
             Self::Service
+                | Self::RejectedService
+                | Self::UserContinuation { .. }
+                | Self::ReadContinuation { .. }
                 | Self::Continued
                 | Self::BackgroundDiagnoseResult
                 | Self::CredentialReply
@@ -384,18 +403,30 @@ impl Engine {
             .retain(|key, _| self.lifecycle.wanted.contains_key(key));
         self.changed |= before != self.view.surfaces.len();
         self.retain_presentations();
-        let before_measurements = self.view.text_measurements.len();
-        self.view.text_measurements.retain(|_, request| {
-            self.lifecycle.wanted.contains_key(&request.owner)
-                && self
-                    .lifecycle
-                    .runtimes
-                    .get(&request.owner.namespace)
-                    .is_some_and(|runtime| {
-                        runtime.generation == request.generation && runtime.worker.is_some()
-                    })
+        let retired:Vec<_>=self.view.text_measurements.iter()
+            .filter(|(_,request)|!self.text_measurement_live(request)).map(|(id,_)|*id).collect();
+        for id in retired {
+            if let Some(request)=self.view.text_measurements.remove(&id) {
+                self.cancel_text_measurement(request);self.changed=true;
+            }
+        }
+        let retired:Vec<_>=self.view.repository_tools.iter().filter(|(_,request)|
+            !self.lifecycle.wanted.contains_key(&request.owner) || !self.lifecycle.runtimes.get(&request.owner.namespace)
+                .is_some_and(|runtime|runtime.generation==request.generation && runtime.worker.is_some()))
+            .map(|(id,_)|*id).collect();
+        for id in retired {self.repository_saved(id,Err("插件实例已退出".into()));}
+        let retired:Vec<_>=self.view.workspace_requests.iter().filter(|(_,request)|!self.lifecycle.wanted.contains_key(&request.owner)||!self.lifecycle.runtimes.get(&request.owner.namespace).is_some_and(|runtime|runtime.generation==request.generation&&runtime.worker.is_some())).map(|(id,_)|*id).collect();
+        for id in retired{self.workspace_result(id,Err("插件实例已退出".into()));}
+        self.requests.continuations.retain(|(owner,generation,_),authority| {
+            // Rule mismatches revoke authority without freeing a live token. The same worker
+            // can become wanted again before the old request completes.
+            if !self.lifecycle.wanted.contains_key(owner) { *authority=None; }
+            self.lifecycle.runtimes.get(&owner.namespace)
+                .is_some_and(|runtime|runtime.generation==*generation && runtime.worker.is_some())
         });
-        self.changed |= before_measurements != self.view.text_measurements.len();
+        let before=self.view.document_bindings.len();
+        self.view.document_bindings.retain(|_,binding|self.lifecycle.wanted.contains_key(&binding.owner) && self.lifecycle.runtimes.get(&binding.owner.namespace).is_some_and(|runtime|runtime.generation==binding.generation && runtime.worker.is_some()));
+        self.changed|=before!=self.view.document_bindings.len();
         // Runtime status replaces "Ready" from a matching rule until its guest is open.
         let mut settings_errors = BTreeMap::new();
         for key in self.lifecycle.wanted.keys() {

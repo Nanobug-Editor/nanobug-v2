@@ -31,16 +31,21 @@ impl NativePanel {
                 candidates.entry(group.clone()).or_default().push((
                     pane.id.clone(),
                     document.id.clone(),
-                    document.revision,
+                    self.panes.get(&pane.id).and_then(|state|state.editor.as_ref()).map_or(document.revision,|editor|editor.vim().doc.revision),
                 ));
             }
         }
         let mut previous = std::mem::take(&mut self.fold_groups);
         for (name, columns) in candidates {
+            let old=previous.remove(&name);
+            if self.comparisons.has_group(&name) {if let Some(old)=old{self.fold_groups.insert(name,old);}continue;}
+            if old.as_ref().is_some_and(|old|old.columns==columns && columns.iter().all(|(id,_,_)|
+                self.frame.panes.iter().any(|pane|pane.id==*id && matches!(&pane.content,Content::Text{document} if document.presentation.unchanged_folding.as_ref()==Some(&old.options))))) {
+                self.fold_groups.insert(name,old.unwrap());continue;
+            }
             let Some(options) = self.fold_options(&columns) else {
                 continue;
             };
-            let old = previous.remove(&name);
             if old
                 .as_ref()
                 .is_some_and(|old| old.columns == columns && old.options == options)
@@ -86,7 +91,7 @@ impl NativePanel {
                 previous = Some(*line);
                 ordered
             });
-            if !document.read_only
+            if (!document.read_only && document.binding.is_none())
                 || document.presentation.rows.is_empty()
                 || !ordered
                 || options
@@ -124,13 +129,13 @@ impl NativePanel {
                 .len();
             let mut changed = vec![false; lines];
             for mark in &document.presentation.marks {
-                changed[mark.start..mark.end].fill(true);
+                changed[mark.start.min(lines)..mark.end.min(lines)].fill(true);
             }
             if equal.is_empty() {
                 equal.resize(document.presentation.rows.len(), true);
             }
             for (equal, line) in equal.iter_mut().zip(&document.presentation.rows) {
-                *equal &= line.is_some_and(|line| !changed[line]);
+                *equal &= line.is_some_and(|line| changed.get(line)==Some(&false));
             }
         }
         let mut ranges = Vec::new();
@@ -209,7 +214,7 @@ impl NativePanel {
                 return None;
             };
             (pane.id == self.focus
-                && document.read_only
+                && (document.read_only || document.binding.is_some())
                 && document
                     .presentation
                     .unchanged_folding

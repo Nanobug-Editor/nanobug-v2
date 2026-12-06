@@ -1,0 +1,27 @@
+//! Explicit project document grants are independent from syntax filenames and guest snapshots.
+use super::*;
+use crate::plugins::session::DocumentBinding;
+
+impl Engine {
+    pub(super) fn bind_project_document(&mut self,key:Key,generation:u64,token:u32,path:String){
+        let value=(||->anyhow::Result<serde_json::Value>{
+            let record=self.records.get(&key.namespace).context("Plugin is not installed")?;
+            anyhow::ensure!([Permission::ReadProject,Permission::ReadDocument,Permission::EditDocument].iter().all(|permission|record.grants.contains(permission)),"Shared documents require project, read and edit permissions");
+            anyhow::ensure!(self.lifecycle.wanted.contains_key(&key),"Module instance is no longer active");
+            anyhow::ensure!(path.len()<=32768,"Document path exceeds bounds");
+            let root=self.projects.get(&key.instance.project).context("Project is closed")?.root.canonicalize()?;
+            let relative=std::path::Path::new(&path);
+            anyhow::ensure!(relative.is_absolute() || relative.components().all(|part|matches!(part,std::path::Component::Normal(_))),"Document must be project-relative");
+            let path=root.join(relative).canonicalize()?;
+            anyhow::ensure!(path.starts_with(&root) && path.is_file() && !path.strip_prefix(&root)?.components().any(|part|part.as_os_str().eq_ignore_ascii_case(".git")),"Document is outside the project or is Git metadata");
+            let existing=self.view.document_bindings.iter().find(|(_,binding)|binding.owner==key&&binding.generation==generation&&binding.path==path).map(|(&id,_)|id);
+            let id=if let Some(id)=existing{id}else{
+                anyhow::ensure!(self.view.document_bindings.len()<2048,"Too many shared document grants");
+                let id=self.next();self.view.document_bindings.insert(id,DocumentBinding{owner:key.clone(),generation,path});self.changed=true;id
+            };
+            Ok(serde_json::json!({"handle":id}))
+        })().map_err(|error|format!("{error:#}"));
+        *self.requests.service_pending.entry(key.namespace.clone()).or_default()+=1;
+        let _=self.finish.send(ResultEvent::Service(key,generation,ServiceResult{token,value}));
+    }
+}

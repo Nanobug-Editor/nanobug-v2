@@ -15,6 +15,9 @@ mod preview_syntax;
 mod queue;
 mod runtime;
 mod services;
+mod repository_tool;
+mod workspace_request;
+mod document_binding;
 mod settings_dialog;
 mod syntax;
 #[cfg(test)]

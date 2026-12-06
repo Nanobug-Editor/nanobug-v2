@@ -26,6 +26,12 @@ impl NativePanel {
         horizontal: ScrollInput,
         now: f64,
     ) {
+        self.collect_comparisons();
+        if self.context_open() {
+            let viewport = self.context_viewport();
+            self.context_menu.as_mut().unwrap().advance(input, viewport, spacing, now);
+            return;
+        }
         if self.menu_open() {
             let area = self.menu_area();
             let count = self.frame.menu.as_ref().map_or(0, |menu| menu.items.len());
@@ -143,6 +149,16 @@ impl NativePanel {
         now: f64,
     ) -> Vec<Effect> {
         self.list_press = None;
+        if self.context_open() {
+            let viewport = self.context_viewport();
+            if let ScrollInput::Wheel(delta) = rows {
+                if self.context_menu.as_mut().unwrap().wheel_rows(position, delta as f32, viewport, spacing, metrics).is_none() {
+                    return Vec::new();
+                }
+            }
+            self.advance(spacing, rows, ScrollInput::Advance, now);
+            return Vec::new();
+        }
         if self.menu_open() {
             self.advance(spacing, rows, ScrollInput::Advance, now);
             return Vec::new();
@@ -199,6 +215,8 @@ impl NativePanel {
 
     /// Whether a retained viewport still needs animation ticks.
     pub(in crate::grid) fn scrolling(&self) -> bool {
+        if self.comparisons.busy(){return true;}
+        if self.context_open() { return self.context_menu.as_ref().is_some_and(|menu| menu.scrolling()); }
         if self.menu_open() {
             return self.menu_scroll.is_active();
         }

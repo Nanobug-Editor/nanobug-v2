@@ -21,5 +21,6 @@ pub use store::{SceneStore, SurfaceScene};
 /// Experimental capability; the public plugin API version is unchanged.
 pub const CONTRACT: &str = "ui-update-1";
 
+pub mod menu;
 pub mod panel;
 pub mod reactive;

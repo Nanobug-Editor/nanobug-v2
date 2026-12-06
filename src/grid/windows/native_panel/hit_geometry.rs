@@ -5,6 +5,7 @@ use super::*;
 pub(in crate::grid) struct HitGeometry {
     panes: Vec<(String, Rect, u64, u64)>,
     menu: (bool, u64, usize),
+    context: Vec<(String, Option<usize>, u32)>,
 }
 
 #[cfg(test)]
@@ -57,6 +58,8 @@ mod tests {
 impl NativePanel {
     pub(in crate::grid) fn hit_geometry(&self) -> HitGeometry {
         HitGeometry {
+            context: self.context_menu.as_ref().filter(|_| self.context_open())
+                .map_or_else(Vec::new, |menu| menu.hit_signature()),
             panes: self
                 .areas
                 .iter()

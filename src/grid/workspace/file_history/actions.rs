@@ -145,6 +145,10 @@ impl Workspace {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                     Ok(())
                 }
+                Effect::OpenUrl(url) => {
+                    cx.open_url(&url);
+                    Ok(())
+                }
                 Effect::Close => {
                     self.file_history.window = None;
                     Ok(())

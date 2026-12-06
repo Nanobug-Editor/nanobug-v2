@@ -64,7 +64,7 @@ impl ComparisonView {
     /// All text columns in the scroll group must opt in; editable three-way results are excluded.
     /// New host views start folded, then retain the user's toggle preference across sources and sessions.
     pub fn with_unchanged_folding(mut self, key: &str, context: usize) -> Self {
-        if self.panes.iter().any(|pane| matches!(&pane.content, Content::Text { document } if !document.read_only)) {
+        if self.panes.iter().any(|pane| matches!(&pane.content, Content::Text { document } if !document.read_only && document.binding.is_none())) {
             return self;
         }
         for pane in &mut self.panes {
@@ -93,7 +93,7 @@ pub fn two_way(
     rows: &[DiffRow],
     scroll_group: &str,
 ) -> ComparisonView {
-    make_source_read_only(&mut new.document);
+    if new.document.binding.is_none() {make_source_read_only(&mut new.document);}
     make_source_read_only(&mut old.document);
     // Retained documents already own their display map. Even building and then discarding it
     // spends work proportional to the full file on every focus/menu key in a WASM guest.
@@ -108,6 +108,18 @@ pub fn two_way(
         scroll_group,
     ) };
     compose(vec![(new, new_presentation), (old, old_presentation)])
+}
+
+/// Reproject a live local document against an immutable version without copying either source.
+pub fn two_way_presentations(new:&str,old:&str,group:&str)->[TextPresentation;2]{
+    let (rows,_)=nanobug_comparison::align(old,new);
+    two_way_row_presentations(&rows,group)
+}
+
+/// Compose a precomputed comparison without rerunning its line algorithm.
+pub fn two_way_row_presentations(rows:&[DiffRow],group:&str)->[TextPresentation;2]{
+    [presentation(GutterSide::Right,rows.iter().map(|row|(row.new,row.kind)),group),
+        presentation(GutterSide::Left,rows.iter().map(|row|(row.old,row.kind)),group)]
 }
 
 /// Build `ours`/`result`/`theirs` columns aligned around the exact current result text.

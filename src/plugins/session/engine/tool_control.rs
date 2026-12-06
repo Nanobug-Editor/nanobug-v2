@@ -173,8 +173,17 @@ impl Engine {
 
     fn close_work_pending(&self, project: Option<u64>) -> bool {
         self.has_native_writes(project, None)
+            // A completed tool may still be in its authorized guest callback. Keep the gate
+            // until those callbacks settle, so a late continuation cannot resume after the ACK.
+            || self.requests.continuations.iter().any(|((owner, _, _), authority)| {
+                project.is_none_or(|scope| scope == owner.instance.project)
+                    && authority.is_some_and(|(user, _, _)| user)
+            })
             || self.lifecycle.runtimes.iter().any(|(namespace, runtime)| {
-                self.records.get(namespace).is_some_and(|record| {
+                runtime.calls.values().any(|call| {
+                    matches!(call.kind, CallKind::UserContinuation { .. })
+                        && project.is_none_or(|scope| scope == call.instance.project)
+                }) || self.records.get(namespace).is_some_and(|record| {
                     record.grants.contains(&Permission::RunTool)
                         && record
                             .release
@@ -225,7 +234,7 @@ impl Engine {
             .map(str::to_owned)
     }
 
-    fn tool_source(&mut self, key: &Key, tool: &str, user_event: bool) -> Result<Source> {
+    pub(super) fn tool_source(&mut self, key: &Key, tool: &str, user_event: bool) -> Result<Source> {
         ensure!(
             user_event
                 && !self.installation.busy(&key.namespace)
@@ -465,7 +474,7 @@ impl Engine {
         .map_err(|error| error.to_string())
     }
 
-    fn tool_reply(
+    pub(super) fn tool_reply(
         &mut self,
         key: Key,
         generation: u64,

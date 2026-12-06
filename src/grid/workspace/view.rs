@@ -394,7 +394,9 @@ fn layer_around_popup(
     let Some(popup) = popup.filter(|bounds| !clip.intersect(bounds).is_empty()) else {
         return layer_element(layer, window, cx);
     };
-    Some(crate::ui::update::retained_epoch(layer.panel.entity_id(), layer.panel.read(cx).backdrop_revision(),
+    Some(crate::ui::update::retained_epoch(
+        layer.panel.entity_id(),
+        layer.panel.read(cx).backdrop_revision(),
         div()
             .id(("popup-layer-underlay", layer.panel.entity_id()))
             .absolute()
@@ -475,14 +477,20 @@ impl Render for Workspace {
     /// Compose the workspace with the active popup, if any.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_fullscreen(window);
-        if self.prepare_markdown_sources(cx) { self.refresh_panels(cx); }
+        if self.prepare_markdown_sources(cx) {
+            self.refresh_panels(cx);
+        }
         if self.update_display_scale(window, cx) || self.derive_layout(window) != self.layout {
             self.sync(window, cx);
         }
         self.flush_notifications(window, cx);
         let mut manager_drawn = false;
-        if let Some(error) = self.projects.active_project().and_then(|project| project.manager.as_ref())
-            .and_then(|manager| manager.take_publication_error()) {
+        if let Some(error) = self
+            .projects
+            .active_project()
+            .and_then(|project| project.manager.as_ref())
+            .and_then(|manager| manager.take_publication_error())
+        {
             self.warn_file_change(error, window, cx);
         }
         if !window.is_window_hovered() {
@@ -563,6 +571,10 @@ impl Render for Workspace {
         let plugin_popup = self.plugin_popup_area();
         let command_window = self.command_window_area();
         let vim_menu = self.vim_menu_area();
+        let vim_menu_bounds = self.vim_menu.as_ref().map(|menu|
+            menu.menu.areas(self.vim_menu_viewport(), &self.spacing).into_iter()
+                .map(|area| area.pixels(self.metrics)).collect::<Vec<_>>()
+        ).unwrap_or_default();
         let small_modal = document_results
             .or(confirmation)
             .or(language_picker)
@@ -598,7 +610,7 @@ impl Render for Workspace {
         let corner_hint_bounds = sequence_hint
             .or(loading_hint)
             .map(|area| area.pixels(self.metrics));
-        let modal_bounds = small_popup_bounds.filter(|_| small_modal.is_some());
+        let modal_bounds = small_popup_bounds.filter(|_| small_modal.is_some() && vim_menu_bounds.is_empty());
         let message_bounds = message.as_ref().map(|layer| layer.bounds);
         let (completion_bounds, completion) = (!native_panel)
             .then(|| self.completion_menu(window))
@@ -636,6 +648,9 @@ impl Render for Workspace {
         };
         let mut image_previews = if self.file_picker.is_none() && !native_panel {
             self.prepare_image_previews(window, cx)
+        } else if native_panel && self.file_picker.is_none() {
+            let metrics=self.metrics;let now=self.scroll_epoch.elapsed().as_secs_f64();
+            self.native_overlay_mut().map(|panel|panel.image_scenes(metrics,now,window.scale_factor(),cx)).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -821,6 +836,7 @@ impl Render for Workspace {
                     .into_iter()
                     .flat_map(|popup| self.leader_cutouts(popup, start_layout))
                     .chain(modal_bounds)
+                    .chain(vim_menu_bounds.iter().copied())
                     .chain(settings_bounds);
                 let regions = visible_regions(viewport, popup_cuts.chain(message_bounds));
                 // Give each clip its own cached-view scope for the shared panels and cursor.
@@ -842,7 +858,9 @@ impl Render for Workspace {
                                         bounds: layer.bounds,
                                         clip: Some(clip),
                                     };
-                                    manager_drawn |= layer.panel.entity_id() == self.manager_body.entity_id() && !layer.bounds.is_empty();
+                                    manager_drawn |= layer.panel.entity_id()
+                                        == self.manager_body.entity_id()
+                                        && !layer.bounds.is_empty();
                                     if self.is_editor_text_panel(&layer.panel) {
                                         layer_around_popup(layer, inline_popup_bounds, window, cx)
                                     } else {
@@ -898,6 +916,7 @@ impl Render for Workspace {
                     // An interactive popup can cover part of the message while the timer runs.
                     let cuts = modal_bounds
                         .into_iter()
+                        .chain(vim_menu_bounds.iter().copied())
                         .chain(settings_bounds)
                         .chain(corner_hint_bounds)
                         .chain(inline_popup_bounds)
@@ -924,11 +943,20 @@ impl Render for Workspace {
                         );
                     }
                 }
-                if let Some((menu, area)) = self.vim_menu.as_ref().zip(vim_menu) {
+                if let Some(menu) = self.vim_menu.as_ref() {
                     root = root.children(
-                        menu.layers(area, self.metrics)
+                        menu.menu
+                            .layers(self.vim_menu_viewport(), &self.spacing, self.metrics)
                             .into_iter()
-                            .filter_map(|layer| layer_element(layer, window, cx)),
+                            .enumerate()
+                            .filter_map(|(index, layer)| {
+                                // A submenu can split the same retained panel into several clips.
+                                // Each clip needs its own GPUI view cache, just like native panes.
+                                layer_element(layer, window, cx).map(|element| {
+                                    div().id(("vim-menu-layer", index))
+                                        .absolute().left_0().top_0().size_full().child(element)
+                                })
+                            }),
                     );
                 } else if let Some((history, area)) =
                     self.command_window.as_ref().zip(command_window)
@@ -963,7 +991,9 @@ impl Render for Workspace {
                             .cloned()
                             .chain(preview)
                             .filter_map(|layer| {
-                                manager_drawn |= layer.panel.entity_id() == self.manager_body.entity_id() && !layer.bounds.is_empty();
+                                manager_drawn |= layer.panel.entity_id()
+                                    == self.manager_body.entity_id()
+                                    && !layer.bounds.is_empty();
                                 if self.is_editor_text_panel(&layer.panel) {
                                     layer_around_popup(layer, inline_popup_bounds, window, cx)
                                 } else {
@@ -1192,7 +1222,11 @@ impl Render for Workspace {
         ) {
             root = root.cursor_pointer();
         }
-        if let Some(error) = self.markdown_cache.take_error().or_else(|| self.inactive_editor_panels.iter().find_map(|pane| pane.markdown.take_error())) {
+        if let Some(error) = self.markdown_cache.take_error().or_else(|| {
+            self.inactive_editor_panels
+                .iter()
+                .find_map(|pane| pane.markdown.take_error())
+        }) {
             self.warn_file_change(error, window, cx);
         }
         // Place resize cursors above pane content, using exactly the mouse-down targets.
@@ -1277,30 +1311,88 @@ impl Render for Workspace {
                 window,
             )));
         }
-        let manager_bounds = self.animate_pane_bounds(PaneKey::Manager, ManagerWindow::body(self.layout.tree).pixels(self.metrics), true, true);
-        let manager_publication = manager_drawn.then(|| self.projects.active_project()
-            .and_then(|project| project.manager.as_ref())
-            .and_then(|manager| manager.begin_publication_frame(manager_bounds, self.metrics))).flatten();
+        let manager_bounds = self.animate_pane_bounds(
+            PaneKey::Manager,
+            ManagerWindow::body(self.layout.tree).pixels(self.metrics),
+            true,
+            true,
+        );
+        let manager_publication = manager_drawn
+            .then(|| {
+                self.projects
+                    .active_project()
+                    .and_then(|project| project.manager.as_ref())
+                    .and_then(|manager| {
+                        manager.begin_publication_frame(manager_bounds, self.metrics)
+                    })
+            })
+            .flatten();
         let view = cx.entity();
         let shell_frame = self.shell_publication.begin_frame();
-        let settings_controls=self.settings.as_ref().and_then(|settings|settings.begin_controls_frame());
-        let plugin_controls=self.plugin_controls_frame();
-        let picker_list=(!native_panel&&self.file_picker_layout().current.w>0).then(||self.file_picker.as_ref().and_then(|picker|picker.state.begin_list_frame())).flatten();
-        let plugin_list=self.plugin_list_frame();
-        let result_lists:Vec<_>=(!native_panel&&self.file_picker.is_none()).then(||self.projects.active_project()).flatten().into_iter().flat_map(|project|project.page_editors()).filter_map(|(_,editor)|editor.begin_result_frame()).collect();
+        let settings_controls = self
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.begin_controls_frame());
+        let plugin_controls = self.plugin_controls_frame();
+        let picker_list = (!native_panel && self.file_picker_layout().current.w > 0)
+            .then(|| {
+                self.file_picker
+                    .as_ref()
+                    .and_then(|picker| picker.state.begin_list_frame())
+            })
+            .flatten();
+        let plugin_list = self.plugin_list_frame();
+        let result_lists: Vec<_> = (!native_panel && self.file_picker.is_none())
+            .then(|| self.projects.active_project())
+            .flatten()
+            .into_iter()
+            .flat_map(|project| project.page_editors())
+            .filter_map(|(_, editor)| editor.begin_result_frame())
+            .collect();
         root.child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
                     if shell_scene.matches_layers(cx) {
-                        if shell_frame.as_ref().is_some_and(|frame|frame.finish()) {window.refresh();}
-                    } else {window.refresh();}
-                    if manager_publication.as_ref().is_some_and(|publication| publication.finish()) { window.refresh(); }
-                    if settings_controls.as_ref().is_some_and(|publication|publication.finish())
-                        | plugin_controls.as_ref().is_some_and(|publication|publication.finish()) {window.refresh();}
-                    if picker_list.as_ref().is_some_and(|publication|publication.finish()) {window.refresh();}
-                    if plugin_list.as_ref().is_some_and(|publication|publication.finish()) {window.refresh();}
-                    if result_lists.iter().fold(false,|dirty,publication|publication.finish()|dirty) {window.refresh();}
+                        if shell_frame.as_ref().is_some_and(|frame| frame.finish()) {
+                            window.refresh();
+                        }
+                    } else {
+                        window.refresh();
+                    }
+                    if manager_publication
+                        .as_ref()
+                        .is_some_and(|publication| publication.finish())
+                    {
+                        window.refresh();
+                    }
+                    if settings_controls
+                        .as_ref()
+                        .is_some_and(|publication| publication.finish())
+                        | plugin_controls
+                            .as_ref()
+                            .is_some_and(|publication| publication.finish())
+                    {
+                        window.refresh();
+                    }
+                    if picker_list
+                        .as_ref()
+                        .is_some_and(|publication| publication.finish())
+                    {
+                        window.refresh();
+                    }
+                    if plugin_list
+                        .as_ref()
+                        .is_some_and(|publication| publication.finish())
+                    {
+                        window.refresh();
+                    }
+                    if result_lists
+                        .iter()
+                        .fold(false, |dirty, publication| publication.finish() | dirty)
+                    {
+                        window.refresh();
+                    }
                     view.update(cx, |workspace, cx| {
                         window.handle_input(
                             &workspace.focus_handle,

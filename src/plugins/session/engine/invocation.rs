@@ -149,7 +149,7 @@ impl Engine {
         let allowed = !self.installation.busy(&key.namespace)
             && self.sql_dispatch_allowed(&key)
             && self.lifecycle.wanted.contains_key(&key)
-            && (matches!(kind, CallKind::Service | CallKind::Continued)
+            && (matches!(kind, CallKind::Service | CallKind::RejectedService | CallKind::Continued | CallKind::UserContinuation { .. } | CallKind::ReadContinuation { .. })
                 || !self.installation.ready_candidates.contains(&key.namespace));
         let quiet = matches!(kind, CallKind::CanvasPassive(_) | CallKind::Continued | CallKind::UiControl);
         let passive = matches!(kind, CallKind::CanvasPassive(_));
@@ -209,7 +209,7 @@ impl Engine {
             if !settings_ui
                 && !matches!(
                     kind,
-                    CallKind::Service | CallKind::CredentialReply | CallKind::CredentialChange | CallKind::UiControl
+                    CallKind::Service | CallKind::RejectedService | CallKind::UserContinuation { .. } | CallKind::ReadContinuation { .. } | CallKind::CredentialReply | CallKind::CredentialChange | CallKind::UiControl
                 )
             {
                 anyhow::ensure!(
@@ -590,6 +590,9 @@ impl Engine {
                         live.file_watches = watches; live.file_revision += 1; live.file_pending = None;
                     }
                 }
+                // Failure callbacks can acknowledge a denial, but cannot restart work through
+                // either the ordinary service list or the separate awaited syntax route.
+                if call.kind==CallKind::RejectedService {output.services.clear();output.await_service=false;}
                 if output.await_service {
                     let request = (output.services.len() == 1)
                         .then(|| output.services.pop().expect("one service"));
@@ -674,20 +677,43 @@ impl Engine {
                     } }
                 }
                 if !rejected_settings {
-                    for request in std::mem::take(&mut output.services)
-                        .into_iter()
-                        .filter(|request| {
-                            !call.kind.is_service()
-                                || (!call.syntax_reply
-                                    && matches!(&request.operation, Service::HighlightSyntax { .. }))
-                        })
-                        .take(4)
-                    {
+                    // A user invocation dispatched before the close barrier must finish its
+                    // already accepted write. The barrier only seals newly emitted continuations.
+                    let authority = (call.kind==CallKind::User || !self.is_draining(key.instance.project))
+                        .then(|| call.kind.service_authority()).flatten();
+                    let continuation_enabled = self.records.get(namespace).is_some_and(|record|
+                        record.release.manifest.experiments.get("native_panel").map(String::as_str) == Some(nanobug_plugin_sdk::panel::CONTRACT));
+                    for (index, request) in std::mem::take(&mut output.services).into_iter().enumerate() {
+                        if call.kind==CallKind::RejectedService {continue;}
+                        // Legacy guests never negotiated callback chaining or rejection callbacks.
+                        if !continuation_enabled && (index>=4 || (call.kind.is_service()
+                            && (call.syntax_reply || !matches!(&request.operation,Service::HighlightSyntax{..})))) {continue;}
+                        // A result token cannot replace another request's single-use authority.
+                        let stamp=(key.clone(),runtime.generation,request.token);
+                        if continuation_enabled && self.requests.continuations.contains_key(&stamp) {
+                            self.log(namespace,"Rejected duplicate in-flight service token");
+                            continue;
+                        }
+                        let allowed = !continuation_enabled || ((!call.kind.is_service() || authority.is_some()
+                            || (!call.syntax_reply && matches!(&request.operation, Service::HighlightSyntax { .. })))
+                            && index < if call.kind.is_service() { 1 } else { 4 }
+                            && self.requests.continuations.len()<256);
+                        if !allowed {
+                            // Clear the guest's pending request with a failure, without lending
+                            // the rejected call any continuation authority or starting its work.
+                            *self.requests.service_pending.entry(namespace.to_owned()).or_default()+=1;
+                            let _=self.finish.send(ResultEvent::ServiceDenied(key.clone(),runtime.generation,ServiceResult {
+                                token:request.token,value:Err("Service continuation expired, was cancelled, or exceeded its request budget".into())
+                            }));
+                            continue;
+                        }
                         runtime.service_requests = runtime.service_requests.saturating_add(1);
+                        if continuation_enabled {self.requests.continuations.insert(stamp,authority
+                            .map(|(user,remaining,expires)|(user,remaining-1,expires)));}
                         self.service(
                             key.clone(),
                             runtime.generation,
-                            call.kind == CallKind::User,
+                            authority.is_some_and(|(user,_,_)|user),
                             request,
                         );
                     }

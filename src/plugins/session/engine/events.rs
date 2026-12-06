@@ -37,6 +37,8 @@ pub(super) enum ResultEvent {
     CredentialChanged(String, String),
     CredentialAccess(credential_control::AccessResult),
     Service(Key, u64, ServiceResult),
+    /// A rejected request has no reservation and cannot consume a later request's authority.
+    ServiceDenied(Key, u64, ServiceResult),
     Syntax(Key, u64, Version, ServiceResult),
     BuiltinSyntax(builtin_syntax::Stamp, Option<super::super::DocumentSyntax>),
     LanguageService(language::Pending, Result<serde_json::Value, String>),
@@ -196,6 +198,8 @@ impl Engine {
                         ),
                         Err(error) => self.reply_text_measurement(request, Err(error.to_string())),
                     }
+                } else {
+                    self.cancel_text_measurement(request);
                 }
             }
             ResultEvent::SettingsChecked(request, reply, checked) => {
@@ -245,8 +249,16 @@ impl Engine {
             ResultEvent::Analyzer(key, generation, event) => {
                 self.analyzer_event(&key, generation, event);
             }
+            ResultEvent::ServiceDenied(key, generation, result) => {
+                self.finish_service(&key.namespace);
+                if self.lifecycle.wanted.contains_key(&key) && self.lifecycle.runtimes.get(&key.namespace)
+                    .is_some_and(|runtime|runtime.generation==generation && runtime.worker.is_some()) {
+                    self.invoke_with_kind(key,PluginEvent::ServiceResult{result},None,Duration::from_secs(2),CallKind::RejectedService,None);
+                }
+            }
             ResultEvent::Service(key, generation, result) => {
                 self.finish_service(&key.namespace);
+                let authority = self.requests.continuations.remove(&(key.clone(), generation, result.token)).flatten();
                 if self.lifecycle.wanted.contains_key(&key)
                     && self
                         .lifecycle
@@ -256,11 +268,14 @@ impl Engine {
                             runtime.generation == generation && runtime.worker.is_some()
                         })
                 {
-                    self.invoke(
+                    self.invoke_with_kind(
                         key,
                         PluginEvent::ServiceResult { result },
                         None,
                         Duration::from_secs(2),
+                        authority.filter(|(_,_, expires)| *expires > Instant::now())
+                            .map_or(CallKind::Service, |(user, remaining, expires)| if user {CallKind::UserContinuation { remaining, expires }} else {CallKind::ReadContinuation { remaining, expires }}),
+                        None,
                     );
                 }
             }

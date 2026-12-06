@@ -1217,7 +1217,13 @@ fn native_folded_diff_rapid_wheel_does_not_jump_or_unfold() -> Result<()> {
         comparison::{ComparisonPane, two_way},
         panel::{Panel, TextDocument},
     };
-    run_workspace(async |handle, app| {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("project");
+    fs::create_dir(&project)?;
+    let options = session::Options::take(&mut vec!["--no-plugins".into(),
+        "--plugin-profile".into(), temp.path().join("profile").into_os_string()], temp.path())?;
+    native_test::run_async_visible(project, options, |ws| ws.plugins.options = None, async move |handle, app| {
+        let _keep_temp = temp;
         app.update(|app| {
             handle.update(app, |ws, window, cx| -> Result<()> {
                 install_surface(ws, false)?;
@@ -1266,7 +1272,18 @@ fn native_folded_diff_rapid_wheel_does_not_jump_or_unfold() -> Result<()> {
                 Ok(())
             })
         })??;
-        let mut previous = 0.;
+        // Frame callbacks measure the native event/render pump, not GPU presentation timestamps.
+        fn sample_frames(window: &mut gpui::Window, frames: Arc<std::sync::Mutex<Vec<std::time::Instant>>>, active: Arc<std::sync::atomic::AtomicBool>) {
+            window.on_next_frame(move |window, _| {
+                if active.load(std::sync::atomic::Ordering::Relaxed) {
+                    frames.lock().unwrap().push(std::time::Instant::now());
+                    sample_frames(window, frames, active);
+                }
+            });
+        }
+        let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sampling = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        app.update_window(handle.into(), |_, window, _| sample_frames(window, frames.clone(), sampling.clone()))?;
         let mut timings = Vec::new();
         for tick in 0..240 {
             let direction = if (tick.min(179) / 12) % 2 == 0 {
@@ -1274,11 +1291,14 @@ fn native_folded_diff_rapid_wheel_does_not_jump_or_unfold() -> Result<()> {
             } else {
                 -1.
             };
-            let position = app.update(|app| {
-                handle.update(app, |ws, window, cx| -> Result<f32> {
+            let (previous, position) = app.update(|app| {
+                handle.update(app, |ws, window, cx| -> Result<(f32, f32)> {
                     let started = std::time::Instant::now();
                     let panel = ws.native_overlay().context("folded panel")?;
                     let editor = panel.editor().context("folded editor")?;
+                    // Live frame callbacks can advance the previous direction between inputs.
+                    // Compare within this dispatch, after that movement and before the reversal.
+                    let previous = editor.buffer().scroll.y().position();
                     ensure!(
                         editor.visual_rows(50, &ws.spacing).len() < 1_000,
                         "wheel unfolded a large source region"
@@ -1299,7 +1319,7 @@ fn native_folded_diff_rapid_wheel_does_not_jump_or_unfold() -> Result<()> {
                     ws.scroll_frame([ScrollInput::Advance; 3], window, cx);
                     ensure!(ws.native_plugin_element(window, cx).is_some());
                     timings.push(started.elapsed().as_secs_f64() * 1_000.);
-                    Ok(ws
+                    Ok((previous, ws
                         .native_overlay()
                         .unwrap()
                         .editor()
@@ -1307,22 +1327,26 @@ fn native_folded_diff_rapid_wheel_does_not_jump_or_unfold() -> Result<()> {
                         .buffer()
                         .scroll
                         .y()
-                        .position())
+                        .position()))
                 })
             })??;
             ensure!(
                 (position - previous) * direction >= -0.01,
                 "folded viewport reversed at frame {tick}: {previous} -> {position}"
             );
-            previous = position;
             app.background_executor()
                 .timer(Duration::from_millis(8))
                 .await;
         }
         timings.sort_by(f64::total_cmp);
+        sampling.store(false, std::sync::atomic::Ordering::Relaxed);
+        let mut intervals: Vec<_> = frames.lock().unwrap().windows(2)
+            .map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1_000.).collect();
+        intervals.sort_by(f64::total_cmp);
+        ensure!(intervals.len() > 10, "native frame samples missing");
         eprintln!(
-            "folded 50k native wheel update p95={:.3}ms p99={:.3}ms (no pixel readback)",
-            timings[227], timings[237]
+            "folded 50k native wheel update p50={:.3}ms p95={:.3}ms p99={:.3}ms; frame callbacks={} interval_p50={:.3}ms interval_p95={:.3}ms (no pixel readback; not GPU presentation)",
+            timings[119], timings[227], timings[237], intervals.len(), intervals[intervals.len()/2], intervals[intervals.len()*95/100]
         );
         Ok(())
     })

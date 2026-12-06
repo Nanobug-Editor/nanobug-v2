@@ -45,6 +45,8 @@ pub(in crate::grid) enum Effect {
     },
     Draft(String),
     Clipboard(String),
+    /// Open a validated web URL only from an activated declared context-menu entry.
+    OpenUrl(String),
     Close,
 }
 
@@ -71,6 +73,8 @@ struct PaneState {
     local_graph: Option<local_graph::Rows>,
     editor: Option<EditorWindow>,
     document: Option<(String, u64)>,
+    bound_handle: Option<u64>,
+    image:Option<super::editor::image::ImagePreview>,
     layers: Option<EditorLayers<Entity<RenderPanel>>>,
     reveal_revision: Option<u64>,
     reveal_pending: bool,
@@ -100,6 +104,8 @@ impl Default for PaneState {
             local_graph: None,
             editor: None,
             document: None,
+            bound_handle: None,
+            image:None,
             layers: None,
             reveal_revision: None,
             reveal_pending: false,
@@ -173,6 +179,14 @@ pub(in crate::grid) struct NativePanel {
     menu_panel: Option<Entity<RenderPanel>>,
     menu_text_panel: Option<Entity<RenderPanel>>,
     menu_scroll: GridView,
+    /// New cascading-menu instances retain local navigation through unrelated guest publications.
+    context_menu: Option<crate::ui::components::grid_menu::GridMenu>,
+    context_definition: Option<nanobug_plugin_sdk::panel::ContextMenu>,
+    context_legacy: bool,
+    context_sequence: u64,
+    selections: BTreeMap<String, selection::Selection>,
+    context_dismissed: Option<u64>,
+    context_hover: Option<gpui::Task<()>>,
     /// Last guest request consumed without mutating the original project's layout.
     opened_file: Option<u64>,
     /// Last guest warning already consumed by the workspace's passive notification service.
@@ -185,11 +199,17 @@ pub(in crate::grid) struct NativePanel {
     difference_prefix: Option<char>,
     /// One acknowledgement after a guest replacement is accepted or rejected against native text.
     pending_effects: Vec<Effect>,
+    hunks:BTreeMap<String,hunks::Group>,
+    comparisons:projection_worker::Worker,
+    hunk_hits:Vec<hunks::Hit>,
+    hunk_layer:Option<Entity<RenderPanel>>,
     /// Save operations freeze their source text before asynchronous guest acknowledgement.
     locked_panes: BTreeSet<String>,
 }
 
 mod click;
+mod context_menu;
+mod selection;
 mod checkbox;
 mod cursor;
 mod expanded;
@@ -206,6 +226,9 @@ mod local_graph;
 mod pagination;
 mod projection;
 mod retained;
+mod binding;
+mod hunks;
+mod projection_worker;
 mod resize;
 mod session;
 pub(in crate::grid) use session::NativePanelSnapshot;
@@ -255,12 +278,21 @@ impl NativePanel {
             menu_panel: None,
             menu_text_panel: None,
             menu_scroll: GridView::default(),
+            context_menu: None,
+            context_definition: None,
+            context_legacy: false,
+            context_sequence: 0,
+            selections: BTreeMap::new(),
+            context_dismissed: None,
+            context_hover: None,
             opened_file: None,
             noticed: None,
             error: None,
             open_error: false,
             difference_prefix: None,
             pending_effects: Vec::new(),
+            hunks:BTreeMap::new(),hunk_hits:Vec::new(),hunk_layer:None,
+            comparisons:Default::default(),
             locked_panes: BTreeSet::new(),
         };
         state.sync(frame, generation, draft);
@@ -307,6 +339,7 @@ impl NativePanel {
             }
         };
         let frame = resolved.as_ref();
+        self.sync_context_menu(frame);
         if frame.closed || frame.menu.is_some() {
             self.list_press = None;
         }
@@ -411,23 +444,26 @@ impl NativePanel {
                 Content::Text { document } => {
                     let identity = (document.id.clone(), document.revision);
                     let mut rejected = false;
-                    let replacement = state.editor.is_none()
+                    let replacement = (state.editor.is_none() && state.image.is_none()) || state.bound_handle!=document.binding
                         || state.document.as_ref().is_none_or(|(id, revision)| {
                             id != &document.id
                                 || document.read_only && *revision != document.revision
                         });
                     if replacement {
+                        state.image=document.image.as_ref().map(|image|super::editor::image::ImagePreview::snapshot(image.bytes.clone(),image.format=="svg"));
                         let text = if document.draft {
                             draft
                         } else {
                             &document.text
                         };
                         let doc = Document::new(text);
-                        state.editor = Some(if document.read_only {
+                        state.bound_handle=None;
+                        state.editor = Some(if document.read_only || document.binding.is_some() {
                             EditorWindow::read_only(doc)
                         } else {
                             EditorWindow::new(doc)
                         });
+                        if document.image.is_some(){state.editor=None;}
                     } else if document.draft
                         && state
                             .document
@@ -440,7 +476,7 @@ impl NativePanel {
                     {
                         // A deliberate guest revision acknowledges a successful commit's cleared draft.
                         state.editor = Some(EditorWindow::new(Document::new(draft)));
-                    } else if !document.draft
+                    } else if document.binding.is_none() && !document.draft
                         && !document.read_only
                         && state
                             .document
@@ -529,6 +565,7 @@ impl NativePanel {
             }
         }
         self.frame = accepted;
+        self.reconcile_selections();
         for group in comparison_groups {
             self.realign_comparison_group(&group);
         }
@@ -569,6 +606,8 @@ impl NativePanel {
             .take()
             .or_else(|| guest.map(|notice| notice.message.clone()))
     }
+    /// Preserve a visible explanation after a host-owned operation fails.
+    pub(in crate::grid) fn queue_notice(&mut self,message:String){self.error=Some(message);}
     /// Preserve a visible explanation after a host-owned operation fails.
     pub(in crate::grid) fn set_error(&mut self, error: String) {
         self.error = Some(error);
@@ -634,7 +673,8 @@ impl NativePanel {
     }
     /// Current local popup state, independent from asynchronous guest menu dismissal.
     fn menu_open(&self) -> bool {
-        self.frame.menu.is_some() && !self.menu_dismissed
+        if self.context_definition.is_some() { self.context_open() }
+        else { self.frame.menu.is_some() && !self.menu_dismissed }
     }
     /// Focus identity exposed to the adapter for selection restoration and diagnostics.
     pub(in crate::grid) fn focus(&self) -> &str {

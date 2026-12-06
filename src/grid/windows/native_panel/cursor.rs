@@ -38,6 +38,10 @@ impl NativePanel {
         if self.frame.closed {
             return None;
         }
+        if self.context_open() {
+            let (area,selected,scroll) = self.context_menu.as_ref()?.row_position(self.context_viewport(),spacing)?;
+            return Some(row_caret(area,selected,scroll));
+        }
         if self.menu_open() {
             let menu = self.frame.menu.as_ref()?;
             return (self.menu_selected < menu.items.len()).then(|| {
@@ -93,6 +97,12 @@ impl NativePanel {
     ) -> Option<NativeCursorViewport<'_>> {
         if self.frame.closed {
             return None;
+        }
+        if self.context_open() {
+            let menu = self.context_menu.as_ref()?.cursor_viewport()?;
+            return Some(NativeCursorViewport { panel:menu.panel, area:menu.area,
+                clip:menu.area.pixels(metrics), scroll:Some(menu.scroll), columns:None,
+                rows:menu.rows, text_displacement:0., row_cursor:true, theme_component:None });
         }
         if self.menu_open() {
             return Some(NativeCursorViewport {

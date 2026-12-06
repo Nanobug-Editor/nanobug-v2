@@ -5,6 +5,9 @@ use super::*;
 /// State retained by the requests workflow across supervisor ticks.
 #[derive(Default)]
 pub(super) struct Requests {
+    /// Every in-flight token is reserved, including background reads, so a later user call
+    /// cannot lend its authority to an earlier reply. The flag preserves user/read provenance.
+    pub(super) continuations: BTreeMap<(Key, u64, u32), Option<(bool, u8, Instant)>>,
     /// Native text measurements awaiting a version-bound editor reply.
     pub(super) pending_measurements: BTreeMap<u64, (Key, usize)>,
     /// Outstanding host requests counted per package before replacement.
@@ -37,6 +40,8 @@ impl Engine {
     ) {
         let ServiceRequest { token, operation } = request;
         match operation {
+            Service::Workspace{request}=>{self.prepare_workspace_request(key,generation,token,user_event,request);return;}
+            Service::BindProjectDocument { path } => {self.bind_project_document(key,generation,token,path);return;}
             Service::HighlightSyntax { request } => {
                 *self.requests.service_pending.entry(key.namespace.clone()).or_default() += 1;
                 self.highlight_syntax(Some(key.instance.project), request,
@@ -52,6 +57,7 @@ impl Engine {
                 return;
             }
             Service::MeasureText { lines } => {
+                *self.requests.service_pending.entry(key.namespace.clone()).or_default()+=1;
                 self.prepare_text_measurement(key, generation, token, lines);
                 return;
             }
@@ -106,6 +112,10 @@ impl Engine {
                 self.run_tool(key, generation, token, user_event, tool, args, Some(stdin));
                 return;
             }
+            Service::RunRepositoryTool { root, tool, args, stdin, operation_id_field } => {
+                self.prepare_repository_tool(key, generation, token, user_event, root, tool, args, stdin, operation_id_field);
+                return;
+            }
             Service::StartBackgroundTool { tool } => {
                 self.start_background_tool(key, generation, token, user_event, tool);
                 return;
@@ -133,16 +143,20 @@ impl Engine {
             | Service::ReadProjectAncestors { .. }
             | Service::Rustfmt
             | Service::FormatLanguage { .. } => {
-                self.message("This service requires an awaited invocation");
+                *self.requests.service_pending.entry(key.namespace.clone()).or_default()+=1;
+                self.event(ResultEvent::Service(key,generation,ServiceResult{token,value:Err("This service requires an awaited invocation".into())}));
                 return;
             }
             Service::ParseDocument { .. }
+            | Service::Workspace { .. }
+            | Service::BindProjectDocument { .. }
             | Service::HighlightSyntax { .. }
             | Service::ReadProjectText { .. }
             | Service::MeasureText { .. }
             | Service::StageSettings { .. }
             | Service::RunTool { .. }
             | Service::RunToolInput { .. }
+            | Service::RunRepositoryTool { .. }
             | Service::StartBackgroundTool { .. }
             | Service::BackgroundToolStatus { .. }
             | Service::CallPlugin { .. } => {
@@ -281,19 +295,14 @@ impl Engine {
         request: TextMeasurement,
         value: Result<serde_json::Value, String>,
     ) {
-        if self.text_measurement_live(&request) {
-            self.invoke(
-                request.owner,
-                PluginEvent::ServiceResult {
-                    result: ServiceResult {
-                        token: request.token,
-                        value,
-                    },
-                },
-                None,
-                Duration::from_secs(2),
-            );
-        }
+        self.event(ResultEvent::Service(request.owner,request.generation,
+            ServiceResult{token:request.token,value}));
+    }
+
+    /// Canceled measurement IDs cannot deliver another result; settle without invoking a guest.
+    pub(super) fn cancel_text_measurement(&mut self, request:TextMeasurement) {
+        self.requests.continuations.remove(&(request.owner.clone(),request.generation,request.token));
+        self.finish_service(&request.owner.namespace);
     }
 
     pub(super) fn read_project_text(
@@ -534,6 +543,7 @@ impl Engine {
                     && !self.is_draining(call.caller.instance.project)
             }) else {
                 self.finish_service(&call.caller.namespace);
+                self.requests.continuations.remove(&(call.caller.clone(),call.caller_generation,call.token));
                 return false;
             };
             if caller.calls.len() >= MAX_RUNTIME_CALLS {
@@ -541,6 +551,7 @@ impl Engine {
                     return true;
                 }
                 self.finish_service(&call.caller.namespace);
+                self.requests.continuations.remove(&(call.caller.clone(),call.caller_generation,call.token));
                 self.log(
                     &call.caller.namespace,
                     "Optional plugin result expired while the caller was busy",

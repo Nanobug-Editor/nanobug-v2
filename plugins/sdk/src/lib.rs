@@ -197,6 +197,9 @@ pub struct ProjectFileEdits {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FileOperation {
+    /// Fixed-byte file operation: None expected hash means create-only; None contents means delete.
+    /// The host previews the exact path, rejects dirty buffers and records recoverable original bytes.
+    SetContents {path:String,expected_sha256:Option<String>,contents:Option<Vec<u8>>,executable:bool},
     Create { path: String, text: String },
     Remove { path: String },
     Move { from: String, to: String },
@@ -508,10 +511,20 @@ pub struct ServiceRequest {
     pub operation: Service,
 }
 
+/// Native chooser/project actions are answered only to the originating live module generation.
+#[derive(Clone,Debug,Deserialize,Serialize)]
+#[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
+pub enum WorkspaceRequest { ChooseDirectory { initial:Option<String> }, OpenProject { path:String } }
+
 /// The host binds a credential to the caller's installation and profile.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "service", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Service {
+    /// Request native workspace UI. The host owns navigation, chooser lifetime and result routing.
+    Workspace { request: WorkspaceRequest },
+    /// Authorize a live project document. Requires ReadProject, ReadDocument and EditDocument.
+    /// Returned opaque handle is scoped to this module instance and runtime generation.
+    BindProjectDocument { path:String },
     /// Highlight caller-owned source using installed or built-in syntax providers, without LSP.
     HighlightSyntax { request: syntax::SyntaxRequest },
     ReadCredential {
@@ -565,6 +578,16 @@ pub enum Service {
         args: Vec<String>,
         stdin: String,
     },
+    /// Save dirty documents belonging to this repository in the owning project, then run once.
+    /// Requires ChangeFiles and normal native-tool authorization; any save conflict cancels it.
+    RunRepositoryTool {
+        root: String,
+        tool: String,
+        args: Vec<String>,
+        stdin: String,
+        /// JSON Pointer to an existing string replaced by the host's globally unique invocation ID.
+        operation_id_field: String,
+    },
     /// Start a declared rebuildable tool after an explicit user action.
     StartBackgroundTool {
         tool: String,
@@ -584,6 +607,8 @@ pub enum Service {
 impl std::fmt::Debug for Service {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Workspace { .. } => "Workspace",
+            Self::BindProjectDocument { .. } => "BindProjectDocument",
             Self::HighlightSyntax { .. } => "HighlightSyntax",
             Self::ReadCredential { .. } => "ReadCredential",
             Self::SaveCredential { .. } => "SaveCredential",
@@ -598,6 +623,7 @@ impl std::fmt::Debug for Service {
             Self::StageSettings { .. } => "StageSettings",
             Self::RunTool { .. } => "RunTool",
             Self::RunToolInput { .. } => "RunToolInput",
+            Self::RunRepositoryTool { .. } => "RunRepositoryTool",
             Self::StartBackgroundTool { .. } => "StartBackgroundTool",
             Self::BackgroundToolStatus { .. } => "BackgroundToolStatus",
             Self::CallPlugin { .. } => "CallPlugin",

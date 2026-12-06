@@ -230,6 +230,8 @@ impl Engine {
                     self.reply_text_measurement(request, Ok(value));
                 }
             }
+            Action::RepositorySaved(id,result) => self.repository_saved(id,result),
+            Action::WorkspaceResult(id,result)=>self.workspace_result(id,result),
             Action::RetryBackgroundTool(key, tool) => self.retry_background_tool(key, tool),
             Action::ReviewToolOperations(namespace) => self.review_tool_operations(namespace),
             Action::SetProjectSqlDialect {
@@ -388,6 +390,10 @@ impl Engine {
                 let available = latest.filter(|surface| surface.generation == generation).is_some_and(|surface| {
                     let Some(panel) = &surface.frame.panel else { return false; };
                     if panel.id != panel_id { return false; }
+                    if pane == "@menu" && let Some(menu) = &panel.context_menu {
+                        return surface_revision <= surface.revision && panel_revision <= panel.revision
+                            && menu.validates_action(&action, &argument);
+                    }
                     if surface.revision == surface_revision && panel.revision == panel_revision
                         && panel.validated_action(&pane, &action) { return true; }
                     // Full-text edit reports may outlive a paint revision, but never their document or worker.
@@ -400,7 +406,12 @@ impl Engine {
                     let same_pagination = panel.validated_pagination(&pane, &action, &argument);
                     let same_navigation = surface_revision <= surface.revision && panel_revision <= panel.revision
                         && (panel.validated_navigation(&pane, &action, &argument)
-                            || panel.validated_row_activation(&pane, &action, &argument));
+                            || panel.validated_row_activation(&pane, &action, &argument)
+                            || panel.validated_row_menu(&pane, &action, &argument)
+                            // Dismissal carries no row target. An accepted operation may publish
+                            // between Enter and q; the still-declared close binding remains valid.
+                            || (action=="close" && panel.metadata_actions.contains(&action)
+                                && panel.validated_action(&pane,&action)));
                     same_document_edit || same_pagination || same_navigation
                 });
                 if available {

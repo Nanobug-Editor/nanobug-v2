@@ -145,6 +145,8 @@ impl Workspace {
                                     let previous_native_panel = workspace.plugins.surface.native().is_some();
                                     let previous_dialect = workspace.active_sql_dialect().cloned();
                                     workspace.plugins.update_view();
+                                    workspace.prepare_repository_tools(&previous_view);
+                                    workspace.process_plugin_workspace_requests(&previous_view,window,cx);
                                     workspace.publish_plugin_ui(window, cx);
                                     let restored_surface = workspace.reattach_project_surface();
                                     let dialect_changed = previous_dialect.as_ref() != workspace.active_sql_dialect();

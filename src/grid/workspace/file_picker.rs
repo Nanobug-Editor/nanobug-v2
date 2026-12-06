@@ -50,6 +50,8 @@ struct PickerMessage {
 enum PickerMode {
     /// Open a project or standalone file, with the workspace's usual starting location.
     Open,
+    /// Enter chooses the highlighted directory; l continues browsing without selecting it.
+    ChooseDirectory { finish:SelectionHandler },
     /// Enter directories and return a matching file path to the caller.
     Choose {
         /// Allowed file extensions without dots. An empty list permits every regular file.
@@ -144,13 +146,13 @@ impl PickerSession {
 
     /// Whether Enter chooses a file for a caller.
     pub(super) fn choosing_file(&self) -> bool {
-        matches!(self.mode, PickerMode::Choose { .. })
+        matches!(self.mode, PickerMode::Choose { .. }|PickerMode::ChooseDirectory{..})
     }
 
     /// File extensions allowed in the listings for this session.
     fn extensions(&self) -> &'static [&'static str] {
         match self.mode {
-            PickerMode::Open => &[],
+            PickerMode::Open|PickerMode::ChooseDirectory{..} => &[],
             PickerMode::Choose { extensions, .. } => extensions,
         }
     }
@@ -262,6 +264,12 @@ impl Workspace {
         )
     }
 
+    /// Use the built-in browser for directory selection, preserving the original plugin callback.
+    pub(super) fn choose_directory(&mut self,initial:Option<PathBuf>,finish:impl FnOnce(&mut Workspace,Option<PathBuf>,&mut Window,&mut Context<Workspace>)+'static,window:&mut Window,cx:&mut Context<Self>)->bool{
+        if self.file_picker.is_some(){return false;}
+        self.start_file_picker(PickerMode::ChooseDirectory{finish:Box::new(finish)},initial.map(|path|Browse::Path(path,None)),None,window,cx)
+    }
+
     /// Open `mode` in `window` through `cx`, trying `remembered_directory` before `initial`.
     fn start_file_picker(
         &mut self,
@@ -276,7 +284,7 @@ impl Workspace {
         }
         let ordinary_location = match mode {
             PickerMode::Open => self.file_picker_directory.as_ref(),
-            PickerMode::Choose { .. } => None,
+            PickerMode::Choose { .. }|PickerMode::ChooseDirectory{..} => None,
         };
         let initial = initial.or_else(|| {
             ordinary_location
@@ -325,7 +333,7 @@ impl Workspace {
         self.wheel = 0.;
         self.prefix = None;
         self.hovered_controls = None;
-        if let PickerMode::Choose { finish, .. } = mode {
+        if let PickerMode::Choose { finish, .. }|PickerMode::ChooseDirectory{finish} = mode {
             finish(self, selected, window, cx);
         }
     }
@@ -1039,6 +1047,11 @@ impl Workspace {
     fn activate_picker_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.file_picker.as_ref().expect("active picker");
         let state = &session.state;
+        if matches!(session.mode,PickerMode::ChooseDirectory{..}){
+            let path=state.entry().filter(|entry|entry.directory).map(|entry|entry.path.clone())
+                .or_else(||state.directory().map(Path::to_path_buf));
+            if path.is_some(){self.held_close_key=Some("enter".into());self.finish_file_picker(path,window,cx);self.sync(window,cx);}return;
+        }
         let Some(entry) = state.entry() else { return };
         if session.choosing_file() {
             let path = entry.path.clone();

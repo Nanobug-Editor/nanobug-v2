@@ -195,6 +195,10 @@ fn native_git_pointer_navigation_survives_cross_pane_clicks() -> Result<()> {
     fs::write(project.join("src/nested/first.rs"), "fn main() {}\n")?;
     for args in [vec!["add", "."], vec!["commit", "-m", "first"], vec!["tag", "v1"],
         vec!["update-ref", "refs/remotes/origin/main", "HEAD"]] { fixture_git(&project, &args)?; }
+    for index in 1..=2 {
+        fs::write(project.join("src/nested/first.rs"),format!("fn main() {{}}\n// revision {index}\n"))?;
+        fixture_git(&project,&["commit","-am",&format!("change {index}")])?;
+    }
     let store = InstallStore::new(profile.clone());
     let archive = PathBuf::from(std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("Git ZIP")?);
     let prepared = store.prepare(&archive)?;
@@ -230,6 +234,7 @@ fn native_git_pointer_navigation_survives_cross_pane_clicks() -> Result<()> {
         until(app, window, "Git references loaded", |workspace| Ok(workspace.plugins.surface.native()
             .is_some_and(|panel| panel.frame().panes.iter().any(|pane| pane.id == "remote"
                 && matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "refs/remotes/origin/main")))))).await?;
+        super::menus::verify_context_menus(app, window, &project).await?;
         verify_pointer_focus_hops(app, window).await?;
         // Verify the same host arrows and real guest folding used for reference and file trees.
         until(app, window, "history ready for files", |workspace| Ok(workspace.plugins.surface.native()
@@ -260,6 +265,8 @@ fn native_git_pointer_navigation_survives_cross_pane_clicks() -> Result<()> {
             .is_some_and(|panel| panel.frame().panes.iter().any(|pane| pane.id == "files" && matches!(&pane.content,
                 Content::List { rows, .. } if rows.len() == 1 && rows[0].expanded == Some(false)))))).await?;
         verify_summary_double_click_collapse(app, window).await?;
+        super::menus::verify_checkout_save_barrier(app,window,&project).await?;
+        super::menus::verify_shared_local_comparison(app,window,&project).await?;
         Ok(())
     })
 }

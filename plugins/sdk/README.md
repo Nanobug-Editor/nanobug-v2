@@ -1,5 +1,7 @@
 # Nanobug 插件 SDK
 
+当前原生面板契约为 `native-panel-2026-12-06-2`：共享本地文档绑定、保存后的仓库工具调用、内置目录选择／打开项目，以及有界的显式用户服务续发。菜单使用 `Panel.context_menu` 固定目标，适用性回包只更新条目；宿主和插件复用公共 `GridMenu`。旧契约继续兼容。完整接口、权限与期限见[原生面板](../../docs/ui_components/native_panel.md)。
+
 原生面板 `native-panel-2026-12-05-4` 的 `Panel.metadata_actions` 声明仅需导航上下文的动作。宿主保留焦点、文档身份／版本、选中行范围，省略完整正文；键盘、按钮、菜单使用同一规则，文本变更通知不受影响。关闭等动作应声明此策略，避免每次按键重传大文件。详见 [原生面板](../../docs/ui_components/native_panel.md)。
 
 ## 磁盘文件变化订阅
@@ -214,3 +216,8 @@ executable = "bin/helper.exe"
 Negotiated Canvas publishers can register `ui::canvas_content(&canvas)` under a `ResourceKind::Canvas` reference and bind it to `NodeKind::Canvas` / `ResourceSlot::Content`. One complete Canvas owns the native region; package assets and hit targets are prepared asynchronously and accepted atomically. Rebinding unchanged references reuses prepared assets. Observe `Presented` only for actual paint; `Accepted` does not mean pixels have been drawn. See `examples/ui-canvas.rs` for resource replacement and property-only reuse. Encoded scenes are limited to 8 MiB; failed preparation retains the prior scene. Use current viewport and guard versions so delayed work cannot replace a resized view.
 
 `ui-update-1` 的显式打开文件行为使用 `Output.open_file: Option<String>`，传入来源项目内路径。它独立于 `Output.ui`；即使 PanelPublisher 正等待 Accepted 或 Busy/Ready，也应在最初用户调用中返回该业务字段。控制回执、后台刷新和维护回调没有文件导航权限。不要将新协议的导航放进可合并的 `Panel.open_file`，该旧字段只供旧协议兼容。
+# Repository save barrier
+
+`Service::RunRepositoryTool { root, tool, args, stdin, operation_id_field }` saves dirty documents in the calling project's repository before starting the declared tool. It requires `ChangeFiles`, normal `RunTool` permission and project execution authorization. The host rejects a repository outside the owning project ancestry, unnamed dirty documents, external save conflicts, retired owners and duplicate acknowledgements. Other projects are not saved.
+
+The JSON Pointer `operation_id_field` must address an existing string in `stdin`. The host replaces it with a unique invocation ID; callers can use it for durable at-most-once operation records. A failed save returns a normal failed service result and never starts the tool. The immutable request stays attached to its original project when tabs change or its panel is hidden. The Git helper additionally checks repository/common-directory, HEAD, branch and selected ref versions under its common-directory write lock. Restart probes actual repository state; it never resubmits this queue.

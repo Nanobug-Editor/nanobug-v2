@@ -174,7 +174,7 @@ impl Frame {
     }
 
     /// Allocate a fixed frame at `area`, measuring its plain `title` with `spacing`.
-    pub(in crate::grid) fn titled(area: Rect, title: &str, spacing: &TextSpacing) -> Self {
+    pub(crate) fn titled(area: Rect, title: &str, spacing: &TextSpacing) -> Self {
         Self::with_title(area, true, false, |frame, slot, ink| {
             frame.label(0, slot, title, ink, spacing)
         })

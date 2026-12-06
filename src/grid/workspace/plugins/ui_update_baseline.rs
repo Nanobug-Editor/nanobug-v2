@@ -154,6 +154,7 @@ fn ui_update_native_baseline() -> Result<()> {
                 let mut work = Vec::new();
                 let mut readbacks = Vec::new();
                 let mut comparisons = Vec::new();
+                let mut first_sample = None;
                 let mut stalled = None;
                 'observations: for sample in 0..OBSERVATIONS {
                     let before =
@@ -232,6 +233,9 @@ fn ui_update_native_baseline() -> Result<()> {
                             break 'observations;
                         }
                     }
+                    if sample == 0 {
+                        first_sample = Some(started.elapsed().as_secs_f64() * 1000.);
+                    }
                     if sample >= 4 {
                         samples.push(started.elapsed().as_secs_f64() * 1000.);
                         work.push(work_ms);
@@ -248,7 +252,7 @@ fn ui_update_native_baseline() -> Result<()> {
                 comparisons.sort_by(f64::total_cmp);
                 let environment = app.update(|app| handle.update(app, |workspace, window, _| serde_json::json!({"scale":window.scale_factor(),"cell":[workspace.metrics.cw,workspace.metrics.lh],"viewport":[f32::from(window.viewport_size().width),f32::from(window.viewport_size().height)]})))?;
                 // Attribute debug-image scanning separately; it is test overhead, not UI preparation.
-                report.push(serde_json::json!({"scenario":scenario,"samples":samples.len(),"input_or_publish_to_readback_ms_p95":samples.get(37),"p99":samples.get(39),"dispatch_ms_p95":work.get(37),"readback_ms_p95":readbacks.get(37),"pixel_comparison_ms_p95":comparisons.get(37),"stalled":stalled,"environment":environment}));
+                report.push(serde_json::json!({"scenario":scenario,"samples":samples.len(),"first_input_to_readback_ms":first_sample,"input_or_publish_to_readback_ms_p50":samples.get(19),"input_or_publish_to_readback_ms_p95":samples.get(37),"p99":samples.get(39),"dispatch_ms_p50":work.get(19),"dispatch_ms_p95":work.get(37),"readback_ms_p95":readbacks.get(37),"pixel_comparison_ms_p95":comparisons.get(37),"stalled":stalled,"environment":environment}));
             }
             eprintln!("UI_UPDATE_BASELINE {}", serde_json::to_string(&report)?);
             std::fs::write(

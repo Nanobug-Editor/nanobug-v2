@@ -42,6 +42,8 @@ mod ui_recovery;
 mod ui_canvas;
 #[path = "session/sql_dialect.rs"]
 mod sql_dialect;
+#[path = "session/service_continuations.rs"]
+mod service_continuations;
 
 use nanobug::plugins::{
     package::{InstallStore, UI_CONTRACT},

@@ -154,6 +154,37 @@ pub struct TextMeasurement {
     pub(super) token: u32,
 }
 
+/// A one-shot native save barrier; the editor never executes or retargets the tool itself.
+#[derive(Clone, Debug)]
+pub struct DocumentBinding {
+    pub owner: Key,
+    pub generation: u64,
+    pub path: PathBuf,
+}
+
+/// A one-shot native save barrier; the editor never executes or retargets the tool itself.
+#[derive(Clone, Debug)]
+pub struct RepositoryTool {
+    pub project: u64,
+    pub root: PathBuf,
+    pub(super) owner: Key,
+    pub(super) generation: u64,
+    pub(super) token: u32,
+    pub(super) tool: String,
+    pub(super) args: Vec<String>,
+    pub(super) stdin: String,
+}
+
+/// One host-owned chooser or project-opening request; acknowledgments consume the captured owner.
+#[derive(Clone,Debug)]
+pub struct WorkspaceRequest {
+    pub project:u64,
+    pub request:nanobug_plugin_sdk::WorkspaceRequest,
+    pub(super) owner:Key,
+    pub(super) generation:u64,
+    pub(super) token:u32,
+}
+
 /// A language provider's validated result bound to one opening and revision.
 #[derive(Clone)]
 pub struct DocumentPresentation {
@@ -352,6 +383,8 @@ pub struct OpenFileIntent {
 /// Read-only state published as a whole. The native renderer never waits for a reply.
 #[derive(Clone, Default)]
 pub struct View {
+    /// Generation-bound file grants; guest text can never replace a bound shared document.
+    pub document_bindings: BTreeMap<u64, DocumentBinding>,
     /// Bounded ordered user operations, consumed separately from replaceable view state.
     pub open_files: Vec<OpenFileIntent>,
     pub language_file_subscriptions: BTreeMap<Key, LanguageFileSubscriptions>,
@@ -412,6 +445,8 @@ pub struct View {
     pub shared_plugin_resources: usize,
     pub sampling: BTreeSet<String>,
     pub text_measurements: BTreeMap<u64, TextMeasurement>,
+    pub repository_tools: BTreeMap<u64, RepositoryTool>,
+    pub workspace_requests:BTreeMap<u64,WorkspaceRequest>,
     pub logs: BTreeMap<String, Vec<String>>,
     pub review: Option<InstallReview>,
     pub message: String,
@@ -530,6 +565,8 @@ pub enum Action {
     RetrySettings(Key),
     SampleRuntime(String, bool),
     TextMeasured(u64, serde_json::Value),
+    RepositorySaved(u64, Result<(), String>),
+    WorkspaceResult(u64,Result<serde_json::Value,String>),
     SetProjectExecution(u64, bool),
     /// Save or clear the preferred SQL language plugin for one project root.
     SetProjectSqlDialect {

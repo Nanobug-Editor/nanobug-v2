@@ -5,7 +5,7 @@ use gpui::{Bounds, Entity, Pixels, point, px, size};
 
 /// Placement of a retained workspace panel and its optional clip.
 #[derive(Clone)]
-pub(in crate::grid) struct GridLayer {
+pub(crate) struct GridLayer {
     /// Panel that owns the shaped content.
     pub panel: Entity<Panel>,
     /// Window-local bounds of the panel's content, including its scroll offset.
@@ -15,9 +15,18 @@ pub(in crate::grid) struct GridLayer {
 }
 
 impl GridLayer {
+    /// Preserve retained content outside an overlay, exposing the existing window material.
+    pub(crate) fn excluding(self, overlay: Bounds<Pixels>) -> Vec<Self> {
+        super::exposed_regions(self.clip.unwrap_or(self.bounds), overlay)
+            .into_iter()
+            .filter(|region| !region.is_empty())
+            .map(|region| Self { panel: self.panel.clone(), bounds: self.bounds, clip: Some(region) })
+            .collect()
+    }
+
     /// Position `panel` in the `rect` viewport at `fraction` of a row, using `metrics`.
     /// The retained body includes one extra row just below the clip.
-    pub(in crate::grid) fn scrolled(
+    pub(crate) fn scrolled(
         panel: &Entity<Panel>,
         rect: Rect,
         fraction: f32,
