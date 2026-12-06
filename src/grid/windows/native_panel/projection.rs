@@ -87,7 +87,9 @@ impl NativePanel {
             documents[2],
             group,
         ).into();
-        for ((id, _), presentation) in columns.into_iter().zip(presentations) {
+        for ((id, _), mut presentation) in columns.into_iter().zip(presentations) {
+            presentation.annotations=self.frame.panes.iter().find_map(|pane|(pane.id==id).then_some(&pane.content)).and_then(|content|
+                match content{Content::Text{document}=>document.presentation.annotations.clone(),_=>None});
             if let Some(editor) = self
                 .panes
                 .get_mut(&id)

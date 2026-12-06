@@ -66,19 +66,16 @@ impl Workspace {
         if viewport.w < 10 || viewport.h < 3 {
             return false;
         }
+        let commands=if path==["PopUp"] {self.plugin_context_commands()}else{vec![]};
         let Some(project) = self
             .projects
             .active_project_mut()
-            .filter(|project| project.focus == Focus::Editor)
         else {
             return false;
         };
         let editor = &mut project.editor;
-        let entries = editor.vim().menu_entries(editor.register(), &path);
-        if entries.is_empty() {
-            return false;
-        }
-        let Ok(menu) = VimMenu::new(editor.vim(), editor.register(), path, anchor) else {
+        let include_vim=project.focus==Focus::Editor;
+        let Ok(menu) = VimMenu::with_commands(editor.vim(), editor.register(), path, anchor,commands,include_vim) else {
             return false;
         };
         editor.stop_drag();
@@ -127,6 +124,13 @@ impl Workspace {
                 return;
             }
         }
+        if !self.modal_open() && self.layout.tree.contains(x,y) {
+            self.projects.active_mut().focus_pane(Focus::Manager);
+            if let Some(manager)=self.projects.active_mut().manager.as_mut(){
+                manager.press(&MouseDownEvent{click_count:1,..event.clone()},self.layout.tree,self.metrics,None,self.scroll_epoch.elapsed().as_secs_f64());
+            }
+            if self.show_vim_menu(vec!["PopUp".into()],(x,y),window,cx){cx.stop_propagation();return;}
+        }
         if self.has_canvas_button_callbacks() {
             self.plugin_canvas_aux_down(event, window, cx);
         }
@@ -141,6 +145,14 @@ impl Workspace {
     /// Enter the selected submenu or dispatch its action against the menu's original editor.
     fn activate_vim_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = &self.vim_menu else { return };
+        if let Some(command)=menu.selected_command().cloned() {
+            self.vim_menu=None;
+            if self.projects.active_project().is_some_and(|project|project.plugin_scope==command.key.instance.project) {
+                self.plugin_command_with_argument(command.key,command.id,command.argument,window,cx);
+            }
+            self.sync(window,cx);
+            return;
+        }
         let Some(entry) = menu.selected().cloned() else {
             return;
         };

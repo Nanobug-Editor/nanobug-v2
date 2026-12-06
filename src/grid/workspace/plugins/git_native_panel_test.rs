@@ -25,6 +25,9 @@ mod menus;
 #[path = "git_working_navigation_test.rs"]
 mod working_navigation;
 
+#[path = "git_history_test.rs"]
+mod history;
+
 /// Deliver only the requested action. Session subscriptions, reconciliation and repaint must
 /// progress through production callbacks, never through a test's pre-action data pull.
 fn step<T>(
@@ -1926,7 +1929,8 @@ fn verify_nested_history(
     let summary = panel
         .pane_area("history-summary")
         .context("current commit row")?;
-    ensure!(summary.h == 2 && summary.y == outer.y + 1);
+    let summary_top = panel.pane_area("history-tools").map_or(outer.y + 1, |tools| tools.y + tools.h);
+    ensure!(summary.h == 2 && summary.y == summary_top, "history summary {summary:?}, expected top {summary_top}");
     ensure!(summary.x == outer.x + 1 && summary.w + 2 == outer.w,
         "history content must sit half a cell from the border centerlines");
     let next = panel.pane_area("history-next");

@@ -167,6 +167,9 @@ pub struct CommandDecl {
     pub title: String,
     pub module: String,
     pub key: Option<String>,
+    /// Opt into the focused editor/Explorer context menu; legacy commands remain shortcut-only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context_menu: bool,
     /// Empty means all non-text workspace contexts.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub contexts: BTreeSet<CommandContext>,

@@ -69,6 +69,11 @@ impl Engine {
             }
         }
 
+        for ((key,_),(_,annotations)) in &self.view.document_annotations {
+            claim(Arc::as_ptr(annotations) as usize,key,
+                std::mem::size_of_val(annotations.as_ref())+annotations.rows.len()*std::mem::size_of::<String>()
+                +annotations.rows.iter().map(String::capacity).sum::<usize>(),false);
+        }
         let mut preparing = BTreeMap::new();
         self.frames.model_bytes(&mut preparing);
         for (key, bytes) in preparing {
@@ -307,9 +312,10 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
                                                 file.path.capacity() + file.decoration.capacity()
                                             })
                                             + row.graph.as_ref().map_or(0, |graph| {
-                                                vec_bytes(&graph.incoming) + vec_bytes(&graph.outgoing)
+                                                vec_bytes(&graph.incoming) + vec_bytes(&graph.outgoing) + vec_bytes(&graph.cuts)
                                             })
                                             + vec_bytes(&row.columns)
+                                            + vec_bytes(&row.dimmed_columns)
                                             + row
                                                 .columns
                                                 .iter()
@@ -325,6 +331,8 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
                                 + string_bytes(&document.on_change)
                                 + vec_bytes(&document.presentation.rows)
                                 + vec_bytes(&document.presentation.marks)
+                                + document.presentation.annotations.as_ref().map_or(0,|rows|
+                                    rows.len()*std::mem::size_of::<String>()+rows.iter().map(String::capacity).sum::<usize>())
                                 + string_bytes(&document.presentation.scroll_group)
                         }
                     }
@@ -446,7 +454,7 @@ mod native_column_tests {
                 header:vec![], selected:None, on_select:None, on_activate:None, on_reach_end:None } }], ..Default::default() };
         let before = native_panel_bytes(&panel);
         let Content::List { rows, .. } = &mut panel.panes[0].content else { unreachable!() };
-        rows[0].graph = Some(GraphRow { lanes:1, node:0, color:0,
+        rows[0].graph = Some(GraphRow { cuts:vec![],reserved_lanes:0,omitted:false, shallow:false, lanes:1, node:0, color:0,
             incoming:Vec::<GraphEdge>::with_capacity(23), outgoing:Vec::<GraphEdge>::with_capacity(31) });
         assert_eq!(native_panel_bytes(&panel), before + (23 + 31) * size_of::<GraphEdge>());
     }

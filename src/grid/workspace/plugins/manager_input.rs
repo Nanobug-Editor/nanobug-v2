@@ -212,7 +212,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.native_plugin_key(event, window, cx) { return true; }
+        if !self.plugins.open && self.native_overlay().is_some() {
+            // Native text leaves printable keys for GPUI; do not retry them as legacy field input.
+            return self.native_plugin_key(event, window, cx);
+        }
         if self.plugins.open {
             let _=self.plugin_manager_view().rows();
             self.plugins.manager.reconcile_result_selection();

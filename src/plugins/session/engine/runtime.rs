@@ -427,6 +427,10 @@ impl Engine {
         let before=self.view.document_bindings.len();
         self.view.document_bindings.retain(|_,binding|self.lifecycle.wanted.contains_key(&binding.owner) && self.lifecycle.runtimes.get(&binding.owner.namespace).is_some_and(|runtime|runtime.generation==binding.generation && runtime.worker.is_some()));
         self.changed|=before!=self.view.document_bindings.len();
+        let before=self.view.document_annotations.len();
+        self.view.document_annotations.retain(|(owner,_),(generation,_)|self.lifecycle.wanted.contains_key(owner)
+            &&self.lifecycle.runtimes.get(&owner.namespace).is_some_and(|runtime|runtime.generation==*generation&&runtime.worker.is_some()));
+        self.changed|=before!=self.view.document_annotations.len();
         // Runtime status replaces "Ready" from a matching rule until its guest is open.
         let mut settings_errors = BTreeMap::new();
         for key in self.lifecycle.wanted.keys() {

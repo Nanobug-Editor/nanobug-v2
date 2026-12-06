@@ -50,7 +50,11 @@ struct Worker {
 impl Worker {
     /// Start the built runtime and verify its wire handshake before loading any guest.
     fn start() -> Result<Self> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_nanobug-plugin-runtime"));
+        // Windows acceptance can use the matching optimized release without extending deadlines
+        // to accommodate Cranelift's debug-build compilation cost.
+        let runtime = std::env::var_os("NANOBUG_TEST_RUNTIME")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_nanobug-plugin-runtime").into());
+        let mut command = Command::new(runtime);
         command
             .arg("wasm")
             .stdin(Stdio::piped())
@@ -357,6 +361,66 @@ fn negotiated_git_pages_and_acknowledgements_keep_bounded_work() -> Result<()> {
             token=history_request(&next,&oid(0),end)?;
         }
     }
+    Ok(())
+}
+
+/// Compact repository checkpoints expand into paths, ancestor rows and acknowledged UI resources.
+/// Exercise both cold restoration and the following ordinary-budget gestures with no user profile.
+#[test]
+#[ignore = "requires a built Git ZIP; retains the real runtime fuel policy"]
+fn negotiated_git_cold_work_tree_restores_long_paths_and_keeps_gestures_bounded() -> Result<()> {
+    let archive = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("Git ZIP")?;
+    let temp = tempfile::tempdir()?;
+    let wasm = temp.path().join("git.wasm");
+    let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
+    copy(&mut zip.by_name("nanobug_git_plugin.wasm")?, &mut File::create(&wasm)?)?;
+    let paths: Vec<_> = (0..2800).map(|index| format!(
+        ".codex/work/unified-ui-updates/before-{}/src/grid/windows/plugin_surface/native/module-{index:04}.rs",
+        index % 17)).collect();
+    let files: Vec<_> = paths.iter().map(|path| json!({
+        "path":path,"status":"A","source":{"kind":"unstaged"},"version":"a".repeat(64)
+    })).collect();
+    let mut first = Worker::start()?;
+    first.enable_publication();
+    let opened = first.open(wasm.clone())?;
+    let loaded = first.service(opened.services[0].token, json!({"kind":"snapshot","snapshot":{
+        "root":"C:/fixture","head":oid(0),"branch":"main",
+        "references":[{"name":"refs/heads/main","display":"main","kind":"local","oid":oid(0),"upstream":null,"current":true}],
+        "files":files,"remotes":[],"upstream":null,"merge":null
+    }}))?;
+    let mut saved = loaded.ui_state;
+    let requested = first.ui("enter-reference", json!({"pane":"local","id":"refs/heads/main"}))?;
+    saved.extend(requested.ui_state);
+    let commits = commits(40);
+    let loaded = first.service(requested.services[0].token, json!({"kind":"history_delta",
+        "entries":commits.iter().map(|commit| json!({"oid":commit["oid"],"parents":commit["parents"],"references":commit["references"]})).collect::<Vec<_>>(),
+        "commits":commits,"more":false}))?;
+    saved.extend(loaded.ui_state);
+    drop(first);
+
+    let mut cold = Worker::start()?;
+    cold.enable_publication();
+    let mut opening = input(PluginEvent::Open);
+    opening.ui = cold.ui_grant.clone();
+    opening.ui_state_enabled = true;
+    opening.ui_state = Some(nanobug_plugin_sdk::ui_state::Snapshot { values:saved });
+    let id = cold.next_id;
+    cold.next_id += 1;
+    let restored = cold.result(id, Request::Open { id, wasm, instance:instance(), interactive:true, input:Box::new(opening) })?;
+    ensure!(restored.services.is_empty() && restored.ui_state.is_empty(), "cold restore queried Git or rewrote the checkpoint");
+    ensure!(list(&restored,"history")?.0.len() == 40, "cold restore lost history");
+    ensure!(list(&restored,"work-files")?.0.iter().filter(|row| row.expanded.is_none()).count() == paths.len(), "cold restore lost pending files");
+    eprintln!("cold 2800 long paths: compute={}us, wire={}B", cold.last_compute_us, cold.last_wire_bytes);
+    cold.call(PluginEvent::Command { id:"open".into(), argument:Value::Null })?;
+    let work = cold.ui("section", json!({"section":"commit"}))?;
+    ensure!(panel(&work)?.focus.as_deref() == Some("work-files"), "first work gesture lost focus");
+    let selected = format!("unstaged:{}", paths[0]);
+    let checked = cold.ui("check-file", json!({"pane":"work-files","id":selected}))?;
+    let frame = panel(&checked)?;
+    let rows = list(&checked,"work-files")?.0;
+    let (index,row) = rows.iter().enumerate().find(|(_,row)| row.id == selected).context("restored leaf")?;
+    ensure!(frame.row("work-files",index,row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked), "cold tree did not repaint its first checkbox");
+    eprintln!("cold first checkbox: compute={}us, wire={}B", cold.last_compute_us, cold.last_wire_bytes);
     Ok(())
 }
 

@@ -8,6 +8,7 @@ mod credential_tests;
 mod cursor_tests;
 mod diagnostics;
 mod edits;
+mod command_context;
 mod repository_save;
 mod ex_languages;
 mod field;

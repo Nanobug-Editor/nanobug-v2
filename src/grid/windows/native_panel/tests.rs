@@ -243,6 +243,37 @@ fn native_preview_syntax_tracks_each_live_text_revision_without_file_attachment(
     assert!(panel.syntax_document("new").is_none());
 }
 
+/// Standalone actions retain content margins while inline footers keep their full allocation.
+#[test]
+fn native_standalone_buttons_keep_inset_click_targets() {
+    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    let metrics = cursor_metrics();
+    for kind in ["pane", "inline"] {
+        for height in [1, 2, 4] {
+        let frame: Panel = serde_json::from_value(json!({
+            "id":"form", "focus":"actions", "layout":{"type":kind,"id":"actions"},
+            "panes":[{"id":"actions","title":"","content":{"type":"buttons","items":[
+                {"label":"Apply(&A)","action":"apply"}
+            ]}}]
+        })).unwrap();
+        let mut panel = NativePanel::new(&frame, 1, "");
+        let area = Rect { x: 5, y: 3, w: 30, h: height };
+        panel.layout(area);
+        let content = panel.content_area("actions").unwrap();
+        if height <= 2 { assert_eq!(content, area, "legacy compact buttons remain visible"); }
+        let effects = panel.press(metrics.at((content.x + content.w - 2) as f32 + 0.5,
+            (content.y + content.h - 1) as f32 + 0.5), 1, metrics, &spacing, 0.);
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::Action {action,..} if action=="apply")),
+            "{kind}: visible buttons and click targets share the content rectangle");
+        if kind == "pane" && height > 2 {
+            let effects = panel.press(metrics.at((area.x + area.w - 2) as f32 + 0.5,
+                (area.y + area.h - 1) as f32 + 0.5), 1, metrics, &spacing, 0.);
+            assert!(!effects.iter().any(|effect| matches!(effect, Effect::Action {..})), "bottom margin is not an action");
+        }
+        }
+    }
+}
+
 /// A footer keeps its border, hit targets and wrapped buttons separate from the scrolling editor.
 #[test]
 fn native_text_footer_owns_internal_actions_and_excludes_editor_viewport() {

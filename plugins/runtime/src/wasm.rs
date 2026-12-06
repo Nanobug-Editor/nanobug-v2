@@ -47,9 +47,10 @@ fn input_fuel(input: &Input, bytes: usize, ordinary: u64) -> u64 {
     if matches!(input.event, PluginEvent::ServiceResult { .. }) || restore {
         if input.has_native_panel_budget() || restore {
             // Data replies expand compact metadata into validated resources, rows and a checkpoint.
-            // Cold restoration already carries those expanded rows in its measured input bytes.
+            // Persisted checkpoints may contain compact business metadata, not expanded rows.
+            // Restoring ancestors and publishing resources needs the same per-byte work as data.
             // Only cold Open can restore a complete accumulated history; per-page and key caps stay fixed.
-            let per_byte = if !input.ui_state_enabled { 128 } else if restore { 256 } else { 768 };
+            let per_byte = if !input.ui_state_enabled { 128 } else { 768 };
             let ceiling = if restore { MAX_RESTORE_FUEL } else { MAX_DATA_FUEL };
             BUSINESS_FUEL.max((bytes as u64).saturating_mul(per_byte)).min(ceiling)
         } else {
@@ -463,8 +464,8 @@ mod budget_tests {
         input.ui_state = Some(Default::default());
         assert_eq!(input_fuel(&input, MAX_MESSAGE, UI_FUEL), UI_FUEL);
         input.event = PluginEvent::Open;
-        assert_eq!(input_fuel(&input, 2 * 1024 * 1024, UI_FUEL), 2 * 1024 * 1024 * 256);
-        assert_eq!(input_fuel(&input, 7 * 1024 * 1024, UI_FUEL), 7 * 1024 * 1024 * 256);
+        assert_eq!(input_fuel(&input, 2 * 1024 * 1024, UI_FUEL), 2 * 1024 * 1024 * 768);
+        assert_eq!(input_fuel(&input, 7 * 1024 * 1024, UI_FUEL), MAX_RESTORE_FUEL);
         assert_eq!(input_fuel(&input, MAX_MESSAGE, UI_FUEL), MAX_RESTORE_FUEL);
         input.event = PluginEvent::ServiceResult { result: nanobug_plugin_sdk::ServiceResult { token: 1, value: Ok(serde_json::Value::Null) } };
         assert_eq!(input_fuel(&input, 512 * 1024, UI_FUEL), 512 * 1024 * 768);

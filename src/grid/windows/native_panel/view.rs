@@ -193,8 +193,9 @@ impl NativePanel {
             let row_selected =
                 selected || (!modal && self.frame.retained_selections.contains(&pane.id)) || selection_members.is_some();
             if let Content::Buttons { items } = &pane.content {
-                let mut frame = Frame::new(area.w, area.h);
-                for slot in buttons(items).trailing(0..area.w, 0..area.h, 1, spacing) {
+                // Standalone panes keep content margins; inline footers already exclude their frame.
+                let mut frame = Frame::new(content.w, content.h);
+                for slot in buttons(items).trailing(0..content.w, 0..content.h, 1, spacing) {
                     frame.button_enabled(
                         slot.row,
                         &slot,
@@ -206,7 +207,7 @@ impl NativePanel {
                 layers.chrome.update(cx, |panel, cx| panel.set(frame, cx));
                 result.push(GridLayer {
                     panel: layers.chrome.clone(),
-                    bounds: area.pixels(metrics),
+                    bounds: content.pixels(metrics),
                     clip: None,
                 });
                 continue;
@@ -236,7 +237,9 @@ impl NativePanel {
                     );
                 }
                 frames.chrome = Frame::new(area.w, area.h);
-                frames.chrome.border(&pane.title, selected, false, spacing);
+                // Shared documents own their dirty state; guest snapshot text cannot infer it.
+                let title=if matches!(&pane.content,Content::Text{document} if document.binding.is_some())&&editor.modified(){format!("{} [+]",pane.title)}else{pane.title.clone()};
+                frames.chrome.border(&title, selected, false, spacing);
                 let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
                 frames.chrome.offset_pane_borders(top, bottom);
                 layers
@@ -430,7 +433,12 @@ impl NativePanel {
                                     column.text.clone()
                                 };
                                 let text = spacing.ellipsize(&text, slot.len());
-                                frame.styled_label(offset, slot, &text, TEXT, spacing, style);
+                                let column_style = if self.frame.dim_column_styles
+                                    && row.dimmed_columns.contains(&index)
+                                    && !(row_selected && (selection_members.is_some_and(|members| members.ids.contains(&row.id))
+                                        || state.selected.as_ref() == Some(&row.id)))
+                                { LabelStyle::Dimmed } else { style };
+                                frame.styled_label(offset, slot, &text, TEXT, spacing, column_style);
                             }
                         }
                     }

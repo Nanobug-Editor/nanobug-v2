@@ -406,6 +406,7 @@ impl Engine {
                     let same_pagination = panel.validated_pagination(&pane, &action, &argument);
                     let same_navigation = surface_revision <= surface.revision && panel_revision <= panel.revision
                         && (panel.validated_navigation(&pane, &action, &argument)
+                            || panel.validated_return(&pane, &action, &argument)
                             || panel.validated_row_activation(&pane, &action, &argument)
                             || panel.validated_row_menu(&pane, &action, &argument)
                             // Dismissal carries no row target. An accepted operation may publish

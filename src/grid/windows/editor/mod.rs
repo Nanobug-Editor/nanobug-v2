@@ -14,6 +14,7 @@ mod input;
 mod jumplist;
 mod markdown;
 mod native_presentation;
+mod line_annotations;
 mod pointer;
 mod presentation;
 mod project_session;
@@ -76,6 +77,8 @@ pub(in crate::grid) struct EditorWindow {
     horizontal_wheel: f32,
     /// 原生插件提供的行对齐、行号槽和差异标记，独立于可编辑文档。
     native_presentation: Option<native_presentation::NativePresentation>,
+    /// Shared immutable source-row labels; revision checks happen before layout and drawing.
+    line_annotations: Option<nanobug_plugin_sdk::panel::DocumentAnnotations>,
     /// Alignment/folding versions do not change document text or its undo revision.
     projection_generation: u64,
     /// Native prose fields can restrict Normal mode without changing insertion or other editors.
@@ -127,6 +130,7 @@ impl EditorWindow {
             dragging: None,
             horizontal_wheel: 0.,
             native_presentation: None,
+            line_annotations: None,
             projection_generation: 0,
             normal_navigation: false,
             file_history: None,

@@ -42,6 +42,7 @@ impl NativePanel {
         let mut argument = supplied.as_object().cloned().unwrap_or_default();
         argument.insert("pane".into(), self.focus.clone().into());
         argument.insert("focus".into(), self.focus().into());
+        argument.insert("focus_revision".into(), self.frame.focus_revision.into());
         if let Some(state) = self.panes.get(&self.focus) {
             if let Some(snapshot) = self.frame.list_snapshots.get(&self.focus) {
                 argument.insert("rows_revision".into(), snapshot.revision.into());
@@ -64,7 +65,8 @@ impl NativePanel {
                 if include_text {
                     argument.insert("text".into(), vim.doc.text.clone().into());
                 }
-                if let Some(selection) = vim.selection() {
+                {
+                    let selection=vim.selection().unwrap_or(vim.doc.cursor..vim.doc.cursor.saturating_add(1));
                     let first = vim.doc.location(selection.start).0;
                     let last = vim
                         .doc
@@ -72,6 +74,10 @@ impl NativePanel {
                         .0
                         + 1;
                     argument.insert("lines".into(), json!([first, last]));
+                    // A comparison fold header represents many rows, never an invented source line.
+                    argument.insert("fold_placeholder".into(), json!(self.frame.panes.iter().any(|pane|
+                        pane.id==self.focus&&matches!(&pane.content,Content::Text{document}
+                            if document.presentation.unchanged_folding.is_some()&&vim.doc.folded_end_row(first).is_some()))));
                 }
             }
         }
@@ -117,6 +123,8 @@ impl NativePanel {
                         (self.menu_selected + 1).min(menu.items.len().saturating_sub(1))
                 }
                 "k" | "Up" => self.menu_selected = self.menu_selected.saturating_sub(1),
+                "Home" => self.menu_selected = 0,
+                "End" => self.menu_selected = menu.items.len().saturating_sub(1),
                 "Escape" => {
                     self.menu_dismissed = true;
                     return menu
@@ -532,8 +540,9 @@ impl NativePanel {
         let body = self.body_area(&id).unwrap_or_default();
         let pane = self.frame.panes.iter().find(|pane| pane.id == id).unwrap();
         if let Content::Buttons { items } = &pane.content {
-            let slots = buttons(items).trailing(0..area.w, 0..area.h, 1, spacing);
-            if let Some(index) = BorrowedButtonRow::hit_at(&slots, x - area.x, y - area.y)
+            if !body.contains(x, y) { return effects; }
+            let slots = buttons(items).trailing(0..body.w, 0..body.h, 1, spacing);
+            if let Some(index) = BorrowedButtonRow::hit_at(&slots, x - body.x, y - body.y)
                 .filter(|index| !items[*index].disabled)
             {
                 effects.push(Effect::Action {

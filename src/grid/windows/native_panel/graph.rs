@@ -19,7 +19,7 @@ pub(super) fn occupied_lanes<'a>(rows: impl IntoIterator<Item = &'a Row>) -> usi
                 .incoming
                 .iter()
                 .chain(&graph.outgoing)
-                .fold(graph.node, |rightmost, edge| {
+                .chain(&graph.cuts).fold(graph.reserved_lanes.saturating_sub(1).max(graph.node), |rightmost, edge| {
                     rightmost.max(edge.from).max(edge.to)
                 })
                 + 1
@@ -85,6 +85,20 @@ pub(super) fn paint(frame: &mut Frame, row: usize, columns: Range<usize>, graph:
             color(edge.color),
         );
     }
+    if graph.omitted {
+        // Two short neutral stubs mark hidden ancestry without connecting unrelated visible rows.
+        frame.graph_line(row, columns.clone(), (x(graph.node), y + 1), (x(graph.node) + 1, y + 1), MUTED);
+        frame.graph_line(row, columns.clone(), (x(graph.node), y + 2), (x(graph.node) + 1, y + 2), MUTED);
+    }
+    if graph.shallow {
+        frame.graph_line(row, columns.clone(), (x(graph.node).saturating_sub(1), y + 2), (x(graph.node) + 1, y + 2), MUTED);
+    }
+    for cut in &graph.cuts {
+        let column=x(cut.from);
+        for offset in [0,1] {
+            frame.graph_line(row,columns.clone(),(column.saturating_sub(1),y+offset),(column+1,y+offset+1),color(cut.color));
+        }
+    }
     frame.graph_node(row, columns, (x(graph.node), y + 1), color(graph.color));
 }
 
@@ -137,6 +151,7 @@ mod tests {
     fn visible_topology_keeps_shared_column_gap_without_offscreen_lane_reservation() {
         let row = Row {
             graph: Some(GraphRow {
+                cuts:vec![],reserved_lanes:0,omitted: false, shallow:false,
                 lanes: 8,
                 node: 0,
                 color: 0,

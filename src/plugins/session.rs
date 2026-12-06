@@ -419,6 +419,8 @@ pub struct View {
     pub surfaces: BTreeMap<Key, Surface>,
     /// The latest valid presentation of the current document from each provider.
     pub document_presentations: BTreeMap<Key, Arc<DocumentPresentation>>,
+    /// Read-only row labels owned by one live plugin generation and an exact open document.
+    pub document_annotations: BTreeMap<(Key,u64), (u64,Arc<nanobug_plugin_sdk::panel::DocumentAnnotations>)>,
     /// Preview policies for all open files, indexed by provider and document opening.
     pub file_previews: BTreeMap<(Key, u64), Arc<FilePreviewPresentation>>,
     /// Lexical results for visible documents, indexed by project scope and opening.

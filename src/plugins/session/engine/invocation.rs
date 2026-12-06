@@ -682,7 +682,8 @@ impl Engine {
                     let authority = (call.kind==CallKind::User || !self.is_draining(key.instance.project))
                         .then(|| call.kind.service_authority()).flatten();
                     let continuation_enabled = self.records.get(namespace).is_some_and(|record|
-                        record.release.manifest.experiments.get("native_panel").map(String::as_str) == Some(nanobug_plugin_sdk::panel::CONTRACT));
+                        record.release.manifest.experiments.get("native_panel").is_some_and(|contract|
+                            nanobug_plugin_sdk::panel::accepts_contract(contract, nanobug_plugin_sdk::panel::SHARED_DOCUMENT_CONTRACT)));
                     for (index, request) in std::mem::take(&mut output.services).into_iter().enumerate() {
                         if call.kind==CallKind::RejectedService {continue;}
                         // Legacy guests never negotiated callback chaining or rejection callbacks.

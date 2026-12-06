@@ -52,6 +52,11 @@ impl Workspace {
             }
             for id in project.splits().ids() {
                 if let Some(editor) = project.editor_by_id_mut(id) {
+                    let doc=&editor.vim().doc;
+                    let labels=view.document_annotations.iter().find(|((owner,opening),(_,labels))|
+                        owner.instance.project==scope&&*opening==doc.opening&&labels.revision==doc.revision)
+                        .map(|(_,(_,labels))|(**labels).clone());
+                    changed|=editor.set_line_annotations(labels)&&visible;
                     changed |=
                         editor.set_diagnostic_marks(self.plugins.diagnostic_marks) && visible;
                     changed |= editor.sync_presentations(scope, view, id == focused, &by_buffer)

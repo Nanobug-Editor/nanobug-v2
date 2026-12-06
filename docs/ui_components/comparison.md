@@ -47,6 +47,8 @@ Alt+z、Enter 或搜索改变折叠时，窗口递增本地比较视图版本，
 
 宿主在原生结果编辑后可调用 `three_way_presentations(current, result, incoming, scroll_group)`，取得同一算法生成的三份 `TextPresentation`，立即更新当前真实文本的行映射与差异标记，不必等待插件往返或重建窗口身份。
 
+固定版本的三栏审阅可在后台用 `three_way_presentations` 计算一次，将结果传给 `three_way_with_presentations(ours, result, theirs, presentations)`。调用方将结果文档也设为 `read_only: true`，即可复用布局、行映射、高亮与同步滚动，而不引入合并写入行为。保留内容时传入空的展示声明，宿主按同一文档身份保留原映射；任一侧文本或父版本改变时，三侧身份都必须变化，禁止复用旧映射。此接口避免在普通焦点、菜单和滚动更新时重新计算差异。
+
 ## 身份、动作与宿主职责
 
 磁盘冲突入口位于 `grid/windows/file_conflict/`，复用同一双栏/三栏组件；`grid/workspace/file_changes/conflict.rs` 负责捕获当前草稿、真实磁盘版本及共同基线，处理保留、采用和合并。来源是固定快照，不订阅后续磁盘变化。应用决定前仍校验缓冲与磁盘版本，过期决定不写入；合并结果经文档正常编辑接口形成可撤销操作。组件本身不访问文件系统或决定覆盖策略。

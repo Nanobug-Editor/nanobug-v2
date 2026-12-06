@@ -139,7 +139,8 @@ impl EditorWindow {
             } else {
                 1 // Retain the fold and diagnostic gutter without reserving digits.
             };
-        EditorGutter::new(number_width, available, self.vim().doc.has_signs())
+        let mut gutter=EditorGutter::new(number_width, available, self.vim().doc.has_signs());
+        gutter.width=(gutter.width+self.annotation_width(available)).min(available.saturating_sub(1));gutter
     }
 
     /// 行号和命中测试共用左右槽的位置，文字横向滚动不会移动此槽。
@@ -485,6 +486,11 @@ impl EditorWindow {
                 column_style,
             );
             if first_segment {
+                if let Some(annotation)=self.line_annotation(line){
+                    let width=self.annotation_width(source.w);
+                    let annotation=if self.native_folded_lines(line).is_some(){"⋯"}else{annotation};
+                    numbers.text(gutter.width.saturating_sub(width),visible,annotation,MUTED,width.saturating_sub(1));
+                }
                 let distance = vim.doc.display_row(line).abs_diff(caret_logical_row);
                 if number_width > 0 && (self.native_presentation.is_some() || options.number || options.relativenumber) {
                     let number = if (comparison_relative && distance != 0)
@@ -515,7 +521,7 @@ impl EditorWindow {
                         signs_on_line.number,
                     );
                 }
-                if !comparison_gutter && let Some(column) = Self::fold_arrow_column(gutter.width) {
+                if !comparison_gutter && let Some(column) = Self::fold_arrow_column(gutter.width.saturating_sub(self.annotation_width(source.w))) {
                     let diagnostic =
                         self.diagnostic_marks && buffer.line_diagnostics(line).next().is_some();
                     if diagnostic && let Some(diagnostic_column) = gutter.diagnostic {

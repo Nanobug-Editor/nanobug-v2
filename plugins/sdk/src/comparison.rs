@@ -126,17 +126,26 @@ pub fn two_way_row_presentations(rows:&[DiffRow],group:&str)->[TextPresentation;
 /// `scroll_group` names their shared display-row scroll; all three inputs must contain full text.
 /// Initialize the result with `nanobug_comparison::merge(base, ours, theirs)` when starting a merge.
 pub fn three_way(
-    mut ours: ComparisonPane,
+    ours: ComparisonPane,
     result: ComparisonPane,
-    mut theirs: ComparisonPane,
+    theirs: ComparisonPane,
     scroll_group: &str,
 ) -> ComparisonView {
-    let [ours_presentation, result_presentation, theirs_presentation] = three_way_presentations(
+    let presentations = three_way_presentations(
         &ours.document.text,
         &result.document.text,
         &theirs.document.text,
         scroll_group,
     );
+    three_way_with_presentations(ours,result,theirs,presentations)
+}
+
+/// Compose cached, exact-version three-way maps calculated on a worker with `three_way_presentations`.
+/// Callers must change document identity/revision whenever text or its shared alignment changes.
+pub fn three_way_with_presentations(
+    mut ours:ComparisonPane, result:ComparisonPane, mut theirs:ComparisonPane,
+    [ours_presentation,result_presentation,theirs_presentation]:[TextPresentation;3],
+)->ComparisonView {
     make_source_read_only(&mut ours.document);
     make_source_read_only(&mut theirs.document);
     compose(vec![
@@ -212,6 +221,7 @@ fn presentation(
         }
     }
     TextPresentation {
+        annotations:None,
         gutter,
         soft_wrap: false,
         rows,

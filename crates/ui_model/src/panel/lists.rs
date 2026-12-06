@@ -392,6 +392,7 @@ fn rows_bytes(rows: &Vec<Row>) -> usize {
                     + row.text.capacity()
                     + row.svg_icon.as_ref().map_or(0, String::capacity)
                     + row.columns.capacity() * size_of::<super::ListColumn>()
+                    + row.dimmed_columns.capacity() * size_of::<usize>()
                     + row
                         .columns
                         .iter()
@@ -402,7 +403,7 @@ fn rows_bytes(rows: &Vec<Row>) -> usize {
                         .as_ref()
                         .map_or(0, |file| file.path.capacity() + file.decoration.capacity())
                     + row.graph.as_ref().map_or(0, |graph| {
-                        (graph.incoming.capacity() + graph.outgoing.capacity())
+                        (graph.incoming.capacity() + graph.outgoing.capacity() + graph.cuts.capacity())
                             * size_of::<super::GraphEdge>()
                     })
             })
@@ -719,6 +720,7 @@ mod tests {
                 .map(|text| ListColumn { text, weight: 1 })
                 .collect(),
                 graph: Some(GraphRow {
+                    cuts:vec![],reserved_lanes:0,omitted: false, shallow:false,
                     lanes: 4,
                     node: 0,
                     color: 0,

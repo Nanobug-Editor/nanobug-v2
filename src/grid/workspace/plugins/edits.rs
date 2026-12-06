@@ -260,6 +260,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let argument=self.plugin_command_argument(&key);
+        self.plugin_command_with_argument(key,id,argument,window,cx);
+    }
+
+    /// Dispatch an already captured context after the caller validates its original project.
+    pub(in crate::grid::workspace) fn plugin_command_with_argument(
+        &mut self,key:Key,id:String,argument:serde_json::Value,window:&mut Window,cx:&mut Context<Self>,
+    ) {
         let Some(pane) = self
             .projects
             .active_project()
@@ -299,7 +307,7 @@ impl Workspace {
             key: key.clone(),
             event: PluginEvent::Command {
                 id,
-                argument: serde_json::Value::Null,
+                argument,
             },
             reply: Some(reply),
             timeout: Duration::from_secs(10),

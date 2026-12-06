@@ -525,6 +525,8 @@ pub enum Service {
     /// Authorize a live project document. Requires ReadProject, ReadDocument and EditDocument.
     /// Returned opaque handle is scoped to this module instance and runtime generation.
     BindProjectDocument { path:String },
+    /// Read-only decorations for an exact open document; requires ReadDocument permission.
+    SetDocumentAnnotations { annotations:panel::DocumentAnnotations },
     /// Highlight caller-owned source using installed or built-in syntax providers, without LSP.
     HighlightSyntax { request: syntax::SyntaxRequest },
     ReadCredential {
@@ -609,6 +611,7 @@ impl std::fmt::Debug for Service {
         f.write_str(match self {
             Self::Workspace { .. } => "Workspace",
             Self::BindProjectDocument { .. } => "BindProjectDocument",
+            Self::SetDocumentAnnotations { .. } => "SetDocumentAnnotations",
             Self::HighlightSyntax { .. } => "HighlightSyntax",
             Self::ReadCredential { .. } => "ReadCredential",
             Self::SaveCredential { .. } => "SaveCredential",

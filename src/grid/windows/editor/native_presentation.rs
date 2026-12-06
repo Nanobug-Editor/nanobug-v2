@@ -115,6 +115,10 @@ impl EditorWindow {
 
     /// 更新同一原生文本窗的投影，不改写缓冲区内容、撤销记录或 Vim 模式。
     pub(in crate::grid) fn set_native_presentation(&mut self, presentation: TextPresentation) {
+        if let Some(labels)=&presentation.annotations {
+            self.set_line_annotations((!labels.is_empty()).then(||nanobug_plugin_sdk::panel::DocumentAnnotations{
+                opening:self.vim().doc.opening,revision:self.vim().doc.revision,rows:labels.clone()}));
+        }
         let fold_unchanged = presentation.unchanged_folding.is_some();
         if !fold_unchanged && self.native_presentation.as_ref().is_some_and(|view| view.fold_unchanged) {
             self.buffers[self.active].vim.doc.set_view_folds(&[]);

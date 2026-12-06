@@ -49,6 +49,7 @@ impl NativePanel {
             list_snapshots:next.list_snapshots.clone(), svg_icons:next.svg_icons.clone(), focus:next.focus.clone(),
             focus_revision:next.focus_revision, hints:next.hints.clone(), notice:next.notice.clone(), menu:next.menu.clone(),
             retained_selections:next.retained_selections.clone(),
+            dim_column_styles:next.dim_column_styles,
             on_escape:next.on_escape.clone(), open_file:next.open_file.clone(), action_locks:next.action_locks.clone(),
             metadata_actions:next.metadata_actions.clone(),
             context_menu:next.context_menu.clone(),
@@ -110,6 +111,7 @@ impl NativePanel {
             let mut document = previous.clone();
             document.reveal_line = request.reveal_line;
             document.reveal_revision = request.reveal_revision;
+            if request.presentation.annotations.is_some(){document.presentation.annotations=request.presentation.annotations.clone();}
             document.retain_content = false;
             pane.content = Content::Text { document };
         }

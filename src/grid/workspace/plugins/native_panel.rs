@@ -332,6 +332,7 @@ impl Workspace {
             self.warn_native_panel(key, message);
         }
         self.collect_native_runtime_warning(&Arc::clone(&self.plugins.view));
+        self.collect_detached_plugin_notices(&Arc::clone(&self.plugins.view));
     }
 
     /// Queue built-in history operations or send plugin actions through their published revisions.
@@ -413,6 +414,21 @@ impl Workspace {
         }
         let scroll = self.native_cursor_scroll();
         let key = &event.keystroke;
+        // Windows delivers ordinary characters after an unconsumed key-down. IME commits
+        // already use native_plugin_text, so consuming these keys silently loses ASCII input.
+        // A layout can omit its character prediction; the raw printable key must still reach it.
+        let printable = key.key_char.as_ref().is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control))
+            || key.key == "space"
+            || key.key.chars().count() == 1 && !key.key.chars().any(char::is_control);
+        if printable
+            && self.native_overlay().is_some_and(|panel| panel.accepts_text()
+                && (event.prefer_character_input
+                    || !key.modifiers.control && !key.modifiers.platform && !key.modifiers.alt
+                        && !key.modifiers.function
+                        && panel.editor().is_some_and(|editor| !editor.wants_native_mapping(key))))
+        {
+            return false;
+        }
         if key.key == "f6" {
             let composing = self.native_overlay()
                 .and_then(|panel| panel.editor())

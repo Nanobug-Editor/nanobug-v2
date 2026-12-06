@@ -21,8 +21,10 @@ pub use lists::ListSnapshotCache;
 pub use resources::NativeResourceAdapter;
 pub use shared::Shared;
 
+/// Native panels with optional column emphasis that can change without republishing list data.
+pub const CONTRACT: &str = "native-panel-2026-12-07-1";
 /// Native panels with shared editable documents, file actions, and workspace services.
-pub const CONTRACT: &str = "native-panel-2026-12-06-2";
+pub const SHARED_DOCUMENT_CONTRACT: &str = "native-panel-2026-12-06-2";
 /// Native panels with fixed-target cascading context menus and pointer context events.
 pub const CONTEXT_MENU_CONTRACT: &str = "native-panel-2026-12-06-1";
 /// Native panels with bounded metadata-only action callbacks for navigation commands.
@@ -73,7 +75,8 @@ pub const LEGACY_CONTRACT: &str = "native-panel-2026-12-01-1";
 /// Accept only known panel generations no newer than the advertised host contract.
 pub fn accepts_contract(host: &str, requested: &str) -> bool {
     match host {
-        CONTRACT => requested == CONTRACT || accepts_contract(CONTEXT_MENU_CONTRACT, requested),
+        CONTRACT => requested == CONTRACT || accepts_contract(SHARED_DOCUMENT_CONTRACT, requested),
+        SHARED_DOCUMENT_CONTRACT => requested == SHARED_DOCUMENT_CONTRACT || accepts_contract(CONTEXT_MENU_CONTRACT, requested),
         CONTEXT_MENU_CONTRACT => requested == CONTEXT_MENU_CONTRACT || accepts_contract(METADATA_ACTIONS_CONTRACT, requested),
         METADATA_ACTIONS_CONTRACT => requested == METADATA_ACTIONS_CONTRACT || accepts_contract(CHECKBOX_CONTRACT, requested),
         CHECKBOX_CONTRACT => requested == CHECKBOX_CONTRACT || accepts_contract(ROW_STATES_CONTRACT, requested),
@@ -185,6 +188,9 @@ pub fn supports_large_documents(contract: &str) -> bool {
     matches!(
         contract,
         CONTRACT
+            | SHARED_DOCUMENT_CONTRACT
+            | CONTEXT_MENU_CONTRACT
+            | METADATA_ACTIONS_CONTRACT
             | CHECKBOX_CONTRACT
             | ROW_STATES_CONTRACT
             | PLACEHOLDER_CONTRACT
@@ -208,6 +214,8 @@ pub fn supports_large_documents(contract: &str) -> bool {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(default, deny_unknown_fields)]
 pub struct Panel {
+    /// Apply row-declared muted columns except on selected rows. This is a view-only preference.
+    pub dim_column_styles: bool,
     /// Stable identity for this panel's retained host state.
     pub id: String,
     /// Guest content revision; actions include this value and the host surface revision.
@@ -475,6 +483,7 @@ pub enum Content {
 pub struct Row {
     pub id: String,
     /// Plain-list label; file metadata supplies its own filename when present.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub text: String,
     /// Optional host artwork for a plain tree row; retains `text` as its display name.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -483,7 +492,11 @@ pub struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub svg_icon: Option<String>,
     /// Empty keeps `text` as the whole row; otherwise each column receives an independent clip.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<ListColumn>,
+    /// Column indices to de-emphasize when the panel enables it; never disables the row.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dimmed_columns: Vec<usize>,
     /// Optional topology in a separate leading slot; never changes this row's selectable identity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph: Option<GraphRow>,
@@ -492,14 +505,18 @@ pub struct Row {
     pub file: Option<FileRow>,
     pub depth: usize,
     /// `Some` draws a disclosure marker; guests own the expanded rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expanded: Option<bool>,
     /// `Some` draws a persistent checkbox, independent from cursor selection.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
     /// Leading Canvas checkbox for tree rows. A `Checkbox` binding handles clicks on its cell.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkbox: Option<CheckState>,
     /// Highlight the actual current item independently from selected browsing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub current: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
 }
 
@@ -515,6 +532,18 @@ pub enum HostIcon {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct GraphRow {
+    /// Display-only cuts in long connections, drawn as paired slash marks rather than ancestry edges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts: Vec<GraphEdge>,
+    /// Keep the original occupied width when display-only cuts remove strokes from this row.
+    #[serde(default)]
+    pub reserved_lanes: usize,
+    /// A known shallow boundary terminates at a cap instead of implying filtered or unloaded ancestry.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
+    /// A filtered-out parent terminates here; this is distinct from a solid off-page continuation.
+    #[serde(default)]
+    pub omitted: bool,
     /// This row's geometry bound, from 1–64 lanes; later pages may declare a larger bound.
     pub lanes: usize,
     /// Lane of this row's midpoint node, strictly below `lanes`.
@@ -546,6 +575,7 @@ pub struct FileRow {
     /// Nonempty, NUL-free path of at most 8192 bytes; supplies the filename and icon instead of `Row.text`.
     pub path: String,
     /// Optional trailing annotation, at most 256 bytes with no control characters.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub decoration: String,
 }
 
@@ -626,6 +656,9 @@ impl NormalMode {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextPresentation {
+    /// Dense physical-source-row labels displayed beside the existing number/sign gutter.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub annotations: Option<Shared<Vec<String>>>,
     /// Line-number placement; `Hidden` removes the complete gutter instead of blanking digits.
     pub gutter: GutterSide,
     /// Wrap source text at the pane width without changing its bytes; incompatible with alignment rows or scroll groups.
@@ -639,6 +672,15 @@ pub struct TextPresentation {
     /// Optional host command for synchronized read-only comparison folds; omitted for legacy panes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unchanged_folding: Option<UnchangedFolding>,
+}
+
+/// Exact document-bound row labels; empty rows remove a provider's previous annotations.
+#[derive(Clone,Debug,Default,Deserialize,Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentAnnotations {
+    pub opening:u64,
+    pub revision:u64,
+    pub rows:Shared<Vec<String>>,
 }
 
 /// Declarative comparison shortcut; the host retains the folding state and original text.
@@ -886,7 +928,9 @@ impl Panel {
                     if retained && !rows.is_empty() {
                         return Err("Retained native lists cannot contain replacement rows".into());
                     }
-                    let mut row_ids = BTreeSet::new();
+                    // Long repository paths commonly share a prefix. Hash each identity once
+                    // instead of repeatedly comparing that prefix during cold tree validation.
+                    let mut row_ids = std::collections::HashSet::with_capacity(rows.len().min(100_000));
                     if rows.len() > 100_000
                         || rows.iter().any(|r| {
                             r.id.is_empty() || r.depth > 128 || !row_ids.insert(r.id.as_str())
@@ -947,12 +991,12 @@ impl Panel {
                             if !(1..=64).contains(&graph.lanes)
                                 || graph.node >= graph.lanes
                                 || graph.color > 7
-                                || graph.incoming.len() > 128
+                                || graph.incoming.len() > 128 || graph.cuts.len() > 128 || graph.reserved_lanes>graph.lanes
                                 || graph.outgoing.len() > 128
                                 || row.file.is_some()
                                 || row.depth != 0
                                 || row.expanded.is_some()
-                                || graph.incoming.iter().chain(&graph.outgoing).any(|edge| {
+                                || graph.incoming.iter().chain(&graph.outgoing).chain(&graph.cuts).any(|edge| {
                                     edge.from >= graph.lanes
                                         || edge.to >= graph.lanes
                                         || edge.color > 7
@@ -960,7 +1004,7 @@ impl Panel {
                             {
                                 return Err("Native topology rows need 1–64 lanes, bounded edges and palette indexes".into());
                             }
-                            bytes += (graph.incoming.len() + graph.outgoing.len())
+                            bytes += (graph.incoming.len() + graph.outgoing.len() + graph.cuts.len())
                                 * std::mem::size_of::<GraphEdge>();
                         }
                     }
@@ -985,6 +1029,8 @@ impl Panel {
                             .any(|column| !(1..=1000).contains(&column.weight))
                         || rows.iter().any(|row| {
                             row.columns.len() > 16
+                                || row.dimmed_columns.len() > 16
+                                || row.dimmed_columns.iter().any(|index| *index >= row.columns.len())
                                 || row
                                     .columns
                                     .iter()
@@ -1017,6 +1063,10 @@ impl Panel {
                     bytes += document.filetype.as_ref().map_or(0, String::len);
                     if document.id.is_empty() || document.draft && document.read_only {
                         return Err("Native text needs an identity; drafts must be editable".into());
+                    }
+                    if let Some(labels)=&document.presentation.annotations {
+                        if labels.len()>50_000||labels.iter().any(|label|label.len()>256||label.contains(['\n','\r','\0'])){return Err("Native row annotations exceed bounds".into());}
+                        bytes+=labels.iter().map(String::len).sum::<usize>();
                     }
                     if document.image.as_ref().is_some_and(|image|image.bytes.len()>1024*1024 || !matches!(image.format.as_str(),"raster"|"svg") || !document.read_only || document.binding.is_some() || document.draft || !document.text.is_empty()) {
                         return Err("Invalid immutable image document".into());
@@ -1197,6 +1247,29 @@ fn validate_file_rows(rows: &Rows, header: &[ListColumn]) -> Result<(), String> 
 #[cfg(test)]
 mod column_tests {
     use super::*;
+
+    /// Compact tree transfers retain explicit false/empty legacy values and checked states.
+    #[test]
+    fn sparse_tree_rows_round_trip_legacy_defaults_and_explicit_states() {
+        let legacy = serde_json::json!({
+            "id":"src/lib.rs", "text":"", "columns":[], "depth":1,
+            "file":{"path":"src/lib.rs","decoration":""},
+            "expanded":null, "checked":null, "current":false, "disabled":false
+        });
+        let row: Row = serde_json::from_value(legacy.clone()).unwrap();
+        let compact = serde_json::to_value(&row).unwrap();
+        assert_eq!(compact, serde_json::json!({
+            "id":"src/lib.rs", "depth":1, "file":{"path":"src/lib.rs"}
+        }));
+        assert_eq!(serde_json::from_value::<Row>(compact).unwrap(), row);
+        let mut state = row;
+        state.expanded = Some(false);
+        state.checked = Some(false);
+        state.current = true;
+        state.disabled = true;
+        state.checkbox = Some(CheckState::Mixed);
+        assert_eq!(serde_json::from_value::<Row>(serde_json::to_value(&state).unwrap()).unwrap(), state);
+    }
 
     /// Placeholders stay optional on the wire and cannot inject control text or unbounded metadata.
     #[test]

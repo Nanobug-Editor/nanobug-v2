@@ -27,6 +27,10 @@ pub(super) struct Notifications {
     pending_native: Option<(Key, String)>,
     /// Last consumed runtime failure per instance and generation, independent of toast expiry.
     native_failures: BTreeMap<Key, (u64, String)>,
+    /// Closed plugin frames may report editor-command failures without opening their UI.
+    detached_notices:BTreeMap<Key,(u64,u64)>,
+    pending_detached:Option<(Key,String)>,
+    detached_owner:Option<Key>,
     /// Native owner of the visible warning; ordinary file warnings have no panel owner.
     native_owner: Option<Key>,
     file_owner: Option<FileWarningOwner>,
@@ -45,6 +49,7 @@ impl Notifications {
             pending_file: None,
             pending_native: None,
             native_failures: BTreeMap::new(),
+            detached_notices:BTreeMap::new(),pending_detached:None,detached_owner:None,
             native_owner: None,
             file_owner: None,
             plugin_close: false,
@@ -145,6 +150,20 @@ impl Workspace {
         self.notifications.pending_native = Some((owner, message));
     }
 
+    /// Consume notice IDs on open and closed frames alike; closing never replays old feedback.
+    pub(super) fn collect_detached_plugin_notices(&mut self,view:&nanobug::plugins::session::View){
+        self.notifications.detached_notices.retain(|key,_|view.surfaces.contains_key(key));
+        for (key,surface) in &view.surfaces {
+            let Some(panel)=&surface.frame.panel else{continue;};let Some(notice)=&panel.notice else{continue;};
+            let identity=(surface.generation,notice.id);
+            if self.notifications.detached_notices.get(key)==Some(&identity){continue;}
+            self.notifications.detached_notices.insert(key.clone(),identity);
+            if panel.closed&&key.instance.project==self.projects.active().plugin_scope{
+                self.notifications.pending_detached=Some((key.clone(),notice.message.clone()));
+            }
+        }
+    }
+
     /// Consume failures from the current session `view` once for the attached window.
     pub(super) fn collect_native_runtime_warning(&mut self, view: &nanobug::plugins::session::View) {
         self.notifications.native_failures.retain(|key, _| view.modules.contains_key(key));
@@ -181,6 +200,9 @@ impl Workspace {
 
     /// Start the latest queued message's timer in `window` and repaint through `cx`.
     pub(super) fn flush_notifications(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.notifications.detached_owner.as_ref().is_some_and(|key|key.instance.project!=self.projects.active().plugin_scope||!self.notifications.detached_notices.contains_key(key)){
+            self.notifications.detached_owner=None;self.notifications.toast=None;
+        }
         let owner = self.native_warning_owner().cloned();
         if self
             .notifications
@@ -199,6 +221,10 @@ impl Workspace {
                 self.notifications.native_owner = Some(pending_owner);
                 message
             })
+        } else if let Some((key,message))=self.notifications.pending_detached.take(){
+            (key.instance.project==self.projects.active().plugin_scope&&self.notifications.detached_notices.contains_key(&key)).then(||{
+                self.notifications.native_owner=None;self.notifications.detached_owner=Some(key);message
+            })
         } else {
             None
         };
@@ -215,6 +241,7 @@ impl Workspace {
             |workspace, cx| {
                 workspace.notifications.toast = None;
                 workspace.notifications.native_owner = None;
+                workspace.notifications.detached_owner = None;
                 cx.notify();
             },
         );

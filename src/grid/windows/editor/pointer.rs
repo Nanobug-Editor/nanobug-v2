@@ -108,7 +108,7 @@ impl EditorWindow {
         let row = visual.line;
         let segment = visual.segment.as_ref();
         let arrow = segment.is_none_or(|segment| segment.bytes.start == 0)
-            && Self::fold_arrow_column(gutter) == Some(x.floor() as usize);
+            && Self::fold_arrow_column(gutter.saturating_sub(self.annotation_width(body.w))) == Some(x.floor() as usize);
         if !arrow {
             if x < gutter as f32 || buffer.folded_brace(row).is_none() {
                 return false;

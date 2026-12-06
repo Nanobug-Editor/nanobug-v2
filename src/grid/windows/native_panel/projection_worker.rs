@@ -93,6 +93,7 @@ impl NativePanel {
             let Some(pane)=self.frame.panes.iter_mut().find(|pane|pane.id==id)else{continue;};
             let Content::Text{document}=&mut pane.content else{continue;};
             view.unchanged_folding=document.presentation.unchanged_folding.clone();
+            view.annotations=document.presentation.annotations.clone();
             document.presentation=view.clone();
             if let Some(editor)=self.panes.get_mut(&id).and_then(|state|state.editor.as_mut()){editor.set_native_presentation(view);}
         }

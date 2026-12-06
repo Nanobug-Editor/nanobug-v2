@@ -42,6 +42,7 @@ impl Engine {
         match operation {
             Service::Workspace{request}=>{self.prepare_workspace_request(key,generation,token,user_event,request);return;}
             Service::BindProjectDocument { path } => {self.bind_project_document(key,generation,token,path);return;}
+            Service::SetDocumentAnnotations { annotations } => {self.set_document_annotations(key,generation,token,user_event,annotations);return;}
             Service::HighlightSyntax { request } => {
                 *self.requests.service_pending.entry(key.namespace.clone()).or_default() += 1;
                 self.highlight_syntax(Some(key.instance.project), request,
@@ -150,6 +151,7 @@ impl Engine {
             Service::ParseDocument { .. }
             | Service::Workspace { .. }
             | Service::BindProjectDocument { .. }
+            | Service::SetDocumentAnnotations { .. }
             | Service::HighlightSyntax { .. }
             | Service::ReadProjectText { .. }
             | Service::MeasureText { .. }
