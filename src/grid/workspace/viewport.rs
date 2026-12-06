@@ -170,13 +170,10 @@ impl Workspace {
                 )
                 .last()
                 .map_or(0, |cell| cell.end);
-            return (
+            let (x, y) = self.footer_caret_position(
                 slot.start as f32 + units as f32 / UNITS_PER_COLUMN as f32,
-                f32::from(self.footer_bounds().top() - self.metrics.origin.y) / self.metrics.lh,
-                1.,
-                true,
-                true,
             );
+            return (x, y, 1., true, true);
         }
         project
             .editor
@@ -786,6 +783,11 @@ impl Workspace {
                 })
             });
             (Some(viewport.panel.clone()), Some(viewport.clip), head_clip)
+        } else if space == CursorSpace::CommandLine
+            || space == CursorSpace::NativePlugin(self.footer_panel.entity_id())
+        {
+            let bounds = self.footer_bounds();
+            (Some(self.footer_panel.clone()), Some(bounds), Some(bounds))
         } else if matches!(
             space,
             CursorSpace::PluginManager

@@ -644,9 +644,6 @@ impl Workspace {
                         .as_mut()
                         .and_then(|manager| manager.take_window_count()),
                 };
-                if let Some(manager) = &mut project.manager {
-                    manager.cancel_pending_undo();
-                }
                 self.show_window_sequence(
                     WindowSequence {
                         before,

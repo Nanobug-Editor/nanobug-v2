@@ -62,7 +62,7 @@ fn manager_move_retargets_editor_and_edit_invalidates_transfer_undo() {
     let edit = editor.edit(|vim, register| vim.text("i!", register));
     assert_eq!(edit.changed_path.as_deref(), Some(moved.as_path()));
     manager.invalidate_history(edit.changed_path.as_deref().unwrap());
-    let (changes, _) = manager.transfer("z", &root, &editor.dirty_paths());
+    let (changes, _) = manager.transfer("u", &root, &editor.dirty_paths());
     assert!(changes.is_empty());
     assert!(moved.exists());
     assert!(!source.exists());

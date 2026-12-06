@@ -847,7 +847,6 @@ impl Project {
     /// Cancel pending gestures when leaving the project, retaining document and viewport state.
     fn cancel_pending_input(&mut self) {
         if let Some(manager) = &mut self.manager {
-            manager.cancel_pending_undo();
             manager.clear_count();
             manager.clear_click();
         }

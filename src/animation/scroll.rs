@@ -30,7 +30,7 @@ pub enum ScrollInput {
 }
 
 /// Smooth movement along one viewport axis, with a whole-cell logical target.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct GridScroll {
     /// Axis policy shared by every viewport; direct motion requests obey `None` too.
     mode: ScrollMode,
@@ -137,7 +137,7 @@ impl GridScroll {
                 })
             }
             ScrollInput::Wheel(delta) => {
-                let target = self.target.saturating_add_signed(delta).min(maximum);
+                let target = self.wheel_target(delta, maximum, now);
                 self.wheeling |= target != self.target;
                 target
             }
@@ -215,7 +215,7 @@ impl GridScroll {
                 }
             }
             ScrollInput::Wheel(delta) => {
-                let target = self.target.saturating_add_signed(delta).min(maximum);
+                let target = self.wheel_target(delta, maximum, now);
                 self.wheeling |= target != self.target;
                 target
             }
@@ -350,6 +350,21 @@ impl GridScroll {
         )
     }
 
+    /// Cancel unfinished motion opposite to signed wheel `delta` at `now`, then bound its target.
+    /// Reversals start at the last displayed position; same-direction ticks still accumulate.
+    fn wheel_target(&mut self, delta: isize, maximum: usize, now: f64) -> usize {
+        let direction = delta.signum() as f64;
+        if (self.target as f64 - self.spring.value) * direction < 0.
+            || self.spring.velocity * direction < 0.
+        {
+            self.target = self.spring.value.round().max(0.) as usize;
+            self.spring.velocity = 0.;
+            // Do not integrate an obsolete direction before accepting the reversing event.
+            self.last_time = self.last_time.max(now);
+        }
+        self.target.saturating_add_signed(delta).min(maximum)
+    }
+
     /// Integrate the old destination, then request integer `target` within `maximum` at `now`.
     pub fn request(&mut self, target: usize, maximum: usize, now: f64) {
         let maximum = if self.mode == ScrollMode::None {
@@ -414,6 +429,22 @@ impl GridScroll {
         self.spring.value = (self.spring.value + cells as f64).max(0.);
         self.caret_cell = self.caret_cell.map(|cell| cell.saturating_add_signed(cells));
     }
+
+    /// Adopt `source` motion in the same display coordinates, retaining local caret and axis policy.
+    /// Linked comparisons share position, velocity and destination instead of replaying wheel input.
+    pub fn synchronize(&mut self, source: &Self) {
+        if self.mode == ScrollMode::None {
+            self.snap(0, source.last_time);
+            return;
+        }
+        self.spring = source.spring;
+        self.target = source.target;
+        self.maximum = source.maximum;
+        self.last_time = source.last_time;
+        self.wheeling = source.wheeling;
+        self.tail = source.tail;
+    }
+
     /// Follow an already animated `position` from another viewport within `maximum`.
     /// Use fractional cells while it moves, then settle on the nearest whole cell at `now`.
     pub fn follow(&mut self, position: f32, maximum: usize, moving: bool, now: f64) {

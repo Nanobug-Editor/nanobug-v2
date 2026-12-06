@@ -1,6 +1,23 @@
 //! Independent native viewport animation and aligned comparison scrolling.
 use super::*;
 impl NativePanel {
+    /// Horizontal comparison navigation uses shared visible rows; unrelated panes retain their caret.
+    pub(super) fn transfer_comparison_caret(&mut self, destination: &str, spacing: &TextSpacing) {
+        let group = |id: &str| self.frame.panes.iter().find(|pane| pane.id == id)
+            .and_then(|pane| match &pane.content {
+                Content::Text { document } => document.presentation.scroll_group.as_deref(),
+                _ => None,
+            });
+        let Some(source_group) = group(&self.focus) else { return; };
+        if group(destination) != Some(source_group) { return; }
+        let Some(caret) = self.editor().and_then(|editor| editor.comparison_caret(spacing)) else { return; };
+        if let Some(state) = self.panes.get_mut(destination)
+            && let Some(editor) = &mut state.editor
+        {
+            state.reveal_pending |= editor.place_comparison_caret(caret, spacing);
+        }
+    }
+
     /// Update smooth viewport springs without moving the hidden ordinary editor.
     pub(in crate::grid) fn advance(
         &mut self,
@@ -73,7 +90,7 @@ impl NativePanel {
         self.synchronize_scroll(spacing, now);
     }
 
-    /// Share the aligned display-row target while preserving each pane's horizontal position.
+    /// Share one complete vertical animation while preserving each pane's horizontal position.
     pub(super) fn synchronize_scroll(&mut self, spacing: &TextSpacing, now: f64) {
         let group = self
             .frame
@@ -87,12 +104,12 @@ impl NativePanel {
         let Some(group) = group else {
             return;
         };
-        let Some((target, wheel)) = self.panes.get(&self.focus).and_then(|state| {
-            state.editor.as_ref().map(|editor| {
-                let scroll = editor.buffer().scroll.y();
-                (scroll.target(), scroll.wheel_active())
-            })
-        }) else {
+        let Some(scroll) = self
+            .panes
+            .get(&self.focus)
+            .and_then(|state| state.editor.as_ref())
+            .map(|editor| editor.buffer().scroll.y().clone())
+        else {
             return;
         };
         for pane in &self.frame.panes {
@@ -107,16 +124,10 @@ impl NativePanel {
                     .get_mut(&pane.id)
                     .and_then(|state| state.editor.as_mut())
             {
-                // Preserve wheel ownership in the peer so its focused caret can follow on
-                // the next frame, even when the pointer scrolled the unfocused comparison side.
-                let input = if wheel {
-                    ScrollInput::Wheel(
-                        target as isize - editor.buffer().scroll.y().target() as isize,
-                    )
-                } else {
-                    ScrollInput::Position(target)
-                };
-                editor.track_view(area, false, spacing, [input, ScrollInput::Advance], now);
+                // Replaying a target delta would apply reversal policy twice and let the
+                // peer's old spring pull the paired rows apart during a direction change.
+                editor.synchronize_comparison_scroll(&scroll);
+                editor.track_view(area, false, spacing, [ScrollInput::Advance; 2], now);
             }
         }
     }

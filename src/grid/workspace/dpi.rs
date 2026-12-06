@@ -1,6 +1,9 @@
 //! Keep editor appearance, retained panel geometry and pointer coordinates in sync.
 
-use super::{Workspace, layout::OUTER_INSET_Y};
+use super::{
+    Workspace,
+    layout::{OUTER_INSET_Y, PANE_INSET_X},
+};
 use crate::{
     grid::{render::Metrics, windows::start::StartPage},
     ui::{
@@ -34,7 +37,7 @@ pub(super) fn measure(
         cw: (advance * scale).round().max(1.) / scale,
         lh: (height * scale).ceil() / scale,
         font_size,
-        origin: point(px(14.), px(OUTER_INSET_Y)),
+        origin: point(px(PANE_INSET_X), px(OUTER_INSET_Y)),
     };
     let chinese = system.resolve_font(&GRID_CHINESE_FONT);
     let spacing = TextSpacing::new(glyphs.clone(), chinese, font_size, metrics.cw);
@@ -92,7 +95,8 @@ impl Workspace {
         }
     }
 
-    fn refresh_grid_appearance(
+    /// Refresh retained panel metrics; only remeasure glyphs when `remeasure` is requested.
+    pub(super) fn refresh_grid_appearance(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,

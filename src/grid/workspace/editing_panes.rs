@@ -19,6 +19,9 @@ impl Workspace {
 
     /// Lay out the current tabpage's editor panes in the region alongside Explorer.
     pub(super) fn editor_rects(&self) -> Vec<(PaneId, Rect)> {
+        if let Some(pane) = self.fullscreen_editor() {
+            return vec![(pane, self.layout.visible_region(self.layout.editor))];
+        }
         self.projects
             .active_project()
             .map_or_else(Vec::new, |project| {
@@ -55,7 +58,7 @@ impl Workspace {
 
     /// Return all visible divider cells that can start a drag when the editor owns pointer input.
     pub(super) fn editor_dividers(&self) -> Vec<(SplitAxis, Rect)> {
-        if self.modal_open() {
+        if self.modal_open() || self.fullscreen_editor().is_some() {
             return Vec::new();
         }
         self.projects

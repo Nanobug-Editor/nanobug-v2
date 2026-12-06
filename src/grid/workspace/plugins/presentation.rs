@@ -201,8 +201,9 @@ impl Workspace {
                 return Some((0., 0., 1., false, false));
             }
             if let Some(editor) = panel.editor().filter(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search)) {
-                let units = self.spacing.fitting_cells(&editor.command_caret_text(), self.layout.visible_cols.saturating_sub(2) * UNITS_PER_COLUMN).last().map_or(0, |cell| cell.end);
-                return Some((1. + units as f32 / UNITS_PER_COLUMN as f32, f32::from(self.footer_bounds().top() - self.metrics.origin.y) / self.metrics.lh, 1., true, true));
+                let units = self.spacing.fitting_cells(&editor.command_caret_text(), self.layout.footer_cols.saturating_sub(2) * UNITS_PER_COLUMN).last().map_or(0, |cell| cell.end);
+                let (x, y) = self.footer_caret_position(1. + units as f32 / UNITS_PER_COLUMN as f32);
+                return Some((x, y, 1., true, true));
             }
             return panel.caret(&self.spacing, self.metrics).or(Some((0., 0., 1., false, false)));
         }

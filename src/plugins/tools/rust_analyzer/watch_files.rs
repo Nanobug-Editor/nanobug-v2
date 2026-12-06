@@ -110,7 +110,8 @@ impl Client {
                             .any(|part| part == std::path::Component::ParentDir),
                         "Parent traversal is not a watch pattern"
                     );
-                    let interest = PatternInterest { base, glob };
+                    let interest = PatternInterest::new(base, glob)
+                        .with_project(&root, self.exclusions.directories());
                     interest.matcher().map_err(anyhow::Error::msg)?;
                     let kinds = watch["kind"].as_u64().unwrap_or(7);
                     anyhow::ensure!((1..=7).contains(&kinds), "Invalid watch kind");

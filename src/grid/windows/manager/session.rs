@@ -1,7 +1,6 @@
 //! Keep tree selection, transfer history and pending input under the manager's ownership.
 
 use super::{Explorer, ManagerWindow};
-use gpui::Task;
 use nanobug::animation::scroll::{GridScroll, ScrollInput};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -191,16 +190,6 @@ impl ManagerWindow {
     /// Invalidate transfers touching `path` after an editor or another window changes it.
     pub(in crate::grid) fn invalidate_history(&mut self, path: &Path) {
         self.transfers.invalidate(path);
-    }
-
-    /// Stop waiting for a standalone undo when another input or focus change supersedes it.
-    pub(in crate::grid) fn cancel_pending_undo(&mut self) {
-        self.paste_timer = None;
-    }
-
-    /// Retain a delayed undo callback owned by the workspace's native event loop.
-    pub(in crate::grid) fn schedule_undo(&mut self, task: Task<()>) {
-        self.paste_timer = Some(task);
     }
 
     /// Cancel a partial repeat count without modifying selection.

@@ -31,44 +31,6 @@ pub(super) fn current_results<'a>(
 }
 
 impl Workspace {
-    /// Route diagnostic Ex bindings through the same windows and commands as their mappings.
-    pub(in crate::grid::workspace) fn diagnostic_command(
-        &mut self,
-        command: nanobug::vim::DiagnosticCommand,
-        window: &mut gpui::Window,
-        cx: &mut gpui::Context<Self>,
-    ) {
-        use nanobug::vim::{
-            DiagnosticCommand as D, DiagnosticList as L, ListVisibility as V, QuickfixCommand as Q,
-        };
-        match command {
-            D::Line => self.show_line_diagnostics(window, cx),
-            D::Enable(enabled) => self.set_diagnostic_display(enabled, window, cx),
-            D::Export {
-                location,
-                open,
-                severity,
-                title,
-            } => self.set_diagnostic_list(location, open, severity, title, window, cx),
-            D::View(list @ (L::Buffer | L::Project), visibility) => {
-                let buffer = list == L::Buffer;
-                match visibility {
-                    V::Open => self.show_diagnostics(buffer, window, cx),
-                    V::Close => self.close_diagnostics(buffer, window, cx),
-                    V::Toggle => self.toggle_diagnostics(buffer, window, cx),
-                }
-            }
-            D::View(list, visibility) => {
-                let location = list == L::Location;
-                match visibility {
-                    V::Open => self.quickfix_command(location, Q::Open(None), window, cx),
-                    V::Close => self.quickfix_command(location, Q::Close, window, cx),
-                    V::Toggle => self.toggle_quickfix(location, window, cx),
-                }
-            }
-        }
-    }
-
     /// Collect the active project's known diagnostics, optionally restricted to a shared buffer
     /// number. Store source byte columns so tabs and wide characters do not move jump targets.
     pub(in crate::grid::workspace) fn diagnostic_entries(

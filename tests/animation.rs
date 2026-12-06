@@ -459,6 +459,32 @@ fn repeated_wheel_ticks_keep_an_even_pace() {
     );
 }
 
+/// Opposite wheel input cancels the unfinished direction even with no caret or comparison peer.
+#[test]
+fn wheel_reversal_cancels_pending_motion_at_the_visible_position() {
+    for horizontal in [false, true] {
+        let mut scroll = GridScroll::default();
+        for tick in 0..40 {
+            let delta = if tick < 20 { 3 } else { -3 };
+            let before = scroll.position();
+            let now = (tick + 1) as f64 / 120.;
+            if horizontal {
+                scroll.track_columns(ScrollInput::Wheel(delta), None, 10, Some(32), now);
+            } else {
+                scroll.track_rows(ScrollInput::Wheel(delta), None, 10, 32, now);
+            }
+            assert!(
+                (scroll.position() - before) * delta as f32 >= -0.001,
+                "wheel moved against input: horizontal={horizontal}, tick={tick}, {before} -> {}",
+                scroll.position()
+            );
+        }
+        scroll.advance(2.);
+        assert_eq!(scroll.position(), 0.);
+        assert!(!scroll.is_active());
+    }
+}
+
 /// New wheel targets and smaller viewports must preserve continuity and stay inside valid rows.
 #[test]
 fn scroll_retarget_and_viewport_resize_preserve_bounds_and_integer_landing() {

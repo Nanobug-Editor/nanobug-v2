@@ -431,7 +431,7 @@ impl Workspace {
             session.state.frame(layout, active, &self.spacing)
         };
         session.panel.update(cx, |panel, cx| panel.set(frame, cx));
-        let footer = session.footer_frame(self.layout.cols, &self.spacing);
+        let footer = session.footer_frame(self.layout.footer_cols, &self.spacing);
         session
             .footer_panel
             .update(cx, |panel, cx| panel.set(footer, cx));

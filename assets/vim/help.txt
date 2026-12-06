@@ -1,6 +1,6 @@
 Nanobug Vim Help
 
-                                         *diagnostic* *vim.diagnostic* *:Trouble*
+                                         *diagnostic* *diagnose* *:diagnose*
 Use Space c d or CTRL-W d for diagnostics on the cursor line. Use [d and
 ]d to jump between diagnostics, [e and ]e for errors, [w and ]w for
 warnings. Space x x toggles live project diagnostics. Space x X limits
@@ -9,15 +9,28 @@ Space s d/D searches project/buffer diagnostics. Space s q/l searches
 Quickfix/the location list. Enter confirms a search, n/N moves between
 matches, and Enter on a result jumps to its source.
 
+Use :diagnose without arguments to request diagnostics from the current
+language provider. Export commands below copy the results already collected.
+
                                          *quickfix* *location-list* *:copen* *:lopen*
 To review a fixed list of the diagnostics already reported by plugins:
 
-    :lua vim.diagnostic.setqflist()
-    :lua vim.diagnostic.setloclist()
+    :diagnose quickfix
+    :diagnose location
 
 The first command fills the project's Quickfix list. The second fills
 the source window's location list from its current buffer. By default,
-results open in a split. Pass {open=false} to fill a list and keep editing.
+results open in a split. Pass open=false to fill a list and keep editing.
+Use severity=error, severity=warning, severity=info or severity=hint to
+export only one severity.
+Use title="Rust warnings" to name a list; exporting the same Quickfix title
+updates that list. Options can appear in any order, once each. For example:
+
+    :diagnose quickfix open=false severity=error
+    :diagnose location title="Current warnings" severity=warning
+
+Tab completes destinations and options. Quote titles containing spaces with
+single or double quotes. These commands use Nanobug's own argument syntax.
 
 Use :cnext and :cprevious to move through Quickfix, :cfirst and :clast
 for the endpoints, and :cc 3 to visit entry 3. Use :lnext, :lprevious,

@@ -1,5 +1,7 @@
 # Nanobug 插件 SDK
 
+原生面板 `native-panel-2026-12-05-4` 的 `Panel.metadata_actions` 声明仅需导航上下文的动作。宿主保留焦点、文档身份／版本、选中行范围，省略完整正文；键盘、按钮、菜单使用同一规则，文本变更通知不受影响。关闭等动作应声明此策略，避免每次按键重传大文件。详见 [原生面板](../../docs/ui_components/native_panel.md)。
+
 ## 磁盘文件变化订阅
 
 清单显式声明 `[experiments] file_changes = "file-changes-2026-12-05-1"`，并沿用现有 `ReadProject` 权限。宿主通过 `Input.file_changes_contract` 提供能力；未提供时保留旧宿主行为。`Output.file_subscriptions = Some(Vec<files::Watch>)` 替换模块订阅，`Some(vec![])` 取消，`None` 保留当前订阅。路径相对项目根，`.` 表示根；可配置递归、事件类型及相对排除前缀，每模块最多 32 个范围，禁止路径逃逸。

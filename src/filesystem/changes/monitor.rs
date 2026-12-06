@@ -186,6 +186,7 @@ impl FileMonitor {
     pub fn set_patterns(&mut self, mut patterns: Vec<super::PatternInterest>) {
         for pattern in &mut patterns {
             pattern.base = normalized_path(&pattern.base);
+            pattern.project_root = normalized_path(&pattern.project_root);
         }
         patterns.sort();
         patterns.dedup();

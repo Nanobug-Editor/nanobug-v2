@@ -10,6 +10,8 @@ pub(super) const GLOBAL: &[Shortcut] = &[
     ),
     (Fixed("Ctrl+j / Ctrl+k"), "global_shortcuts.focus_vertical"),
     (Fixed("Ctrl+/"), "global_shortcuts.toggle_terminal"),
+    (Fixed("Alt+f"), "global_shortcuts.fullscreen_content"),
+    (Fixed("Alt+Shift+f"), "global_shortcuts.fullscreen_screen"),
     (Fixed("<leader>e"), "global_shortcuts.toggle_manager"),
     (Fixed("<leader>E"), "leader.open_file_picker"),
     (Fixed("<leader>L"), "global_shortcuts.change_language"),

@@ -567,7 +567,6 @@ impl Workspace {
             | Action::QuitWithCode(_)
             | Action::Restart { .. }
             | Action::VimMenu { .. }
-            | Action::NumberedMarks { .. }
             | Action::VimInfo { .. }
             | Action::TerminalOpen(_)
             | Action::Save(_)
@@ -648,7 +647,7 @@ impl Workspace {
             | Action::PluginDiagnose
             | Action::Quickfix { .. }
             | Action::FilterList { .. }
-            | Action::Diagnostic(_)
+            | Action::ExportDiagnostics(_)
             | Action::PluginDefinition
             | Action::PluginHover
             | Action::PluginOutline
@@ -706,21 +705,16 @@ impl Workspace {
         editor: &EditorWindow,
     ) -> (f32, f32, f32, bool, bool) {
         if matches!(editor.vim().mode, Mode::Command | Mode::Search) {
-            let (slot, _) = command_slot(self.layout.cols, &self.spacing);
+            let (slot, _) = command_slot(self.layout.footer_cols, &self.spacing);
             let units = self
                 .spacing
                 .fitting_cells(&editor.command_caret_text(), slot.len() * UNITS_PER_COLUMN)
                 .last()
                 .map_or(0, |cell| cell.end);
-            let row =
-                f32::from(self.footer_bounds().origin.y - self.metrics.origin.y) / self.metrics.lh;
-            return (
+            let (x, y) = self.footer_caret_position(
                 slot.start as f32 + units as f32 / UNITS_PER_COLUMN as f32,
-                row,
-                1.,
-                true,
-                true,
             );
+            return (x, y, 1., true, true);
         }
         editor.body_caret(
             self.file_picker_layout().preview_editor_area(),

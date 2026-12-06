@@ -17,7 +17,7 @@ impl ManagerWindow {
         let result = if key == "v" {
             self.transfers.paste(project, &directory, dirty)
         } else {
-            self.transfers.replay(key == "Z", dirty)
+            self.transfers.replay(key == "ctrl-r", dirty)
         };
         let mut changes_applied = Vec::new();
         let mut message: String = match result {
@@ -28,7 +28,7 @@ impl ManagerWindow {
                 }
                 i18n::text(match key {
                     "v" => "manager.pasted",
-                    "z" => "manager.paste_undone",
+                    "u" => "manager.paste_undone",
                     _ => "manager.paste_redone",
                 })
                 .into()

@@ -31,6 +31,12 @@ pub(crate) struct TreeHit {
 }
 
 impl GridTree {
+    /// Return the owner's parent ID for a visible preorder index in constant time.
+    /// The owner still decides whether selecting that parent also folds its descendants.
+    pub(crate) fn parent(&self, index: usize) -> Option<usize> {
+        self.nodes.get(index)?.parent.map(|parent| self.nodes[parent].id)
+    }
+
     /// Index `rows` as visible (node ID, depth) pairs in preorder. Roots have depth zero,
     /// without incoming connectors; each child follows its parent or a sibling's subtree.
     pub(crate) fn from_preorder(rows: impl IntoIterator<Item = (usize, usize)>) -> Self {

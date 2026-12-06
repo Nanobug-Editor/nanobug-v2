@@ -91,8 +91,8 @@ impl NativePanel {
         Some(if valid {
             vec![Effect::Action {
                 pane: first.pane,
+                argument: self.argument(&first.binding.action, first.binding.argument),
                 action: first.binding.action,
-                argument: self.argument(first.binding.argument),
             }]
         } else {
             Vec::new()

@@ -368,6 +368,7 @@ editor_closed = "已关闭编辑区，按 Ctrl+l 恢复"
 open_project_failed = "无法打开项目 {path} · {error}"
 file_type_unavailable = "无法打开此类型文件：{extension}"
 no_file_extension = "无扩展名"
+plugin_runtime_failed = "{module} 运行失败，可在插件管理器中重试。原因：{reason}"
 
 [project_session]
 skipped_files = "已恢复项目会话，跳过 {count} 个无法打开的文件。"
@@ -815,6 +816,8 @@ paste = "粘贴到当前目录"
 undo_redo = "撤销 / 重做粘贴，保留最近 10 条"
 
 [global_shortcuts]
+fullscreen_content = "编辑、终端或整组差异窗口在内容区全屏 / 还原"
+fullscreen_screen = "编辑、终端或整组差异窗口在完整屏幕全屏 / 还原"
 focus_horizontal = "普通模式和终端输入时聚焦左 / 右窗格，Ctrl+l 可恢复编辑区"
 focus_vertical = "聚焦下 / 上窗格，普通模式和终端输入时可用"
 toggle_terminal = "打开或聚焦底部终端，在终端中再按一次收起"

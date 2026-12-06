@@ -36,16 +36,7 @@ impl Workspace {
         }
     }
 
-    /// Apply the portable numbered-mark portion of rshada or wshada according to `write`.
-    pub(super) fn update_numbered_marks(&mut self, write: bool) {
-        if write {
-            self.save_numbered_mark();
-        } else {
-            self.numbered_marks = load(self.numbered_marks_path.as_deref());
-        }
-    }
-
-    /// Transfer the portable numbered positions used by the ShaDa aliases to `path`.
+    /// Implement :wviminfo/:rviminfo for Nanobug's JSON numbered-position history.
     pub(super) fn transfer_vim_info(&mut self, write: bool, force: bool, path: Option<&str>) {
         let destination = match path {
             Some(path) => self.file_operand(path),

@@ -7,17 +7,15 @@ mod windows;
 use super::{Workspace, layout::OUTER_INSET_Y, projects::WorkspaceTabs, view::positioned};
 use crate::ui::components::grid_tab_bar::{GridTabBar, TabAlign, TabGrowth, TabKind, TabOptions};
 use crate::{
-    grid::render::{Frame, Metrics, Panel, Rect},
+    grid::render::{Frame, LabelStyle, Metrics, Panel, Rect},
     ui::{
         text::{TextSpacing, UNITS_PER_COLUMN},
         theme::{CURSOR_TEXT, MUTED, TEXT, style},
     },
 };
-#[cfg(windows)]
-use gpui::Point;
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Keystroke, ParentElement, Pixels, Styled, Window,
-    div, point, px, rgb,
+    App, AppContext, Bounds, Context, Entity, Keystroke, ParentElement, Pixels, Point, Styled,
+    Window, div, point, px, rgb,
 };
 use nanobug::{
     animation::cursor::Spring,
@@ -30,10 +28,12 @@ use std::{
     time::Instant,
 };
 
-/// Space on each side of a tab name, in narrow grid columns.
-const TAB_PADDING: usize = 2;
+/// Two thirds of a narrow column on each side of project and page labels, in text units.
+const TAB_PADDING: usize = 2 * UNITS_PER_COLUMN / 3;
 /// Width of the pipe separator between two tabs.
 const TAB_SEPARATOR: usize = 1;
+/// Corner radius shared by the selected tab and its dialog backdrop, in logical pixels.
+const TAB_CORNER_RADIUS: f32 = 5.;
 /// Time for the selection's edges to settle, in seconds.
 const TAB_SETTLE: f64 = 0.24;
 /// Logical pixel tolerance for a click with no native window movement.
@@ -101,10 +101,10 @@ impl ProjectShortcut {
 }
 
 impl Workspace {
-    /// Locate the tab row above the panes using the workspace's shared grid dimensions.
+    /// Use the shared grid size with equal five-pixel caption insets from the top and left.
     pub(super) fn tab_metrics(&self) -> Metrics {
         Metrics {
-            origin: point(self.metrics.origin.x, px(OUTER_INSET_Y)),
+            origin: point(px(OUTER_INSET_Y), px(OUTER_INSET_Y)),
             ..self.metrics
         }
     }
@@ -112,7 +112,7 @@ impl Workspace {
     /// Capture the tab at window-local `position` before the native caption handles the press.
     #[cfg(windows)]
     pub(super) fn caption_tab_press(&self, position: Point<Pixels>) -> Option<TabPress> {
-        if self.modal_open() {
+        if self.modal_open() || self.screen_fullscreen() {
             return None;
         }
         let target = self.tabs.tab_at(position, self.tab_metrics())?;
@@ -214,7 +214,8 @@ impl Workspace {
     pub(super) fn refresh_tab_bar(&mut self, cx: &mut Context<Self>) {
         let pages = self.tabpage_selection();
         self.tabs.update(
-            self.layout.visible_cols,
+            self.layout.footer_cols,
+            self.layout.chrome_width - px(self.layout.footer_cols as f32 * self.metrics.cw),
             &self.projects,
             pages,
             &self.spacing,
@@ -223,26 +224,36 @@ impl Workspace {
     }
 }
 
-/// Two retained text layers and a moving block that masks their contrasting inks.
+/// Project labels with an animated selection and a separately right-aligned page-number layer.
 pub(super) struct TabBar {
     /// Width, project revision, page state, selected standalone buffer and locale at the last layout.
     layout: Option<(usize, u64, (usize, usize), Option<u64>, Locale)>,
     /// Index of the first visible tab, retained until the selected tab needs room.
     first: usize,
-    /// Destinations of visible project tabs and their overflow arrows.
-    targets: Vec<(usize, Rect)>,
-    /// Page labels with adjacent blank cells, and the painted overflow targets.
-    page_targets: Vec<(usize, Rect)>,
+    /// Destinations of visible project tabs and overflow arrows, in fixed-point text units.
+    targets: Vec<(usize, Range<usize>)>,
+    /// Page labels with adjacent padding and overflow targets, in fixed-point text units.
+    page_targets: Vec<(usize, Range<usize>)>,
+    /// Fractional-column remainder used to anchor page numbers to the right shell inset.
+    page_offset: Pixels,
     /// Width available to the project selection animation, excluding page numbers.
     project_cols: usize,
-    /// Normal text layer for the full strip.
+    /// Normal project-label text layer.
     labels: Entity<Panel>,
+    /// Page numbers translated with their pointer targets to the right window edge.
+    page_labels: Entity<Panel>,
+    /// Dark page-number text revealed by the animated page selection block.
+    page_covered: Entity<Panel>,
     /// Dark text shown only inside the selection block.
     covered: Entity<Panel>,
     /// Left and right edges of the selected tab in grid columns.
     target: [f64; 2],
     /// Animated positions of the two block edges, in the same units as `target`.
     edges: [Spring; 2],
+    /// Active page's padded slot in caption columns, absent when page numbers are hidden.
+    page_target: Option<[f64; 2]>,
+    /// Animated page-block edges, sampled together with the project selection.
+    page_edges: [Spring; 2],
     /// Monotonic timestamp of the last animation sample or retarget.
     sampled_at: Instant,
 }
@@ -253,7 +264,12 @@ impl TabBar {
         if geometry_changed {
             self.layout = None;
         }
-        for panel in [&self.labels, &self.covered] {
+        for panel in [
+            &self.labels,
+            &self.covered,
+            &self.page_labels,
+            &self.page_covered,
+        ] {
             panel.update(cx, |panel, cx| panel.set_appearance(metrics, cx));
         }
     }
@@ -265,25 +281,33 @@ impl TabBar {
             first: 0,
             targets: Vec::new(),
             page_targets: Vec::new(),
+            page_offset: px(0.),
             project_cols: 0,
             labels: cx.new(|_| Panel::new(metrics)),
+            page_labels: cx.new(|_| Panel::new(metrics)),
+            page_covered: cx.new(|_| Panel::new(metrics)),
             covered: cx.new(|_| Panel::new(metrics)),
             target: [0.; 2],
             edges: [Spring::default(); 2],
+            page_target: None,
+            page_edges: [Spring::default(); 2],
             sampled_at: Instant::now(),
         }
     }
 
-    /// Fit `projects` and their active `pages` into `cols`, measuring labels with `spacing`.
+    /// Fit `projects` and `pages` into `cols`; `page_offset` absorbs the unused pixel remainder.
+    /// Measure labels with `spacing`.
     /// Publish the normal and selected text panels through `cx`.
     fn update(
         &mut self,
         cols: usize,
+        page_offset: Pixels,
         projects: &WorkspaceTabs,
         pages: (usize, usize),
         spacing: &TextSpacing,
         cx: &mut App,
     ) {
+        self.page_offset = page_offset;
         let standalone_buffer = projects
             .active_project()
             .filter(|project| project.manager.is_none())
@@ -299,55 +323,113 @@ impl TabBar {
             return;
         }
         let names: Vec<_> = projects.names().collect();
-        let widths: Vec<_> = names.iter().map(|name| spacing.columns(name)).collect();
+        let widths: Vec<_> = names
+            .iter()
+            .map(|name| spacing.cells(name).last().map_or(0, |cell| cell.end))
+            .collect();
         let mut labels = Frame::new(cols, 1);
         let mut covered = Frame::new(cols, 1);
-        let (cols, page_targets) = pages::draw(&mut labels, cols, pages.0, pages.1, spacing);
-        self.page_targets = page_targets;
+        let mut page_labels = Frame::new(cols, 1);
+        let mut page_covered = Frame::new(cols, 1);
+        labels.center_label_ink();
+        covered.center_label_ink();
+        page_labels.center_label_ink();
+        page_covered.center_label_ink();
+        let page_layout = pages::draw(
+            &mut page_labels,
+            &mut page_covered,
+            cols,
+            pages.0,
+            pages.1,
+            spacing,
+        );
+        let page_target = page_layout.selection.map(|slot| {
+            [
+                slot.start as f64 / UNITS_PER_COLUMN as f64,
+                slot.end as f64 / UNITS_PER_COLUMN as f64,
+            ]
+        });
+        if self.layout.is_none() || self.page_target.is_none() {
+            for (edge, goal) in self
+                .page_edges
+                .iter_mut()
+                .zip(page_target.unwrap_or([0.; 2]))
+            {
+                edge.snap(goal);
+            }
+        }
+        if self.page_target != page_target {
+            self.page_target = page_target;
+            self.sampled_at = Instant::now();
+        }
+        let cols = page_layout.project_cols;
+        self.page_targets = page_layout.targets;
         self.project_cols = cols;
         let bar = project_tabs(&widths, cols, self.first, projects.selected);
         self.first = bar.visible.start;
         self.targets.clear();
         let mut label = |slot: Range<usize>, text: &str, color| {
-            let slot = slot.start..slot.end.min(cols);
-            labels.label(0, slot.clone(), text, color, spacing);
-            covered.label(0, slot, text, CURSOR_TEXT, spacing);
+            let slot = slot.start..slot.end.min(cols * UNITS_PER_COLUMN);
+            let Some(last) = spacing.fitting_cells(text, slot.len()).last() else {
+                return 0;
+            };
+            // Keep fitting, selection edges and hit bounds on the same fractional-column geometry.
+            let text = &text[..last.byte + last.text.len()];
+            let inset = slot.start % UNITS_PER_COLUMN;
+            let cells = slot.start / UNITS_PER_COLUMN..slot.end.div_ceil(UNITS_PER_COLUMN);
+            labels.inset_label(
+                0,
+                cells.clone(),
+                inset,
+                text,
+                color,
+                spacing,
+                LabelStyle::Text,
+            );
+            covered.inset_label(
+                0,
+                cells,
+                inset,
+                text,
+                CURSOR_TEXT,
+                spacing,
+                LabelStyle::Text,
+            );
+            last.end
         };
         for slot in bar.slots {
             let cells = slot.columns.clone();
             if let Some(index) = slot.target() {
-                self.targets.push((
-                    index,
-                    Rect {
-                        x: slot.hit.start,
-                        y: 0,
-                        w: slot.hit.len(),
-                        h: 1,
-                    },
-                ));
+                self.targets.push((index, slot.hit));
             }
             match slot.kind {
-                TabKind::Gap => label(cells, "|", MUTED),
+                TabKind::Gap => {
+                    label(cells, "|", MUTED);
+                }
                 TabKind::Before { count, .. } => {
-                    label(cells.start..cells.end - 1, &format!("←{count}"), MUTED)
+                    label(
+                        cells.start..cells.end - UNITS_PER_COLUMN,
+                        &format!("←{count}"),
+                        MUTED,
+                    );
                 }
                 TabKind::After { count, .. } => {
-                    label(cells.start + 1..cells.end, &format!("{count}→"), MUTED)
+                    label(
+                        cells.start + UNITS_PER_COLUMN..cells.end,
+                        &format!("{count}→"),
+                        MUTED,
+                    );
                 }
                 TabKind::Tab(index) => {
                     // Reserve a visible name cell even when the entire project slot is narrower than its padding.
-                    let padding = TAB_PADDING.min(cells.len().saturating_sub(1) / 2);
+                    let padding = TAB_PADDING.min(cells.len().saturating_sub(UNITS_PER_COLUMN) / 2);
                     let start = cells.start + padding;
                     let end = cells.end.saturating_sub(padding);
-                    label(start..end, &names[index], TEXT);
+                    let units = label(start..end, &names[index], TEXT);
                     if index == projects.selected {
-                        let units = spacing
-                            .fitting_cells(&names[index], (end - start) * UNITS_PER_COLUMN)
-                            .last()
-                            .map_or(0, |cell| cell.end);
                         let target = [
-                            cells.start as f64,
-                            (start + padding) as f64 + units as f64 / UNITS_PER_COLUMN as f64,
+                            cells.start as f64 / UNITS_PER_COLUMN as f64,
+                            (start + padding + units) as f64 / UNITS_PER_COLUMN as f64,
                         ];
                         if self.layout.is_none() {
                             for (edge, goal) in self.edges.iter_mut().zip(target) {
@@ -365,6 +447,10 @@ impl TabBar {
         self.layout = Some(key);
         self.labels.update(cx, |panel, cx| panel.set(labels, cx));
         self.covered.update(cx, |panel, cx| panel.set(covered, cx));
+        self.page_labels
+            .update(cx, |panel, cx| panel.set(page_labels, cx));
+        self.page_covered
+            .update(cx, |panel, cx| panel.set(page_covered, cx));
     }
 
     /// Return the visible project or page hit by `position` in the caption row's `metrics`.
@@ -382,14 +468,29 @@ impl TabBar {
     ) -> impl Iterator<Item = (CaptionTarget, Bounds<Pixels>)> + '_ {
         self.targets
             .iter()
-            .map(|&(index, target)| (CaptionTarget::Project(index), target))
+            .map(|(index, target)| (CaptionTarget::Project(*index), target))
             .chain(
                 self.page_targets
                     .iter()
-                    .map(|&(index, target)| (CaptionTarget::Page(index), target)),
+                    .map(|(index, target)| (CaptionTarget::Page(*index), target)),
             )
-            .filter(|(_, target)| target.w > 0)
-            .map(move |(target, rect)| (target, rect.pixels(metrics)))
+            .filter(|(_, target)| !target.is_empty())
+            .map(move |(target, range)| {
+                let column = |unit| unit as f32 / UNITS_PER_COLUMN as f32;
+                let offset = point(
+                    if matches!(target, CaptionTarget::Page(_)) {
+                        self.page_offset
+                    } else {
+                        px(0.)
+                    },
+                    px(0.),
+                );
+                let bounds = Bounds::from_corners(
+                    metrics.at(column(range.start), 0.) + offset,
+                    metrics.at(column(range.end), 1.) + offset,
+                );
+                (target, bounds)
+            })
     }
 
     /// Fingerprint retained panels, strip geometry and selection through `cx` for backdrop reuse.
@@ -397,16 +498,74 @@ impl TabBar {
         let mut hash = DefaultHasher::new();
         self.labels.read(cx).backdrop_revision().hash(&mut hash);
         self.covered.read(cx).backdrop_revision().hash(&mut hash);
+        self.page_labels
+            .read(cx)
+            .backdrop_revision()
+            .hash(&mut hash);
+        self.page_covered
+            .read(cx)
+            .backdrop_revision()
+            .hash(&mut hash);
+        f32::from(self.page_offset).to_bits().hash(&mut hash);
         self.layout.map(|layout| layout.0).hash(&mut hash);
         self.project_cols.hash(&mut hash);
-        for edge in &self.edges {
+        for edge in self.edges.iter().chain(&self.page_edges) {
             edge.value.to_bits().hash(&mut hash);
         }
         for target in self.target {
             target.to_bits().hash(&mut hash);
         }
+        self.page_target.is_some().hash(&mut hash);
+        for target in self.page_target.into_iter().flatten() {
+            target.to_bits().hash(&mut hash);
+        }
         style(cx).cursor().hash(&mut hash);
         hash.finish()
+    }
+
+    /// Pair each covered text panel with its caption bounds and animated selection block.
+    /// `metrics` anchors the project strip; page geometry includes its right-alignment offset.
+    fn selection_layers(
+        &self,
+        metrics: Metrics,
+    ) -> [(Entity<Panel>, Bounds<Pixels>, Bounds<Pixels>); 2] {
+        let cols = self.layout.map_or(0, |layout| layout.0);
+        let header = Rect {
+            x: 0,
+            y: 0,
+            w: cols,
+            h: 1,
+        }
+        .pixels(metrics);
+        let page_header = Bounds::new(header.origin + point(self.page_offset, px(0.)), header.size);
+        let block = |edges: &[Spring; 2], available: Range<usize>, origin: Point<Pixels>| {
+            let left = edges[0]
+                .value
+                .clamp(available.start as f64, available.end as f64) as f32;
+            let right = edges[1].value.clamp(left as f64, available.end as f64) as f32;
+            Bounds::from_corners(
+                origin + point(px(left * metrics.cw), px(0.)),
+                origin + point(px(right * metrics.cw), px(metrics.lh)),
+            )
+        };
+        [
+            (
+                self.covered.clone(),
+                header,
+                block(&self.edges, 0..self.project_cols, header.origin),
+            ),
+            (
+                self.page_covered.clone(),
+                page_header,
+                self.page_target.map_or_else(Bounds::default, |_| {
+                    block(
+                        &self.page_edges,
+                        self.project_cols..cols,
+                        page_header.origin,
+                    )
+                }),
+            ),
+        ]
     }
 
     /// Stamp the retained labels and current selection at `metrics` into `raster`.
@@ -431,17 +590,24 @@ impl TabBar {
         self.labels
             .read(cx)
             .stamp_backdrop(header, header, raster, window, cx);
-        let left = self.edges[0].value.clamp(0., self.project_cols as f64) as f32;
-        let right = self.edges[1]
-            .value
-            .clamp(left as f64, self.project_cols as f64) as f32;
-        let block =
-            Bounds::from_corners(metrics.at(left, 0.), metrics.at(right, 1.)).intersect(&header);
-        if !block.is_empty() {
-            raster.fill(block, (style(cx).cursor() << 8) | 0xff);
-            self.covered
+        let page_bounds = Bounds::new(header.origin + point(self.page_offset, px(0.)), header.size);
+        self.page_labels
+            .read(cx)
+            .stamp_backdrop(page_bounds, page_bounds, raster, window, cx);
+        for (panel, bounds, block) in self.selection_layers(metrics) {
+            let block = block.intersect(&bounds);
+            if block.is_empty() {
+                continue;
+            }
+            raster.rounded_fill(
+                block,
+                px(TAB_CORNER_RADIUS),
+                bounds,
+                (style(cx).cursor() << 8) | 0xff,
+            );
+            panel
                 .read(cx)
-                .stamp_backdrop(header, block, raster, window, cx);
+                .stamp_backdrop(bounds, block, raster, window, cx);
         }
     }
 
@@ -457,7 +623,11 @@ impl TabBar {
         let elapsed = now.duration_since(self.sampled_at).as_secs_f64();
         self.sampled_at = now;
         let mut animating = false;
-        for (edge, goal) in self.edges.iter_mut().zip(self.target) {
+        for (edge, goal) in self.edges.iter_mut().zip(self.target).chain(
+            self.page_edges
+                .iter_mut()
+                .zip(self.page_target.unwrap_or([0.; 2])),
+        ) {
             edge.advance(goal, elapsed, TAB_SETTLE, 1.);
             if cx.reduce_motion()
                 || ((edge.value - goal).abs() < 0.002 && edge.velocity.abs() < 0.02)
@@ -478,12 +648,7 @@ impl TabBar {
             h: 1,
         }
         .pixels(metrics);
-        let left = self.edges[0].value.clamp(0., self.project_cols as f64) as f32;
-        let right = self.edges[1]
-            .value
-            .clamp(left as f64, self.project_cols as f64) as f32;
-        let block = Bounds::<Pixels>::from_corners(metrics.at(left, 0.), metrics.at(right, 1.));
-        let masked = Bounds::new(header.origin - block.origin, header.size);
+        let page_bounds = Bounds::new(header.origin + point(self.page_offset, px(0.)), header.size);
         div()
             .absolute()
             .left_0()
@@ -491,34 +656,43 @@ impl TabBar {
             .w_full()
             .h(header.bottom())
             .child(self.labels.clone().cached(positioned(header)))
-            .child(
-                div()
-                    .absolute()
-                    .left(block.origin.x)
-                    .top(block.origin.y)
-                    .w(px((right - left) * metrics.cw))
-                    .h(block.size.height)
-                    .bg(rgb(style(cx).cursor()))
-                    .overflow_hidden()
-                    .child(self.covered.clone().cached(positioned(masked))),
+            .child(self.page_labels.clone().cached(positioned(page_bounds)))
+            .children(
+                self.selection_layers(metrics)
+                    .into_iter()
+                    .filter(|(_, _, block)| !block.is_empty())
+                    .map(|(panel, bounds, block)| {
+                        let masked = Bounds::new(bounds.origin - block.origin, bounds.size);
+                        div()
+                            .absolute()
+                            .left(block.origin.x)
+                            .top(block.origin.y)
+                            .w(block.size.width)
+                            .h(block.size.height)
+                            .rounded(px(TAB_CORNER_RADIUS))
+                            .bg(rgb(style(cx).cursor()))
+                            .overflow_hidden()
+                            .child(panel.cached(positioned(masked)))
+                    }),
             )
     }
 }
 
-/// Fit project names with symmetric tab padding and preserve the first visible project on navigation.
+/// Fit measured `widths` in text units into `cols` whole columns, retaining `first` until `active` needs room.
 fn project_tabs(widths: &[usize], cols: usize, first: usize, active: usize) -> GridTabBar {
-    GridTabBar::fit(
+    GridTabBar::fit_in_units(
         widths.len(),
         |i| widths[i] + 2 * TAB_PADDING,
         active,
-        0..cols,
+        0..cols * UNITS_PER_COLUMN,
         TabOptions {
-            gap: TAB_SEPARATOR,
+            gap: TAB_SEPARATOR * UNITS_PER_COLUMN,
             hit_padding: 0,
-            minimum: 1,
+            minimum: UNITS_PER_COLUMN,
             growth: TabGrowth::Retain(first),
             align: TabAlign::Fill,
         },
+        UNITS_PER_COLUMN,
     )
 }
 

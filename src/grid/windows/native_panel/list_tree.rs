@@ -61,9 +61,9 @@ mod tests {
             let mut slot = slot.start.max(1).min(width)..slot.end;
             let mut expected = Frame::new(width, 1);
             expected.tint(0, 0, width, SELECTION);
-            if current && width > 1 {
-                expected.styled_label(0, width - 1..width, "●", ACCENT, &spacing, LabelStyle::Text);
-                slot.end = width.saturating_sub(2).max(slot.start);
+            if current && width > 2 {
+                expected.styled_label(0, width - 2..width - 1, "●", ACCENT, &spacing, LabelStyle::Text);
+                slot.end = width.saturating_sub(3).max(slot.start);
             }
             if slot.len() >= 3 {
                 expected.icon(slot.start, 0, crate::ui::icons::Icon::svg(svg));
@@ -119,11 +119,11 @@ pub(super) fn paint_row(
         {
             frame.tint(y, 0, width, tint);
         }
-        // Keep the current-reference indicator at the pane edge, outside clipped names and icons.
-        if row.current && width > 1 {
-            frame.styled_label(y, width - 1..width, "●", ACCENT, spacing,
+        // Mirror the leading one-cell content gutter at the trailing current-reference marker.
+        if row.current && width > 2 {
+            frame.styled_label(y, width - 2..width - 1, "●", ACCENT, spacing,
                 if row.disabled { LabelStyle::Dimmed } else { LabelStyle::Text });
-            slot.end = width.saturating_sub(2).max(slot.start);
+            slot.end = width.saturating_sub(3).max(slot.start);
         }
         let mut inset = 0;
         if let Some(state) = row.checkbox

@@ -309,6 +309,9 @@ impl Workspace {
                 true,
             ));
         }
+        if !self.show_workspace_footer() {
+            layers.retain(|layer| layer.panel != self.footer_panel);
+        }
         Some(layers)
     }
 
@@ -471,6 +474,7 @@ fn visible_regions(
 impl Render for Workspace {
     /// Compose the workspace with the active popup, if any.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_fullscreen(window);
         if self.prepare_markdown_sources(cx) { self.refresh_panels(cx); }
         if self.update_display_scale(window, cx) || self.derive_layout(window) != self.layout {
             self.sync(window, cx);
@@ -531,11 +535,15 @@ impl Render for Workspace {
         // Native panels replace the scene, exposing the existing window material between panes.
         let native_panel = self.native_overlay().is_some() && self.plugin_surface_area().is_some();
         let layers = if native_panel {
-            Some(vec![GridLayer {
-                panel: self.footer_panel.clone(),
-                bounds: self.footer_bounds(),
-                clip: None,
-            }])
+            Some(if self.show_workspace_footer() {
+                vec![GridLayer {
+                    panel: self.footer_panel.clone(),
+                    bounds: self.footer_bounds(),
+                    clip: None,
+                }]
+            } else {
+                Vec::new()
+            })
         } else {
             self.file_picker_layers().or_else(|| self.grid_layers())
         };
@@ -645,6 +653,7 @@ impl Render for Workspace {
             );
             let tab_metrics = self.tab_metrics();
             let tabs = &self.tabs;
+            let show_tabs = !self.screen_fullscreen();
             let mut revision = DefaultHasher::new();
             tabs.backdrop_revision(cx).hash(&mut revision);
             for (_, preview) in &markdown {
@@ -671,7 +680,9 @@ impl Render for Workspace {
                     if let Some(plugin) = &plugin_backdrop {
                         plugin.stamp(raster, window, cx);
                     }
-                    tabs.stamp_backdrop(tab_metrics, raster, window, cx);
+                    if show_tabs {
+                        tabs.stamp_backdrop(tab_metrics, raster, window, cx);
+                    }
                 }),
                 window,
                 cx,
@@ -981,7 +992,7 @@ impl Render for Workspace {
             self.probe_after_frame(window, cx);
         }
         let tab_metrics = self.tab_metrics();
-        if dialog_area.is_none() {
+        if dialog_area.is_none() && !self.screen_fullscreen() {
             root = root.child(self.tabs.element(tab_metrics, window, cx));
         }
         if (self.plugins.surface.key.is_some() || self.plugins.open)
@@ -1109,7 +1120,7 @@ impl Render for Workspace {
         #[cfg(not(windows))]
         let shell_action_stamp = self.shell_stamp();
         #[cfg(not(windows))]
-        if !self.modal_open() {
+        if !self.modal_open() && !self.screen_fullscreen() {
             use super::tabs::CaptionTarget;
 
             root = root.children(

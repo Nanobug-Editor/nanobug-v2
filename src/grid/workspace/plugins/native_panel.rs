@@ -306,6 +306,7 @@ impl Workspace {
         {
             self.warn_native_panel(key, message);
         }
+        self.collect_native_runtime_warning(&Arc::clone(&self.plugins.view));
     }
 
     /// Queue built-in history operations or send plugin actions through their published revisions.
@@ -633,7 +634,9 @@ impl Workspace {
         }
         let area = self.plugin_surface_area()?;
         let mut clip = area.pixels(self.metrics);
-        clip.size.height = (self.footer_bounds().top() - clip.top()).max(gpui::px(0.));
+        if self.show_workspace_footer() {
+            clip.size.height = (self.footer_bounds().top() - clip.top()).max(gpui::px(0.));
+        }
         let scroll = self.native_cursor_scroll();
         let publication = self.plugins.surface.begin_publication_frame();
         let layers = self.with_native_overlay(|panel, spacing, metrics, mappings, now| {

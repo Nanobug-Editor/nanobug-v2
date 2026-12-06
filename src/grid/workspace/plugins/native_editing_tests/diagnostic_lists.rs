@@ -82,16 +82,11 @@ fn native_diagnostic_lists_scope_jump_and_reopen() -> Result<()> {
                 };
                 ex(
                     workspace,
-                    "lua vim.diagnostic.setqflist({open=false, severity=vim.diagnostic.severity.ERROR})",
+                    "diagnose quickfix open=false severity=error",
                     native,
                     cx,
                 );
-                ex(
-                    workspace,
-                    "lua vim.diagnostic.setloclist({open=false})",
-                    native,
-                    cx,
-                );
+                ex(workspace, "diagnose location open=false", native, cx);
                 press(workspace, &["space", "x", "x"], native, cx)?;
                 let editor = &workspace.projects.active().editor;
                 ensure!(
@@ -184,13 +179,13 @@ fn native_diagnostic_lists_scope_jump_and_reopen() -> Result<()> {
                 // editing must leave the named list selected, with its own jump position.
                 ex(
                     workspace,
-                    "lua vim.diagnostic.setqflist({title='Warnings', open=false, severity=2})",
+                    "diagnose quickfix title='Warnings' open=false severity=warning",
                     native,
                     cx,
                 );
                 ex(
                     workspace,
-                    "lua vim.diagnostic.setqflist({open=false, severity=1})",
+                    "diagnose quickfix open=false severity=error",
                     native,
                     cx,
                 );
@@ -223,7 +218,7 @@ fn native_diagnostic_lists_scope_jump_and_reopen() -> Result<()> {
                     "new split"
                 );
                 workspace.open(first.clone(), native, cx);
-                ex(workspace, "lua vim.diagnostic.setloclist()", native, cx);
+                ex(workspace, "diagnose location", native, cx);
                 let editor = &workspace.projects.active().editor;
                 ensure!(
                     editor.vim().doc.text.contains("a.txt")

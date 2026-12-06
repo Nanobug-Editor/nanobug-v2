@@ -2,75 +2,110 @@
 
 use crate::ui::components::grid_tab_bar::{GridTabBar, TabAlign, TabGrowth, TabKind, TabOptions};
 use crate::{
-    grid::render::{Frame, Rect, SHORTCUT_SEPARATOR},
+    grid::render::{Frame, LabelStyle},
     ui::{
-        text::TextSpacing,
-        theme::{ACCENT, MUTED, TEXT},
+        text::{TextSpacing, UNITS_PER_COLUMN},
+        theme::{CURSOR_TEXT, MUTED, TEXT},
     },
 };
+use std::ops::Range;
+
+use super::{TAB_PADDING, TAB_SEPARATOR};
 
 /// Minimum number of blank columns between project tabs and page numbers.
 const PAGE_GAP: usize = 2;
 
-/// Draw `count` one-based labels, highlighting `active`, at the right of a `cols`-column row.
-/// Return the width available for projects and the click targets for numbers and overflow arrows.
+/// Geometry shared by page-number painting, selection animation and pointer routing.
+pub(super) struct PageLayout {
+    /// Columns left for project names, excluding the gap before page numbers.
+    pub(super) project_cols: usize,
+    /// Visible page and overflow destinations in text units, including each number's padding.
+    pub(super) targets: Vec<(usize, Range<usize>)>,
+    /// Padded active slot in text units, absent while the page strip is hidden.
+    pub(super) selection: Option<Range<usize>>,
+}
+
+/// Draw `count` one-based labels into `frame` and their selected text into `covered` using `spacing`.
+/// Fit the right half of a `cols`-column row and return the active slot and pointer targets.
+/// `active` is the zero-based page index.
 pub(super) fn draw(
     frame: &mut Frame,
+    covered: &mut Frame,
     cols: usize,
     count: usize,
     active: usize,
     spacing: &TextSpacing,
-) -> (usize, Vec<(usize, Rect)>) {
+) -> PageLayout {
+    let mut layout = PageLayout {
+        project_cols: cols,
+        targets: Vec::new(),
+        selection: None,
+    };
     if count < 2 {
-        return (cols, Vec::new());
+        return layout;
     }
     // Keep at least half the caption available for project names.
-    let budget = cols / 2;
-    let separator = spacing.columns(SHORTCUT_SEPARATOR);
-    let width = |index: usize| index.saturating_add(1).ilog10() as usize + 1;
+    let budget = (cols / 2) * UNITS_PER_COLUMN;
+    let width = |index: usize| (index.saturating_add(1).ilog10() as usize + 1) * UNITS_PER_COLUMN;
     if width(active) > budget {
-        return (cols, Vec::new());
+        return layout;
     }
-    let bar = GridTabBar::fit(
+    let bar = GridTabBar::fit_in_units(
         count,
-        width,
+        |index| width(index) + 2 * TAB_PADDING,
         active,
-        cols - budget..cols,
+        cols * UNITS_PER_COLUMN - budget..cols * UNITS_PER_COLUMN,
         TabOptions {
-            gap: separator,
-            hit_padding: 1,
+            gap: TAB_SEPARATOR * UNITS_PER_COLUMN,
+            hit_padding: 0,
             minimum: width(active),
             growth: TabGrowth::LeftFirst,
             align: TabAlign::End,
         },
+        UNITS_PER_COLUMN,
     );
-    let project_cols = bar
-        .slots
-        .first()
-        .map_or(cols, |slot| slot.columns.start.saturating_sub(PAGE_GAP));
-    let mut targets = Vec::new();
+    layout.project_cols = bar.slots.first().map_or(cols, |slot| {
+        (slot.columns.start / UNITS_PER_COLUMN).saturating_sub(PAGE_GAP)
+    });
     for slot in bar.slots {
+        let mut columns = slot.columns.clone();
         let (text, ink) = match slot.kind {
-            TabKind::Gap => (SHORTCUT_SEPARATOR.to_owned(), MUTED),
+            TabKind::Gap => ("|".to_owned(), MUTED),
             TabKind::Before { count, .. } => (format!("{count}← "), MUTED),
             TabKind::After { count, .. } => (format!(" →{count}"), MUTED),
-            TabKind::Tab(index) => (
-                (index + 1).to_string(),
-                if index == active { ACCENT } else { TEXT },
-            ),
+            TabKind::Tab(index) => {
+                if index == active {
+                    layout.selection = Some(columns.clone());
+                }
+                let padding = TAB_PADDING.min(columns.len().saturating_sub(width(index)) / 2);
+                columns.start += padding;
+                columns.end -= padding;
+                ((index + 1).to_string(), TEXT)
+            }
         };
         if let Some(index) = slot.target() {
-            targets.push((
-                index,
-                Rect {
-                    x: slot.hit.start,
-                    y: 0,
-                    w: slot.hit.len(),
-                    h: 1,
-                },
-            ));
+            layout.targets.push((index, slot.hit));
         }
-        frame.label(0, slot.columns, &text, ink, spacing);
+        let inset = columns.start % UNITS_PER_COLUMN;
+        let cells = columns.start / UNITS_PER_COLUMN..columns.end.div_ceil(UNITS_PER_COLUMN);
+        frame.inset_label(
+            0,
+            cells.clone(),
+            inset,
+            &text,
+            ink,
+            spacing,
+            LabelStyle::Text,
+        );
+        covered.inset_label(
+            0,
+            cells,
+            inset,
+            &text,
+            CURSOR_TEXT,
+            spacing,
+            LabelStyle::Text,
+        );
     }
-    (project_cols, targets)
+    layout
 }

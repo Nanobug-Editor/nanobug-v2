@@ -472,8 +472,9 @@ impl NativePanel {
                 }
             }
         }
+        let fullscreen = self.fullscreen_layout();
         visit(
-            &self.frame.layout,
+            fullscreen.as_ref().unwrap_or(&self.frame.layout),
             area,
             &self.frame,
             &mut self.areas,

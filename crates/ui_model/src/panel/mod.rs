@@ -21,8 +21,10 @@ pub use lists::ListSnapshotCache;
 pub use resources::NativeResourceAdapter;
 pub use shared::Shared;
 
-/// Native panels with compact row-state projections over immutable list baselines.
-pub const CONTRACT: &str = "native-panel-2026-12-05-3";
+/// Native panels with bounded metadata-only action callbacks for navigation commands.
+pub const CONTRACT: &str = "native-panel-2026-12-05-4";
+/// Native panels with compact row-state projections and Canvas tri-state checkboxes.
+pub const CHECKBOX_CONTRACT: &str = "native-panel-2026-12-05-3";
 /// Earlier row-state overrides without Canvas tri-state checkboxes.
 pub const ROW_STATES_CONTRACT: &str = "native-panel-2026-12-05-2";
 /// Native panels with view-only placeholders for empty text documents.
@@ -67,7 +69,8 @@ pub const LEGACY_CONTRACT: &str = "native-panel-2026-12-01-1";
 /// Accept only known panel generations no newer than the advertised host contract.
 pub fn accepts_contract(host: &str, requested: &str) -> bool {
     match host {
-        CONTRACT => requested == CONTRACT || accepts_contract(ROW_STATES_CONTRACT, requested),
+        CONTRACT => requested == CONTRACT || accepts_contract(CHECKBOX_CONTRACT, requested),
+        CHECKBOX_CONTRACT => requested == CHECKBOX_CONTRACT || accepts_contract(ROW_STATES_CONTRACT, requested),
         ROW_STATES_CONTRACT => {
             requested == ROW_STATES_CONTRACT || accepts_contract(PLACEHOLDER_CONTRACT, requested)
         }
@@ -176,6 +179,7 @@ pub fn supports_large_documents(contract: &str) -> bool {
     matches!(
         contract,
         CONTRACT
+            | CHECKBOX_CONTRACT
             | ROW_STATES_CONTRACT
             | PLACEHOLDER_CONTRACT
             | UNCHANGED_FOLDING_CONTRACT
@@ -230,6 +234,10 @@ pub struct Panel {
     pub menu: Option<Menu>,
     /// Action to invoke when Escape is not consumed by a local editor mode or menu.
     pub on_escape: Option<String>,
+    /// Up to 64 action IDs whose callbacks omit document text but retain focus, identity and selection.
+    /// Document on_change notifications always include their changed text independently of this policy.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub metadata_actions: Vec<String>,
     /// One explicit request to open a real file through the ordinary project editor.
     pub open_file: Option<OpenFileRequest>,
     /// Freeze named editable panes in the same native event that sends one of these actions.
@@ -738,6 +746,10 @@ impl Panel {
                 || notice.message.contains('\0')
         }) {
             return Err("Native panel warnings need 1–8192 bytes without NUL".into());
+        }
+        if self.metadata_actions.len() > 64 || self.metadata_actions.iter().any(|action|
+            action.is_empty() || action.len() > 256 || action.chars().any(char::is_control)) {
+            return Err("Metadata-only actions need at most 64 bounded action IDs".into());
         }
         if self.list_snapshots.len() > 64
             || self.list_snapshots.keys().any(|id| {
@@ -1470,6 +1482,24 @@ mod column_tests {
         ] {
             assert!(accepts_contract(CONTRACT, previous));
             assert!(!accepts_contract(previous, CONTRACT));
+        }
+    }
+
+    /// Opt-in payload policy survives serialization while prior declarations remain unchanged.
+    #[test]
+    fn metadata_action_policy_is_bounded_and_contract_gated() {
+        let mut panel = panel(vec![]);
+        assert!(serde_json::to_value(&panel).unwrap().get("metadata_actions").is_none());
+        panel.metadata_actions = vec!["close".into()];
+        let restored: Panel = serde_json::from_value(serde_json::to_value(&panel).unwrap()).unwrap();
+        assert_eq!(restored.metadata_actions, ["close"]);
+        restored.validate().unwrap();
+        assert!(accepts_contract(CONTRACT, CHECKBOX_CONTRACT));
+        assert!(!accepts_contract(CHECKBOX_CONTRACT, CONTRACT));
+        assert!(supports_large_documents(CHECKBOX_CONTRACT));
+        for invalid in [vec!["close".into(); 65], vec![String::new()], vec!["x".repeat(257)], vec!["bad\n".into()]] {
+            panel.metadata_actions = invalid;
+            assert!(panel.validate().is_err());
         }
     }
 

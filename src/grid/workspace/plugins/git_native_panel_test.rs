@@ -19,6 +19,9 @@ use std::{fs, path::PathBuf, process::Command};
 #[path = "git_navigation_test.rs"]
 mod navigation;
 
+#[path = "git_working_navigation_test.rs"]
+mod working_navigation;
+
 /// Deliver only the requested action. Session subscriptions, reconciliation and repaint must
 /// progress through production callbacks, never through a test's pre-action data pull.
 fn step<T>(
@@ -818,16 +821,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 .await?;
             }
             step(app, window, |workspace, native, cx| {
-                workspace.key_down(
-                    &KeyDownEvent {
-                        keystroke: Keystroke::parse("escape")?,
-                        is_held: false,
-                        prefer_character_input: false,
-                    },
-                    native,
-                    cx,
-                );
-                Ok(())
+                native_key(workspace, "q", native, cx)
             })?;
             until(app, window, "Git panel closed", |workspace| {
                 Ok(workspace.plugin_surface_area().is_none())
@@ -1092,9 +1086,9 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 "first\nselected\nremaining\n",
             )?;
             fixture_git(&staged_project, &["reset", "--", "test.txt"])?;
-            // Escape follows the approved diff -> files -> draft -> close hierarchy.
-            for expected in [Some("work-files"), Some("commit"), None] {
-                step(app, window, |workspace, native, cx| native_key(workspace, "escape", native, cx))?;
+            // Escape stops at the draft; q independently dismisses without discarding that page.
+            for (key, expected) in [("escape", Some("work-files")), ("escape", Some("commit")), ("q", None)] {
+                step(app, window, |workspace, native, cx| native_key(workspace, key, native, cx))?;
                 observe_publication(app, window, "working navigation return", |workspace| {
                     match expected {
                         Some(focus) => workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == focus),

@@ -1207,6 +1207,127 @@ fn native_grid_view_wheel_burst_retains_cursor_owner_and_clip() -> Result<()> {
     })
 }
 
+/// Replays rapid wheel input through publication, retained drawing and the workspace frame pump.
+#[test]
+#[ignore = "requires the Windows native renderer"]
+fn native_folded_diff_rapid_wheel_does_not_jump_or_unfold() -> Result<()> {
+    use gpui::{ScrollDelta, ScrollEvent};
+    use nanobug::animation::scroll::ScrollInput;
+    use nanobug_plugin_sdk::{
+        comparison::{ComparisonPane, two_way},
+        panel::{Panel, TextDocument},
+    };
+    run_workspace(async |handle, app| {
+        app.update(|app| {
+            handle.update(app, |ws, window, cx| -> Result<()> {
+                install_surface(ws, false)?;
+                let old = (0..50_000)
+                    .map(|i| format!("source line {i:05} 中文"))
+                    .collect::<Vec<_>>();
+                let mut new = old.clone();
+                for i in (250..50_000).step_by(500) {
+                    new[i] = format!("changed line {i:05}");
+                }
+                let (old, new) = (old.join("\n"), new.join("\n"));
+                let diff = nanobug_comparison::compare(&old, &new);
+                let pane = |id: &str, text| {
+                    ComparisonPane::new(
+                        id,
+                        id,
+                        TextDocument {
+                            id: id.into(),
+                            text,
+                            ..Default::default()
+                        },
+                    )
+                };
+                let view = two_way(pane("new", new), pane("old", old), &diff.rows, "diff")
+                    .with_unchanged_folding("Alt+z", 3);
+                let key = ws.plugins.surface.key.clone().context("wheel owner")?;
+                let surface = Arc::make_mut(&mut ws.plugins.view)
+                    .surfaces
+                    .get_mut(&key)
+                    .unwrap();
+                surface.revision += 1;
+                let frame = Arc::make_mut(&mut surface.frame);
+                frame.input = None;
+                frame.panel = Some(Panel {
+                    id: "folded-wheel".into(),
+                    revision: surface.revision,
+                    focus: Some("new".into()),
+                    focus_revision: surface.revision,
+                    layout: view.layout,
+                    panes: view.panes,
+                    ..Default::default()
+                });
+                ws.plugins.surface.attach(key, surface, true);
+                ws.sync(window, cx);
+                ensure!(ws.native_plugin_element(window, cx).is_some());
+                Ok(())
+            })
+        })??;
+        let mut previous = 0.;
+        let mut timings = Vec::new();
+        for tick in 0..240 {
+            let direction = if (tick.min(179) / 12) % 2 == 0 {
+                1.
+            } else {
+                -1.
+            };
+            let position = app.update(|app| {
+                handle.update(app, |ws, window, cx| -> Result<f32> {
+                    let started = std::time::Instant::now();
+                    let panel = ws.native_overlay().context("folded panel")?;
+                    let editor = panel.editor().context("folded editor")?;
+                    ensure!(
+                        editor.visual_rows(50, &ws.spacing).len() < 1_000,
+                        "wheel unfolded a large source region"
+                    );
+                    let id = if direction > 0. { "new" } else { "old" };
+                    let area = panel.pane_area(id).context("hovered comparison")?;
+                    if tick < 180 {
+                        ensure!(ws.native_plugin_scroll(
+                            &ScrollEvent {
+                                position: ws.metrics.at((area.x + 5) as f32, (area.y + 5) as f32),
+                                delta: ScrollDelta::Lines(point(0., -3. * direction)),
+                                ..Default::default()
+                            },
+                            window,
+                            cx
+                        ));
+                    }
+                    ws.scroll_frame([ScrollInput::Advance; 3], window, cx);
+                    ensure!(ws.native_plugin_element(window, cx).is_some());
+                    timings.push(started.elapsed().as_secs_f64() * 1_000.);
+                    Ok(ws
+                        .native_overlay()
+                        .unwrap()
+                        .editor()
+                        .unwrap()
+                        .buffer()
+                        .scroll
+                        .y()
+                        .position())
+                })
+            })??;
+            ensure!(
+                (position - previous) * direction >= -0.01,
+                "folded viewport reversed at frame {tick}: {previous} -> {position}"
+            );
+            previous = position;
+            app.background_executor()
+                .timer(Duration::from_millis(8))
+                .await;
+        }
+        timings.sort_by(f64::total_cmp);
+        eprintln!(
+            "folded 50k native wheel update p95={:.3}ms p99={:.3}ms (no pixel readback)",
+            timings[227], timings[237]
+        );
+        Ok(())
+    })
+}
+
 /// Verify that the list can scroll and open the row that the cursor and mouse show as selected.
 #[test]
 #[ignore = "requires the Windows native renderer"]

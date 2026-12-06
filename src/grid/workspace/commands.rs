@@ -126,7 +126,6 @@ impl Workspace {
                 all_matches,
             } => self.source_ex_runtime(&patterns, all_matches, window, cx),
             Action::Restart { close, command } => self.restart_from_ex(&close, command, window, cx),
-            Action::NumberedMarks { write } => self.update_numbered_marks(write),
             Action::VimInfo { write, force, path } => {
                 self.transfer_vim_info(write, force, path.as_deref())
             }
@@ -445,7 +444,14 @@ impl Workspace {
             Action::FilterList { location, filter } => {
                 self.apply_list_filter(location, filter, window, cx)
             }
-            Action::Diagnostic(command) => self.diagnostic_command(command, window, cx),
+            Action::ExportDiagnostics(export) => self.set_diagnostic_list(
+                export.location,
+                export.open,
+                export.severity,
+                export.title,
+                window,
+                cx,
+            ),
             Action::PluginDefinition => {
                 self.plugin_language(nanobug::plugins::package::Provider::Definition, window, cx)
             }
@@ -872,7 +878,6 @@ impl Workspace {
             .active_project_mut()
             .and_then(|project| project.manager.as_mut())
         {
-            manager.cancel_pending_undo();
             manager.clear_count();
             manager.clear_click();
         }

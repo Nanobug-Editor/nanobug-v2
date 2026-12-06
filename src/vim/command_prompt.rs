@@ -551,7 +551,6 @@ impl Vim {
                     .chain(super::ex_history::NAMES)
                     .chain(super::ex_languages::NAMES)
                     .chain(super::ex_list_filter::NAMES)
-                    .chain(["Trouble", "lua"].iter())
                     .chain(super::ex_match::NAMES)
                     .chain(super::ex_message_modifiers::NAMES)
                     .chain(super::ex_recovery::NAMES)

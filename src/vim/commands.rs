@@ -94,10 +94,6 @@ pub enum Action {
         /// Canonical name components from the root to the submenu.
         path: Vec<String>,
     },
-    /// Reload numbered marks, or first write the active caret when true.
-    NumberedMarks {
-        write: bool,
-    },
     /// Transfer the portable history to or from an explicitly selected file.
     VimInfo {
         write: bool,
@@ -342,8 +338,8 @@ pub enum Action {
         reverse: bool,
     },
     PluginDiagnose,
-    /// A supported Neovim diagnostic call or Trouble list command.
-    Diagnostic(super::DiagnosticCommand),
+    /// Export the latest plugin diagnostics with Nanobug's :diagnose command.
+    ExportDiagnostics(super::DiagnosticExport),
     /// Find the definition of the symbol at the cursor.
     PluginDefinition,
     /// Show the signature, type and documentation for the symbol at the cursor.
@@ -462,7 +458,6 @@ pub(super) enum ExCommand {
     BatchBang,
     Script,
     Help,
-    NumberedMarks(bool),
     ArgumentList(ArgumentCommand),
     PreviewEdit,
     PreviewClose,
@@ -583,8 +578,6 @@ const EX_NAMES: &[ExName] = {
         ExName::new(Script, "echomsg", Some("echom")),
         ExName::new(Script, "call", None),
         ExName::new(Help, "help", Some("h")),
-        ExName::new(NumberedMarks(true), "wshada", Some("wsh")),
-        ExName::new(NumberedMarks(false), "rshada", Some("rsh")),
         ExName::new(ArgumentList(ArgumentCommand::List), "args", Some("ar")),
         ExName::new(
             ArgumentList(ArgumentCommand::Add { edit: false }),
@@ -1084,7 +1077,6 @@ impl Vim {
             .or_else(|| self.ex_state_command(text, register))
             .or_else(|| self.ex_catalog_command(text))
             .or_else(|| self.ex_language_command(text))
-            .or_else(|| self.ex_diagnostic_command(text))
             .or_else(|| self.ex_quickfix_command(text))
             .or_else(|| self.ex_list_filter(text, register))
             .or_else(|| self.ex_recovery_command(text))
@@ -1237,7 +1229,6 @@ impl Vim {
         match parsed {
             Some((Terminal, _)) => Action::TerminalOpen((!args.is_empty()).then(|| args.into())),
             Some((Help, _)) => Action::Help(args.into()),
-            Some((NumberedMarks(write), _)) if args.is_empty() => Action::NumberedMarks { write },
             Some((Set, _)) if self.set_thesaurus(args) => Action::None,
             Some((Write, force)) => Action::WriteFile {
                 name: (!args.is_empty()).then(|| args.into()),
@@ -1313,7 +1304,7 @@ impl Vim {
             Some((CancelFormat, _)) => Action::CancelFormat,
             Some((UndoPlugin, _)) => Action::UndoPlugin,
             Some((Complete, _)) => Action::PluginComplete,
-            Some((Diagnose, _)) => Action::PluginDiagnose,
+            Some((Diagnose, _)) => self.diagnose_command(args),
             Some((Definition, _)) => Action::PluginDefinition,
             Some((Outline, _)) => Action::PluginOutline,
             Some((Fold, _)) => Action::PluginFold,

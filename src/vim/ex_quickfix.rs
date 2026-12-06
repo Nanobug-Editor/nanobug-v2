@@ -26,7 +26,7 @@ pub enum QuickfixCommand {
         /// Number of file boundaries to cross.
         count: usize,
     },
-    /// LazyVim's [q and ]q navigate the open Trouble view or fall back to quickfix.
+    /// [q and ]q navigate the open diagnostic view or fall back to Quickfix.
     Bracket {
         /// Advance when true, go back otherwise.
         forward: bool,

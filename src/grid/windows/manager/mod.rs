@@ -17,7 +17,6 @@ pub(in crate::grid) use session::ExplorerSnapshot;
 use super::PathChange;
 
 use crate::ui::components::grid_view::GridView;
-use gpui::Task;
 use std::path::PathBuf;
 pub(in crate::grid) use tree::{Entry, Explorer};
 
@@ -34,8 +33,6 @@ pub(in crate::grid) struct ManagerWindow {
     scroll: GridView,
     /// Repeat count accumulated before a tree motion.
     count: usize,
-    /// Delayed standalone undo, canceled when a second prefix key arrives.
-    paste_timer: Option<Task<()>>,
     /// First pressed path used to recognize double-click activation.
     click: Option<PathBuf>,
 }
@@ -58,7 +55,6 @@ impl ManagerWindow {
             transfers: FileTransfers::default(),
             scroll: GridView::default(),
             count: 0,
-            paste_timer: None,
             click: None,
         }
     }

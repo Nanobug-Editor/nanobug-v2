@@ -13,8 +13,10 @@ use std::ops::Range;
 const CORNER_HOVER_SLOP: f32 = 3.;
 /// Fixed logical-pixel thickness of every pane's mouse resize target.
 const DIVIDER_HIT_SIZE: f32 = 6.;
-/// Matching outer insets above the project tabs and below the status bar, in logical pixels.
+/// Shared inset above/left of the project tabs and below the status bar, in logical pixels.
 pub(super) const OUTER_INSET_Y: f32 = 5.;
+/// Minimum horizontal inset of the pane grid before sharing unused fractional columns.
+pub(super) const PANE_INSET_X: f32 = 14.;
 /// Maximum caption drag area below the project tabs, in logical pixels.
 #[cfg(windows)]
 const CAPTION_EXTRA_Y: f32 = 4.;
@@ -140,19 +142,37 @@ pub(super) struct Layout {
     pub(super) visible_cols: usize,
     /// Whole rows that fit below the native client area's grid origin.
     pub(super) visible_rows: usize,
+    /// Window-local x coordinate of the horizontally centered whole-column pane grid.
+    grid_origin_x: Pixels,
     /// Window-local y coordinate of grid row zero, with the panes centered below it.
     grid_origin_y: Pixels,
+    /// Pixel width available between the five-pixel shell insets.
+    pub(super) chrome_width: Pixels,
+    /// Whole columns available to the independently positioned footer and caption.
+    pub(super) footer_cols: usize,
     /// Window-local y coordinate of the footer text row.
     footer_top: Pixels,
     /// Manager viewport, excluding global chrome.
     pub(super) tree: Rect,
     /// Editing viewport, excluding global chrome.
     pub(super) editor: Rect,
+    /// Complete-display presentation has no reserved tab or footer rows.
+    pub(super) screen_fullscreen: bool,
+    /// Fullscreen command/search entry temporarily reserves the bottom row.
+    fullscreen_footer: bool,
 }
 
 impl Layout {
     /// Full pane allocation between the workspace header and footer.
     pub(super) fn pane_area(self) -> Rect {
+        if self.screen_fullscreen {
+            return Rect {
+                x: 0,
+                y: 0,
+                w: self.cols,
+                h: self.rows.saturating_sub(usize::from(self.fullscreen_footer)),
+            };
+        }
         Rect {
             x: 0,
             y: 1,
@@ -188,6 +208,12 @@ pub(super) struct FooterSlots {
 /// Distance from the first pane row's start to the top of its centered title icon.
 fn pane_title_inset(line_height: f32, font_size: f32) -> f32 {
     (line_height - font_size.min(line_height)) * 0.5
+}
+
+/// Fit whole columns of `cell_width` into `width` and share the remainder around `inset`.
+fn horizontal_geometry(width: Pixels, cell_width: f32, inset: f32) -> (usize, Pixels) {
+    let columns = ((f32::from(width) - 2. * inset).max(0.) / cell_width).floor() as usize;
+    (columns, (width - px(columns as f32 * cell_width)) / 2.)
 }
 
 /// Reserve both outer gaps, then fit whole pane rows of `line_height` and share the remaining `height`.
@@ -242,7 +268,11 @@ impl Workspace {
     /// Return the Explorer/editor seam only while both panes accept pointer resizing.
     pub(super) fn explorer_divider(&self) -> Option<(SplitAxis, Rect)> {
         let project = self.projects.active_project()?;
-        if self.modal_open() || project.manager.is_none() || project.hidden_pane.is_some() {
+        if self.modal_open()
+            || self.fullscreen_editor().is_some()
+            || project.manager.is_none()
+            || project.hidden_pane.is_some()
+        {
             return None;
         }
         let first = if project.editor_first {
@@ -284,6 +314,9 @@ impl Workspace {
     /// Bottom edge of the Windows caption strip, stopping at the first visible pane title.
     #[cfg(windows)]
     pub(super) fn native_caption_height(&self) -> Pixels {
+        if self.screen_fullscreen() {
+            return px(0.);
+        }
         let tab_bottom = self.tab_metrics().at(0., 1.).y;
         let limit = tab_bottom + px(CAPTION_EXTRA_Y);
         if self.projects.active_project().is_none() {
@@ -295,13 +328,20 @@ impl Workspace {
     }
 
     /// Apply `window`'s logical geometry and retarget its displayed panes through `cx` together.
-    pub(super) fn update_layout(&mut self, window: &Window, cx: &Context<Self>) {
+    pub(super) fn update_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_fullscreen(window);
+        let previous_x = self.metrics.origin.x;
         self.layout = self.derive_layout(window);
         let area = self.visible_editor_region();
-        if let Some(project) = self.projects.active_project_mut() {
+        if self.fullscreen_editor().is_none()
+            && let Some(project) = self.projects.active_project_mut()
+        {
             project.remember_terminal_rows(area);
         }
-        self.metrics.origin.y = self.layout.grid_origin_y;
+        self.metrics.origin = point(self.layout.grid_origin_x, self.layout.grid_origin_y);
+        if self.metrics.origin.x != previous_x {
+            self.refresh_grid_appearance(window, cx, false);
+        }
         // Explorer input may repaint directly, so it must not retain a hidden pane's old bounds.
         self.sync_pane_motion(cx);
     }
@@ -309,11 +349,16 @@ impl Workspace {
     /// Resolve `window` dimensions and the active project's split to the pane rectangles.
     pub(super) fn derive_layout(&self, window: &Window) -> Layout {
         let size = window.viewport_size();
-        let visible_cols = ((f32::from(size.width) - 2. * f32::from(self.metrics.origin.x))
-            / self.metrics.cw)
-            .floor() as usize;
-        let (rows, grid_origin_y, footer_top) =
+        let (visible_cols, grid_origin_x) =
+            horizontal_geometry(size.width, self.metrics.cw, PANE_INSET_X);
+        let (footer_cols, _) = horizontal_geometry(size.width, self.metrics.cw, OUTER_INSET_Y);
+        let (mut rows, mut grid_origin_y, footer_top) =
             vertical_geometry(size.height, self.metrics.lh, self.metrics.font_size);
+        if self.screen_fullscreen() {
+            rows = ((f32::from(size.height) - 2. * OUTER_INSET_Y).max(0.) / self.metrics.lh)
+                .floor() as usize;
+            grid_origin_y = (size.height - px(rows as f32 * self.metrics.lh)) / 2.;
+        }
         let visible_rows =
             (f32::from(size.height - grid_origin_y) / self.metrics.lh).floor() as usize;
         let cols = visible_cols.max(60);
@@ -322,13 +367,22 @@ impl Workspace {
             rows,
             visible_cols,
             visible_rows,
+            grid_origin_x,
             grid_origin_y,
+            chrome_width: (size.width - px(2. * OUTER_INSET_Y)).max(px(0.)),
+            footer_cols,
             footer_top,
+            screen_fullscreen: self.screen_fullscreen(),
+            fullscreen_footer: self.screen_fullscreen() && self.show_workspace_footer(),
             ..Layout::default()
         };
         if let Some(project) = self.projects.active_project() {
             (layout.tree, layout.editor) =
                 project.pane_regions_for_tabpage(project.active_page(), layout);
+        }
+        if self.fullscreen_editor().is_some() {
+            layout.editor = layout.pane_area();
+            layout.tree = Rect { w: 0, h: 0, ..layout.editor };
         }
         layout
     }
@@ -339,7 +393,7 @@ impl Workspace {
         let position_width = FOOTER_PROGRESS_DIGITS + FOOTER_LINE_DIGITS + FOOTER_COLUMN_DIGITS + 3;
         let position_end = self
             .layout
-            .visible_cols
+            .footer_cols
             .saturating_sub(FOOTER_POSITION_PADDING);
         let position_start = position_end.saturating_sub(position_width);
         let position_tip = position_start.saturating_sub(FOOTER_POSITION_PADDING);
@@ -373,17 +427,29 @@ impl Workspace {
         .bottom_right(width, height)
     }
 
-    /// Anchor the footer row to the window bottom, independently of the pane grid.
+    /// Center the footer between the narrow shell insets, independently of the pane grid.
     pub(super) fn footer_bounds(&self) -> Bounds<Pixels> {
         let mut bounds = Rect {
             x: 0,
             y: 0,
-            w: self.layout.visible_cols,
+            w: self.layout.footer_cols,
             h: FOOTER_ROWS,
         }
         .pixels(self.metrics);
-        bounds.origin.y = self.layout.footer_top;
+        bounds.origin = point(
+            px(OUTER_INSET_Y) + (self.layout.chrome_width - bounds.size.width) / 2.,
+            self.layout.footer_top,
+        );
         bounds
+    }
+
+    /// Convert a footer-local `column` into the workspace coordinates used by carets and IME.
+    pub(super) fn footer_caret_position(&self, column: f32) -> (f32, f32) {
+        let origin = self.footer_bounds().origin - self.metrics.origin;
+        (
+            column + f32::from(origin.x) / self.metrics.cw,
+            f32::from(origin.y) / self.metrics.lh,
+        )
     }
 }
 

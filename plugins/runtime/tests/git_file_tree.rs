@@ -17,6 +17,9 @@ use std::{
     time::Duration,
 };
 
+#[path = "git_file_tree/working.rs"]
+mod working;
+
 /// Own the worker and bound pipe waits so a failed guest cannot leave the test hanging.
 struct Worker {
     /// Runtime process isolated from the user's editor and plugin profile.

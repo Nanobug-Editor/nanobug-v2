@@ -42,9 +42,6 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// Separator between complete action and key captions in a grid footer.
-pub(in crate::grid) const SHORTCUT_SEPARATOR: &str = " | ";
-
 /// Corner and horizontal rule cells between each side and its padded label.
 const BORDER_LABEL_INSET: usize = 2;
 /// Horizontal offset of standard left-aligned border titles, in text spacing units.
@@ -451,6 +448,8 @@ pub struct Frame {
     rows: Vec<FrameRow>,
     /// Independent measured labels on each row.
     labels: Vec<Vec<Label>>,
+    /// Center label ink and its shadow vertically instead of the font's full line box.
+    centered_label_ink: bool,
     /// Content index of the first visible row.
     first_row: usize,
     /// Icons painted over the cells and retained separately from text shaping.
@@ -521,6 +520,7 @@ impl Frame {
                 height
             ],
             labels: vec![Vec::new(); height],
+            centered_label_ink: false,
             first_row,
             icons: Vec::new(),
             checkboxes: Vec::new(),
@@ -566,6 +566,11 @@ impl Frame {
     /// Apply the colors of `component` to this frame.
     pub(in crate::grid) fn set_theme_component(&mut self, component: ThemeComponent) {
         self.theme_component = Some(component);
+    }
+
+    /// Opt measured labels into visual vertical centering within their grid rows.
+    pub(in crate::grid) fn center_label_ink(&mut self) {
+        self.centered_label_ink = true;
     }
 
     /// Leave `interior` in frame-local grid coordinates for independent child panels.

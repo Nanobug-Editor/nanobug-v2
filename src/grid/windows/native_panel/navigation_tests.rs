@@ -2,6 +2,39 @@
 
 use super::*;
 
+/// Tree arrows follow Explorer: open a directory, or fold it/its nearest visible parent.
+#[test]
+fn tree_arrows_fold_nearest_parent_without_activating_a_file() {
+    let frame: Panel = serde_json::from_value(json!({
+        "id":"tree", "focus":"files", "layout":{"type":"pane","id":"files"},
+        "panes":[{"id":"files","title":"Files","content":{"type":"list", "selected":"src/nested/a.rs",
+            "on_select":"select", "on_activate":"open", "rows":[
+                {"id":"src","depth":0,"expanded":true},
+                {"id":"src/nested","depth":1,"expanded":true},
+                {"id":"src/nested/a.rs","depth":2},
+                {"id":"other","depth":0,"expanded":false}
+            ]}}]
+    })).unwrap();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect { w:40, h:12, ..Default::default() });
+    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    assert!(key(&mut panel, &spacing, "right").is_empty(), "Right must not enter a leaf");
+    for token in ["h", "left"] {
+        panel.panes.get_mut("files").unwrap().selected = Some("src/nested/a.rs".into());
+        let effects = key(&mut panel, &spacing, token);
+        assert_eq!(effects.len(), 2, "select parent then collapse it");
+        assert!(matches!(&effects[0], Effect::Action { action, argument, .. }
+            if action == "select" && argument["id"] == "src/nested"));
+        assert!(matches!(&effects[1], Effect::Action { action, argument, .. }
+            if action == "open" && argument["id"] == "src/nested"));
+    }
+    assert!(key(&mut panel, &spacing, "right").is_empty(), "Right keeps an open directory open");
+    panel.panes.get_mut("files").unwrap().selected = Some("other".into());
+    assert!(matches!(key(&mut panel, &spacing, "right").as_slice(), [Effect::Action { action, argument, .. }]
+        if action == "open" && argument["id"] == "other"));
+    assert!(key(&mut panel, &spacing, "left").is_empty(), "collapsed root has no parent");
+}
+
 /// A delayed Tab acknowledgement must not steal focus from the user's subsequent Shift-Tab.
 #[test]
 fn newer_local_focus_survives_the_previous_focus_reply() {
@@ -81,6 +114,37 @@ fn draft_enter_binding_respects_text_entry_and_escape_mode() {
     assert!(key(&mut panel, &spacing, "escape").is_empty());
     assert!(key(&mut panel, &spacing, "escape").iter().any(|effect| matches!(effect,
         Effect::Action { action, .. } if action == "back")));
+}
+
+/// Navigation callbacks stay small even in large documents; text entry and legacy actions still work.
+#[test]
+fn metadata_close_binding_omits_text_and_preserves_insert_input() {
+    let (mut panel, spacing) = fixture(true);
+    panel.frame.metadata_actions = vec!["close".into()];
+    panel.frame.panes[0].bindings = serde_json::from_value(json!([
+        {"key":"q","action":"close"}, {"key":"m","action":"legacy"}
+    ])).unwrap();
+    let effects = key(&mut panel, &spacing, "q");
+    let [Effect::Action { action, argument, .. }] = effects.as_slice() else { panic!("close callback") };
+    assert_eq!(action, "close");
+    assert!(argument.get("text").is_none());
+    assert_eq!(argument["document_id"], "draft");
+    assert_eq!(argument["focus"], "text");
+    assert!(serde_json::to_vec(argument).unwrap().len() < 256);
+    assert!(key(&mut panel, &spacing, "m").iter().any(|effect| matches!(effect,
+        Effect::Action { argument, .. } if argument.get("text").is_some())));
+    key(&mut panel, &spacing, "i");
+    assert!(!key(&mut panel, &spacing, "q").iter().any(|effect| matches!(effect,
+        Effect::Action { action, .. } if action == "close")));
+    panel.text("q");
+    assert!(panel.editor().unwrap().vim().doc.text.contains('q'));
+    key(&mut panel, &spacing, "escape");
+    panel.frame.menu = Some(serde_json::from_value(json!({"title":"Menu","items":[
+        {"label":"&Quit","action":"close"}
+    ]})).unwrap());
+    let effects = key(&mut panel, &spacing, "q");
+    assert!(matches!(effects.as_slice(), [Effect::Action { action, argument, .. }]
+        if action == "close" && argument.get("text").is_none()));
 }
 
 /// Numeric prefixes, operators and user remaps cannot turn navigation into edits.

@@ -38,9 +38,11 @@ impl PatternWorker {
     pub(super) fn set(&mut self, wanted: &[PatternInterest]) {
         let wanted: Vec<_> = wanted
             .iter()
-            .map(|interest| PatternInterest {
-                base: crate::filesystem::normalized_path(&interest.base),
-                glob: interest.glob.clone(),
+            .map(|interest| {
+                let mut interest = interest.clone();
+                interest.base = crate::filesystem::normalized_path(&interest.base);
+                interest.project_root = crate::filesystem::normalized_path(&interest.project_root);
+                interest
             })
             .collect();
         if wanted.is_empty() {
@@ -174,10 +176,7 @@ mod tests {
         for index in 0..600 {
             std::fs::write(root.path().join(format!("source-{index}.rs")), "first")?;
         }
-        let interest = PatternInterest {
-            base: root.path().canonicalize()?,
-            glob: "**/*.rs".into(),
-        };
+        let interest = PatternInterest::new(root.path().canonicalize()?, "**/*.rs".into());
         let mut worker = PatternWorker::default();
         worker.set(&[interest.clone()]);
         // Deliberately hold the consumer while a one-slot mailbox faces several scan slices.

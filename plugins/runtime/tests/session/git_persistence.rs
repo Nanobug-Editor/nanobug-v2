@@ -164,7 +164,7 @@ fn installed_git_checkpoint_restores_cold_ui_reopens_and_invalidates_changed_his
         ordinary.runtime_status[&key.namespace]
     );
     // Closing the panel must retain immutable baselines even before a full application restart.
-    toggle(&first, &key);
+    action(&first, &key, "new", "close", json!({"focus":"new"}));
     panel(&first, &key, |panel| panel.closed);
     let warm_started = Instant::now();
     toggle(&first, &key);

@@ -795,7 +795,6 @@ impl Workspace {
         self.cancel_pending_pane_input();
         let project = self.projects.active_mut();
         if let Some(manager) = &mut project.manager {
-            manager.cancel_pending_undo();
             manager.clear_click();
         }
         project.editor.stop_drag();
@@ -817,6 +816,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.fullscreen_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.settings.is_some() {
             self.settings_key(event, window, cx);
             return;
@@ -1136,6 +1139,13 @@ impl Workspace {
         } else {
             project.focus
         };
+        let manager_redo = focus == Focus::Manager
+            && raw == "r"
+            && modifiers
+                == (Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                });
         let mode = project.editor.vim().mode;
         let preview_only = project.editor.markdown_view_mode() == Some(MarkdownViewMode::Preview);
         let awaiting_key = focus == Focus::Editor && project.editor.vim().awaiting_key();
@@ -1176,7 +1186,8 @@ impl Workspace {
         if event.is_held
             && (leader_pending
                 || matches!(shortcut, Some(ShellShortcut::AwaitLeader(_)))
-                || focus == Focus::Manager && matches!(character.as_deref(), Some("z" | "v" | "Z")))
+                || manager_redo
+                || focus == Focus::Manager && matches!(character.as_deref(), Some("z" | "v" | "u")))
         {
             cx.stop_propagation();
             return;
@@ -1184,9 +1195,6 @@ impl Workspace {
         let prefix = self.prefix.take();
         if prefix.is_some() {
             cx.notify();
-        }
-        if let Some(manager) = &mut self.projects.active_mut().manager {
-            manager.cancel_pending_undo();
         }
         if !keyboard_help
             && !preview_only
@@ -1292,7 +1300,9 @@ impl Workspace {
             cx.stop_propagation();
             return;
         } else if focus == Focus::Manager {
-            let key = if modifiers.control || modifiers.alt || modifiers.platform {
+            let key = if manager_redo {
+                "ctrl-r"
+            } else if modifiers.control || modifiers.alt || modifiers.platform {
                 ""
             } else {
                 printable

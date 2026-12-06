@@ -14,5 +14,5 @@ pub(in crate::grid) const SHORTCUTS: &[Shortcut] = &[
     (Fixed("s / Esc"), "manager_shortcuts.mark"),
     (Fixed("c / x"), "manager_shortcuts.capture"),
     (Fixed("v"), "manager_shortcuts.paste"),
-    (Fixed("z / Z"), "manager_shortcuts.undo_redo"),
+    (Fixed("u / Ctrl+r"), "manager_shortcuts.undo_redo"),
 ];

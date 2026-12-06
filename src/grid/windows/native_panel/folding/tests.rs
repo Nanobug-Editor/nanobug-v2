@@ -67,6 +67,91 @@ fn key(panel: &mut NativePanel, spacing: &TextSpacing, token: &'static str) {
     );
 }
 
+/// Wheel bursts and direction changes keep a folded comparison stable without another key press.
+#[test]
+fn folded_diff_rapid_wheel_preserves_projection_and_scroll_direction() {
+    let (_, mut panel, spacing) = fixture(50_000);
+    panel.layout(Rect {
+        w: 120,
+        h: 12,
+        ..Default::default()
+    });
+    key(&mut panel, &spacing, "alt-z");
+    let metrics = Metrics {
+        origin: gpui::point(gpui::px(0.), gpui::px(0.)),
+        cw: 9.,
+        lh: 20.,
+        font_size: 16.,
+    };
+    let compact = panel.editor().unwrap().visual_rows(50, &spacing).len();
+    assert!(compact < 100, "fixture must contain long closed regions");
+    let started = std::time::Instant::now();
+    for (burst, (id, delta)) in [("new", 3), ("old", -3), ("old", 3), ("new", -3)]
+        .into_iter()
+        .enumerate()
+    {
+        let area = panel.pane_area(id).unwrap();
+        let pointer = metrics.at((area.x + 5) as f32, (area.y + 5) as f32);
+        let mut previous = panel.editor().unwrap().buffer().scroll.y().position();
+        for tick in 0..20 {
+            let now = (burst * 20 + tick + 1) as f64 / 120.;
+            assert!(
+                panel
+                    .scroll_at(
+                        pointer,
+                        metrics,
+                        &spacing,
+                        ScrollInput::Wheel(delta),
+                        ScrollInput::Advance,
+                        now
+                    )
+                    .is_empty()
+            );
+            panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, now);
+            for side in ["new", "old"] {
+                let editor = panel.panes[side].editor.as_ref().unwrap();
+                assert_eq!(
+                    editor.visual_rows(50, &spacing).len(),
+                    compact,
+                    "wheel must not unfold source lines: burst {burst}, tick {tick}, side {side}"
+                );
+            }
+            let current = panel.editor().unwrap().buffer().scroll.y().position();
+            let peer = panel.panes["old"]
+                .editor
+                .as_ref()
+                .unwrap()
+                .buffer()
+                .scroll
+                .y()
+                .position();
+            assert!(
+                (current - peer).abs() <= 0.001,
+                "aligned rows drifted: burst {burst}, tick {tick}, new={current}, old={peer}"
+            );
+            assert!(
+                (current - previous) * delta as f32 >= -0.001,
+                "wheel reversed within a burst: burst {burst}, tick {tick}, {previous} -> {current}"
+            );
+            previous = current;
+        }
+    }
+    for tick in 80..140 {
+        panel.advance(
+            &spacing,
+            ScrollInput::Advance,
+            ScrollInput::Advance,
+            (tick + 1) as f64 / 120.,
+        );
+    }
+    assert!(
+        !panel.scrolling(),
+        "wheel burst must settle without another input"
+    );
+    assert_eq!(panel.editor().unwrap().buffer().scroll.y().position(), 0.);
+    eprintln!("140 folded 50k-line wheel frames: {:?}", started.elapsed());
+}
+
 /// First visits fold by default; an explicit expanded choice survives loading and a cold restore.
 #[test]
 fn comparison_defaults_to_folded_and_remembers_explicit_expansion() {

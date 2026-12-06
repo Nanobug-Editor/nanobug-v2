@@ -4,6 +4,7 @@ mod buffer_windows;
 mod ctrl_focus;
 mod ctrl_resize;
 mod history;
+mod manager;
 mod mappings;
 mod markdown;
 

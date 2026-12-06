@@ -14,7 +14,7 @@ pub(in crate::grid) enum ManagerCommand {
     Status(String),
     /// Paste, undo or redo, reconciled against unsaved editor buffers.
     Transfer(&'static str),
-    /// Await the second key; standalone `z` also schedules a delayed undo.
+    /// Await the second key without a timeout or filesystem side effect.
     Prefix(char),
 }
 
@@ -87,7 +87,8 @@ impl ManagerWindow {
                     });
             }
             "v" => command = ManagerCommand::Transfer("v"),
-            "Z" => command = ManagerCommand::Transfer("Z"),
+            "u" => command = ManagerCommand::Transfer("u"),
+            "ctrl-r" => command = ManagerCommand::Transfer("ctrl-r"),
             "z" => command = ManagerCommand::Prefix('z'),
             _ if prefix == Some('z') => {}
             _ => return None,

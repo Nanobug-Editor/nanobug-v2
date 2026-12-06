@@ -6,6 +6,73 @@ use nanobug_plugin_sdk::{
     panel::TextDocument,
 };
 
+/// Horizontal pane switches follow shared display rows, including insertion/deletion spacers.
+#[test]
+fn comparison_horizontal_focus_keeps_aligned_caret_and_uses_nearest_text() {
+    let new = "0123456789 head\n0123456789 tail".to_owned();
+    let old = "0123456789 head\n0123456789 removed-a\n0123456789 removed-b\n0123456789 tail".to_owned();
+    let diff = nanobug_comparison::compare(&old, &new);
+    let pane = |id: &str, text| ComparisonPane::new(id, id,
+        TextDocument { id:id.into(), text, read_only:true, ..Default::default() });
+    let view = two_way(pane("new", new), pane("old", old), &diff.rows, "diff");
+    let frame = Panel { id:"caret-transfer".into(), focus:Some("old".into()),
+        layout:view.layout, panes:view.panes, ..Default::default() };
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect { w:100, h:20, ..Default::default() });
+    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    for (old_row, new_row) in [(3, 1), (1, 0), (2, 1)] {
+        panel.focus = "old".into();
+        let editor = panel.editor_mut().unwrap();
+        editor.jump_to(editor.vim().doc.offset(old_row, 7));
+        assert!(panel.key(&Keystroke::parse("ctrl-h").unwrap(), &spacing, Path::new("."), 0.).is_empty());
+        assert_eq!(panel.focus(), "new");
+        let doc = &panel.editor().unwrap().vim().doc;
+        assert_eq!(doc.location(doc.cursor), (new_row, 7), "source row {old_row}");
+        assert!(panel.key(&Keystroke::parse("ctrl-l").unwrap(), &spacing, Path::new("."), 0.).is_empty());
+        assert_eq!(panel.focus(), "old");
+        let doc = &panel.editor().unwrap().vim().doc;
+        assert_eq!(doc.location(doc.cursor), (if new_row == 0 { 0 } else { 3 }, 7));
+    }
+}
+
+/// Closed unchanged regions count once; measured columns survive tabs, Unicode and short targets.
+#[test]
+fn comparison_horizontal_focus_handles_folded_unicode_short_and_empty_text() {
+    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    for (source, target, source_byte, target_byte) in [
+        ("\tαβZ end", "    αβZ end", "\tαβ".len(), "    αβ".len()),
+        ("\t中a\u{301}Z end", "    中a\u{301}Z end", "\t中a\u{301}".len(), "    中a\u{301}".len()),
+        ("0123456789 source", "x", 8, 0),
+        ("0123456789 source", "", 8, 0),
+    ] {
+        let mut old: Vec<_> = (0..200).map(|line| format!("unchanged {line}")).collect();
+        old[102] = source.into();
+        let mut new = old.clone();
+        new[102] = target.into();
+        let new = new.join("\n");
+        let old = old.join("\n");
+        let diff = nanobug_comparison::compare(&old, &new);
+        let pane = |id: &str, text| ComparisonPane::new(id, id,
+            TextDocument { id:id.into(), text, read_only:true, ..Default::default() });
+        let view = two_way(pane("new", new), pane("old", old), &diff.rows, "diff")
+            .with_unchanged_folding("Alt+z", 3);
+        let frame = Panel { id:"folded-caret".into(), focus:Some("old".into()),
+            layout:view.layout, panes:view.panes, ..Default::default() };
+        let mut panel = NativePanel::new(&frame, 1, "");
+        panel.layout(Rect { w:120, h:22, ..Default::default() });
+        let editor = panel.editor_mut().unwrap();
+        assert!(!editor.vim().doc.hidden_rows().is_empty());
+        editor.jump_to(editor.vim().doc.starts[102] + source_byte);
+        panel.key(&Keystroke::parse("ctrl-h").unwrap(), &spacing, Path::new("."), 0.);
+        let editor = panel.editor().unwrap();
+        assert_eq!(editor.vim().doc.cursor, editor.vim().doc.starts[102] + target_byte, "{target:?}");
+        assert!(!editor.vim().doc.hidden_rows().is_empty(), "switch must not unfold text");
+        panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 0.1);
+        assert_eq!(panel.panes["new"].editor.as_ref().unwrap().buffer().scroll.y().target(),
+            panel.panes["old"].editor.as_ref().unwrap().buffer().scroll.y().target());
+    }
+}
+
 /// Exercise real SDK columns, inward gutters and native layout with long matching source lines.
 fn two_way_frame(new_lines: usize, old_lines: usize) -> Panel {
     let source = |lines: usize| {

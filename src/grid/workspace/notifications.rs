@@ -7,7 +7,8 @@ use crate::{
 };
 use gpui::{AppContext, Context, Entity, Window};
 use nanobug::i18n;
-use nanobug::plugins::session::Key;
+use nanobug::plugins::session::{Key, State};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Passive file warnings retain their actual consumer through project and panel switches.
@@ -24,6 +25,8 @@ pub(super) struct Notifications {
     pending_file: Option<PathBuf>,
     /// A native warning waiting for a callback, scoped to the live project/module attachment.
     pending_native: Option<(Key, String)>,
+    /// Last consumed runtime failure per instance and generation, independent of toast expiry.
+    native_failures: BTreeMap<Key, (u64, String)>,
     /// Native owner of the visible warning; ordinary file warnings have no panel owner.
     native_owner: Option<Key>,
     file_owner: Option<FileWarningOwner>,
@@ -41,6 +44,7 @@ impl Notifications {
         Self {
             pending_file: None,
             pending_native: None,
+            native_failures: BTreeMap::new(),
             native_owner: None,
             file_owner: None,
             plugin_close: false,
@@ -139,6 +143,24 @@ impl Workspace {
     /// Queue newly consumed panel `message` for its `owner`, without changing layout or focus.
     pub(super) fn warn_native_panel(&mut self, owner: Key, message: String) {
         self.notifications.pending_native = Some((owner, message));
+    }
+
+    /// Consume failures from the current session `view` once for the attached window.
+    pub(super) fn collect_native_runtime_warning(&mut self, view: &nanobug::plugins::session::View) {
+        self.notifications.native_failures.retain(|key, _| view.modules.contains_key(key));
+        let Some(key) = self.native_warning_owner().cloned() else { return; };
+        let Some(State::Failed(reason)) = view.modules.get(&key) else {
+            self.notifications.native_failures.remove(&key);
+            return;
+        };
+        let generation = view.surfaces.get(&key).map_or(0, |surface| surface.generation);
+        let failure = (generation, reason.clone());
+        if self.notifications.native_failures.get(&key) == Some(&failure) { return; }
+        let message = i18n::format("workspace.plugin_runtime_failed", &[
+            ("module", &key.instance.module), ("reason", &reason.lines().next().unwrap_or(reason)),
+        ]);
+        self.notifications.native_failures.insert(key.clone(), failure);
+        self.warn_native_panel(key, message);
     }
 
     /// Drop a native warning when its owning panel closes or its project is left.

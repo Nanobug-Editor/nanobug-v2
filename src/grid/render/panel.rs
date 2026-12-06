@@ -33,10 +33,10 @@ struct TitleTextSystem {
 impl Global for TitleTextSystem {}
 
 impl TitleTextSystem {
-    /// Return the visible horizontal span of shaped `run` in panel-local pixels.
+    /// Return the ink of shaped `run`, with panel-local x and baseline-relative y in pixels.
     /// Whitespace contributes no ink; an unavailable glyph leaves its title on the layout fallback.
-    fn run_ink(&self, run: &Run) -> Option<Range<Pixels>> {
-        let mut ink: Option<Range<Pixels>> = None;
+    fn run_ink(&self, run: &Run) -> Option<Bounds<Pixels>> {
+        let mut ink: Option<Bounds<Pixels>> = None;
         for shaped in &run.line.runs {
             let scale = f32::from(run.line.font_size)
                 / self.native.font_metrics(shaped.font_id).units_per_em as f32;
@@ -64,12 +64,17 @@ impl TitleTextSystem {
                 if bounds.size.width <= 0. {
                     continue;
                 }
-                let x = run.x + run.position(glyph, cluster).x;
+                let position = run.position(glyph, cluster);
+                let x = run.x + position.x;
                 let left = x + px(bounds.origin.x * scale);
                 let right = x + px((bounds.origin.x + bounds.size.width) * scale);
+                // Font design coordinates point up; window coordinates point down.
+                let top = position.y - px((bounds.origin.y + bounds.size.height) * scale);
+                let bottom = position.y - px(bounds.origin.y * scale);
+                let next = Bounds::from_corners(point(left, top), point(right, bottom));
                 ink = Some(match ink {
-                    Some(previous) => previous.start.min(left)..previous.end.max(right),
-                    None => left..right,
+                    Some(previous) => previous.union(&next),
+                    None => next,
                 });
             }
         }
@@ -131,6 +136,8 @@ struct Run {
     opacity: f32,
     /// Decorations kept independent of glyph layout for clipped and shifted text runs.
     decoration: Decoration,
+    /// Label-only visual centering adjustment, shared by painting and backdrop sampling.
+    baseline_shift: Pixels,
 }
 
 /// The line style requested by a highlight group.
@@ -177,7 +184,7 @@ impl Decoration {
 impl Run {
     /// Baseline offset from the top of a grid row with logical `height`.
     fn baseline(&self, height: f32) -> Pixels {
-        (px(height) + self.line.ascent - self.line.descent) / 2.
+        (px(height) + self.line.ascent - self.line.descent) / 2. + self.baseline_shift
     }
 
     /// Cluster index for the glyph at UTF-8 `byte`.
@@ -320,6 +327,8 @@ struct PreparedRow {
     runs: Vec<Run>,
     /// Independently positioned text runs painted above the fixed grid.
     label_runs: Vec<Run>,
+    /// Whether optional visual centering has already been applied to these shaped labels.
+    labels_centered: bool,
 }
 
 impl PreparedRow {
@@ -558,7 +567,7 @@ impl Panel {
         let mut data = self.data.borrow_mut();
         let scoped = data.frame.theme_style(style(cx));
         data.set_style(scoped);
-        data.prepare(window);
+        data.prepare(window, cx);
         let metrics = data.metrics;
         let clip = clip.intersect(&bounds);
         let source_clip = data.horizontal_grapheme_clip(window);
@@ -780,7 +789,8 @@ impl PanelData {
                 if run.x < label_left || run.x >= label_right || run.line.text.trim().is_empty() {
                     continue;
                 }
-                let next = text.run_ink(run)?;
+                let bounds = text.run_ink(run)?;
+                let next = bounds.left()..bounds.right();
                 label_ink = Some(match label_ink {
                     Some(previous) => previous.start.min(next.start)..previous.end.max(next.end),
                     None => next,
@@ -821,9 +831,16 @@ impl PanelData {
         if self.metrics == metrics && self.style == style {
             return false;
         }
+        let reshape = self.metrics.cw != metrics.cw
+            || self.metrics.lh != metrics.lh
+            || self.metrics.font_size != metrics.font_size
+            || self.style != style;
         self.metrics = metrics;
         self.style = style;
-        self.cache.iter_mut().for_each(|row| *row = None);
+        // Translating the centered workspace changes clipping, not the glyph shapes.
+        if reshape {
+            self.cache.iter_mut().for_each(|row| *row = None);
+        }
         self.backdrop_revision = self.backdrop_revision.saturating_add(1);
         true
     }
@@ -860,6 +877,7 @@ impl PanelData {
                 .is_some_and(|index| {
                     self.frame.rows.get(index) == Some(row)
                         && self.frame.labels.get(index) == Some(&frame.labels[i])
+                        && self.frame.centered_label_ink == frame.centered_label_ink
                 });
             if !unchanged {
                 self.cache[i] = None;
@@ -870,10 +888,55 @@ impl PanelData {
         true
     }
 
-    /// Shape invalidated rows against the current native text system in `window`.
-    fn prepare(&mut self, window: &Window) {
+    /// Shape invalidated rows through `window`; `cx` supplies native ink bounds for label centering.
+    fn prepare(&mut self, window: &Window, cx: &App) {
         for row in 0..self.frame.rows.len() {
             self.prepare_row(row, window.text_system());
+        }
+        if !self.frame.centered_label_ink {
+            return;
+        }
+        let Some(text) = cx.try_global::<TitleTextSystem>() else {
+            return;
+        };
+        for (labels, cached) in self.frame.labels.iter().zip(&mut self.cache) {
+            let Some(prepared) = cached.as_mut().filter(|row| !row.labels_centered) else {
+                continue;
+            };
+            let prepared = Arc::make_mut(prepared);
+            for label in labels {
+                let left = self.metrics.spacing_px(label.x as isize);
+                let right = self.metrics.spacing_px((label.x + label.width()) as isize);
+                let mut ink: Option<Range<Pixels>> = None;
+                let mut measurable = true;
+                for run in &prepared.label_runs {
+                    if run.x < left || run.x >= right || run.line.text.trim().is_empty() {
+                        continue;
+                    }
+                    let Some(bounds) = text.run_ink(run) else {
+                        measurable = false;
+                        break;
+                    };
+                    let baseline = run.baseline(self.metrics.lh);
+                    // The native painter adds a one-pixel downward text shadow.
+                    let next = baseline + bounds.top()..baseline + bounds.bottom() + px(1.);
+                    ink = Some(match ink {
+                        Some(previous) => previous.start.min(next.start)..previous.end.max(next.end),
+                        None => next,
+                    });
+                }
+                if measurable
+                    && let Some(ink) = ink
+                {
+                    let shift = (px(self.metrics.lh) - ink.start - ink.end) / 2.;
+                    for run in &mut prepared.label_runs {
+                        if run.x >= left && run.x < right {
+                            run.baseline_shift = shift;
+                        }
+                    }
+                }
+            }
+            prepared.labels_centered = true;
         }
     }
 
@@ -889,6 +952,7 @@ impl PanelData {
             label_backgrounds: Vec::new(),
             runs: Vec::new(),
             label_runs: Vec::new(),
+            labels_centered: false,
         };
         Self::row_backgrounds(
             positioned,
@@ -1075,6 +1139,7 @@ impl PanelData {
                 color,
                 opacity,
                 decoration,
+                baseline_shift: px(0.),
             };
             if units != (width * UNITS_PER_COLUMN) as isize {
                 // Native shaping can leave small advance differences. Move each whole cluster
@@ -1453,7 +1518,7 @@ impl Render for Panel {
         drop(data);
         let retained = self.data.clone();
         canvas(
-            move |_, window, _| {
+            move |_, window, cx| {
                 let mut snapshot = (*accepted).clone();
                 {
                     let latest = retained.borrow();
@@ -1461,7 +1526,7 @@ impl Render for Panel {
                         snapshot.cache.clone_from(&latest.cache);
                     }
                 }
-                snapshot.prepare(window);
+                snapshot.prepare(window, cx);
                 // A later update may already own the cache. Never install old shaping over it.
                 let mut latest = retained.borrow_mut();
                 if snapshot.backdrop_revision == latest.backdrop_revision {

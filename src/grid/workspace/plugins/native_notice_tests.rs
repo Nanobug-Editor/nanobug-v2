@@ -171,3 +171,53 @@ fn native_panel_warning_is_passive_deduplicated_and_owner_scoped() -> Result<()>
         },
     )
 }
+
+/// Runtime failures reach the same host toast even when the guest can no longer publish a notice.
+#[test]
+#[ignore = "requires the Windows native renderer"]
+fn native_runtime_failure_warns_once_without_changing_focus() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project)?;
+    let options = session::Options::take(&mut vec!["--no-plugins".into(),
+        "--plugin-profile".into(), temp.path().join("profile").into_os_string()], temp.path())?;
+    native_test::run_async_visible(project, options, |workspace| workspace.plugins.options = None,
+        async move |handle, app| {
+            let _keep_project = temp;
+            let key = app.update(|app| handle.update(app, |workspace, window, cx| -> Result<_> {
+                let key = session::Key { namespace: "failed-test".into(),
+                    instance: Instance { project: workspace.projects.active().plugin_scope, module:"panel".into() } };
+                let frame = serde_json::from_value(serde_json::json!({
+                    "id":"failed", "revision":1, "focus":"files",
+                    "layout":{"type":"pane","id":"files"},
+                    "panes":[{"id":"files","title":"Files","content":{"type":"list","rows":[]}}]
+                }))?;
+                publish(workspace, &key, frame, window, cx);
+                ensure!(workspace.notification_layer(cx).is_none());
+                Arc::make_mut(&mut workspace.plugins.view).modules.insert(key.clone(),
+                    session::State::Failed("guest execution exhausted its fuel".into()));
+                workspace.sync_native_plugin_panel();
+                workspace.flush_notifications(window, cx);
+                ensure!(workspace.notification_layer(cx).is_some(), "runtime failure must reach the host toast");
+                ensure!(workspace.plugins.surface.native().unwrap().focus() == "files");
+                Ok(key)
+            }))??;
+            app.background_executor().timer(std::time::Duration::from_millis(2200)).await;
+            app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
+                workspace.sync_native_plugin_panel();
+                workspace.flush_notifications(window, cx);
+                ensure!(workspace.notification_layer(cx).is_none(), "redraw must not restart the warning timer");
+                Arc::make_mut(&mut workspace.plugins.view).modules.insert(key.clone(), session::State::Ready);
+                workspace.sync_native_plugin_panel();
+                Arc::make_mut(&mut workspace.plugins.view).modules.insert(key.clone(),
+                    session::State::Failed("guest execution exhausted its fuel".into()));
+                workspace.sync_native_plugin_panel();
+                workspace.flush_notifications(window, cx);
+                ensure!(workspace.notification_layer(cx).is_some(), "a later failure must warn again");
+                workspace.close_plugin_surface();
+                ensure!(workspace.notification_layer(cx).is_none());
+                Ok(())
+            }))??;
+            Ok(())
+        })
+}

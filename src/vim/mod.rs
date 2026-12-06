@@ -59,7 +59,7 @@ mod tests;
 
 pub use commands::{Action, ArgumentCommand, BatchScope};
 pub use ex_buffer_lifecycle::{BufferCommand, BufferSet};
-pub use ex_diagnostics::{DiagnosticCommand, DiagnosticList, ListVisibility};
+pub use ex_diagnostics::DiagnosticExport;
 pub use ex_echo_highlight::{ExMessageOutput, ExMessageSpan};
 pub use ex_files::search::{find_directory, find_file};
 pub use ex_files::{FileArgument, FileBuffer, FileCommand, FileDestination, FileOperation};

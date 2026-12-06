@@ -137,7 +137,14 @@ impl Workspace {
             let mut sizes = HashMap::new();
             for page in 0..project.page_count() {
                 let (_, region) = project.pane_regions_for_tabpage(page, self.layout);
-                for (pane, area) in project.editor_rects_for_tabpage(page, self.layout, region) {
+                let rects = if self.fullscreen_editor().is_some()
+                    && self.projects.active_project().is_some_and(|active| active.plugin_scope == project.plugin_scope)
+                    && page == project.active_page() {
+                    self.editor_rects()
+                } else {
+                    project.editor_rects_for_tabpage(page, self.layout, region)
+                };
+                for (pane, area) in rects {
                     let Some(editor) = project.editor_by_id(pane) else {
                         continue;
                     };
@@ -331,7 +338,7 @@ impl Workspace {
     /// Draw the footer with inward-pointing status badges and dim the mode when `modal_open`.
     fn footer_frame(&self, modal_open: bool) -> Frame {
         if !modal_open && let Some(panel) = self.native_overlay() {
-            let mut footer = Frame::new(self.layout.cols, FOOTER_ROWS);
+            let mut footer = Frame::new(self.layout.footer_cols, FOOTER_ROWS);
             footer.set_theme_component(ThemeComponent::Footer);
             if let Some(editor) = panel
                 .editor()
@@ -339,7 +346,7 @@ impl Workspace {
             {
                 footer.label(
                     0,
-                    1..self.layout.cols.saturating_sub(1),
+                    1..self.layout.footer_cols.saturating_sub(1),
                     &editor.command_text(),
                     ACCENT,
                     &self.spacing,
@@ -348,7 +355,7 @@ impl Workspace {
             }
             footer.styled_label(
                 0,
-                1..self.layout.cols.saturating_sub(1),
+                1..self.layout.footer_cols.saturating_sub(1),
                 panel.hints(),
                 TEXT,
                 &self.spacing,
@@ -358,7 +365,7 @@ impl Workspace {
         }
         let active = self.projects.active();
         let vim = active.editor.vim();
-        let cols = self.layout.visible_cols;
+        let cols = self.layout.footer_cols;
         let mut footer = Frame::new(cols, FOOTER_ROWS);
         footer.set_theme_component(ThemeComponent::Footer);
         footer.inset_row_tints(px(FOOTER_BADGE_INSET_Y));

@@ -6,7 +6,6 @@ use super::{Workspace, keyboard::PendingPrefix};
 use crate::grid::windows::manager::ManagerCommand;
 use gpui::{Context, Window};
 use nanobug::animation::scroll::ScrollInput;
-use std::time::Duration;
 
 impl Workspace {
     /// Apply manager transfer `key`, guarding and updating buffers across all projects.
@@ -25,7 +24,7 @@ impl Workspace {
     }
 
     /// Interpret a manager `key` after a possible `prefix`, returning its viewport intent.
-    /// `window` and `cx` schedule a standalone undo when the second key of `z` does not arrive.
+    /// `window` and `cx` apply file-open effects; prefixes wait for explicit continuation or cancellation.
     pub(super) fn manager_key(
         &mut self,
         key: &str,
@@ -52,9 +51,6 @@ impl Workspace {
                         .saturating_sub(inset),
                 ));
             }
-            if key != "escape" {
-                self.transfer("z");
-            }
         }
         let (scroll, command) = self
             .projects
@@ -69,25 +65,6 @@ impl Workspace {
             ManagerCommand::Transfer(key) => self.transfer(key),
             ManagerCommand::Prefix(prefix) => {
                 self.prefix = Some(PendingPrefix::Manager(prefix));
-                if prefix == 'z' {
-                    let delay = cx.background_executor().timer(Duration::from_millis(350));
-                    self.projects
-                        .active_mut()
-                        .manager
-                        .as_mut()?
-                        .schedule_undo(cx.spawn_in(window, async move |weak, cx| {
-                            delay.await;
-                            let _ = cx.update(|window, cx| {
-                                let _ = weak.update(cx, |workspace, cx| {
-                                    if workspace.prefix == Some(PendingPrefix::Manager('z')) {
-                                        workspace.prefix = None;
-                                        workspace.transfer("z");
-                                        workspace.repaint([ScrollInput::Reveal; 3], window, cx);
-                                    }
-                                });
-                            });
-                        }));
-                }
             }
         }
         Some(scroll)

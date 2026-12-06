@@ -17,7 +17,7 @@ pub(crate) enum TabAlign {
 /// Placement policies chosen by the enclosing tab strip.
 pub(crate) struct TabOptions {
     pub(crate) gap: usize,
-    /// Extra blank cells on each side that belong to a tab's pointer target.
+    /// Extra layout units on each side that belong to a tab's pointer target.
     pub(crate) hit_padding: usize,
     /// Leave this much of the active caption visible before offering overflow arrows.
     pub(crate) minimum: usize,
@@ -33,7 +33,7 @@ pub(crate) enum TabKind {
     After { count: usize, target: usize },
 }
 
-/// A caption, separator or overflow arrow. Geometry is in the enclosing frame's columns.
+/// A caption, separator or overflow arrow, measured in the caller's layout units.
 pub(crate) struct TabSlot {
     pub(crate) kind: TabKind,
     pub(crate) columns: Range<usize>,
@@ -70,6 +70,22 @@ impl GridTabBar {
         columns: Range<usize>,
         options: TabOptions,
     ) -> Self {
+        Self::fit_in_units(count, width, active, columns, options, 1)
+    }
+
+    /// Fit `count` tabs with measured `width`, zero-based `active` and placement `options`.
+    /// `columns`, widths and option distances share the same units; `units_per_column` is positive
+    /// and scales overflow counters and the separator's inert center for fractional-column layouts.
+    pub(crate) fn fit_in_units(
+        count: usize,
+        width: impl Fn(usize) -> usize,
+        active: usize,
+        columns: Range<usize>,
+        options: TabOptions,
+        units_per_column: usize,
+    ) -> Self {
+        debug_assert!(units_per_column > 0);
+        let counter = |count| counter(count) * units_per_column;
         if count == 0 || columns.is_empty() {
             return Self {
                 visible: 0..0,
@@ -155,7 +171,9 @@ impl GridTabBar {
             }
             let next = (x + width(index)).min(limit);
             // Keep the separator's middle cell inert even when the caller requests extra hit padding.
-            let inside = options.hit_padding.min(gap.saturating_sub(1) / 2);
+            let inside = options
+                .hit_padding
+                .min(gap.saturating_sub(units_per_column) / 2);
             let before = if index > start {
                 inside
             } else if left == 0 {

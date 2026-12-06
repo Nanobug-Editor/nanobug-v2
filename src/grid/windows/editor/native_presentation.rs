@@ -6,7 +6,10 @@ use crate::{
     grid::render::Rect,
     ui::text::{TextSpacing, UNITS_PER_COLUMN},
 };
-use nanobug::{animation::scroll::ScrollInput, vim::Mode};
+use nanobug::{
+    animation::scroll::{GridScroll, ScrollInput},
+    vim::Mode,
+};
 use nanobug_plugin_sdk::panel::{ChangeKind, GutterSide, LineMark, TextPresentation};
 use std::{ops::Range, sync::Arc};
 
@@ -15,6 +18,8 @@ use std::{ops::Range, sync::Arc};
 pub(super) struct NativeRows {
     rows: Vec<Option<usize>>,
     source: Vec<usize>,
+    /// Contiguous placeholder runs allow nearest-text lookup without walking a large deleted block.
+    gaps: Vec<Range<usize>>,
 }
 
 impl NativeRows {
@@ -22,11 +27,18 @@ impl NativeRows {
     fn new(base: &[Option<usize>], hidden: &[Range<usize>], lines: usize) -> Self {
         let mut source = vec![usize::MAX; lines];
         let mut rows = Vec::with_capacity(base.len().saturating_sub(hidden.iter().map(Range::len).sum::<usize>()));
+        let mut gaps: Vec<Range<usize>> = Vec::new();
         for &line in base {
             if let Some(line) = line {
                 let index = hidden.partition_point(|range| range.end <= line);
                 if hidden.get(index).is_some_and(|range| range.contains(&line)) { continue; }
                 if let Some(slot) = source.get_mut(line) && *slot == usize::MAX { *slot = rows.len(); }
+            }
+            if line.is_none_or(|line| line >= lines) {
+                let index = rows.len();
+                if let Some(gap) = gaps.last_mut().filter(|gap| gap.end == index) {
+                    gap.end += 1;
+                } else { gaps.push(index..index + 1); }
             }
             rows.push(line);
         }
@@ -35,11 +47,22 @@ impl NativeRows {
             for slot in &mut source[range.start.min(lines)..range.end.min(lines)] { *slot = header; }
         }
         for slot in &mut source { if *slot == usize::MAX { *slot = rows.len(); } }
-        Self { rows, source }
+        Self { rows, source, gaps }
     }
 
     /// Locate a physical `line`, including lines hidden under a visible fold header.
     pub(super) fn first_row(&self, line: usize) -> usize { self.source.get(line).copied().unwrap_or(self.rows.len()) }
+
+    /// Resolve a display row to its nearest real row; equal distances prefer the preceding line.
+    pub(super) fn nearest_text_row(&self, index: usize) -> Option<usize> {
+        let index = index.min(self.rows.len().checked_sub(1)?);
+        let gap = self.gaps.get(self.gaps.partition_point(|gap| gap.end <= index));
+        let Some(gap) = gap.filter(|gap| gap.contains(&index)) else { return Some(index); };
+        match (gap.start.checked_sub(1), (gap.end < self.rows.len()).then_some(gap.end)) {
+            (Some(before), Some(after)) => Some(if index - before <= after - index { before } else { after }),
+            (before, after) => before.or(after),
+        }
+    }
 }
 
 impl std::ops::Deref for NativeRows {
@@ -64,6 +87,28 @@ pub(super) struct NativePresentation {
 }
 
 impl EditorWindow {
+    /// Capture the caret in the visible comparison alignment and measured text-column units.
+    pub(in crate::grid) fn comparison_caret(&self, spacing: &TextSpacing) -> Option<(usize, usize)> {
+        self.native_presentation.as_ref().filter(|view| view.comparison)?;
+        let rows = self.visual_rows(0, spacing);
+        let (row, columns) = self.buffer().visual_caret(&rows, spacing, "");
+        Some((row, columns.start))
+    }
+
+    /// Transfer a peer caret through the live fold projection, clamping columns to real characters.
+    /// Placeholder-only documents keep their empty caret; focus changes never create source text.
+    pub(in crate::grid) fn place_comparison_caret(&mut self, caret: (usize, usize), spacing: &TextSpacing) -> bool {
+        if !self.native_presentation.as_ref().is_some_and(|view| view.comparison) { return false; }
+        let rows = self.visual_rows(0, spacing);
+        let Some(row) = rows.nearest_row(caret.0) else { return false; };
+        let offset = self.buffer().offset_in_visual_row(row,
+            caret.1 as f64 / UNITS_PER_COLUMN as f64, spacing, "");
+        let buffer = &mut self.buffers[self.active];
+        buffer.vim.cancel_pending();
+        buffer.vim.set_cursor(offset);
+        true
+    }
+
     /// 更新同一原生文本窗的投影，不改写缓冲区内容、撤销记录或 Vim 模式。
     pub(in crate::grid) fn set_native_presentation(&mut self, presentation: TextPresentation) {
         let fold_unchanged = presentation.unchanged_folding.is_some();
@@ -185,6 +230,11 @@ impl EditorWindow {
             })
     }
 
+    /// Follow the comparison owner's display-row motion without changing horizontal scroll or caret.
+    pub(in crate::grid) fn synchronize_comparison_scroll(&mut self, source: &GridScroll) {
+        self.buffers[self.active].scroll.y_mut().synchronize(source);
+    }
+
     /// 在显示行上推进共享滚动模型；显式滚动允许越过没有源字符的空占位。
     pub(super) fn track_native_view(
         &mut self,
@@ -295,6 +345,35 @@ mod tests {
     use gpui::{FontId, NoopTextSystem, point, px};
     use nanobug::{animation::scroll::ScrollInput, document::Document};
     use nanobug_plugin_sdk::panel::ChangeKind;
+
+    /// A huge removed block resolves to its two real boundaries without scanning its empty rows.
+    #[test]
+    fn comparison_caret_crosses_large_placeholder_runs_and_handles_empty_side() {
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        let mut editor = EditorWindow::read_only(Document::new("first\nlast"));
+        let mut rows = vec![None; 100_001];
+        rows[0] = Some(0);
+        rows[100_000] = Some(1);
+        editor.set_native_presentation(TextPresentation {
+            rows, scroll_group:Some("diff".into()), ..Default::default()
+        });
+        let started = std::time::Instant::now();
+        for _ in 0..2_000 {
+            for (row, expected) in [(49_999, 0), (50_000, 0), (50_001, 1), (usize::MAX, 1)] {
+                assert!(editor.place_comparison_caret((row, 2 * UNITS_PER_COLUMN), &spacing));
+                assert_eq!(editor.vim().doc.location(editor.vim().doc.cursor), (expected, 2));
+            }
+        }
+        eprintln!("8,000 comparison caret transfers across 100k placeholders: {:?}", started.elapsed());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "large gaps must use indexed boundaries");
+        let mut empty = EditorWindow::read_only(Document::new(""));
+        empty.set_native_presentation(TextPresentation {
+            rows:vec![None; 100_000], scroll_group:Some("diff".into()), ..Default::default()
+        });
+        assert!(!empty.place_comparison_caret((50_000, 100), &spacing));
+        assert_eq!(empty.vim().doc.cursor, 0);
+        assert!(empty.vim().doc.text.is_empty());
+    }
 
     #[test]
     fn offscreen_diff_change_advances_projection_without_replacing_document() {

@@ -602,9 +602,6 @@ impl Workspace {
         self.pane_resize = None;
         self.hovered_controls = None;
         if let Some(project) = self.projects.active_project_mut() {
-            if let Some(manager) = &mut project.manager {
-                manager.cancel_pending_undo();
-            }
             project.editor.stop_drag();
             project.editor.composition_mut().clear();
         }

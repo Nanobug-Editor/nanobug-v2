@@ -248,7 +248,6 @@ impl Workspace {
             .active_project_mut()
             .and_then(|project| project.manager.as_mut())
         {
-            manager.cancel_pending_undo();
             manager.clear_count();
         }
         if self.press_editor_close(event, window, cx)

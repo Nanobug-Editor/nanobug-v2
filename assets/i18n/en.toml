@@ -368,6 +368,7 @@ editor_closed = "Editor closed. Press Ctrl+l to reopen."
 open_project_failed = "Could not open project {path} · {error}"
 file_type_unavailable = "Cannot open this file type: {extension}"
 no_file_extension = "no extension"
+plugin_runtime_failed = "{module} failed. Retry in the plugin manager. Reason: {reason}"
 
 [project_session]
 skipped_files = "Session restored. Skipped {count} unavailable file(s)."
@@ -815,6 +816,8 @@ paste = "Paste into the current folder"
 undo_redo = "Undo/redo paste (last 10 actions)"
 
 [global_shortcuts]
+fullscreen_content = "Toggle content-area fullscreen for an editor, terminal or comparison group"
+fullscreen_screen = "Toggle display fullscreen for an editor, terminal or comparison group"
 focus_horizontal = "Focus left/right in Normal or terminal input (Ctrl+l reopens the editor)"
 focus_vertical = "Focus below/above in Normal or terminal input when a pane exists"
 toggle_terminal = "Open or focus the bottom terminal, or hide it when focused"

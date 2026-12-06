@@ -5,6 +5,9 @@ use super::*;
 use nanobug_plugin_sdk::panel::{Content, Panel, TextDocument};
 use serde_json::{Value, json};
 
+#[path = "git_loading/working_navigation.rs"]
+mod working_navigation;
+
 /// The currently selected ZIP supplies its own version, so the regression survives package updates.
 pub(super) fn install_current_git(session: &Session) -> String {
     let archive =

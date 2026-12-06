@@ -2,6 +2,110 @@ use super::*;
 use std::fs;
 
 #[test]
+fn file_sync_bulk_exclusions_preserve_open_files_and_explicit_git_scopes() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let base = normalized_path(root.path());
+    for dir in ["target", "logs", ".git", ".nb"] {
+        fs::create_dir(base.join(dir))?;
+    }
+    fs::write(
+        base.join(".nb/file-watch.toml"),
+        "[fileWatch]\nexclude = ['logs/**', '.git/**']\n",
+    )?;
+    let paths = vec![base.join("target/open.rs"), base.join("logs/open.txt")];
+    let git = super::super::ScopeInterest {
+        path: base.join(".git"),
+        recursive: true,
+    };
+    for path in paths
+        .iter()
+        .cloned()
+        .chain([base.join(".git/HEAD"), base.join(".git/index")])
+    {
+        fs::write(path, b"old")?;
+    }
+    let mut monitor = FileMonitor::with_options(MonitorOptions {
+        native_notifications: false,
+        poll_interval: Duration::from_secs(60),
+    });
+    monitor.set_patterns(vec![super::super::PatternInterest::new(
+        base.clone(),
+        "**/*".into(),
+    )]);
+    monitor.set_scopes(vec![git.clone()]);
+    let now = Instant::now();
+    assert!(has_text(
+        &drain(&mut monitor, &paths, &[], 1024, now),
+        b"old"
+    ));
+
+    // Inject native hints through the real coordinator while the batch watcher excludes these paths.
+    for path in paths
+        .iter()
+        .cloned()
+        .chain([base.join(".git/HEAD"), base.join(".git/index")])
+    {
+        fs::write(&path, b"new")?;
+        monitor
+            .sender
+            .try_send(Ok(notify::Event::new(EventKind::Modify(
+                notify::event::ModifyKind::Any,
+            ))
+            .add_path(path)))?;
+    }
+    let _ = monitor.observe_at(&paths, &[], 1024, false, now + Duration::from_secs(1));
+    let batch = drain(
+        &mut monitor,
+        &paths,
+        &[],
+        1024,
+        now + Duration::from_secs(2),
+    );
+    for path in &paths {
+        assert!(batch.files.iter().any(|file| &file.path == path
+            && file.result.as_ref().is_ok_and(|snapshot| {
+                snapshot
+                    .bytes
+                    .as_deref()
+                    .is_some_and(|bytes| bytes == b"new")
+            })));
+    }
+    let observation = batch
+        .scopes
+        .iter()
+        .find(|scope| scope.interest == git)
+        .expect("explicit Git subscription receives hints");
+    for name in ["HEAD", "index"] {
+        assert!(
+            observation
+                .changes
+                .iter()
+                .any(|change| change.path == base.join(".git").join(name))
+        );
+    }
+
+    // Polling still repairs a missed event for open files and requests a Git requery.
+    for path in &paths {
+        fs::write(path, b"poll")?;
+    }
+    let batch = drain(
+        &mut monitor,
+        &paths,
+        &[],
+        1024,
+        now + Duration::from_secs(61),
+    );
+    assert!(has_text(&batch, b"poll"));
+    assert!(
+        batch
+            .scopes
+            .iter()
+            .any(|scope| scope.interest == git && scope.rescan)
+    );
+    Ok(())
+}
+
+#[test]
 fn file_sync_native_continuous_move_retains_identity_until_consumer_adopts() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let a = root.path().join("a");

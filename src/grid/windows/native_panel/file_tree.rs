@@ -31,7 +31,7 @@ struct RowSlots {
 
 /// Allocate row `width` to markers first, then let `tree_row` fit its icon and name using `spacing`.
 fn row_slots(width: usize, row: &Row, tree_row: &TreeRow<'_>, spacing: &TextSpacing) -> RowSlots {
-    let mark = (row.current && width > 0).then(|| width - 1..width);
+    let mark = (row.current && width > 2).then(|| width - 2..width - 1);
     let right = mark
         .as_ref()
         .map_or(width.saturating_sub(1), |slot| slot.start.saturating_sub(1));
@@ -281,16 +281,14 @@ mod tests {
         let (_, tree_row) = tree.visible_rows(0, 1).next().unwrap();
         for width in [1, 4, 24, 60] {
             let slots = row_slots(width, &row, &tree_row, &spacing);
-            assert_eq!(slots.mark, Some(width - 1..width));
+            assert_eq!(slots.mark, if width > 2 { Some(width - 2..width - 1) } else { None });
             assert!(slots.name.end <= slots.decoration.start);
             assert!(slots.checkbox.is_none());
             let mut frame = Frame::new(width, 1);
             paint_row(&mut frame, 0, width, &row, &tree_row, None, &spacing);
-            let mut expected = Frame::new(width, 1);
-            expected.label(0, width - 1..width, "●", ACCENT, &spacing);
-            // Width one contains only the dot, even when neither the name nor status can fit.
+            // A one-cell pane cannot fit both the marker and its symmetrical gutter.
             if width == 1 {
-                assert!(frame == expected);
+                assert!(!frame.row_text(0).contains('●'));
             }
         }
         let (columns, preview, _) = name_preview(24, 90, &row, &tree_row, &spacing).unwrap();

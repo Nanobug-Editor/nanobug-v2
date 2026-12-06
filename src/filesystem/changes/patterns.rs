@@ -3,15 +3,27 @@
 use super::{DiskVersion, FileObservation, ScopeChange, ScopeChangeKind};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
+
+mod rules;
+use rules::{ProjectRules, Rules};
+
+#[cfg(test)]
+mod tests;
 
 /// A bounded relative glob below an authorized base, independent from display filters.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PatternInterest {
+    /// Authorized base of the consumer's glob.
     pub base: PathBuf,
     pub glob: String,
+    /// Settings and consumer exclusions are relative to the project, not a nested LSP base.
+    pub(super) project_root: PathBuf,
+    /// Literal directories already excluded by this language consumer.
+    exclude_dirs: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -34,6 +46,7 @@ struct Scan {
 
 struct Entry {
     matcher: globset::GlobMatcher,
+    rules: Arc<Rules>,
     versions: HashMap<PathBuf, DiskVersion>,
     scan: Option<Scan>,
     /// Initial baseline is silent; hints received during it are checked again afterwards.
@@ -45,10 +58,29 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct Patterns {
     entries: HashMap<PatternInterest, Entry>,
+    projects: HashMap<PathBuf, ProjectRules>,
     cursor: usize,
 }
 
 impl PatternInterest {
+    /// Subscribe to a bulk glob; dedicated file reads and ScopeInterest remain independent.
+    pub fn new(base: PathBuf, glob: String) -> Self {
+        let base = crate::filesystem::normalized_path(&base);
+        Self {
+            project_root: base.clone(),
+            base,
+            glob,
+            exclude_dirs: Vec::new(),
+        }
+    }
+
+    /// Attach the owning project and its language-specific literal exclusion directories.
+    pub fn with_project(mut self, root: &Path, exclude_dirs: &[String]) -> Self {
+        self.project_root = crate::filesystem::normalized_path(root);
+        self.exclude_dirs = exclude_dirs.to_vec();
+        self
+    }
+
     pub fn matcher(&self) -> Result<globset::GlobMatcher, String> {
         if self.glob.len() > 4096 {
             return Err("File watch pattern is too long".into());
@@ -70,15 +102,24 @@ impl Patterns {
     }
     pub(super) fn set(&mut self, wanted: &[PatternInterest]) {
         self.entries.retain(|key, _| wanted.contains(key));
+        self.projects
+            .retain(|root, _| wanted.iter().any(|key| key.project_root == *root));
         for key in wanted {
             if self.entries.contains_key(key) {
                 continue;
             }
             if let Ok(matcher) = key.matcher() {
+                let rules = self
+                    .projects
+                    .entry(key.project_root.clone())
+                    .or_default()
+                    .rules
+                    .clone();
                 self.entries.insert(
                     key.clone(),
                     Entry {
                         matcher,
+                        rules,
                         versions: HashMap::new(),
                         scan: None,
                         initialized: false,
@@ -99,7 +140,7 @@ impl Patterns {
         cancelled: &impl Fn() -> bool,
     ) -> Vec<PatternObservation> {
         let deadline = Instant::now() + Duration::from_millis(40);
-        let mut result = Vec::new();
+        let mut result = self.refresh_rules(hints, repair);
         let keys: Vec<_> = self.entries.keys().cloned().collect();
         let mut total_versions: usize = self
             .entries
@@ -127,9 +168,13 @@ impl Patterns {
             let mut changes = Vec::new();
             entry.replay |= force;
             if repair
-                || hints
-                    .iter()
-                    .any(|path| path.starts_with(&key.base) || key.base.starts_with(path))
+                || hints.iter().any(|path| {
+                    key.base.starts_with(path)
+                        || path.starts_with(&key.base)
+                            && path.strip_prefix(&key.project_root).is_ok_and(|relative| {
+                                entry.rules.descends(relative, &key.exclude_dirs)
+                            })
+                })
             {
                 entry.again = true;
             }
@@ -139,6 +184,9 @@ impl Patterns {
                 .filter(|path| {
                     path.strip_prefix(&key.base)
                         .is_ok_and(|relative| entry.matcher.is_match(relative))
+                        && path.strip_prefix(&key.project_root).is_ok_and(|relative| {
+                            entry.rules.allows(relative, false, &key.exclude_dirs)
+                        })
                 })
                 .take(256)
                 .cloned()
@@ -175,7 +223,15 @@ impl Patterns {
             if entry.scan.is_none() && entry.again {
                 entry.again = false;
                 entry.scan = Some(Scan {
-                    pending: VecDeque::from([key.base.clone()]),
+                    pending: if key
+                        .base
+                        .strip_prefix(&key.project_root)
+                        .is_ok_and(|relative| entry.rules.descends(relative, &key.exclude_dirs))
+                    {
+                        VecDeque::from([key.base.clone()])
+                    } else {
+                        VecDeque::new()
+                    },
                     reading: None,
                     seen: HashSet::new(),
                     visited: 0,
@@ -260,14 +316,28 @@ impl Patterns {
                     || total_versions - before_versions + entry.versions.len() >= 32_768
                     || total_seen - before_seen + scan.seen.len() >= 32_768
                 {
-                    scan.failed = Some(
-                        "File watch repair exceeds its scan budget; narrow the registered pattern"
-                            .into(),
-                    );
+                    scan.failed = Some(format!(
+                        "File watch repair exceeds its scan budget for {} ({:?}); narrow the registered pattern or configure {}",
+                        key.base.display(),
+                        key.glob,
+                        key.project_root.join(rules::CONFIG_PATH).display()
+                    ));
                     done = true;
                     break;
                 }
                 let path = crate::filesystem::normalized_path(&item.path());
+                let Ok(relative) = path.strip_prefix(&key.project_root) else {
+                    continue;
+                };
+                // A cheap type check permits pruning before metadata, identity checks, or hashing.
+                let is_directory = item.file_type().is_ok_and(|kind| kind.is_dir());
+                if if is_directory {
+                    !entry.rules.descends(relative, &key.exclude_dirs)
+                } else {
+                    !entry.rules.allows(relative, false, &key.exclude_dirs)
+                } {
+                    continue;
+                }
                 let meta = match item.metadata() {
                     Ok(meta) => meta,
                     Err(error) => {
@@ -336,6 +406,43 @@ impl Patterns {
             self.cursor = (self.cursor + 1) % keys.len();
         }
         result
+    }
+
+    /// Reload once per project on repair or a config hint, then retire stale scans without deletions.
+    fn refresh_rules(&mut self, hints: &HashSet<PathBuf>, repair: bool) -> Vec<PatternObservation> {
+        let mut notices = Vec::new();
+        for (root, project) in &mut self.projects {
+            let config = root.join(rules::CONFIG_PATH);
+            if project.checked && !repair && !hints.iter().any(|path| config.starts_with(path)) {
+                continue;
+            }
+            let (changed, error) = project.refresh(root);
+            let mut error = error;
+            for (key, entry) in &mut self.entries {
+                if key.project_root != *root {
+                    continue;
+                }
+                if let Some(error) = error.take() {
+                    notices.push(PatternObservation {
+                        interest: key.clone(),
+                        changes: Vec::new(),
+                        error: Some(error),
+                    });
+                }
+                if changed {
+                    entry.rules = project.rules.clone();
+                    entry.scan = None;
+                    entry.versions.retain(|path, _| {
+                        path.strip_prefix(root).is_ok_and(|relative| {
+                            entry.rules.allows(relative, false, &key.exclude_dirs)
+                        })
+                    });
+                    entry.again = true;
+                    entry.replay = true;
+                }
+            }
+        }
+        notices
     }
 }
 

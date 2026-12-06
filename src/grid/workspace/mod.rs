@@ -29,6 +29,7 @@ mod file_changes;
 #[cfg(all(test, windows))]
 mod file_sync_tests;
 mod frames;
+mod fullscreen;
 mod help_code;
 mod ime;
 mod input_maps;
@@ -216,6 +217,8 @@ pub(crate) struct Workspace {
     spacing: TextSpacing,
     /// Cell layout for the current native window.
     layout: Layout,
+    /// Temporary content/display fullscreen without changing any saved split geometry.
+    fullscreen: Option<fullscreen::State>,
     /// A single presentation identity for the shell's coordinated retained layers and actions.
     shell_publication: ui_updates::ShellPublication,
     /// Pixel geometry of the currently displayed panes, independent of saved grid sizes.
@@ -460,6 +463,7 @@ impl Workspace {
             glyphs,
             spacing,
             layout: Layout::default(),
+            fullscreen: None,
             layout_motion: layout_motion::LayoutMotion::default(),
             pane_motion_scope: None,
             manager_chrome: cx.new(|_| Panel::new(metrics)),

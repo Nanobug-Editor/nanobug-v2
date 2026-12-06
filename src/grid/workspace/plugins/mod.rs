@@ -40,6 +40,8 @@ mod legacy_surface_tests;
 mod native_editing_tests;
 mod native_field;
 mod native_panel;
+#[cfg(all(test, windows))]
+mod fullscreen_tests;
 mod navigation;
 #[cfg(all(test, windows))]
 mod native_notice_tests;

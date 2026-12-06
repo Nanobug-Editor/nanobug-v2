@@ -150,6 +150,8 @@ pub(in crate::grid) struct NativePanel {
     /// A requested focus token is consumed only once its pane is actually published.
     applied_focus_revision: Option<u64>,
     areas: BTreeMap<String, Rect>,
+    /// Temporary host-selected text windows; the original declaration remains intact.
+    fullscreen_panes: Option<Vec<String>>,
     /// Text pane owners mapped to their separately focusable interior button footers.
     footers: BTreeMap<String, String>,
     /// Leaves that use their entire allocation without an additional pane border.
@@ -194,6 +196,7 @@ mod expanded;
 mod file_tree;
 mod graph;
 mod folding;
+mod fullscreen;
 mod input;
 mod hit_geometry;
 pub(in crate::grid) use hit_geometry::HitGeometry;
@@ -238,6 +241,7 @@ impl NativePanel {
             list_press: None,
             applied_focus_revision: None,
             areas: BTreeMap::new(),
+            fullscreen_panes: None,
             footers: BTreeMap::new(),
             inline: BTreeSet::new(),
             frames: Vec::new(),

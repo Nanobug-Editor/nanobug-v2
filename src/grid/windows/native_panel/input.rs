@@ -28,8 +28,8 @@ impl NativePanel {
     }
 
     /// Build callback context without confusing cursor selection and persistent checks.
-    pub(super) fn argument(&self, supplied: Value) -> Value {
-        self.callback_argument(supplied, true)
+    pub(super) fn argument(&self, action: &str, supplied: Value) -> Value {
+        self.callback_argument(supplied, !self.frame.metadata_actions.iter().any(|id| id == action))
     }
 
     /// Include source text only for content actions; read-only navigation needs bounded metadata.
@@ -93,7 +93,7 @@ impl NativePanel {
                 let effect = Effect::Action {
                     pane: "@menu".into(),
                     action: item.action.clone(),
-                    argument: self.argument(item.argument.clone()),
+                    argument: self.argument(&item.action, item.argument.clone()),
                 };
                 self.menu_dismissed = true;
                 return vec![effect];
@@ -128,7 +128,7 @@ impl NativePanel {
                         return vec![Effect::Action {
                             pane: "@menu".into(),
                             action: item.action.clone(),
-                            argument: self.argument(item.argument.clone()),
+                            argument: self.argument(&item.action, item.argument.clone()),
                         }];
                     }
                 }
@@ -188,7 +188,11 @@ impl NativePanel {
                 } else {
                     (index + 1) % panes.len()
                 };
-                return self.focus_pane(panes[next].0.clone());
+                let destination = panes[next].0.clone();
+                if matches!(token.as_str(), "Ctrl+h" | "Ctrl+l") {
+                    self.transfer_comparison_caret(&destination, spacing);
+                }
+                return self.focus_pane(destination);
             }
         }
         let Some(pane) = self.frame.panes.iter().find(|pane| pane.id == self.focus) else {
@@ -243,7 +247,7 @@ impl NativePanel {
                 return vec![Effect::Action {
                     pane: pane.id.clone(),
                     action: items[index].action.clone(),
-                    argument: self.argument(items[index].argument.clone()),
+                    argument: self.argument(&items[index].action, items[index].argument.clone()),
                 }];
             }
         }
@@ -252,7 +256,7 @@ impl NativePanel {
                 return vec![Effect::Action {
                     pane: pane.id.clone(),
                     action: binding.action.clone(),
-                    argument: self.argument(binding.argument.clone()),
+                    argument: self.argument(&binding.action, binding.argument.clone()),
                 }];
             }
         }
@@ -299,6 +303,24 @@ impl NativePanel {
             let state = self.panes.get_mut(&pane.id).unwrap();
             let rows = state.visible_rows(rows);
             let selected = state.selected_index(rows).unwrap_or(0);
+            if matches!(token.as_str(), "h" | "Left" | "Right")
+                && let Some(tree) = &state.tree
+            {
+                // Explorer arrows expand the current directory or fold its nearest open ancestor.
+                // Keep domain expansion in the guest, using the same activation callback as Enter.
+                let target = match (token.as_str(), rows.get(selected).and_then(|row| row.expanded)) {
+                    ("Right", Some(false)) | ("h" | "Left", Some(true)) => Some(selected),
+                    ("Right", _) => None,
+                    _ => tree.parent(selected),
+                };
+                let Some(target) = target.filter(|index| rows.get(*index)
+                    .is_some_and(|row| row.expanded.is_some() && !row.disabled)) else { return Vec::new(); };
+                state.selected = rows.get(target).map(|row| row.id.clone());
+                GridList::follow(&mut state.scroll, rows.len(), body.h, target, now);
+                return on_select.iter().filter(|_| target != selected).chain(on_activate.iter())
+                    .map(|action| Effect::Action { pane:pane.id.clone(), action:action.clone(),
+                        argument:self.argument(action, Value::Null) }).collect();
+            }
             let delta = match token.as_str() {
                 "j" | "Down" => Some(1),
                 "k" | "Up" => Some(-1),
@@ -330,7 +352,7 @@ impl NativePanel {
                         vec![Effect::Action {
                             pane: pane.id.clone(),
                             action: action.clone(),
-                            argument: self.argument(Value::Null),
+                            argument: self.argument(action, Value::Null),
                         }]
                     })
                     .unwrap_or_default();
@@ -350,7 +372,7 @@ impl NativePanel {
                         vec![Effect::Action {
                             pane: pane.id.clone(),
                             action: action.clone(),
-                            argument: self.argument(Value::Null),
+                            argument: self.argument(action, Value::Null),
                         }]
                     })
                     .unwrap_or_default();
@@ -366,7 +388,7 @@ impl NativePanel {
                     vec![Effect::Action {
                         pane: "@panel".into(),
                         action: action.clone(),
-                        argument: self.callback_argument(Value::Null, include_text),
+                        argument: self.callback_argument(Value::Null, include_text && !self.frame.metadata_actions.contains(action)),
                     }]
                 })
                 .unwrap_or_else(|| vec![Effect::Close]);
@@ -432,7 +454,7 @@ impl NativePanel {
             effects.push(Effect::Action {
                 pane: pane.id.clone(),
                 action: action.clone(),
-                argument: self.argument(Value::Null),
+                argument: self.callback_argument(Value::Null, true),
             });
         }
         effects
@@ -473,7 +495,7 @@ impl NativePanel {
                     let effect = Effect::Action {
                         pane: "@menu".into(),
                         action: item.action.clone(),
-                        argument: self.argument(item.argument.clone()),
+                        argument: self.argument(&item.action, item.argument.clone()),
                     };
                     self.menu_dismissed = true;
                     return vec![effect];
@@ -497,7 +519,7 @@ impl NativePanel {
                 effects.push(Effect::Action {
                     pane: id,
                     action: items[index].action.clone(),
-                    argument: self.argument(items[index].argument.clone()),
+                    argument: self.argument(&items[index].action, items[index].argument.clone()),
                 });
             }
             return effects;
@@ -548,7 +570,7 @@ impl NativePanel {
                     if click_count == 1 && !rows[index].disabled
                         && let Some(binding) = pane.bindings.iter().find(|binding| binding.key == "Checkbox") {
                         effects.push(Effect::Action { pane: id, action: binding.action.clone(),
-                            argument: self.argument(binding.argument.clone()) });
+                            argument: self.argument(&binding.action, binding.argument.clone()) });
                     }
                     return effects;
                 }
@@ -585,7 +607,7 @@ impl NativePanel {
                     effects.push(Effect::Action {
                         pane: id,
                         action: action.clone(),
-                        argument: self.argument(
+                        argument: self.argument(action,
                             binding.map_or(Value::Null, |binding| binding.argument.clone()),
                         ),
                     });

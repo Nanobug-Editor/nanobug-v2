@@ -508,19 +508,9 @@ impl<'a> VisualRows<'a> {
 
     /// 占位行上的指针和滚轮落到最近实际源行，不产生虚构的文档位置。
     pub(super) fn nearest_row(&self, index: usize) -> Option<VisualRow> {
-        let index = index.min(self.len().saturating_sub(1));
-        if let Some(row) = self.row(index) {
-            return Some(row);
-        }
-        for distance in 1..self.len() {
-            if let Some(row) = index.checked_sub(distance).and_then(|row| self.row(row)) {
-                return Some(row);
-            }
-            if let Some(row) = self.row(index.saturating_add(distance)) {
-                return Some(row);
-            }
-        }
-        None
+        let index = if let Some(rows) = &self.projected { rows.nearest_text_row(index)? }
+            else { index.min(self.len().saturating_sub(1)) };
+        self.row(index)
     }
 }
 

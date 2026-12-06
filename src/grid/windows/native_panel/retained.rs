@@ -50,6 +50,7 @@ impl NativePanel {
             focus_revision:next.focus_revision, hints:next.hints.clone(), notice:next.notice.clone(), menu:next.menu.clone(),
             retained_selections:next.retained_selections.clone(),
             on_escape:next.on_escape.clone(), open_file:next.open_file.clone(), action_locks:next.action_locks.clone(),
+            metadata_actions:next.metadata_actions.clone(),
             locked_panes:next.locked_panes.clone(),
             row_overlays:next.row_overlays.clone(),
             row_appends:next.row_appends.clone(),
