@@ -40,6 +40,9 @@ impl Engine {
     ) {
         let ServiceRequest { token, operation } = request;
         match operation {
+            Service::CaptureComparison { tool,args,stdin,pair_pointer } => {
+                self.run_comparison_tool(key,generation,token,user_event,tool,args,stdin,pair_pointer);return;
+            }
             Service::Workspace{request}=>{self.prepare_workspace_request(key,generation,token,user_event,request);return;}
             Service::BindProjectDocument { path } => {self.bind_project_document(key,generation,token,path);return;}
             Service::SetDocumentAnnotations { annotations } => {self.set_document_annotations(key,generation,token,user_event,annotations);return;}
@@ -149,6 +152,7 @@ impl Engine {
                 return;
             }
             Service::ParseDocument { .. }
+            | Service::CaptureComparison { .. }
             | Service::Workspace { .. }
             | Service::BindProjectDocument { .. }
             | Service::SetDocumentAnnotations { .. }

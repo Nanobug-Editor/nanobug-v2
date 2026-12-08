@@ -1,9 +1,8 @@
 //! Declarative history list and nested comparison using shared native components.
 
 use super::{HistoryWindow, Scope};
-use crate::ui::components::comparison::{ComparisonPane, two_way};
+use crate::ui::components::comparison::{ComparisonPane, two_way_async};
 use nanobug::{
-    comparison,
     file_history::{ChangeKind, HistoryEntry, HistorySource},
     i18n,
 };
@@ -91,7 +90,6 @@ impl HistoryWindow {
         let child = if let Some(detail) = &self.comparison {
             let old = text(&detail.bytes);
             let current = text(&detail.current);
-            let differences = comparison::compare(&old, &current);
             let source_pane = |id: &str, title: String, content: String| {
                 let mut pane = ComparisonPane::new(
                     id,
@@ -113,7 +111,7 @@ impl HistoryWindow {
             } else {
                 "file_history.current"
             };
-            let comparison = two_way(
+            let comparison = two_way_async(
                 source_pane("current", i18n::text(current_title).into(), current),
                 source_pane(
                     "snapshot",
@@ -124,9 +122,9 @@ impl HistoryWindow {
                     ),
                     old,
                 ),
-                &differences.rows,
                 "file-history-comparison",
             )
+            .with_unchanged_folding("Alt+z",3)
             .append_to(&mut panes);
             panes.push(Pane {
                 id: "actions".into(),

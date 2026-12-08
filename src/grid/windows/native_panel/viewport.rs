@@ -56,7 +56,10 @@ impl NativePanel {
                 continue;
             };
             let active = pane.id == self.focus;
-            let input = if std::mem::take(&mut state.reveal_pending) {
+            // A transferred caret can be offscreen on either axis, even when the
+            // frame advances without a movement key or a wheel event.
+            let reveal = std::mem::take(&mut state.reveal_pending);
+            let input = if reveal {
                 ScrollInput::Reveal
             } else if active {
                 input
@@ -70,7 +73,9 @@ impl NativePanel {
                     spacing,
                     [
                         input,
-                        if active {
+                        if reveal {
+                            ScrollInput::Reveal
+                        } else if active {
                             horizontal
                         } else {
                             ScrollInput::Advance

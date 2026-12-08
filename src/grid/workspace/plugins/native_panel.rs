@@ -192,6 +192,14 @@ impl Workspace {
     fn bind_native_documents(&mut self){
         let Some(key)=self.plugins.surface.key.clone()else{return};
         let Some(generation)=self.plugins.view.surfaces.get(&key).map(|surface|surface.generation)else{return};
+        let snapshots=self.plugins.surface.native().map(|panel|panel.snapshot_bindings()).unwrap_or_default();
+        for (pane,snapshot) in snapshots{
+            if self.plugins.surface.native().is_some_and(|panel|panel.has_snapshot(&pane,snapshot)){continue;}
+            let grant=self.plugins.view.comparison_bindings.get(&snapshot.handle).filter(|grant|grant.owner==key&&grant.generation==generation).cloned();
+            if let Some(grant)=grant{
+                if let Some(panel)=self.plugins.surface.native_mut(){panel.bind_snapshot(&pane,snapshot,&grant.data);}
+            }else if let Some(panel)=self.plugins.surface.native_mut(){panel.queue_notice("比较文档引用已失效，请重新选择文件".into());}
+        }
         let requests=self.plugins.surface.native().map(|panel|panel.document_bindings()).unwrap_or_default();
         for (pane,handle) in requests {
             let grant=self.plugins.view.document_bindings.get(&handle).filter(|grant|grant.owner==key&&grant.generation==generation).cloned();

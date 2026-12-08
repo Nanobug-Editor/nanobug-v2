@@ -92,17 +92,17 @@ impl NativePanel {
                 ordered
             });
             if (!document.read_only && document.binding.is_none())
-                || document.presentation.rows.is_empty()
+                || document.presentation.row_count()==0
                 || !ordered
                 || options
                     .as_ref()
                     .is_some_and(|options| options != declaration)
-                || rows.is_some_and(|rows| rows != document.presentation.rows.len())
+                || rows.is_some_and(|rows| rows != document.presentation.row_count())
             {
                 return None;
             }
             options = Some(declaration.clone());
-            rows = Some(document.presentation.rows.len());
+            rows = Some(document.presentation.row_count());
         }
         options
     }
@@ -113,6 +113,16 @@ impl NativePanel {
         columns: &[(String, String, u64)],
         context: usize,
     ) -> Vec<Range<usize>> {
+        if let Some((id,_,_))=columns.first()
+            && let Some(Content::Text{document})=self.frame.panes.iter().find(|pane|pane.id==*id).map(|pane|&pane.content)
+            && !document.presentation.row_spans.is_empty(){
+            let mut row=0;let mut ranges=Vec::new();
+            for span in &document.presentation.row_spans{
+                if span.kind.is_none() && span.start.is_some() && span.len>context.saturating_mul(2)+1 {ranges.push(row+context..row+span.len-context);}
+                row+=span.len;
+            }
+            return ranges;
+        }
         let mut equal = Vec::new();
         for (id, _, _) in columns {
             let pane = self.frame.panes.iter().find(|pane| &pane.id == id).unwrap();
@@ -181,16 +191,13 @@ impl NativePanel {
             let Content::Text { document } = &pane.content else {
                 unreachable!()
             };
-            let rows = &document.presentation.rows;
+            let rows = &document.presentation;
             let folds: Vec<_> = group
                 .ranges
                 .iter()
                 .zip(&group.closed)
-                .map(|(range, closed)| {
-                    (
-                        rows[range.start].unwrap()..rows[range.end - 1].unwrap() + 1,
-                        *closed,
-                    )
+                .filter_map(|(range, closed)| {
+                    Some((rows.row_at(range.start)?..rows.row_at(range.end - 1)? + 1, *closed))
                 })
                 .collect();
             if let Some(editor) = self.panes.get_mut(id).and_then(|pane| pane.editor.as_mut()) {
@@ -292,7 +299,7 @@ impl NativePanel {
             let next = editor
                 .vim()
                 .doc
-                .folded_at(document.presentation.rows[range.start].unwrap());
+                .folded_at(document.presentation.row_at(range.start).unwrap());
             changed |= next != *closed;
             *closed = next;
         }

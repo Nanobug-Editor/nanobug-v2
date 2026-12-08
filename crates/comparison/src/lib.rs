@@ -2,6 +2,8 @@
 
 mod conflict;
 mod diff;
+mod compact;
+pub use compact::{CompactComparison, ComparisonSpan};
 mod merge;
 mod model;
 mod projection;

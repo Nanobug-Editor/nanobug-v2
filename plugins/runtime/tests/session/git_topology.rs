@@ -65,8 +65,9 @@ fn await_count(session: &Session, key: &Key, count: usize) -> Arc<View> {
             view.runtime_status
                 .get(&key.namespace)
                 .is_none_or(|status| status.errors == 0),
-            "paging runtime error waiting for {count} rows: status={:?}, logs={:?}, message={}, notices={:?}",
+            "paging runtime error waiting for {count} rows: status={:?}, modules={:?}, logs={:?}, message={}, notices={:?}",
             view.runtime_status,
+            view.modules,
             view.logs,view.message,view.surfaces.get(key).map(|surface| (&surface.frame.lines,surface.frame.panel.as_ref().map(|panel| &panel.notice)))
         );
         if view
@@ -85,6 +86,51 @@ fn await_count(session: &Session, key: &Key, count: usize) -> Arc<View> {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Verify `key` restores a bounded prefix of Git's `expected` order before opening, then page
+/// that same `session` to the end so a truncated durable cache cannot hide gaps or duplicates.
+fn verify_cold_history_and_resume(session: &Session, key: &Key, expected: &[String]) {
+    let started = Instant::now();
+    let mut current = await_count(session, key, 100.min(expected.len()));
+    let restored_panel = current.surfaces[key].frame.panel.as_ref().unwrap();
+    let restored_rows = rows(restored_panel, "history").unwrap();
+    let mut count = restored_rows.len();
+    assert!(count <= expected.len(), "cold cache contains extra commits");
+    assert!(
+        restored_rows.iter().map(|row| &row.id).eq(expected[..count].iter()),
+        "cold cache changed commit identity or order"
+    );
+    assert!(restored_panel.panes.iter().any(|pane| pane.id == "history"
+        && matches!(&pane.content, Content::List { on_reach_end, .. }
+            if on_reach_end.is_some() == (count < expected.len()))));
+    eprintln!("git-paging-cold: restored {count}/{} rows in {:?}", expected.len(), started.elapsed());
+    if count == expected.len() { return; }
+
+    // A 6 MiB checkpoint can retain less than the full history. Resume only after the user-facing
+    // open command; the prefix above must come from persistence, not a replacement Git query.
+    session.send(Action::Invoke {
+        key: key.clone(),
+        event: PluginEvent::Command { id: "open".into(), argument: Value::Null },
+        reply: None,
+        timeout: Duration::from_secs(3),
+    }).unwrap();
+    current = panel(session, key, |panel| !panel.closed);
+    while count < expected.len() {
+        let current_panel = current.surfaces[key].frame.panel.as_ref().unwrap();
+        let tail = rows(current_panel, "history").unwrap()[count - 1].id.clone();
+        action(session, key, "history", "history-reach-end", json!({"loaded":count, "last_id":tail}));
+        let next = (count + 100).min(expected.len());
+        current = await_count(session, key, next);
+        let current_rows = rows(current.surfaces[key].frame.panel.as_ref().unwrap(), "history").unwrap();
+        assert_eq!(current_rows.len(), next);
+        assert!(current_rows.iter().map(|row| &row.id).eq(expected[..next].iter()),
+            "resumed history skipped, duplicated or reordered commits");
+        count = next;
+    }
+    assert!(current.surfaces[key].frame.panel.as_ref().unwrap().panes.iter().any(|pane|
+        pane.id == "history" && matches!(&pane.content, Content::List { on_reach_end: None, .. })));
+    eprintln!("git-paging-cold: resumed through {count} rows in {:?}", started.elapsed());
 }
 
 /// Find the expanded table composition without depending on its enclosing sidebar/frame layout.
@@ -595,7 +641,7 @@ fn installed_git_history_pages_through_real_repository() {
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), tip);
     assert_eq!(git(&root, &["status", "--porcelain=v1"]), status);
 
-    // The entire paged cache must also survive a fresh process/Session; a warm guest is insufficient.
+    // A fresh Session must restore the bounded checkpoint and resume any uncached tail.
     let (reply, result) = async_channel::bounded(1);
     session.send(Action::FlushForExit(reply)).unwrap();
     result.recv_blocking().unwrap().unwrap();
@@ -605,33 +651,23 @@ fn installed_git_history_pages_through_real_repository() {
     );
     drop(current);
     drop(session);
-    let cold_started = Instant::now();
     let reopened = super::session(&profile, false);
     reopened.projects(
         Some(1),
         vec![Project {
             id: 1,
-            root,
+            root: root.clone(),
             document: None,
             open_documents: Vec::new(),
         }],
     );
-    let restored = await_count(&reopened, &key, expected.len());
-    let restored_rows = rows(
-        restored.surfaces[&key].frame.panel.as_ref().unwrap(),
-        "history",
-    )
-    .unwrap();
-    assert!(restored_rows.iter().map(|row| &row.id).eq(expected.iter()));
-    eprintln!(
-        "git-paging-real: cold restored {} rows in {:?}",
-        expected.len(),
-        cold_started.elapsed()
-    );
+    verify_cold_history_and_resume(&reopened, &key, &expected);
+    assert_eq!(git(&root, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(git(&root, &["status", "--porcelain=v1"]), status);
 }
 
-/// Reinstall the current ZIP before any project starts, then restore a previously flushed full cache.
-/// This isolated cold check intentionally sends no paging or open command that could rebuild history.
+/// Reinstall the current ZIP before any project starts, restore its bounded cache without an open
+/// command, then verify paging resumes to Git's complete order without changing the repository.
 #[test]
 #[ignore = "requires NANOBUG_GIT_PLUGIN_ZIP, NANOBUG_GIT_PAGING_REPO and a seeded NANOBUG_GIT_PAGING_PROFILE"]
 fn installed_git_history_cold_restores_preserved_real_profile() {
@@ -666,7 +702,6 @@ fn installed_git_history_cold_restores_preserved_real_profile() {
             module: "git".into(),
         },
     };
-    let started = Instant::now();
     reopened.projects(
         Some(1),
         vec![Project {
@@ -676,22 +711,7 @@ fn installed_git_history_cold_restores_preserved_real_profile() {
             open_documents: Vec::new(),
         }],
     );
-    let restored = await_count(&reopened, &key, expected.len());
-    let restored_rows = rows(
-        restored.surfaces[&key].frame.panel.as_ref().unwrap(),
-        "history",
-    )
-    .unwrap();
-    assert!(
-        restored_rows.iter().map(|row| &row.id).eq(expected.iter()),
-        "cold cache changed commit identity or order"
-    );
+    verify_cold_history_and_resume(&reopened, &key, &expected);
     assert_eq!(git(&root, &["rev-parse", "HEAD"]), tip);
     assert_eq!(git(&root, &["status", "--porcelain=v1"]), before);
-    eprintln!(
-        "git-paging-cold: restored {} rows from {} in {:?}",
-        expected.len(),
-        profile.display(),
-        started.elapsed()
-    );
 }

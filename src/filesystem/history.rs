@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Read, path::{Path, PathBuf}, sync::Arc};
 
 /// Match the editor's UTF-8 text ceiling without truncating larger files.
-const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_FILE_BYTES: u64 = super::MAX_TEXT_FILE_BYTES as u64;
 /// Bound grouped original bytes and metadata; larger operations must be split before destruction.
 const MAX_OPERATION_BYTES: u64 = 64 * 1024 * 1024;
 /// Protect against trees containing arbitrarily many empty files.
@@ -81,7 +81,7 @@ impl OperationHistory {
     }
 
     /// Persist eligible source bytes before executing `operations`, annotated with `label`.
-    /// UTF-8 text with optional BOM and no NUL is supported up to 16 MiB per file, 64 MiB per batch.
+    /// UTF-8 text with optional BOM and no NUL is supported up to 64 MiB per file and per batch.
     /// A failure is returned before destructive work begins; failed operations leave only valid baselines.
     pub fn prepare(&self, operations: &[HistoryOperation], label: &str) -> Result<PreparedHistory> {
         let mut prepared = Vec::with_capacity(operations.len());

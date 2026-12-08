@@ -1,7 +1,7 @@
 //! A frozen draft/disk comparison with an optional merge derived from the document's real base.
 
 use super::native_panel::{Effect, NativePanel};
-use crate::ui::components::comparison::{ComparisonPane, three_way, two_way};
+use crate::ui::components::comparison::{ComparisonPane, three_way, two_way_async};
 use nanobug::{comparison, i18n};
 use nanobug_plugin_sdk::panel::{
     Axis, Content, Layout, LayoutItem, MenuItem, Pane, Panel, Size, TextDocument,
@@ -52,8 +52,7 @@ impl ConflictWindow {
             result_pane.document.draft = true;
             three_way(ours_pane, result_pane, disk_pane, "file-conflict")
         } else {
-            let rows = comparison::compare(disk.as_deref().unwrap_or_default(), &ours);
-            two_way(ours_pane, disk_pane, &rows.rows, "file-conflict")
+            two_way_async(ours_pane, disk_pane, "file-conflict").with_unchanged_folding("Alt+z",3)
         };
         let mut panes = view.panes;
         let item = |key: &'static str, action: &str| MenuItem {

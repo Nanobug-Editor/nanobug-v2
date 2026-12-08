@@ -520,6 +520,9 @@ pub enum WorkspaceRequest { ChooseDirectory { initial:Option<String> }, OpenProj
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "service", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Service {
+    /// Capture complete native-tool source text in the host and return an opaque comparison grant.
+    /// `pair_pointer` addresses an object with `new.text`/`old.text`; other metadata is returned unchanged.
+    CaptureComparison { tool: String, args: Vec<String>, stdin: String, pair_pointer: String },
     /// Request native workspace UI. The host owns navigation, chooser lifetime and result routing.
     Workspace { request: WorkspaceRequest },
     /// Authorize a live project document. Requires ReadProject, ReadDocument and EditDocument.
@@ -609,6 +612,7 @@ pub enum Service {
 impl std::fmt::Debug for Service {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::CaptureComparison { .. } => "CaptureComparison",
             Self::Workspace { .. } => "Workspace",
             Self::BindProjectDocument { .. } => "BindProjectDocument",
             Self::SetDocumentAnnotations { .. } => "SetDocumentAnnotations",
@@ -791,6 +795,15 @@ pub enum Request {
         id: u64,
         language: String,
         document: Box<DocumentSnapshot>,
+    },
+    /// Host-private immutable spool, read only by the isolated syntax worker. Never a guest service.
+    SyntaxViewport {
+        id: u64,
+        language: String,
+        path: PathBuf,
+        opening: u64,
+        revision: u64,
+        ranges: Vec<language::ByteRange>,
     },
     Data {
         id: u64,

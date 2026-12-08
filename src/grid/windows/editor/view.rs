@@ -1,4 +1,5 @@
 //! Derive the editor header, line numbers and text from the active Tabpage.
+use crate::ui::text::UNITS_PER_COLUMN;
 
 use super::{
     EditorWindow, TEXT_OVERSCAN,
@@ -424,7 +425,7 @@ impl EditorWindow {
             let display_row = first + visible;
             let Some(visual_row) = rows.row(display_row).filter(|row| row.line <= last_line) else {
                 if self.native_presentation.is_some() {
-                    if self.native_presentation.as_ref().is_some_and(|view| view.rows.get(display_row) == Some(&None)) {
+                    if self.native_presentation.as_ref().is_some_and(|view| view.rows.get(display_row) == Some(None)) {
                         text.hatch_row(visible);
                     }
                     continue;
@@ -545,7 +546,7 @@ impl EditorWindow {
                 text.text(0, visible, &format!("⋯ {count} ⋯"), MUTED, width);
                 continue;
             }
-            let (fragment, byte_start, tab_column, indent_units) =
+            let (mut fragment, mut byte_start, mut tab_column, indent_units) =
                 visual_row
                     .segment
                     .map_or((painted.text.as_ref(), 0, 0, 0), |segment| {
@@ -557,6 +558,11 @@ impl EditorWindow {
                             segment.indent_units,
                         )
                     });
+            let mut horizontal_units=0;
+            if byte_start==0 && tab_column==0 && indent_units==0 && fragment.len()>4096 && left>0 {
+                let point=buffer.line_checkpoint(line,fragment,context.spacing,left.saturating_mul(UNITS_PER_COLUMN));
+                fragment=&fragment[point.byte..];byte_start=point.byte;tab_column=point.column;horizontal_units=point.units;
+            }
             let tint = if row_tint == 0 {
                 normal.background
             } else {
@@ -600,7 +606,8 @@ impl EditorWindow {
                 visible,
                 context
                     .spacing
-                    .buffer_cells(fragment, byte_start, tab_column, tabstop),
+                    .buffer_cells(fragment, byte_start, tab_column, tabstop)
+                    .map(|mut cell|{cell.start+=horizontal_units;cell.end+=horizontal_units;cell}),
                 left..right,
                 indent_units,
                 tint,

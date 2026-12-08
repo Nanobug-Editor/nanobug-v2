@@ -90,7 +90,7 @@ fn operation_history_excludes_binary_large_git_and_private_files() {
     fs::write(source.join("text.rs"), b"let text = 1;\n").unwrap();
     fs::write(source.join("binary.bin"), b"\0binary").unwrap();
     fs::write(source.join(".git").join("config"), b"internal").unwrap();
-    fs::File::create(source.join("huge.txt")).unwrap().set_len(16 * 1024 * 1024 + 1).unwrap();
+    fs::File::create(source.join("huge.txt")).unwrap().set_len(super::MAX_TEXT_FILE_BYTES as u64 + 1).unwrap();
     let store = Arc::new(HistoryStore::open(root.join("history")).unwrap());
     let recorder = OperationHistory::new(store.clone(), root.clone());
     let pending = recorder.prepare(&[HistoryOperation::Move { from: source.clone(), to: target.clone() }], "Move").unwrap();

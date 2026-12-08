@@ -125,8 +125,18 @@ pub(super) fn execute_input(run: Run, input: Option<String>) -> Result<Value> {
 
 /// Capture a negotiated native panel result without changing stdin, stderr or process limits.
 pub(super) fn execute_input_bounded(run: Run, input: Option<String>, output_limit: usize) -> Result<Value> {
-    check_run(&run)?;
     ensure!(output_limit <= 8 * 1024 * 1024, "Native tool output allowance exceeds 8 MiB");
+    execute_captured(run,input,output_limit,None)
+}
+
+/// Host-only capture budget; source bodies must be removed before a reply enters the plugin runtime.
+pub(super) fn execute_comparison(run: Run, input: String, cancel: &crate::comparison_service::Cancellation) -> Result<Value> {
+    execute_captured(run,Some(input), 256 * 1024 * 1024,Some(cancel))
+}
+
+fn execute_captured(run: Run, input: Option<String>, output_limit: usize, cancel: Option<&crate::comparison_service::Cancellation>) -> Result<Value> {
+    check_run(&run)?;
+    ensure!(!cancel.is_some_and(|c| c.cancelled()), "Comparison capture cancelled");
     ensure!(input.as_ref().is_none_or(|text| text.len() <= 256 * 1024), "Native tool input exceeds 256 KiB");
     let operation = receipt::Operation::start(&run.profile, &run.namespace, &run.tool)?;
     let mut command = command(&run.executable, &run.project);
@@ -160,6 +170,7 @@ pub(super) fn execute_input_bounded(run: Run, input: Option<String>, output_limi
     let (status, output) = collect(
         Process::own(child).with_context(pending)?,
         &run,
+        cancel,
         move |stdout| Ok(capture(stdout, limit)?),
         |status| {
             // Publish the exit before output collection or delivery to the requesting runtime.
@@ -350,6 +361,7 @@ fn capture(mut source: impl Read, limit: usize) -> std::io::Result<Captured> {
 fn collect<T: Send + 'static>(
     mut process: Process,
     run: &Run,
+    cancel: Option<&crate::comparison_service::Cancellation>,
     read_output: impl FnOnce(ChildStdout) -> Result<T> + Send + 'static,
     on_exit: impl FnOnce(ExitStatus) -> Result<()>,
 ) -> Result<(ExitStatus, Option<T>)> {
@@ -375,7 +387,7 @@ fn collect<T: Send + 'static>(
                     .and_then(Result::ok),
             ));
         }
-        if Instant::now() >= deadline || run.closed.load(Ordering::Acquire) {
+        if Instant::now() >= deadline || run.closed.load(Ordering::Acquire) || cancel.is_some_and(|c| c.cancelled()) {
             anyhow::bail!(
                 "Native tool did not finish before the project closed or deadline expired"
             );
@@ -392,7 +404,7 @@ pub(super) fn build<T: Send + 'static>(
     check_run(&run)?;
     let mut launch = command(&run.executable, &run.project);
     let process = Process::own(launch.args(&run.args).stdin(Stdio::null()).spawn()?)?;
-    let (status, output) = collect(process, &run, read_output, |_| Ok(()))?;
+    let (status, output) = collect(process, &run, None, read_output, |_| Ok(()))?;
     Ok((status.code(), output))
 }
 

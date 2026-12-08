@@ -18,6 +18,7 @@ mod services;
 mod repository_tool;
 mod workspace_request;
 mod document_binding;
+mod comparison_capture;
 mod settings_dialog;
 mod syntax;
 #[cfg(test)]
@@ -152,9 +153,13 @@ struct Engine {
     /// Isolated lexical guests never join ordinary runtime membership or project documents.
     preview_syntax: Arc<Mutex<preview_syntax::PreviewSyntax>>,
     preview_syntax_io: Pool,
+    /// Large trees never block the ordinary editor's small-source syntax lane.
+    snapshot_syntax: Arc<Mutex<preview_syntax::large::LargeSyntax>>,
+    snapshot_syntax_io: Pool,
     builtin_syntax: builtin_syntax::State,
     tool_io: Pool,
     tool_writes: BTreeMap<Key, usize>,
+    comparison_requests: BTreeMap<Key, (u64, crate::comparison_service::Cancellation)>,
     close_drains: BTreeMap<Option<u64>, tool_control::CloseDrain>,
     backgrounds: BTreeMap<(Key, String), tool_control::BackgroundJob>,
     tool_review: Option<(u64, String)>,
@@ -261,9 +266,12 @@ impl Engine {
             syntax_io: Pool::new(1, 8),
             preview_syntax: Arc::new(Mutex::new(preview_syntax::PreviewSyntax::default())),
             preview_syntax_io: Pool::new(1, 8),
+            snapshot_syntax: Arc::new(Mutex::new(preview_syntax::large::LargeSyntax::default())),
+            snapshot_syntax_io: Pool::new(1, 4),
             builtin_syntax: Default::default(),
             tool_io: Pool::new(2, 8),
             tool_writes: BTreeMap::new(),
+            comparison_requests: BTreeMap::new(),
             close_drains: BTreeMap::new(),
             backgrounds: BTreeMap::new(),
             tool_review: None,

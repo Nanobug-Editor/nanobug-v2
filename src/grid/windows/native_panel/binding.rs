@@ -2,6 +2,44 @@
 use super::*;
 
 impl NativePanel {
+    /// Only the workspace may resolve these generation-scoped grants against Session state.
+    pub(in crate::grid) fn snapshot_bindings(&self)->Vec<(String,nanobug_plugin_sdk::panel::ComparisonSnapshot)>{
+        self.frame.panes.iter().filter_map(|pane|match &pane.content{
+            Content::Text{document} if document.binding.is_none()=>document.snapshot.map(|snapshot|(pane.id.clone(),snapshot)),_=>None
+        }).collect()
+    }
+    pub(in crate::grid) fn has_snapshot(&self,pane:&str,snapshot:nanobug_plugin_sdk::panel::ComparisonSnapshot)->bool{
+        self.panes.get(pane).is_some_and(|state|state.snapshot==Some(snapshot))
+    }
+    /// Attach complete host sources by shared view; no source body is copied or trusted from a guest.
+    pub(in crate::grid) fn bind_snapshot(&mut self,pane:&str,snapshot:nanobug_plugin_sdk::panel::ComparisonSnapshot,data:&nanobug::comparison_service::Captured){
+        if snapshot.side>1 || self.has_snapshot(pane,snapshot){return;}
+        let Some(state)=self.panes.get_mut(pane)else{return};
+        state.editor=Some(EditorWindow::read_only(data.documents[snapshot.side as usize].shared_view()));
+        state.snapshot=Some(snapshot);state.reveal_pending=true;
+        let Some(Content::Text{document})=self.frame.panes.iter_mut().find(|entry|entry.id==pane).map(|entry|&mut entry.content)else{return};
+        let Some(group)=document.presentation.scroll_group.clone()else{return};
+        let mut view=nanobug_plugin_sdk::comparison::compact_presentations(&data.prepared.alignment,&group)[snapshot.side as usize].clone();
+        view.unchanged_folding=document.presentation.unchanged_folding.clone();
+        view.annotations=document.presentation.annotations.clone();
+        document.presentation=view.clone();state.editor.as_mut().unwrap().set_native_presentation(view);
+        if let Some(line)=document.reveal_line {
+            let editor=state.editor.as_mut().unwrap();
+            editor.jump_to(editor.vim().doc.starts.get(line).copied().unwrap_or(editor.vim().doc.text.len()));
+        }
+        state.reveal_revision=Some(document.reveal_revision);
+        let columns=self.frame.panes.iter().filter_map(|pane|match &pane.content{
+            Content::Text{document} if document.presentation.scroll_group.as_deref()==Some(&group)=>Some(pane.id.clone()),_=>None
+        }).collect::<Vec<_>>();
+        if columns.len()==2 && columns.iter().all(|id|self.panes[id].snapshot.is_some_and(|source|source.handle==snapshot.handle)){
+            let columns:[String;2]=columns.try_into().unwrap();
+            let versions=columns.each_ref().map(|id|{let doc=&self.panes[id].editor.as_ref().unwrap().vim().doc;(doc.opening,doc.revision)});
+            self.hunks.insert(group.clone(),super::hunks::Group{columns,versions,changes:data.prepared.alignment.changes().to_vec()});
+            self.fold_groups.remove(&group);self.refresh_comparison_folding();
+        }else if columns.iter().all(|id|self.panes[id].snapshot.is_some()||self.panes[id].bound_handle.is_some()){
+            self.realign_comparison_group(&group);
+        }
+    }
     pub(in crate::grid) fn bound_document(&self,pane:&str,handle:u64)->bool{
         self.panes.get(pane).is_some_and(|state|state.bound_handle==Some(handle))
     }
@@ -49,6 +87,42 @@ impl NativePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Native attachment, folding and retained publications must share the complete captured body.
+    #[test]
+    fn captured_large_comparison_survives_publications_and_fold_toggles() {
+        use nanobug_plugin_sdk::{comparison::{ComparisonPane,two_way_async}, panel::{ComparisonSnapshot,TextDocument}};
+        let before=(0..200_000).map(|n|format!("const LINE_{n}: usize = {n}; // 完整原文\n")).collect::<String>();
+        let after=before.replace("LINE_199999: usize = 199999", "LINE_199999: usize = 200000");
+        let captured=nanobug::comparison_service::capture([after.clone(),before],&Default::default()).unwrap();
+        let comparison=two_way_async(
+            ComparisonPane::new("new","Current",TextDocument{id:"new".into(),read_only:true,snapshot:Some(ComparisonSnapshot{handle:7,side:0}),..Default::default()}),
+            ComparisonPane::new("old","Parent",TextDocument{id:"old".into(),read_only:true,snapshot:Some(ComparisonSnapshot{handle:7,side:1}),..Default::default()}),"diff")
+            .with_unchanged_folding("Alt+z",3);
+        let mut frame=Panel{id:"captured".into(),focus:Some("new".into()),panes:comparison.panes,layout:comparison.layout,..Default::default()};
+        frame.validate().unwrap();
+        let mut panel=NativePanel::new(&frame,1,"");
+        panel.layout(Rect{w:140,h:45,..Default::default()});
+        for side in 0..2 { panel.bind_snapshot(if side==0{"new"}else{"old"},ComparisonSnapshot{handle:7,side},&captured); }
+        assert_eq!(panel.editor().unwrap().vim().doc.text,after);
+        // Metadata-only updates must still work while the host owns the source/projection.
+        if let Content::Text{document}=&mut frame.panes[0].content {
+            document.reveal_line=Some(199999);document.reveal_revision=99;
+            document.presentation.annotations=Some(vec!["origin".into()].into());
+        }
+        frame.revision+=1;panel.sync(&frame,1,"");
+        assert_eq!(panel.editor().unwrap().vim().doc.location(panel.editor().unwrap().vim().doc.cursor).0,199999);
+        assert_eq!(panel.hunks["diff"].changes.last().unwrap().new_start,199999);
+        assert!(!panel.editor().unwrap().vim().doc.hidden_rows().is_empty());
+        assert!(!panel.comparisons.busy(),"attachment must reuse completed diff");
+        for revision in 1..6 { frame.revision=revision;panel.sync(&frame,1,"");
+            assert_eq!(panel.editor().unwrap().vim().doc.text,after);
+            assert!(!panel.comparisons.busy(),"unrelated publication should not recompute comparison");
+        }
+        let spacing=TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()),gpui::FontId(0),16.,9.);
+        panel.key(&Keystroke::parse("alt-z").unwrap(),&spacing,Path::new("."),0.);
+        assert!(panel.editor().unwrap().vim().doc.hidden_rows().is_empty());
+        assert_eq!(panel.editor().unwrap().vim().doc.text,after);
+    }
     #[test]
     fn bound_comparison_joins_text_undo_save_and_rejects_guest_replacement(){
         let directory=tempfile::tempdir().unwrap();let path=directory.path().join("shared.rs");

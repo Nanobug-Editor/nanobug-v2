@@ -15,6 +15,7 @@ mod jumplist;
 mod markdown;
 mod native_presentation;
 mod line_annotations;
+mod line_metrics;
 mod pointer;
 mod presentation;
 mod project_session;

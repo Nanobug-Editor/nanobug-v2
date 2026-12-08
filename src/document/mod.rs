@@ -8,7 +8,7 @@ mod mark_modifiers;
 mod recovery;
 
 /// Largest supported on-disk text document or historical text restoration, in bytes.
-pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_FILE_BYTES: usize = crate::filesystem::MAX_TEXT_FILE_BYTES;
 mod shared;
 mod signs;
 
@@ -189,7 +189,9 @@ impl Document {
         if metadata.len() > MAX_FILE_BYTES as u64 {
             bail!(i18n::text("document.file_too_large"));
         }
-        let bytes = fs::read(path)
+        // The file may grow after metadata was read; bound the allocation and check again.
+        let mut bytes = Vec::new();
+        fs::File::open(path)?.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes)
             .with_context(|| i18n::format("document.read_failed", &[("path", &path.display())]))?;
         Self::from_file_bytes(fs::canonicalize(path)?, bytes)
     }
@@ -199,6 +201,7 @@ impl Document {
         if is_image_path(&path) {
             return Ok(Self::image_placeholder(path));
         }
+        anyhow::ensure!(bytes.len() <= MAX_FILE_BYTES, i18n::text("document.file_too_large"));
         let version = DiskVersion::Saved {
             length: bytes.len() as u64,
             digest: Sha256::digest(&bytes).into(),
@@ -208,6 +211,7 @@ impl Document {
 
     /// Decode `bytes` already checked as `version` for `path`, without hashing on the UI thread.
     fn from_versioned_bytes(path: PathBuf, bytes: Vec<u8>, version: DiskVersion) -> Result<Self> {
+        anyhow::ensure!(bytes.len() <= MAX_FILE_BYTES, i18n::text("document.file_too_large"));
         let bom = bytes.starts_with(&[0xef, 0xbb, 0xbf]);
         let history_baseline = Arc::new(bytes.clone());
         let text = String::from_utf8(bytes).context(i18n::text("document.requires_utf8"))?;
@@ -228,7 +232,8 @@ impl Document {
 
     /// Whether in-memory content differs from the last successful load/save.
     pub fn modified(&self) -> bool {
-        self.text != *self.saved || self.content.recovery_requires_write()
+        (self.saved_revision != Some(self.revision) && self.text != *self.saved)
+            || self.content.recovery_requires_write()
     }
 
     /// Observe successful buffer writes independently of edits, undo and failed save attempts.

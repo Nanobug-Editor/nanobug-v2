@@ -17,6 +17,12 @@ pub(crate) struct GridToast {
 }
 
 impl GridToast {
+    /// Compare incoming `text` and `level` with the visible message after display normalization.
+    /// Owners use this to coalesce repeated feedback without replacing its dismissal task.
+    pub(crate) fn matches_message(&self, level: MessageLevel, text: &str) -> bool {
+        self.level == level && self.text == text.replace(['\r', '\n', '\t'], " ")
+    }
+
     /// Show `text` at `level` in `window` through `cx`. Blank text clears the toast.
     /// Call `dismiss` on the owning view after two seconds if this toast is still alive.
     pub(crate) fn show<V: 'static>(

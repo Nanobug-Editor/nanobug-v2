@@ -1,5 +1,7 @@
 # Git 菜单与差异编辑验收记录
 
+> **2026-12-07 复核：未通过完整验收。** 以下保留 0.1.43 的原执行记录；当前 0.1.44 实跑存在回归，部分旧测试断言与新契约脱节，危险写操作等主流程覆盖仍不足。最新结果、逐单缺口和原始失败日志见 [两套方案工单测试复核](Git两套方案工单测试复核.md)，不能继续将本记录理解为所有 AC 已通过。
+
 本记录对应 [完整规格](Git菜单与差异编辑完整改造规格.md)、[33 张执行工单](tickets/git-menu-diff/README.md) 和 [US01–US90 / T01–T32 映射](Git菜单与差异编辑工单拆分方案.md)。功能已实施；自动验证、实际窗口观察和未覆盖的人工设备项分别列出，不能把 helper 测试当成每个菜单动作都做过人工点击。
 
 ## 交付边界
@@ -38,7 +40,7 @@
 
 宿主完整工作区 `cargo test --workspace --locked --offline`：1187 通过，267 项原声明忽略，0 失败。日志 `target/git-menu-workspace-final.log`。忽略的原生/真实 ZIP 用例中，本任务需要的另行执行如下，并非全部 267 项都运行过。
 
-- `native_git_panel_opens_from_leader_without_changing_head`：通过，44.77 秒；真实 ZIP → 隔离安装 → Workspace 原生输入 → Session → 临时仓库。覆盖菜单/剪贴板、多选、签出保存屏障、共享编辑/撤销/保存、原有部分提交/冲突/删除文件、引用导航、焦点及折叠。日志 `target/git-menu-final-native_git_panel_opens_from_leader_without_changing_head.{log,err}`。
+- `native_git_panel_opens_from_leader_without_changing_head`：原记录通过，44.77 秒；真实 ZIP → 隔离安装 → Workspace 原生输入 → Session → 临时仓库。覆盖原有部分提交/冲突/删除文件、引用导航、焦点及折叠。日志 `target/git-menu-final-native_git_panel_opens_from_leader_without_changing_head.{log,err}`。本轮纠正证据归属：菜单/剪贴板、多选、签出保存屏障和共享编辑/撤销/保存由独立的 `native_git_pointer_navigation_survives_cross_pane_clicks` 调用验证，不由此用例执行；其本轮当前包结果为通过，见复核记录。
 - 六项原生 Vim/菜单回归：通过，2.82 秒，日志 `target/git-menu-native_vim_.log`。先前 `git-menu-cascade-final.log` 是修复前的失败，不作为通过证据。
 - 实际 ZIP 本地比较续调用：通过，5.66 秒，日志 `target/git-menu-final-continuation.log`。
 - 后台请求不可借用稍后用户请求的权限、预算耗尽停止、关闭时排空已派发写入：相关真实 Session 回归通过；日志 `git-menu-service-security.log`、`git-menu-drain-regression.log` 及完整工作区日志。

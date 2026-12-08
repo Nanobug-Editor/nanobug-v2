@@ -12,6 +12,7 @@ use nanobug_plugin_sdk::{
 };
 
 mod cache;
+pub(super) mod large;
 
 /// One bounded lane reuses compiled guests and content caches; parsers never attach an LSP.
 #[derive(Default)]

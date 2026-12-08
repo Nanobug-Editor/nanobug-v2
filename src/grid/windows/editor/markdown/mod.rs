@@ -6,6 +6,7 @@ use crate::ui::components::grid_view::GridView;
 mod parser;
 mod render;
 mod source;
+pub(super) use source::BACKGROUND_BYTES;
 mod sync;
 mod publication;
 mod preparation;
@@ -110,6 +111,8 @@ pub(in crate::grid) struct MarkdownCache {
     /// Width-dependent text and background geometry.
     layout: Option<(LayoutKey, Rc<PreviewLayout>)>,
     pending: preparation::Preparation,
+    /// Native glyphs for the visible page and a small scroll overscan only.
+    viewport: render::Viewport,
     publication: Rc<RefCell<publication::Publication>>,
 }
 
@@ -123,6 +126,11 @@ impl MarkdownCache {
     #[cfg(test)]
     pub(in crate::grid) fn displayed_version(&self) -> Option<(u64, u64)> {
         self.publication.borrow().displayed_version()
+    }
+
+    #[cfg(test)]
+    pub(in crate::grid) fn displayed_bytes(&self) -> Option<usize> {
+        self.publication.borrow().displayed_bytes()
     }
 }
 
@@ -239,6 +247,8 @@ pub(in crate::grid) struct MarkdownPreview {
     offset: Pixels,
     /// Shaped content shared by all clipped pieces of the viewport.
     layout: Rc<PreviewLayout>,
+    /// Full navigation geometry remains separate from the bounded paint resource.
+    navigation: Rc<PreviewLayout>,
 }
 
 impl MarkdownPreview {
@@ -296,7 +306,7 @@ impl MarkdownPreview {
 
     /// Resolve a URL `fragment` to the preview scroll offset in logical pixels.
     pub(in crate::grid) fn anchor_top(&self, fragment: &str) -> Option<usize> {
-        self.layout.anchor_top(fragment)
+        self.navigation.anchor_top(fragment)
     }
 }
 
@@ -483,12 +493,15 @@ impl EditorWindow {
             let target = view.scroll.y().target();
             view.scroll.y_mut().request(target, maximum, now);
         }
+        let offset = px(view.scroll.y().position());
+        let frame = cache.viewport.frame(layout, offset, bounds.size.height, window);
         Some(MarkdownPreview {
             document: displayed_key.document,
             publication: cache.publication.clone(),
             bounds,
-            offset: px(view.scroll.y().position()),
-            layout: layout.clone(),
+            offset,
+            layout: frame,
+            navigation: layout.clone(),
         })
     }
 

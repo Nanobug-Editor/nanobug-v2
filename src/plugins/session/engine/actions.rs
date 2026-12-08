@@ -14,6 +14,7 @@ impl Engine {
             Action::HighlightSyntax { project, request, reply } => {
                 self.highlight_syntax(project, request, preview_syntax::Answer::Public(reply));
             }
+            Action::HighlightSnapshot { request, reply } => self.highlight_snapshot(request, reply),
             Action::HighlightPreview {
                 project,
                 document,

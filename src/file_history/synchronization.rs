@@ -83,7 +83,7 @@ impl HistoryObserver {
                 if let Ok(meta) = std::fs::symlink_metadata(&path) {
                     if !meta.is_file()
                         || meta.file_type().is_symlink()
-                        || meta.len() > 16 * 1024 * 1024
+                        || meta.len() > crate::filesystem::MAX_TEXT_FILE_BYTES as u64
                     {
                         continue;
                     }
@@ -135,7 +135,7 @@ impl HistoryObserver {
                         continue;
                     };
                     let observed =
-                        FileObservation::read(normalized_path(&destination), 16 * 1024 * 1024);
+                        FileObservation::read(normalized_path(&destination), crate::filesystem::MAX_TEXT_FILE_BYTES);
                     let result = (|| -> Result<()> {
                         let snapshot = observed.result.map_err(anyhow::Error::msg)?;
                         let bytes = snapshot.bytes.ok_or_else(|| {

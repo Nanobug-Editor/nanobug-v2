@@ -188,6 +188,10 @@ impl EditorWindow {
                 let span = buffer.caret_span(row, line, spacing);
                 span.start / UNITS_PER_COLUMN..span.end.div_ceil(UNITS_PER_COLUMN)
             });
+        // Grow long-line measurements towards the requested viewport instead of rescanning
+        // every off-screen character on each wheel event or caret reveal.
+        let frontier = buffer.scroll.x().target().saturating_add(text.w.saturating_mul(4).max(256))
+            .max(caret.as_ref().map_or(0, |span| span.end.saturating_add(text.w)));
         let extent = match columns {
             ScrollInput::Wheel(_) => {
                 // Keep long visible lines pannable when the caret is on a short line.
@@ -196,17 +200,18 @@ impl EditorWindow {
                 (first..last.min(buffer.vim.doc.display_rows()))
                     .map(|row| buffer.vim.doc.document_row(row))
                     .map(|row| {
-                        buffer.display_columns(
+                        buffer.viewport_columns(
                             row,
                             &buffer.displayed_line(row, composition).0,
                             spacing,
+                            frontier,
                         ) + 1
                     })
                     .max()
             }
             ScrollInput::Reveal | ScrollInput::PositionWithTail(_) => next
                 .zip(line.as_deref())
-                .map(|(row, line)| buffer.display_columns(row, line, spacing) + 1),
+                .map(|(row, line)| buffer.viewport_columns(row, line, spacing, frontier) + 1),
             _ => None,
         };
         let column_delta = buffer

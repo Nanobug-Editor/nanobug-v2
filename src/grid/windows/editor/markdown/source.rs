@@ -6,7 +6,7 @@ use nanobug_plugin_sdk::language::Highlight;
 use nanobug_plugin_sdk::language::SyntaxKind;
 
 use std::{
-    cell::{Ref, RefCell},
+    cell::{Cell, Ref, RefCell},
     ops::Range,
     sync::{Arc, Mutex},
 };
@@ -17,10 +17,12 @@ pub(in crate::grid::windows::editor) struct MarkdownSource {
     cache: RefCell<SourceMarkup>,
     pending: Arc<Mutex<ParseJob>>,
     preview: RefCell<Option<((u64, u64), Arc<super::parser::Markdown>)>>,
+    /// Syntax completion only invalidates wrapping when list indentation actually changed.
+    layout_changed: Cell<bool>,
 }
 
 /// Short sources retain the immediate path; large sources have at most one running parse per view.
-pub(super) const BACKGROUND_BYTES: usize = 64 * 1024;
+pub(in crate::grid::windows::editor) const BACKGROUND_BYTES: usize = 64 * 1024;
 
 #[derive(Default)]
 struct ParseJob {
@@ -75,7 +77,21 @@ impl MarkdownSource {
             let mut markup = if doc.text.len() < BACKGROUND_BYTES {
                 parse(&doc.text)
             } else {
-                SourceMarkup::default()
+                let previous = self.cache.borrow();
+                let mut markup = SourceMarkup::default();
+                if let Some((opening, revision)) = previous.version
+                    && opening == doc.opening
+                    && let Some((range, inserted)) = doc.replacement_since(revision)
+                {
+                    // Preserve unaffected hanging indents while a fresh parse runs.
+                    // The body at an insertion boundary still starts before the inserted text.
+                    markup.list_bodies = previous.list_bodies.iter().filter_map(|&byte| {
+                        if byte <= range.start { Some(byte) }
+                        else if byte >= range.end { Some(byte - range.len() + inserted) }
+                        else { None }
+                    }).collect();
+                }
+                markup
             };
             markup.version = version;
             self.cache.replace(markup);
@@ -105,6 +121,7 @@ impl MarkdownSource {
             && parsed_version == version
         {
             markup.version = Some(version);
+            self.layout_changed.set(self.cache.borrow().list_bodies != markup.list_bodies);
             self.cache.replace(markup);
             self.preview.replace(Some((version, preview)));
             changed = true;
@@ -141,6 +158,11 @@ impl MarkdownSource {
         })
         .detach();
         changed
+    }
+
+    /// Consume an indentation change without discarding a row map for syntax-only results.
+    pub(in crate::grid::windows::editor) fn take_layout_changed(&self) -> bool {
+        self.layout_changed.replace(false)
     }
 
     /// Share the already parsed preview without cloning its blocks on zoom or scroll.

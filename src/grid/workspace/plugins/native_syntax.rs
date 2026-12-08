@@ -146,9 +146,7 @@ impl Workspace {
             if self.plugins.native_syntax.pending.contains_key(&stamp.pane) {
                 continue;
             }
-            if let Some(panel) = self.native_overlay_mut() {
-                panel.apply_syntax(&stamp.pane, None);
-            }
+            // Retain already colored rows while the next viewport is being parsed in the background.
             let requested = stamp.clone();
             let source = source.clone();
             let task = cx.spawn_in(window, async move |view, cx| {
@@ -179,7 +177,9 @@ impl Workspace {
                         SyntaxStatus::Ready | SyntaxStatus::Unavailable | SyntaxStatus::TooLarge
                     );
                     let notice = match status {
-                        SyntaxStatus::Unavailable => Some("没有可用的语法高亮提供者".to_owned()),
+                        // Plain text and uninstalled languages are normal preview states;
+                        // background highlighting must not warn whenever they are reopened.
+                        SyntaxStatus::Unavailable => None,
                         SyntaxStatus::TooLarge => {
                             Some("文件超过语法高亮预算，仍可浏览差异".to_owned())
                         }
@@ -277,7 +277,12 @@ impl Workspace {
                 revision: stamp.version.1,
                 text: String::new(),
             };
-            let _ = reply.try_send(SyntaxResponse::empty(&document, SyntaxStatus::TooLarge));
+            let request = panel.syntax_snapshot(stamp)?;
+            if let Err(error) = self.plugins.session.as_ref()?.highlight_snapshot(request, reply.clone()) {
+                let mut response = SyntaxResponse::empty(&document, SyntaxStatus::Failed);
+                response.message = Some(error.to_string());
+                let _ = reply.try_send(response);
+            }
             return Some(receiver);
         }
         let document = panel.syntax_document(&stamp.pane)?;

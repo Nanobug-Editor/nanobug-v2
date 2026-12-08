@@ -1,6 +1,7 @@
 //! Shared, bounded Tree-sitter parsing in its own worker role.
 
 mod highlight;
+mod viewport;
 use crate::Output;
 use nanobug_plugin_sdk::language::HIGHLIGHT_QUERY_PREFIX;
 use nanobug_plugin_sdk::{
@@ -43,6 +44,7 @@ enum Projection<'a> {
 /// Reuse parse results for the same document version and grammar.
 pub(super) fn serve(mut input: impl BufRead, output: Output) -> anyhow::Result<()> {
     let mut syntax = Syntax::default();
+    let mut viewports = viewport::Viewports::default();
     while let Some(request) = receive(&mut input)? {
         let (id, result) = match request {
             Request::Parse {
@@ -64,6 +66,8 @@ pub(super) fn serve(mut input: impl BufRead, output: Output) -> anyhow::Result<(
                 language,
                 document,
             } => (id, syntax.run(language, &document, Projection::Selection)),
+            Request::SyntaxViewport { id, language, path, opening, revision, ranges } =>
+                (id, viewports.query(&mut syntax.parser, path, language, opening, revision, ranges)),
             _ => anyhow::bail!("unexpected syntax request"),
         };
         match result {
@@ -382,7 +386,14 @@ fn query_captures(
     limit: usize,
     deadline: Instant,
 ) -> (Vec<Capture>, bool) {
+    query_captures_in(query, root, bytes, offset, limit, deadline, 0..bytes.len())
+}
+
+/// Restrict query traversal without discarding the enclosing lexical tree/context.
+fn query_captures_in(query: &Query, root: Node<'_>, bytes: &[u8], offset: usize,
+    limit: usize, deadline: Instant, range: Range<usize>) -> (Vec<Capture>, bool) {
     let mut cursor = QueryCursor::new();
+    cursor.set_byte_range(range);
     cursor.set_match_limit(128);
     let mut progress = |_: &tree_sitter::QueryCursorState| {
         if Instant::now() < deadline {

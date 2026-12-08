@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 #[path = "git_loading/working_navigation.rs"]
 mod working_navigation;
+#[path = "git_loading/large_snapshots.rs"]
+mod large_snapshots;
 
 /// The currently selected ZIP supplies its own version, so the regression survives package updates.
 pub(super) fn install_current_git(session: &Session) -> String {

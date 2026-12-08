@@ -16,59 +16,82 @@ use std::{ops::Range, sync::Arc};
 /// Immutable display rows plus a direct source-line index, rebuilt only when presentation/folds change.
 #[derive(PartialEq, Eq)]
 pub(super) struct NativeRows {
-    rows: Vec<Option<usize>>,
-    source: Vec<usize>,
+    runs: Vec<(Range<usize>, Option<usize>)>,
+    source: Vec<(Range<usize>, Range<usize>)>,
+    /// Older plugins may publish reordered/duplicate dense rows; preserve first-occurrence semantics.
+    legacy_reverse: Option<Vec<usize>>,
+    hidden: Vec<Range<usize>>,
+    count: usize,
+    lines: usize,
     /// Contiguous placeholder runs allow nearest-text lookup without walking a large deleted block.
     gaps: Vec<Range<usize>>,
 }
 
 impl NativeRows {
     /// Project `base` through sorted `hidden` physical ranges for a document with `lines` source rows.
-    fn new(base: &[Option<usize>], hidden: &[Range<usize>], lines: usize) -> Self {
-        let mut source = vec![usize::MAX; lines];
-        let mut rows = Vec::with_capacity(base.len().saturating_sub(hidden.iter().map(Range::len).sum::<usize>()));
-        let mut gaps: Vec<Range<usize>> = Vec::new();
-        for &line in base {
-            if let Some(line) = line {
-                let index = hidden.partition_point(|range| range.end <= line);
-                if hidden.get(index).is_some_and(|range| range.contains(&line)) { continue; }
-                if let Some(slot) = source.get_mut(line) && *slot == usize::MAX { *slot = rows.len(); }
+    fn new(base: &[Option<usize>], spans: &[nanobug_plugin_sdk::panel::TextRowSpan], hidden: &[Range<usize>], lines: usize) -> Self {
+        let mut result=Self{runs:Vec::new(),source:Vec::new(),legacy_reverse:None,hidden:hidden.to_vec(),count:0,lines,gaps:Vec::new()};
+        let mut append=|start:Option<usize>,len:usize|{
+            if len==0{return;}
+            if let Some(start)=start{
+                if start >= lines { result.push(None,len); return; }
+                let end=(start+len).min(lines);let mut cursor=start;
+                for range in hidden.iter().skip(hidden.partition_point(|range|range.end<=start)).take_while(|range|range.start<end){
+                    if cursor<range.start{result.push(Some(cursor),range.start.min(end)-cursor);}
+                    cursor=range.end.max(cursor);
+                }
+                if cursor<end{result.push(Some(cursor),end-cursor);}
+                if start+len>end{result.push(None,start+len-end);}
+            }else{result.push(None,len);}
+        };
+        if spans.is_empty(){for line in base{append(*line,1);}}else{for span in spans{append(span.start,span.len);}}
+        if spans.is_empty() && result.source.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
+            let mut reverse=vec![result.count;lines];
+            for (physical,visual) in &result.source {
+                for (line,row) in physical.clone().zip(visual.clone()) { reverse[line]=reverse[line].min(row); }
             }
-            if line.is_none_or(|line| line >= lines) {
-                let index = rows.len();
-                if let Some(gap) = gaps.last_mut().filter(|gap| gap.end == index) {
-                    gap.end += 1;
-                } else { gaps.push(index..index + 1); }
-            }
-            rows.push(line);
+            result.legacy_reverse=Some(reverse);
         }
-        for range in hidden {
-            let header = range.start.checked_sub(1).and_then(|line| source.get(line)).copied().unwrap_or(usize::MAX);
-            for slot in &mut source[range.start.min(lines)..range.end.min(lines)] { *slot = header; }
-        }
-        for slot in &mut source { if *slot == usize::MAX { *slot = rows.len(); } }
-        Self { rows, source, gaps }
+        result
+    }
+
+    /// Merge contiguous source/display runs once, rather than storing one slot per source line.
+    fn push(&mut self,start:Option<usize>,len:usize){
+        let rows=self.count..self.count+len;
+        if let Some((previous,source))=self.runs.last_mut().filter(|(previous,source)|match (*source,start){(Some(a),Some(b))=>a+previous.len()==b,(None,None)=>true,_=>false}){previous.end=rows.end;let _=source;}
+        else{self.runs.push((rows.clone(),start));}
+        if let Some(start)=start{
+            if let Some((physical,visual))=self.source.last_mut().filter(|(physical,visual)|physical.end==start&&visual.end==rows.start){physical.end+=len;visual.end+=len;}
+            else{self.source.push((start..start+len,rows.clone()));}
+        }else if let Some(gap)=self.gaps.last_mut().filter(|gap|gap.end==rows.start){gap.end=rows.end;}else{self.gaps.push(rows);}
+        self.count+=len;
+    }
+    pub(super) fn len(&self)->usize{self.count}
+    pub(super) fn is_empty(&self)->bool{self.count==0}
+    pub(super) fn get(&self,row:usize)->Option<Option<usize>>{
+        let (range,start)=self.runs.get(self.runs.partition_point(|(range,_)|range.end<=row))?;
+        Some(start.map(|start|start+row-range.start))
     }
 
     /// Locate a physical `line`, including lines hidden under a visible fold header.
-    pub(super) fn first_row(&self, line: usize) -> usize { self.source.get(line).copied().unwrap_or(self.rows.len()) }
+    pub(super) fn first_row(&self, mut line: usize) -> usize {
+        if let Some(hidden)=self.hidden.get(self.hidden.partition_point(|range|range.end<=line)).filter(|range|range.contains(&line)){line=hidden.start.saturating_sub(1);}
+        if let Some(reverse)=&self.legacy_reverse { return reverse.get(line).copied().unwrap_or(self.count); }
+        self.source.get(self.source.partition_point(|(range,_)|range.end<=line)).filter(|(range,_)|range.contains(&line)).map_or(self.count,|(range,rows)|rows.start+line-range.start)
+    }
 
     /// Resolve a display row to its nearest real row; equal distances prefer the preceding line.
     pub(super) fn nearest_text_row(&self, index: usize) -> Option<usize> {
-        let index = index.min(self.rows.len().checked_sub(1)?);
+        let index = index.min(self.count.checked_sub(1)?);
         let gap = self.gaps.get(self.gaps.partition_point(|gap| gap.end <= index));
         let Some(gap) = gap.filter(|gap| gap.contains(&index)) else { return Some(index); };
-        match (gap.start.checked_sub(1), (gap.end < self.rows.len()).then_some(gap.end)) {
+        match (gap.start.checked_sub(1), (gap.end < self.count).then_some(gap.end)) {
             (Some(before), Some(after)) => Some(if index - before <= after - index { before } else { after }),
             (before, after) => before.or(after),
         }
     }
 }
 
-impl std::ops::Deref for NativeRows {
-    type Target = [Option<usize>];
-    fn deref(&self) -> &Self::Target { &self.rows }
-}
 
 /// 窗口持有的共享行映射与装饰；滚动组协调仍属于工作区。
 pub(super) struct NativePresentation {
@@ -79,6 +102,7 @@ pub(super) struct NativePresentation {
     pub(super) rows: Arc<NativeRows>,
     /// Full alignment remains available when folds are reopened, without querying the guest.
     base_rows: Arc<[Option<usize>]>,
+    base_spans: Arc<[nanobug_plugin_sdk::panel::TextRowSpan]>,
     /// Last document folding geometry used to build the immutable projection.
     hidden: Vec<Range<usize>>,
     /// Only opted-in comparison panes expose host-owned unchanged-region folds.
@@ -87,6 +111,23 @@ pub(super) struct NativePresentation {
 }
 
 impl EditorWindow {
+    /// Coarse display buckets amortize viewport syntax requests; folded gaps keep physical context.
+    pub(in crate::grid) fn comparison_syntax_ranges(&self) -> Vec<Range<usize>> {
+        let doc = &self.vim().doc;
+        let first = (self.buffer().scroll.y().target() / 128 * 128).saturating_sub(128);
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for row in first..first.saturating_add(512) {
+            let line = match &self.native_presentation {
+                Some(view) if !view.rows.is_empty() => view.rows.get(row).flatten(),
+                _ => (row < doc.starts.len()).then_some(row),
+            };
+            let Some(line) = line.filter(|line| *line < doc.starts.len()) else { continue; };
+            let range = doc.starts[line]..doc.starts.get(line + 1).copied().unwrap_or(doc.text.len());
+            if let Some(previous) = ranges.last_mut().filter(|previous| previous.end == range.start) { previous.end = range.end; }
+            else if !range.is_empty() { ranges.push(range); }
+        }
+        ranges
+    }
     /// Locate a source line in the live aligned/folded projection for adjacent hunk controls.
     pub(in crate::grid) fn comparison_line_row(&self,line:usize)->usize {
         self.native_presentation.as_ref().map_or_else(||self.vim().doc.display_row(line),|view|view.rows.first_row(line))
@@ -127,25 +168,27 @@ impl EditorWindow {
         let hidden = if fold_unchanged { doc.hidden_rows().to_vec() } else { Vec::new() };
         let active = presentation.soft_wrap
             || !presentation.rows.is_empty()
+            || !presentation.row_spans.is_empty()
             || !presentation.marks.is_empty()
             || presentation.scroll_group.is_some()
             || !matches!(presentation.gutter, GutterSide::Left);
         // A resolved plugin publication may repeat full text/presentation for a checkbox update.
         // Preserve the projection identity so native scrolling and paint caches remain reusable.
         let previous = self.native_presentation.take();
-        let comparison = !presentation.rows.is_empty() || !presentation.marks.is_empty() || presentation.scroll_group.is_some();
-        let soft_wrap = presentation.soft_wrap && presentation.rows.is_empty() && presentation.scroll_group.is_none();
-        let same_base = previous.as_ref().is_some_and(|view| view.base_rows.as_ref() == presentation.rows);
+        let comparison = !presentation.rows.is_empty() || !presentation.row_spans.is_empty() || !presentation.marks.is_empty() || presentation.scroll_group.is_some();
+        let soft_wrap = presentation.soft_wrap && presentation.rows.is_empty() && presentation.row_spans.is_empty() && presentation.scroll_group.is_none();
+        let same_base = previous.as_ref().is_some_and(|view| view.base_rows.as_ref() == presentation.rows && view.base_spans.as_ref()==presentation.row_spans);
         let same = previous.as_ref().is_some_and(|view| active && same_base
             && view.gutter == presentation.gutter && view.soft_wrap == soft_wrap
             && view.comparison == comparison && view.marks == presentation.marks
             && view.fold_unchanged == fold_unchanged && view.hidden == hidden
-            && view.rows.source.len() == doc.starts.len());
+            && view.rows.lines == doc.starts.len());
         if !(same || previous.is_none() && !active) { self.projection_generation += 1; }
         self.native_presentation = active.then(|| {
             let rows = previous.as_ref().filter(|view| same_base && view.hidden == hidden
-                && view.rows.source.len() == doc.starts.len()).map(|view| view.rows.clone())
-                .unwrap_or_else(|| Arc::new(NativeRows::new(&presentation.rows, &hidden, doc.starts.len())));
+                && view.rows.lines == doc.starts.len()).map(|view| view.rows.clone())
+                .unwrap_or_else(|| Arc::new(NativeRows::new(&presentation.rows, &presentation.row_spans, &hidden, doc.starts.len())));
+            let base_spans=if same_base{previous.as_ref().unwrap().base_spans.clone()}else{presentation.row_spans.into()};
             let base_rows: Arc<[Option<usize>]> = if same_base { previous.unwrap().base_rows } else { presentation.rows.into() };
             NativePresentation {
                 comparison,
@@ -153,6 +196,7 @@ impl EditorWindow {
                 soft_wrap,
                 rows,
                 base_rows,
+                base_spans,
                 hidden,
                 fold_unchanged,
                 marks: presentation.marks,
@@ -192,7 +236,7 @@ impl EditorWindow {
         if view.fold_unchanged && view.hidden != doc.hidden_rows() {
             self.projection_generation += 1;
             view.hidden = doc.hidden_rows().to_vec();
-            view.rows = Arc::new(NativeRows::new(&view.base_rows, &view.hidden, doc.starts.len()));
+            view.rows = Arc::new(NativeRows::new(&view.base_rows, &view.base_spans, &view.hidden, doc.starts.len()));
         }
     }
 
@@ -220,7 +264,7 @@ impl EditorWindow {
     /// cannot give paired panes different text widths; ordinary editors use their source count.
     pub(super) fn line_number_rows(&self) -> usize {
         self.vim().line_count().max(
-            self.native_presentation.as_ref().map_or(0, |view| view.base_rows.len()),
+            self.native_presentation.as_ref().map_or(0, |view| if view.base_spans.is_empty(){view.base_rows.len()}else{view.base_spans.iter().map(|span|span.len).sum()}),
         )
     }
 
@@ -308,13 +352,15 @@ impl EditorWindow {
         let map = VisualRows::projected(&buffer.vim.doc, projection);
         let first = buffer.scroll.y().first_cell();
         let end = (first + text.h + 1).min(map.len());
+        let frontier=buffer.scroll.x().target().saturating_add(text.w.saturating_mul(4).max(256));
         let extent = (first..end)
             .filter_map(|row| map.row(row))
             .map(|row| {
-                buffer.display_columns(
+                buffer.viewport_columns(
                     row.line,
                     &buffer.displayed_line(row.line, composition).0,
                     spacing,
+                    frontier,
                 ) + 1
             })
             .max();
@@ -322,7 +368,7 @@ impl EditorWindow {
             Some(
                 extent
                     .unwrap_or(0)
-                    .max(buffer.display_columns(line, &displayed, spacing) + 1),
+                    .max(buffer.viewport_columns(line, &displayed, spacing, frontier) + 1),
             )
         } else {
             extent
@@ -353,6 +399,41 @@ mod tests {
     use gpui::{FontId, NoopTextSystem, point, px};
     use nanobug::{animation::scroll::ScrollInput, document::Document};
     use nanobug_plugin_sdk::panel::ChangeKind;
+
+    #[test]
+    fn comparison_long_lines_measure_and_paint_only_the_viewport() {
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0),16.,9.);
+        let mut editor = EditorWindow::read_only(Document::new(&"ab\t中文".repeat(500_000)));
+        editor.set_native_presentation(TextPresentation{rows:vec![Some(0)],scroll_group:Some("long".into()),..Default::default()});
+        let area=Rect {w:80,h:12,..Default::default()};
+        let started=std::time::Instant::now();
+        for tick in 0..80 {
+            editor.track_view(area,true,&spacing,[ScrollInput::Advance,ScrollInput::Wheel(if tick<40{8}else{-8})],tick as f64*0.02);
+            let context=WindowFrame {area,selected:true,modal_open:false,controls_hovered:false,spacing:&spacing};
+            let _=editor.frames(context,80,editor.register.input_mappings());
+        }
+        assert!(started.elapsed()<std::time::Duration::from_secs(2),"long line redraw: {:?}",started.elapsed());
+        eprintln!("80 frames with a 4.5 MiB Unicode/tab line: {:?}",started.elapsed());
+        editor.buffers[editor.active].vim.doc.cursor=editor.vim().doc.text.len()-3;
+        editor.track_view(area,true,&spacing,[ScrollInput::Reveal;2],2.);
+        assert!(editor.buffer().scroll.x().target()>1_000_000,"revealing a late caret must extend the lazy horizontal frontier");
+        let started=std::time::Instant::now();
+        for tick in 0..80 {
+            editor.track_view(area,true,&spacing,[ScrollInput::Advance;2],2.+tick as f64*0.02);
+            let context=WindowFrame {area,selected:true,modal_open:false,controls_hovered:false,spacing:&spacing};
+            let _=editor.frames(context,80,editor.register.input_mappings());
+        }
+        assert!(started.elapsed()<std::time::Duration::from_secs(2),"long line end-caret redraw: {:?}",started.elapsed());
+        eprintln!("80 frames at the end of a 4.5 MiB line: {:?}",started.elapsed());
+    }
+
+    #[test]
+    fn legacy_reordered_projection_keeps_first_physical_occurrence() {
+        let rows=NativeRows::new(&[Some(2),Some(0),Some(1),Some(0)],&[],&[],3);
+        assert_eq!(rows.first_row(0),1);
+        assert_eq!(rows.first_row(1),2);
+        assert_eq!(rows.first_row(2),0);
+    }
 
     /// A huge removed block resolves to its two real boundaries without scanning its empty rows.
     #[test]

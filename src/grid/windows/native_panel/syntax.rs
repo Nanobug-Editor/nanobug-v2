@@ -13,6 +13,8 @@ pub(in crate::grid) struct NativeSyntaxStamp {
     pub(in crate::grid) version: (u64, u64),
     pub(in crate::grid) filetype: Option<String>,
     pub(in crate::grid) bytes: usize,
+    /// Large-source viewport buckets; small providers retain their existing whole-document contract.
+    pub(in crate::grid) ranges: Vec<std::ops::Range<usize>>,
 }
 
 impl NativePanel {
@@ -32,9 +34,19 @@ impl NativePanel {
                     version: (doc.opening, doc.revision),
                     filetype: syntax_filetype(&self.frame, &pane.id),
                     bytes: doc.text.len(),
+                    ranges: if doc.text.len() > nanobug_plugin_sdk::syntax::MAX_TEXT_BYTES { editor.comparison_syntax_ranges() } else { Vec::new() },
                 })
             })
             .collect()
+    }
+
+    /// Pin native source bytes in O(1) for background syntax; no UI-thread full text clone.
+    pub(in crate::grid) fn syntax_snapshot(&self, stamp: &NativeSyntaxStamp) -> Option<nanobug::plugins::session::SnapshotSyntax> {
+        let doc = &self.panes.get(&stamp.pane)?.editor.as_ref()?.vim().doc;
+        ((doc.opening, doc.revision) == stamp.version).then(|| nanobug::plugins::session::SnapshotSyntax {
+            source: doc.content_snapshot(), path: Some(stamp.path.clone()), opening: doc.opening,
+            filetype: stamp.filetype.clone(), ranges: stamp.ranges.clone(),
+        })
     }
 
     /// Capture the live local editor only when the caller needs a new syntax request.

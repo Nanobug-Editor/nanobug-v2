@@ -198,7 +198,7 @@ impl FileMonitor {
     }
 
     /// Schedule demanded paths and return completed reads, each with its original request epoch.
-    /// Retain at most min(byte_limit, 16 MiB) per file and 32 MiB per publication. `force` queues rechecks.
+    /// Retain at most min(byte_limit, 64 MiB) per file and 128 MiB per publication. `force` queues rechecks.
     pub fn observe(
         &mut self,
         paths: &[PathBuf],
@@ -405,8 +405,8 @@ impl FileMonitor {
         // Drain before adding new work so a slow target does not delay other completed reads.
         let mut retained = 0usize;
         for _ in 0..32 {
-            // Each worker retains at most 16 MiB, so reserving one slot caps a publication at 32 MiB.
-            if retained > 16 * 1024 * 1024 {
+            // Reserve one maximum-size file; the batch can never exceed two text snapshots.
+            if retained > crate::filesystem::MAX_TEXT_FILE_BYTES {
                 break;
             }
             let Some(done) = self.readers.take() else {
@@ -506,7 +506,7 @@ impl FileMonitor {
             self.readers.submit(super::reader::Request {
                 target,
                 epoch: self.request,
-                bytes: byte_limit.min(16 * 1024 * 1024),
+                bytes: byte_limit.min(crate::filesystem::MAX_TEXT_FILE_BYTES),
                 force,
             });
         }

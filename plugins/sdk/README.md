@@ -1,6 +1,8 @@
 # Nanobug 插件 SDK
 
-当前原生面板契约为 `native-panel-2026-12-06-2`：共享本地文档绑定、保存后的仓库工具调用、内置目录选择／打开项目，以及有界的显式用户服务续发。菜单使用 `Panel.context_menu` 固定目标，适用性回包只更新条目；宿主和插件复用公共 `GridMenu`。旧契约继续兼容。完整接口、权限与期限见[原生面板](../../docs/ui_components/native_panel.md)。
+当前原生面板契约为 `native-panel-2026-12-08-1`：新增宿主完整大文件快照和紧凑行区间，保留共享本地文档、保存后仓库工具、目录选择／打开项目及有界服务续发。菜单使用 `Panel.context_menu` 固定目标；宿主和插件复用公共 `GridMenu`。旧契约继续兼容，详见[原生面板](../../docs/ui_components/native_panel.md)。
+
+大文件使用 `Service::CaptureComparison { tool, args, stdin, pair_pointer }`，由已授权原生工具输出 JSON 中指定的比较对象（含 `new.text`、`old.text` 和可选二进制标记）。宿主取走完整原文、计算全局差异，将正文替换为空并返回 `comparison` 授权句柄、`change_runs` 紧凑变化元数据。工具及项目执行权限与普通调用一致。使用 `TextDocument.snapshot` 引用左右来源，或为宿主内已有文本调用 `comparison::two_way_async`；生命周期、限制和后台更新约定见 [Comparison](../../docs/ui_components/comparison.md)。
 
 原生面板 `native-panel-2026-12-05-4` 的 `Panel.metadata_actions` 声明仅需导航上下文的动作。宿主保留焦点、文档身份／版本、选中行范围，省略完整正文；键盘、按钮、菜单使用同一规则，文本变更通知不受影响。关闭等动作应声明此策略，避免每次按键重传大文件。详见 [原生面板](../../docs/ui_components/native_panel.md)。
 

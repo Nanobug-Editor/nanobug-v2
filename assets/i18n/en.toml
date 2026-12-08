@@ -336,7 +336,7 @@ duplicate_draft = "This file has multiple drafts. Review them individually."
 
 [document]
 not_a_file = "Not a file: {path}"
-file_too_large = "Text files are limited to 16 MiB"
+file_too_large = "Text files are limited to 64 MiB"
 read_failed = "Could not read {path}"
 requires_utf8 = "Only UTF-8 text files are supported"
 binary_file = "This file contains binary data"

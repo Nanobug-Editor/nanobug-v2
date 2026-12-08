@@ -110,6 +110,15 @@ pub fn two_way(
     compose(vec![(new, new_presentation), (old, old_presentation)])
 }
 
+/// Show both panes immediately; the host aligns the complete snapshots in the shared background service.
+pub fn two_way_async(new: ComparisonPane, old: ComparisonPane, scroll_group: &str) -> ComparisonView {
+    let mut view = two_way(new, old, &[], scroll_group);
+    for pane in &mut view.panes {
+        if let Content::Text { document } = &mut pane.content { document.presentation.host_compare = true; }
+    }
+    view
+}
+
 /// Reproject a live local document against an immutable version without copying either source.
 pub fn two_way_presentations(new:&str,old:&str,group:&str)->[TextPresentation;2]{
     let (rows,_)=nanobug_comparison::align(old,new);
@@ -221,6 +230,8 @@ fn presentation(
         }
     }
     TextPresentation {
+        row_spans: Vec::new(),
+        host_compare: false,
         annotations:None,
         gutter,
         soft_wrap: false,
@@ -229,6 +240,23 @@ fn presentation(
         scroll_group: Some(scroll_group.into()),
         unchanged_folding: None,
     }
+}
+
+/// Describe a complete global comparison using spans rather than one mapping item per source line.
+pub fn compact_presentations(comparison:&nanobug_comparison::CompactComparison, group:&str)->[TextPresentation;2]{
+    [true,false].map(|new|{
+        let mut view=TextPresentation{host_compare:true,gutter:if new{GutterSide::Right}else{GutterSide::Left},scroll_group:Some(group.into()),..Default::default()};
+        for span in comparison.spans(){
+            let source=if new{&span.new}else{&span.old};
+            let kind=color_role(span.kind);
+            if !source.is_empty(){
+                view.row_spans.push(crate::panel::TextRowSpan{len:source.len(),start:Some(source.start),kind});
+                if let Some(kind)=kind{view.marks.push(LineMark{start:source.start,end:source.end,kind});}
+            }
+            if source.len()<span.rows.len(){view.row_spans.push(crate::panel::TextRowSpan{len:span.rows.len()-source.len(),start:None,kind});}
+        }
+        view
+    })
 }
 
 /// Translate a renderer-independent `difference` to the host theme, leaving equal lines plain.

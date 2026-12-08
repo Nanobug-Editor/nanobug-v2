@@ -14,6 +14,10 @@ pub use history::{HistoryOperation, OperationHistory, PreparedHistory};
 use std::path::{Path, PathBuf};
 pub use transfer::{FileTransfers, TransferKind, move_exclusive};
 
+/// Shared ceiling for complete editable UTF-8 files and their recoverable disk snapshots.
+/// Readers must reject oversized content rather than silently keeping a truncated prefix.
+pub const MAX_TEXT_FILE_BYTES: usize = 64 * 1024 * 1024;
+
 /// A visible filesystem change that open documents and listings must reconcile.
 pub struct PathChange {
     /// Previous path, or a created path whose cached document is stale.

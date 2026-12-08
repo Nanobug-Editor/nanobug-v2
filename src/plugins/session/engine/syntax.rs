@@ -7,6 +7,19 @@ pub(super) struct Syntax {
 }
 
 impl Syntax {
+    /// Only the host can submit private snapshot paths; guests never obtain filesystem access.
+    pub(super) fn viewport(&mut self, id: u64, language: String, path: PathBuf,
+        opening: u64, revision: u64, ranges: Vec<nanobug_plugin_sdk::language::ByteRange>) -> anyhow::Result<serde_json::Value> {
+        if self.worker.is_none() { self.worker = Some(Worker::start("syntax", None)?); }
+        let worker = self.worker.as_ref().unwrap();
+        let result = worker.post(Request::SyntaxViewport { id, language, path, opening, revision, ranges })
+            .and_then(|()| worker.wait(Duration::from_secs(7)));
+        match result {
+            Ok(Reply::Parsed { id: actual, value }) if actual == id => Ok(value),
+            Ok(Reply::Error { id: actual, message, .. }) if actual == id => anyhow::bail!(message),
+            _ => { self.worker.take(); anyhow::bail!("Large syntax worker stopped") }
+        }
+    }
     pub(super) fn parse(
         &mut self,
         id: u64,

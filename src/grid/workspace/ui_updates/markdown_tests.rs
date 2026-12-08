@@ -14,9 +14,12 @@ fn native_large_markdown_prepares_latest_revision_without_followup_input() -> Re
     let project = temp.path().join("workspace");
     fs::create_dir(&project)?;
     let path = project.join("README.md");
-    let source =
-        "# 中文 heading\n\nA **styled** paragraph with [anchor](#中文-heading) and Unicode 🙂.\n\n"
-            .repeat(1600);
+    // Reuse a real corpus through the same preview publication path while
+    // keeping all edits inside the temporary workspace.
+    let source = match std::env::var_os("NANOBUG_MARKDOWN_STRESS_SOURCE") {
+        Some(path) => fs::read_to_string(path)?,
+        None => "# 中文 heading\n\nA **styled** paragraph with [anchor](#中文-heading) and Unicode 🙂.\n\n".repeat(1600),
+    };
     fs::write(&path, &source)?;
     let plain = project.join("plain.txt");
     fs::write(&plain, "plain")?;
@@ -46,7 +49,12 @@ fn native_large_markdown_prepares_latest_revision_without_followup_input() -> Re
                     handle.update(app, |ws, window, cx| {
                         let start = Instant::now();
                         ws.projects.active_mut().editor.edit(|vim, _| {
-                            vim.doc.replace(2..2, &format!("rev{step} "), true);
+                            match step {
+                                0 => vim.doc.replace(2..2, "revision ", true),
+                                1 => vim.doc.replace(2..2, "\ninserted row\n", true),
+                                2 => vim.doc.replace(2..16, "joined ", true),
+                                _ => vim.doc.replace(2..2, "latest ", true),
+                            }
                             nanobug::vim::Action::None
                         });
                         ws.sync(window, cx);
@@ -65,26 +73,28 @@ fn native_large_markdown_prepares_latest_revision_without_followup_input() -> Re
                         app.background_executor()
                             .timer(Duration::from_millis(20))
                             .await;
-                        let ready = app.update(|app| {
+                        let (preview_version, source_stamp) = app.update(|app| {
                             handle.update(app, |ws, _, cx| {
-                                ws.markdown_cache.displayed_version() == Some(expected)
-                                    && ws
-                                        .editor_panels
+                                (
+                                    ws.markdown_cache.displayed_version(),
+                                    ws.editor_panels
                                         .text
                                         .read(cx)
                                         .presented_document()
-                                        .is_some_and(|stamp| {
-                                            stamp.syntax > 0
-                                                && (stamp.opening, stamp.revision) == expected
-                                        })
+                                        .map(|stamp| (stamp.opening, stamp.revision, stamp.syntax)),
+                                )
                             })
                         })?;
+                        let ready = preview_version == Some(expected)
+                            && source_stamp.is_some_and(|(opening, revision, syntax)| {
+                                syntax > 0 && (opening, revision) == expected
+                            });
                         if ready {
                             break;
                         }
                         ensure!(
                             Instant::now() < deadline,
-                            "large source and preview did not repaint the newest revision while idle"
+                            "large source and preview did not repaint the newest revision while idle: expected={expected:?}, preview={preview_version:?}, source={source_stamp:?}"
                         );
                     }
                     let before =
@@ -112,6 +122,24 @@ fn native_large_markdown_prepares_latest_revision_without_followup_input() -> Re
             eprintln!(
                 "LARGE_MARKDOWN_LOCAL_SYNC_MS={samples:?}; background parse/layout excluded, not pixel latency"
             );
+            ensure!(samples.iter().all(|ms| *ms < 250.),
+                "local Markdown edits stalled the UI thread: {samples:?}");
+            // Visit distant pages and reverse direction through the actual smooth-scroll path.
+            // Complete source navigation stays available while published native glyphs stay bounded.
+            for target in [40_000, 90_000, 10_000, usize::MAX, 0] {
+                app.update(|app| handle.update(app, |ws, window, cx| {
+                    ws.scroll_markdown_preview(nanobug::animation::scroll::ScrollInput::Position(target), window, cx);
+                }))?;
+                app.background_executor().timer(Duration::from_millis(250)).await;
+                app.update(|app| handle.update(app, |ws, _, _| -> Result<()> {
+                    let bytes = ws.markdown_cache.displayed_bytes()
+                        .ok_or_else(|| anyhow::anyhow!("preview disappeared on scroll"))?;
+                    ensure!(bytes > 0 && bytes < 2 * 1024 * 1024,
+                        "preview published unbounded glyph data: {bytes}");
+                    ensure!(ws.markdown_cache.take_error().is_none());
+                    Ok(())
+                }))??;
+            }
             app.update(|app| {
                 handle.update(app, |ws, window, cx| {
                     ws.open(plain, window, cx);

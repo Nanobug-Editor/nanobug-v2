@@ -2,6 +2,8 @@
 
 mod anchors;
 mod images;
+mod viewport;
+pub(super) use viewport::Viewport;
 
 use super::parser::{
     AlignedText, Alignment, Block, ImageSize, ImageWidth, Inline, InlineStyle, LocatedBlock,
@@ -28,6 +30,8 @@ use unicode_width::UnicodeWidthChar;
 
 /// Retained native shapes, positions and hit regions for a single preview width.
 pub(in crate::grid::windows::editor) struct PreviewLayout {
+    /// Large documents retain measured text, not a native glyph array for every line.
+    deferred: Vec<viewport::TextPlan>,
     /// Paint-only rules, code backgrounds and table bands in document order.
     decorations: Vec<Decoration>,
     /// Text in ascending vertical order, including individually aligned table cells.
@@ -93,8 +97,8 @@ impl PreviewLayout {
         let padding = (em * 1.5).min(key.width * 0.10);
         let inset = key.split.then(|| system.advance(system.resolve_font(&GRID_CHINESE_FONT), em, '中').map_or(em, |size| size.width));
         let mut lookup = |url: &str| images.get(url).cloned().unwrap_or(ImageState::Failed);
-        Self::shape(markdown, Column::preview(key.width, em, padding, inset), padding, em,
-            key.style.for_component(ThemeComponent::Editor), system, Some(&mut lookup))
+        Self::shape_index(markdown, Column::preview(key.width, em, padding, inset), padding, em,
+            key.style.for_component(ThemeComponent::Editor), system, Some(&mut lookup), true)
     }
 
     /// Conservatively account retained geometry, text and links; raster bytes belong to ImageCache.
@@ -146,8 +150,23 @@ impl PreviewLayout {
         system: &'a WindowTextSystem,
         images: Option<&'a mut dyn FnMut(&str) -> ImageState>,
     ) -> Self {
+        Self::shape_index(markdown, column, padding, em, theme, system, images, false)
+    }
+
+    /// Measure the full scroll geometry off-thread; large previews discard native glyphs as they go.
+    fn shape_index<'a>(
+        markdown: &Markdown,
+        column: Column,
+        padding: Pixels,
+        em: Pixels,
+        theme: Style,
+        system: &'a WindowTextSystem,
+        images: Option<&'a mut dyn FnMut(&str) -> ImageState>,
+        deferred: bool,
+    ) -> Self {
         let mut builder = LayoutBuilder {
             shapes: Self {
+                deferred: Vec::new(),
                 decorations: Vec::new(),
                 text: Vec::new(),
                 images: Vec::new(),
@@ -158,6 +177,7 @@ impl PreviewLayout {
                 bytes: 0,
             },
             system,
+            measuring: deferred.then(|| WindowTextSystem::new(Arc::clone(system))),
             colors: Colors::for_theme(theme),
             font: theme.font.descriptor(),
             em,
@@ -175,6 +195,12 @@ impl PreviewLayout {
         builder.shapes.text.sort_by_key(|line| line.bounds.top());
         let mut bottom = px(0.);
         for line in &mut builder.shapes.text {
+            bottom = bottom.max(line.bounds.bottom());
+            line.last_bottom = bottom;
+        }
+        builder.shapes.deferred.sort_by_key(|line| line.bounds.top());
+        let mut bottom = px(0.);
+        for line in &mut builder.shapes.deferred {
             bottom = bottom.max(line.bounds.bottom());
             line.last_bottom = bottom;
         }
@@ -402,6 +428,7 @@ impl Column {
 }
 
 /// A retained solid decoration beneath the text layer.
+#[derive(Clone)]
 struct Decoration {
     /// Preview-local geometry.
     bounds: Bounds<Pixels>,
@@ -412,6 +439,7 @@ struct Decoration {
 }
 
 /// A scaled local image in its retained preview rectangle.
+#[derive(Clone)]
 struct Picture {
     /// Preview-local image bounds preserving its source aspect ratio.
     bounds: Bounds<Pixels>,
@@ -738,6 +766,8 @@ struct LayoutBuilder<'a> {
     shapes: PreviewLayout,
     /// Native shaper associated with the active window.
     system: &'a WindowTextSystem,
+    /// A batch-local shaper prevents its cache from retaining a whole large document's glyphs.
+    measuring: Option<WindowTextSystem>,
     /// Current Markdown palette.
     colors: Colors,
     /// The configured editor face for Latin text and code.
@@ -1242,9 +1272,12 @@ impl LayoutBuilder<'_> {
         y: Pixels,
         type_style: Typography,
     ) -> Pixels {
+        if self.measuring.is_some() && self.shapes.deferred.len() % 256 == 0 {
+            self.measuring = Some(WindowTextSystem::new(Arc::clone(self.system)));
+        }
         let text_is_empty = line.text.is_empty();
         if !text_is_empty
-            && let Ok(mut shaped) = self.system.shape_text(
+            && let Ok(mut shaped) = self.measuring.as_ref().unwrap_or(self.system).shape_text(
                 line.text.into(),
                 type_style.size,
                 &line.runs,
@@ -1260,7 +1293,7 @@ impl LayoutBuilder<'_> {
                 self.shapes.anchors.insert(id, y + offset);
             }
             let bottom = y + shaped.size(type_style.line_height).height;
-            self.shapes.text.push(TextLine {
+            let result = TextLine {
                 bounds: column.bounds(y, bottom),
                 last_bottom: bottom,
                 line: shaped,
@@ -1268,7 +1301,12 @@ impl LayoutBuilder<'_> {
                 line_height: type_style.line_height,
                 align: type_style.align,
                 links: line.links,
-            });
+            };
+            if self.measuring.is_some() {
+                self.shapes.deferred.push(viewport::TextPlan::from_line(result, type_style.size));
+            } else {
+                self.shapes.text.push(result);
+            }
             bottom
         } else {
             let anchors_only = text_is_empty && !line.anchors.is_empty();

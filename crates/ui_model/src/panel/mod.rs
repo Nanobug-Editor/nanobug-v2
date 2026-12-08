@@ -21,8 +21,10 @@ pub use lists::ListSnapshotCache;
 pub use resources::NativeResourceAdapter;
 pub use shared::Shared;
 
-/// Native panels with optional column emphasis that can change without republishing list data.
-pub const CONTRACT: &str = "native-panel-2026-12-07-1";
+/// Native panels with host-owned complete comparison snapshots and compact row projections.
+pub const CONTRACT: &str = "native-panel-2026-12-08-1";
+/// Column emphasis can change without republishing list data.
+pub const COLUMN_EMPHASIS_CONTRACT: &str = "native-panel-2026-12-07-1";
 /// Native panels with shared editable documents, file actions, and workspace services.
 pub const SHARED_DOCUMENT_CONTRACT: &str = "native-panel-2026-12-06-2";
 /// Native panels with fixed-target cascading context menus and pointer context events.
@@ -75,7 +77,8 @@ pub const LEGACY_CONTRACT: &str = "native-panel-2026-12-01-1";
 /// Accept only known panel generations no newer than the advertised host contract.
 pub fn accepts_contract(host: &str, requested: &str) -> bool {
     match host {
-        CONTRACT => requested == CONTRACT || accepts_contract(SHARED_DOCUMENT_CONTRACT, requested),
+        CONTRACT => requested == CONTRACT || accepts_contract(COLUMN_EMPHASIS_CONTRACT, requested),
+        COLUMN_EMPHASIS_CONTRACT => requested == COLUMN_EMPHASIS_CONTRACT || accepts_contract(SHARED_DOCUMENT_CONTRACT, requested),
         SHARED_DOCUMENT_CONTRACT => requested == SHARED_DOCUMENT_CONTRACT || accepts_contract(CONTEXT_MENU_CONTRACT, requested),
         CONTEXT_MENU_CONTRACT => requested == CONTEXT_MENU_CONTRACT || accepts_contract(METADATA_ACTIONS_CONTRACT, requested),
         METADATA_ACTIONS_CONTRACT => requested == METADATA_ACTIONS_CONTRACT || accepts_contract(CHECKBOX_CONTRACT, requested),
@@ -188,6 +191,7 @@ pub fn supports_large_documents(contract: &str) -> bool {
     matches!(
         contract,
         CONTRACT
+            | COLUMN_EMPHASIS_CONTRACT
             | SHARED_DOCUMENT_CONTRACT
             | CONTEXT_MENU_CONTRACT
             | METADATA_ACTIONS_CONTRACT
@@ -597,6 +601,9 @@ pub struct ImageDocument { pub bytes:Vec<u8>, pub format:String }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextDocument {
+    /// Generation-scoped host comparison snapshot; never grants writes or filesystem access.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<ComparisonSnapshot>,
     /// Bounded immutable image bytes; decoded by the host, never treated as editable text.
     #[serde(skip_serializing_if="Option::is_none")]
     pub image:Option<ImageDocument>,
@@ -634,6 +641,16 @@ pub struct TextDocument {
     pub on_change: Option<String>,
 }
 
+/// Reference to complete immutable source text already captured by the host.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct ComparisonSnapshot {
+    /// Opaque grant bound to its plugin, project and runtime generation.
+    pub handle: u64,
+    /// New/left source is 0; old/right source is 1.
+    pub side: u8,
+}
+
 /// Command vocabulary for a native text pane outside insertion mode.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -656,6 +673,12 @@ impl NormalMode {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(default, deny_unknown_fields)]
 pub struct TextPresentation {
+    /// Compact alternative to `rows`; contiguous runs are queried only for visible rows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub row_spans: Vec<TextRowSpan>,
+    /// Ask the host background comparison service to align the two complete source documents.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub host_compare: bool,
     /// Dense physical-source-row labels displayed beside the existing number/sign gutter.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub annotations: Option<Shared<Vec<String>>>,
@@ -672,6 +695,28 @@ pub struct TextPresentation {
     /// Optional host command for synchronized read-only comparison folds; omitted for legacy panes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unchanged_folding: Option<UnchangedFolding>,
+}
+
+/// Consecutive aligned rows, with no text duplication for padding or unchanged paragraphs.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct TextRowSpan {
+    /// Number of aligned rows in this run.
+    pub len: usize,
+    /// First physical line, incremented per row; absent means view-only padding.
+    pub start: Option<usize>,
+    /// Unchanged real rows have no mark; changed and padding rows retain their diff role.
+    pub kind: Option<ChangeKind>,
+}
+
+impl TextPresentation {
+    /// Complete aligned row count without expanding compact runs.
+    pub fn row_count(&self) -> usize { if self.row_spans.is_empty(){self.rows.len()}else{self.row_spans.iter().map(|span|span.len).sum()} }
+    /// Resolve a single aligned row into its physical source line.
+    pub fn row_at(&self,mut row:usize)->Option<usize>{
+        if self.row_spans.is_empty(){return self.rows.get(row).copied().flatten();}
+        for span in &self.row_spans {if row<span.len{return span.start.map(|start|start+row);}row-=span.len;}None
+    }
 }
 
 /// Exact document-bound row labels; empty rows remove a provider's previous annotations.
@@ -1071,6 +1116,10 @@ impl Panel {
                     if document.image.as_ref().is_some_and(|image|image.bytes.len()>1024*1024 || !matches!(image.format.as_str(),"raster"|"svg") || !document.read_only || document.binding.is_some() || document.draft || !document.text.is_empty()) {
                         return Err("Invalid immutable image document".into());
                     }
+                    if document.snapshot.is_some_and(|snapshot|snapshot.side>1 || snapshot.handle==0)
+                        || document.snapshot.is_some() && (!document.text.is_empty() || document.draft || document.on_change.is_some() || document.expected_revision.is_some() || !document.read_only && document.binding.is_none()) {
+                        return Err("invalid host comparison snapshot".into());
+                    }
                     if document.binding.is_some() && (document.draft || !document.text.is_empty() || document.on_change.is_some() || document.expected_revision.is_some()) {
                         return Err("Bound documents cannot carry replacement text or draft callbacks".into());
                     }
@@ -1079,12 +1128,14 @@ impl Panel {
                             || document.draft
                             || !document.text.is_empty()
                             || !document.presentation.rows.is_empty()
+                            || !document.presentation.row_spans.is_empty()
                             || !document.presentation.marks.is_empty())
                     {
                         return Err("Retained native text must reference a read-only document without replacement content".into());
                     }
                     if document.presentation.soft_wrap
                         && (!document.presentation.rows.is_empty()
+                            || !document.presentation.row_spans.is_empty()
                             || document.presentation.scroll_group.is_some())
                     {
                         return Err(
@@ -1107,7 +1158,17 @@ impl Panel {
                             return Err("Unchanged folding requires a read-only scroll group, a key and bounded context".into());
                         }
                     }
-                    let lines = if document.binding.is_some(){1_000_000}else{document.text.bytes().filter(|b| *b == b'\n').count() + 1};
+                    let lines = if document.binding.is_some()||document.snapshot.is_some(){2_000_000}else{document.text.bytes().filter(|b| *b == b'\n').count() + 1};
+                    let mut span_rows=0usize;let mut span_end=0usize;
+                    for span in &document.presentation.row_spans {
+                        span_rows=span_rows.checked_add(span.len).ok_or("comparison row count overflow")?;
+                        if span.len==0 || span_rows>4_000_000 {return Err("comparison row spans exceed bounds".into());}
+                        if let Some(start)=span.start {
+                            let end=start.checked_add(span.len).ok_or("comparison source span overflow")?;
+                            if start<span_end || end>lines {return Err("comparison source span is outside document".into());}span_end=end;
+                        }
+                    }
+                    if !document.presentation.row_spans.is_empty() && !document.presentation.rows.is_empty(){return Err("comparison must use one row representation".into());}
                     if document.presentation.rows.len() > 1_000_000
                         || document
                             .presentation

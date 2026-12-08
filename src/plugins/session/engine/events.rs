@@ -44,6 +44,7 @@ pub(super) enum ResultEvent {
     LanguageService(language::Pending, Result<serde_json::Value, String>),
     Analyzer(Key, u64, tools::rust_analyzer::Event),
     Tool(Key, u64, ServiceResult),
+    Comparison(Key, u64, u64, ServiceResult, Option<Arc<crate::comparison_service::Captured>>),
     BackgroundToolStarted(
         Key,
         String,
@@ -296,6 +297,28 @@ impl Engine {
                     self.review_tool_operations(key.namespace.clone());
                 }
                 self.event(ResultEvent::Service(key, generation, result));
+            }
+            ResultEvent::Comparison(key,generation,handle,mut result,data) => {
+                let current=self.comparison_requests.get(&key).is_some_and(|(id,cancel)|*id==handle&&!cancel.cancelled())
+                    && self.lifecycle.runtimes.get(&key.namespace).is_some_and(|runtime|runtime.generation==generation)
+                    && self.lifecycle.wanted.contains_key(&key);
+                if current {
+                    self.comparison_requests.remove(&key);
+                    if let Some(data)=data {
+                        let previous=self.view.comparison_bindings.iter().filter(|(_,grant)|grant.owner==key).map(|(id,_)|*id).collect::<Vec<_>>();
+                        for id in previous.iter().take(previous.len().saturating_sub(3)) {self.view.comparison_bindings.remove(id);}
+                        self.view.comparison_bindings.insert(handle,super::super::ComparisonBinding{owner:key.clone(),generation,data});
+                        // Retain recent grants, bounded globally as well as by owner. Existing native
+                        // panes pin their shared sources independently until they close.
+                        while self.view.comparison_bindings.len() > 1 && self.view.comparison_bindings.values()
+                            .map(|g| g.data.documents.iter().map(|d| d.text.len()).sum::<usize>()).sum::<usize>() > 192 * 1024 * 1024 {
+                            let oldest = *self.view.comparison_bindings.keys().next().unwrap();
+                            self.view.comparison_bindings.remove(&oldest);
+                        }
+                        self.changed=true;
+                    }
+                } else {result.value=Err("比较请求已被新的文件选择替代".into());}
+                self.event(ResultEvent::Tool(key,generation,result));
             }
             ResultEvent::BackgroundToolStarted(key, tool, id, result) => {
                 self.background_tool_started(key, tool, id, result);

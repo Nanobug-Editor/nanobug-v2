@@ -82,6 +82,12 @@ pub fn apply_selected(
 /// Align complete lines with Histogram/Myers fallback and preserve selectable change semantics.
 /// Both the preview and partial commit use this exact postprocessed edit sequence.
 pub fn align(old: &str, new: &str) -> (Vec<DiffRow>, Vec<Change>) {
+    let result = crate::CompactComparison::compute(old, new);
+    (result.rows(0..result.row_count()).collect(), result.changes().to_vec())
+}
+
+/// Produce the canonical postprocessed edit sequence without allocating display rows.
+pub(crate) fn operations(old: &str, new: &str) -> Vec<(ChangeKind, std::ops::Range<usize>, std::ops::Range<usize>)> {
     let input = InternedInput::new(old, new);
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);
@@ -114,84 +120,5 @@ pub fn align(old: &str, new: &str) -> (Vec<DiffRow>, Vec<Change>) {
             new_end..input.after.len(),
         ));
     }
-    let mut rows = Vec::with_capacity(input.before.len().max(input.after.len()));
-    let mut changes = Vec::new();
-    for (tag, old_range, new_range) in operations {
-        let (old_start, old_len, new_start, new_len) = (
-            old_range.start,
-            old_range.len(),
-            new_range.start,
-            new_range.len(),
-        );
-        match tag {
-            ChangeKind::Equal => {
-                for offset in 0..old_len {
-                    rows.push(DiffRow {
-                        old: Some(old_start + offset),
-                        new: Some(new_start + offset),
-                        kind: ChangeKind::Equal,
-                        change: None,
-                    });
-                }
-            }
-            ChangeKind::Modification => {
-                let id = changes.len();
-                changes.push(Change {
-                    id,
-                    old_start,
-                    old_end: old_start + old_len,
-                    new_start,
-                    new_end: new_start + new_len,
-                    kind: ChangeKind::Modification,
-                });
-                for offset in 0..old_len.max(new_len) {
-                    rows.push(DiffRow {
-                        old: (offset < old_len).then_some(old_start + offset),
-                        new: (offset < new_len).then_some(new_start + offset),
-                        kind: ChangeKind::Modification,
-                        change: Some(id),
-                    });
-                }
-            }
-            ChangeKind::Deletion => {
-                for offset in 0..old_len {
-                    let id = changes.len();
-                    changes.push(Change {
-                        id,
-                        old_start: old_start + offset,
-                        old_end: old_start + offset + 1,
-                        new_start,
-                        new_end: new_start,
-                        kind: ChangeKind::Deletion,
-                    });
-                    rows.push(DiffRow {
-                        old: Some(old_start + offset),
-                        new: None,
-                        kind: ChangeKind::Deletion,
-                        change: Some(id),
-                    });
-                }
-            }
-            ChangeKind::Addition => {
-                for offset in 0..new_len {
-                    let id = changes.len();
-                    changes.push(Change {
-                        id,
-                        old_start,
-                        old_end: old_start,
-                        new_start: new_start + offset,
-                        new_end: new_start + offset + 1,
-                        kind: ChangeKind::Addition,
-                    });
-                    rows.push(DiffRow {
-                        old: None,
-                        new: Some(new_start + offset),
-                        kind: ChangeKind::Addition,
-                        change: Some(id),
-                    });
-                }
-            }
-        }
-    }
-    (rows, changes)
+    operations
 }

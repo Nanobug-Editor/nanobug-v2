@@ -11,6 +11,24 @@ use std::collections::{BTreeMap, HashMap};
 pub(super) struct GrammarHighlights(HashMap<std::string::String, Query>);
 
 impl GrammarHighlights {
+    /// Reuse grammar captures on the complete tree while returning only a bounded viewport.
+    pub(super) fn viewport(&mut self, name: &str, grammar: &Language, root: Node<'_>,
+        text: &str, range: std::ops::Range<usize>, captures: &mut Vec<Capture>, deadline: Instant) -> bool {
+        if !self.0.contains_key(name) {
+            if let Ok(query) = Query::new(grammar, &builtin_query(name)) { self.0.insert(name.into(), query); }
+        }
+        let Some(query) = self.0.get(name) else { return false; };
+        let (items, complete) = super::query_captures_in(query, root, text.as_bytes(), 0,
+            MAX_CAPTURES.saturating_sub(captures.len()), deadline, range.clone());
+        for cap in items {
+            if cap.range.start >= range.end || cap.range.end <= range.start { continue; }
+            if let Some(kind) = text.get(cap.range.start..cap.range.end).and_then(|s| grammar_role(name, &cap.name, s)) {
+                captures.push(Capture { name: kind.capture_group()[1..].into(), range: cap.range });
+            }
+        }
+        complete
+    }
+
     /// Replace lexical captures with finer roles, retaining folds and outline entries in document coordinates.
     pub(super) fn enrich(
         &mut self,

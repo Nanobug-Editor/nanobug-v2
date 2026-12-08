@@ -154,6 +154,14 @@ pub struct TextMeasurement {
     pub(super) token: u32,
 }
 
+/// Complete host snapshot pair granted to exactly one live plugin instance.
+#[derive(Clone)]
+pub struct ComparisonBinding {
+    pub owner: Key,
+    pub generation: u64,
+    pub data: Arc<crate::comparison_service::Captured>,
+}
+
 /// A one-shot native save barrier; the editor never executes or retargets the tool itself.
 #[derive(Clone, Debug)]
 pub struct DocumentBinding {
@@ -383,6 +391,8 @@ pub struct OpenFileIntent {
 /// Read-only state published as a whole. The native renderer never waits for a reply.
 #[derive(Clone, Default)]
 pub struct View {
+    /// Immutable large comparison data never serialized through the plugin runtime.
+    pub comparison_bindings: BTreeMap<u64, ComparisonBinding>,
     /// Generation-bound file grants; guest text can never replace a bound shared document.
     pub document_bindings: BTreeMap<u64, DocumentBinding>,
     /// Bounded ordered user operations, consumed separately from replaceable view state.
@@ -499,7 +509,20 @@ pub struct ZipInstallResult {
 const MAX_INSTALL_ZIPS: usize = 256;
 
 /// User and editor events queued on the supervisor.
+/// Immutable host source with bounded viewport ranges; no full text is copied through plugin IPC.
+#[derive(Clone)]
+pub struct SnapshotSyntax {
+    pub source: Arc<crate::document::DocumentContent>,
+    pub path: Option<PathBuf>,
+    pub opening: u64,
+    pub filetype: Option<String>,
+    pub ranges: Vec<std::ops::Range<usize>>,
+}
+
+/// User and editor events queued on the supervisor.
 pub enum Action {
+    /// Highlight a host-owned large snapshot; receiver lifetime cancels obsolete viewport jobs.
+    HighlightSnapshot { request: SnapshotSyntax, reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse> },
     OpenFileHandled { key: Key, generation: u64, token: u64 },
     LanguageFilesChanged { key: Key, server: u64, revision: u64, changes: Vec<crate::filesystem::changes::ScopeChange> },
     /// Confirmed disk invalidations; a late batch cannot cross instance/subscription lifetimes.
@@ -746,6 +769,20 @@ pub struct Session {
 }
 
 impl Session {
+    /// Shared large-source syntax lane. Callers validate version/ranges before presenting the reply.
+    pub fn highlight_snapshot(&self, request: SnapshotSyntax,
+        reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse>) -> anyhow::Result<()> {
+        use nanobug_plugin_sdk::syntax::{SyntaxResponse, SyntaxStatus};
+        let doc = DocumentSnapshot { path: None, opening: request.opening, revision: request.source.revision, text: String::new() };
+        let busy = SyntaxResponse::empty(&doc, SyntaxStatus::Busy);
+        let on_busy = reply.clone();
+        match self.actions.try_send(Action::HighlightSnapshot { request, reply }) {
+            Ok(()) => self.wake.unpark(),
+            Err(mpsc::TrySendError::Full(_)) => { let _ = on_busy.try_send(busy); }
+            Err(mpsc::TrySendError::Disconnected(_)) => anyhow::bail!("Plugin manager is unavailable"),
+        }
+        Ok(())
+    }
     /// Highlight caller-owned source without attaching files or starting language servers.
     /// `project` only selects settings; `None` uses global settings. Dropping `reply`'s receiver
     /// cancels queued work. Results carry the supplied version and must be checked by the caller.

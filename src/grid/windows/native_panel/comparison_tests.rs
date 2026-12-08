@@ -1,6 +1,24 @@
 //! Native editing must keep the shared comparison projection bound to the live result text.
 
 use super::*;
+
+/// Layout and both source panes are usable before a complete large comparison is published.
+#[test]
+fn async_large_comparison_shows_layout_then_complete_folded_result() {
+    use nanobug_plugin_sdk::comparison::two_way_async;
+    let pane = |id: &str, text: String| ComparisonPane::new(id,id,TextDocument{id:id.into(),text,read_only:true,..Default::default()});
+    let old = (0..60_000).map(|n|format!("line {n}\n")).collect::<String>();
+    let new = old.replace("line 59999", "changed at end");
+    let view = two_way_async(pane("new",new),pane("old",old),"async-large").with_unchanged_folding("Alt+z",3);
+    let frame = Panel { id:"async-large".into(),focus:Some("new".into()),layout:view.layout,panes:view.panes,..Default::default() };
+    let mut native = NativePanel::new(&frame,1,"");
+    native.layout(Rect { w:120,h:40,..Default::default() });
+    assert!(native.comparisons.busy());
+    assert_eq!(native.editor().unwrap().vim().doc.starts.len(),60_001);
+    native.finish_comparisons();
+    assert_eq!(native.hunks["async-large"].changes.last().unwrap().new_end,60_000);
+    assert!(!native.editor().unwrap().vim().doc.hidden_rows().is_empty());
+}
 use nanobug_plugin_sdk::{
     comparison::{ComparisonPane, three_way, two_way},
     panel::TextDocument,
@@ -33,6 +51,29 @@ fn comparison_horizontal_focus_keeps_aligned_caret_and_uses_nearest_text() {
         let doc = &panel.editor().unwrap().vim().doc;
         assert_eq!(doc.location(doc.cursor), (if new_row == 0 { 0 } else { 3 }, 7));
     }
+}
+
+/// A pane switch reveals a far-right caret during the next ordinary animation frame.
+#[test]
+fn comparison_focus_reveals_long_line_caret_without_another_key() {
+    let text = "x".repeat(32_768);
+    let pane = |id: &str| ComparisonPane::new(id, id,
+        TextDocument { id:id.into(), text:text.clone(), read_only:true, ..Default::default() });
+    let view = nanobug_plugin_sdk::comparison::two_way_async(pane("new"), pane("old"), "long-focus");
+    let frame = Panel { id:"long-focus".into(), focus:Some("new".into()),
+        layout:view.layout, panes:view.panes, ..Default::default() };
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect { w:100, h:20, ..Default::default() });
+    panel.finish_comparisons();
+    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    panel.editor_mut().unwrap().jump_to(text.len() - 1);
+    panel.key(&Keystroke::parse("ctrl-l").unwrap(), &spacing, Path::new("."), 0.);
+    assert_eq!(panel.focus(), "old");
+    panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 0.1);
+    let editor = panel.editor().unwrap();
+    assert_eq!(editor.vim().doc.cursor, text.len() - 1);
+    assert!(editor.buffer().scroll.x().target() > 32_000,
+        "focus transfer must reveal the horizontal caret without a subsequent movement key");
 }
 
 /// Closed unchanged regions count once; measured columns survive tabs, Unicode and short targets.

@@ -1,5 +1,44 @@
 //! Behavior checks for real text mutations, UTF-8 boundaries, undo units and file safety.
 
+/// Opening, restoring and saving share the same complete-file limit; oversized bytes never land.
+#[test]
+fn large_text_open_edit_save_restore_and_limit_are_consistent() -> anyhow::Result<()> {
+    use nanobug::document::MAX_FILE_BYTES;
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("large.txt");
+    let source = "full text 中文\n".repeat(1_100_000);
+    assert!(source.len() > 16 * 1024 * 1024 && source.len() < MAX_FILE_BYTES);
+    fs::write(&path, &source)?;
+    let mut doc = Document::open(&path)?;
+    assert_eq!(doc.text, source);
+    let end = doc.text.len();
+    doc.replace(end..end, "尾部编辑\n", true);
+    doc.save(None)?;
+    assert_eq!(fs::read_to_string(&path)?, doc.text);
+    doc.restore_history_bytes(source.as_bytes())?;
+    doc.save(None)?;
+    assert_eq!(fs::read_to_string(&path)?, source);
+    let oversized = vec![b'x'; MAX_FILE_BYTES + 1];
+    assert!(doc.restore_history_bytes(&oversized).is_err());
+    assert_eq!(fs::read_to_string(&path)?, source);
+    let over = temp.path().join("over.txt");
+    fs::File::create(&over)?.set_len(MAX_FILE_BYTES as u64 + 1)?;
+    assert!(Document::open(&over).is_err());
+    let store = std::sync::Arc::new(nanobug::file_history::HistoryStore::open(temp.path().join("history"))?);
+    doc.attach_history(store.clone(), temp.path().to_owned());
+    let mut observer = nanobug::file_history::HistoryObserver;
+    let scopes = &[temp.path().to_owned()];
+    let subscribed = observer.subscribed_paths(&store, scopes)?;
+    assert!(subscribed.contains(&nanobug::filesystem::normalized_path(&path)));
+    let external = format!("external change\n{source}");
+    fs::write(&path, &external)?;
+    observer.observe(&store, scopes)?;
+    let entries = store.list_file(temp.path(), &path)?;
+    assert_eq!(entries[0].source, nanobug::file_history::HistorySource::ExternalChange);
+    assert_eq!(store.read(&entries[0])?, external.as_bytes());
+    Ok(())
+}
+
 #[test]
 fn generated_listing_updates_only_changed_utf8_range_and_stays_clean() {
     let mut document=nanobug::document::Document::new("prefix\n界甲 row\nsuffix");

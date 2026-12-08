@@ -336,7 +336,7 @@ duplicate_draft = "同一文件有多个草稿，请逐个确认。"
 
 [document]
 not_a_file = "不是文件：{path}"
-file_too_large = "暂支持 16 MiB 以内的文本文件"
+file_too_large = "暂支持 64 MiB 以内的文本文件"
 read_failed = "无法读取 {path}"
 requires_utf8 = "当前仅支持 UTF-8 文本文件"
 binary_file = "当前文件包含二进制内容"

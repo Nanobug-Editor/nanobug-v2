@@ -6,6 +6,44 @@ use gpui::{FontId, Keystroke, NoopTextSystem};
 use nanobug::{document::Document, vim::Mode};
 use std::{fs, path::Path, sync::Arc};
 
+/// Cached wrapping preserves every suffix line after split/join edits in a large Unicode buffer.
+#[test]
+fn large_wrapped_edits_keep_suffix_coordinates_and_unicode_segments() {
+    let mut doc = Document::new(&"- 中文🙂 **entry** with words and\ttabs\n".repeat(2000));
+    doc.path = Some("large.md".into());
+    let mut editor = EditorWindow::new(doc);
+    let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 6.4);
+    let snapshot = |editor: &EditorWindow| {
+        let rows = editor.visual_rows(24, &spacing);
+        (0..rows.len()).filter_map(|row| rows.row(row)).collect::<Vec<_>>()
+    };
+    snapshot(&editor);
+    for (range, replacement) in [
+        (2..2, "extra "),
+        (2..2, "new\nrow\n"),
+        (2..10, "joined "),
+        (0..0, "# 标题\n"),
+    ] {
+        editor.buffers[0].vim.doc.replace(range, replacement, true);
+        let reused = snapshot(&editor);
+        editor.buffers[0].wraps.borrow_mut().take();
+        assert_eq!(reused, snapshot(&editor));
+    }
+    let end = editor.vim().doc.text.len();
+    editor.buffers[0].vim.doc.replace(end..end, "last 中文🙂", true);
+    let reused = snapshot(&editor);
+    editor.buffers[0].wraps.borrow_mut().take();
+    assert_eq!(reused, snapshot(&editor));
+    editor.buffers[0].vim.mode = Mode::Insert;
+    editor.buffers[0].vim.doc.cursor = editor.vim().doc.line_range(10).end;
+    snapshot(&editor);
+    editor.buffers[0].vim.doc.replace(0..0, "one more line\n", true);
+    editor.buffers[0].vim.doc.cursor = editor.vim().doc.line_range(10).end;
+    let reused = snapshot(&editor);
+    editor.buffers[0].wraps.borrow_mut().take();
+    assert_eq!(reused, snapshot(&editor));
+}
+
 /// A narrow terminal yields its margins before losing either of its first two columns.
 #[test]
 fn terminal_padding_keeps_whole_columns_in_narrow_panes() {

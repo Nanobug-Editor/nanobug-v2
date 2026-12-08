@@ -117,19 +117,27 @@ fn native_panel_warning_is_passive_deduplicated_and_owner_scoped() -> Result<()>
                     );
                 }
             }
-            app.background_executor()
-                .timer(std::time::Duration::from_millis(2200))
-                .await;
+            // A background producer may issue a fresh notice ID for the same failure. It must
+            // not keep the original warning alive indefinitely while data continues to arrive.
+            app.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+            app.update(|app| {
+                handle.update(app, |workspace, window, cx| {
+                    frame.revision += 1;
+                    frame.notice.as_mut().unwrap().id = 2;
+                    publish(workspace, &key, frame.clone(), window, cx);
+                })
+            })?;
+            app.background_executor().timer(std::time::Duration::from_millis(1100)).await;
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| -> Result<()> {
                     frame.revision += 1;
                     publish(workspace, &key, frame.clone(), window, cx);
                     ensure!(
                         workspace.notification_layer(cx).is_none(),
-                        "redraw must not revive an expired notice"
+                        "repeated identical feedback must not extend the original dismissal timer"
                     );
                     frame.revision += 1;
-                    frame.notice.as_mut().unwrap().id = 2;
+                    frame.notice.as_mut().unwrap().id = 3;
                     publish(workspace, &key, frame.clone(), window, cx);
                     ensure!(
                         workspace.notification_layer(cx).is_some(),
@@ -146,7 +154,7 @@ fn native_panel_warning_is_passive_deduplicated_and_owner_scoped() -> Result<()>
                         "reopening must not replay consumed notices"
                     );
                     frame.revision += 1;
-                    frame.notice.as_mut().unwrap().id = 3;
+                    frame.notice.as_mut().unwrap().id = 4;
                     publish(workspace, &key, frame.clone(), window, cx);
                     ensure!(workspace.notification_layer(cx).is_some());
                     workspace.plugins.surface.clear_attachment();

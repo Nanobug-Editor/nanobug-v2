@@ -16,7 +16,12 @@ fn native_large_editor_versions_follow_input_undo_and_save() -> Result<()> {
     let project = temp.path().join("workspace");
     fs::create_dir(&project)?;
     let path = project.join("large.rs");
-    let source = "fn 中文🙂() {}\n".repeat(50_000);
+    // A supplied stress sample is copied into this test's private workspace;
+    // the original corpus is never edited by native input or save assertions.
+    let source = match std::env::var_os("NANOBUG_EDITOR_STRESS_SOURCE") {
+        Some(path) => fs::read_to_string(path)?,
+        None => "fn 中文🙂() {}\n".repeat(50_000),
+    };
     fs::write(&path, &source)?;
     let options = Options::take(
         &mut vec![
@@ -34,9 +39,15 @@ fn native_large_editor_versions_follow_input_undo_and_save() -> Result<()> {
             let _keep = temp;
             app.update(|app| {
                 handle.update(app, |ws, window, cx| {
+                    let started = Instant::now();
                     ws.open(path.clone(), window, cx);
                     ws.projects.active_mut().focus_pane(Focus::Editor);
                     ws.sync(window, cx);
+                    eprintln!(
+                        "LARGE_EDITOR_OPEN bytes={} elapsed_ms={}",
+                        ws.projects.active().editor.vim().doc.text.len(),
+                        started.elapsed().as_secs_f64() * 1000.
+                    );
                 })
             })?;
             let mut samples = Vec::new();

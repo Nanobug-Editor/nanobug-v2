@@ -74,6 +74,7 @@ struct PaneState {
     editor: Option<EditorWindow>,
     document: Option<(String, u64)>,
     bound_handle: Option<u64>,
+    snapshot: Option<nanobug_plugin_sdk::panel::ComparisonSnapshot>,
     image:Option<super::editor::image::ImagePreview>,
     layers: Option<EditorLayers<Entity<RenderPanel>>>,
     reveal_revision: Option<u64>,
@@ -105,6 +106,7 @@ impl Default for PaneState {
             editor: None,
             document: None,
             bound_handle: None,
+            snapshot: None,
             image:None,
             layers: None,
             reveal_revision: None,
@@ -238,6 +240,8 @@ pub(in crate::grid) use syntax::NativeSyntaxStamp;
 mod click_tests;
 #[cfg(test)]
 mod comparison_tests;
+#[cfg(test)]
+mod large_fixture_tests;
 #[cfg(test)]
 mod pagination_tests;
 #[cfg(test)]
@@ -442,9 +446,13 @@ impl NativePanel {
                     state.published_selection = selected.clone();
                 }
                 Content::Text { document } => {
+                    if document.presentation.host_compare && let Some(group)=&document.presentation.scroll_group {
+                        comparison_groups.insert(group.clone());
+                    }
                     let identity = (document.id.clone(), document.revision);
                     let mut rejected = false;
                     let replacement = (state.editor.is_none() && state.image.is_none()) || state.bound_handle!=document.binding
+                        || state.snapshot.is_some() && state.snapshot!=document.snapshot
                         || state.document.as_ref().is_none_or(|(id, revision)| {
                             id != &document.id
                                 || document.read_only && *revision != document.revision
@@ -458,6 +466,7 @@ impl NativePanel {
                         };
                         let doc = Document::new(text);
                         state.bound_handle=None;
+                        state.snapshot=None;
                         state.editor = Some(if document.read_only || document.binding.is_some() {
                             EditorWindow::read_only(doc)
                         } else {
@@ -509,7 +518,7 @@ impl NativePanel {
                     if let Some(editor) = &mut state.editor {
                         editor.set_normal_navigation(matches!(document.normal_mode, nanobug_plugin_sdk::panel::NormalMode::Navigation));
                     }
-                    let presentation_matches = state.editor.as_ref().is_some_and(|editor| {
+                    let presentation_matches = document.snapshot.is_none() && state.editor.as_ref().is_some_and(|editor| {
                         retained.contains(&pane.id) || editor.vim().doc.text == document.text
                     });
                     if !presentation_matches {
@@ -524,8 +533,14 @@ impl NativePanel {
                     {
                         editor.set_native_presentation(document.presentation.clone());
                     }
+                    let source_attached = presentation_matches || document.snapshot.is_some_and(|snapshot|state.snapshot==Some(snapshot));
+                    if source_attached && let Some(annotations)=&document.presentation.annotations
+                        && let Some(editor)=&mut state.editor {
+                        editor.set_line_annotations((!annotations.is_empty()).then(||nanobug_plugin_sdk::panel::DocumentAnnotations {
+                            opening:editor.vim().doc.opening,revision:editor.vim().doc.revision,rows:annotations.clone()}));
+                    }
                     if let Some(line) = document.reveal_line.filter(|_| {
-                        presentation_matches
+                        source_attached
                             && state.reveal_revision != Some(document.reveal_revision)
                     }) {
                         if let Some(editor) = &mut state.editor {
@@ -540,7 +555,7 @@ impl NativePanel {
                             state.reveal_pending = true;
                         }
                     }
-                    if presentation_matches {
+                    if source_attached {
                         state.reveal_revision = Some(document.reveal_revision);
                     }
                 }
@@ -560,7 +575,9 @@ impl NativePanel {
                     .find(|previous| previous.id == pane.id)
                     .map(|previous| &previous.content)
                 {
+                    let annotations=document.presentation.annotations.clone();
                     document.presentation = previous.presentation.clone();
+                    if annotations.is_some() { document.presentation.annotations=annotations; }
                 }
             }
         }

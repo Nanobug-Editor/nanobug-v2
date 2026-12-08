@@ -4,7 +4,7 @@ use super::{
     ChangeInput, ChangeKind, ChangeSetInput, HistoryEntry, HistorySource, HistoryStore, objects,
 };
 use anyhow::Result;
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, io::Read, path::PathBuf};
 
 /// Periodic disk observation, scoped to files which already have recoverable history.
 /// It records states actually observed while running, not intermediate offline writes.
@@ -46,7 +46,7 @@ impl HistoryObserver {
                     Ok(metadata) => {
                         if !metadata.is_file()
                             || metadata.file_type().is_symlink()
-                            || metadata.len() > 16 * 1024 * 1024
+                            || metadata.len() > crate::filesystem::MAX_TEXT_FILE_BYTES as u64
                         {
                             continue;
                         }
@@ -57,9 +57,12 @@ impl HistoryObserver {
                                 continue;
                             }
                         }
-                        let bytes = fs::read(&path)?;
+                        let mut bytes = Vec::new();
+                        fs::File::open(&path)?.take(crate::filesystem::MAX_TEXT_FILE_BYTES as u64 + 1)
+                            .read_to_end(&mut bytes)?;
                         let after = fs::metadata(&path)?;
-                        if metadata.len() != after.len()
+                        if bytes.len() > crate::filesystem::MAX_TEXT_FILE_BYTES
+                            || metadata.len() != after.len()
                             || metadata.modified().ok() != after.modified().ok()
                         {
                             continue;

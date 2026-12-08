@@ -4,6 +4,18 @@
 
 ## 双栏比较
 
+### 完整大文件的异步入口
+
+普通比较和文件历史使用 `comparison::two_way_async(new, old, group)`，再按需要调用 `.with_unchanged_folding("Alt+z", 3)`。构建器只声明布局和 `host_compare`；原生窗口绑定两份真实文档后，把不可变 `Arc<DocumentContent>` 交给后台 `comparison_service::prepare`。宿主库也可直接在自己的后台工作线程调用该接口，不要在输入或绘制回调里计算。
+
+结果为 `Prepared { sources, alignment: CompactComparison }`。`alignment.spans()` 存储连续行与占位区间，`alignment.rows(visible_range)` 只展开查询范围。`TextPresentation.row_spans` 是对应的 UI 表示，不与旧 `rows` 同时声明。折叠、行号、光标转移和滚动使用这份投影，滚动不重新计算差异。编辑本地文档后合并后台任务，旧版本结果不能发布或用于应用改动。
+
+原生工具通过 `Service::CaptureComparison` 返回完整来源。宿主在结果进入 WASM 前取走两份原文，返回授权句柄；插件用 `TextDocument.snapshot = Some(ComparisonSnapshot { handle, side })` 引用，`side = 0` 为新/左侧，`1` 为旧/右侧。正文保持空，快照只读。宿主按插件、项目和运行代际验证句柄；关闭或重载后的持久缓存必须重新获取授权。近期授权有容量上限，返回较早比较时应按原文件身份重新请求。
+
+当前完整比较限制为**每侧 64 MiB、200 万物理行**；超过上限返回错误并用所属窗口 GridToast 提示，不把截断结果当作完整差异。每个插件/项目最多保留 4 个近期授权，授权缓存原文字节预算为 192 MiB；此预算不代表进程总内存，仍显示的面板持有自己的共享引用。切换文件会取消原生采集；已进入差异算法的任务在返回后丢弃过期结果。三栏合并仍使用原有接口。
+
+长行宽度、光标和绘制复用惰性检查点，按横向视口推进扫描，避免每帧扫描整行。大文本语法在后台保留完整解析上下文，只返回可见物理行范围；当前大文本路径支持宿主内置语法及 Markdown，原有小文本语言插件通道保持不变。解析超时或语法不可用时仍可查看完整文本。
+
 ```rust
 use nanobug_plugin_sdk::comparison::{ComparisonPane, two_way};
 use nanobug_plugin_sdk::panel::TextDocument;

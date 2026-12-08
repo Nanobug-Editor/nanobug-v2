@@ -213,12 +213,18 @@ impl Workspace {
             self.notifications.native_owner = None;
             self.notifications.toast = None;
         }
+        // Fresh notice IDs can describe the same background failure. Keep the original timer
+        // only for the same owner; changing owners must still present the new context's warning.
+        let previous_owner = (self.notifications.native_owner.clone(), self.notifications.detached_owner.clone(),
+            self.notifications.file_owner, self.notifications.plugin_close);
         let message = if let Some(path) = self.notifications.pending_file.take() {
             self.notifications.native_owner = None;
+            self.notifications.detached_owner = None;
             Some(file_open_warning_text(&path))
         } else if let Some((pending_owner, message)) = self.notifications.pending_native.take() {
             (Some(&pending_owner) == owner.as_ref()).then(|| {
                 self.notifications.native_owner = Some(pending_owner);
+                self.notifications.detached_owner = None;
                 message
             })
         } else if let Some((key,message))=self.notifications.pending_detached.take(){
@@ -233,6 +239,12 @@ impl Workspace {
         };
         self.notifications.file_owner = None;
         self.notifications.plugin_close = false;
+        let current_owner = (self.notifications.native_owner.clone(), self.notifications.detached_owner.clone(),
+            self.notifications.file_owner, self.notifications.plugin_close);
+        if previous_owner == current_owner && self.notifications.toast.as_ref()
+            .is_some_and(|toast| toast.matches_message(MessageLevel::Warning, &message)) {
+            return;
+        }
         self.notifications.toast = GridToast::show(
             MessageLevel::Warning,
             message,

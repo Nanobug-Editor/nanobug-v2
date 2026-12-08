@@ -15,6 +15,7 @@ use nanobug::{
 use std::{cell::RefCell, ops::Range, sync::Arc};
 use unicode_linebreak::linebreaks;
 use unicode_segmentation::UnicodeSegmentation;
+mod incremental;
 
 /// One visible row with its source line and optional wrapped span.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +44,8 @@ pub(super) struct WrapSegment {
 /// Inputs that affect the bytes and measured width of the visible source rows.
 #[derive(PartialEq, Eq)]
 struct WrapKey {
+    /// Physical extent renumbers retained rows when an edit inserts or removes separators.
+    document_rows: usize,
     /// File contents and opening identity.
     version: (u64, u64),
     /// Rows hidden by the current folds.
@@ -190,6 +193,7 @@ fn measured_rows<'a>(
             .then_some(cursor_row)
     });
     let key = WrapKey {
+        document_rows: doc.starts.len(),
         version: (doc.opening, doc.revision),
         hidden: doc.hidden_rows().to_owned(),
         columns,
@@ -203,10 +207,12 @@ fn measured_rows<'a>(
     };
     let mut cache = wraps.borrow_mut();
     if cache.as_ref().is_none_or(|cache| cache.key != key) {
+        let affected = cache.as_ref().and_then(|old| incremental::affected(&old.key, &key, doc));
         let list_bodies = key.markdown.then(|| markdown.list_bodies(doc));
         let mut rows = Vec::new();
-        let mut line = 0;
-        while line < doc.starts.len() {
+        let mut line = affected.as_ref().map_or(0, |change| change.new.start);
+        let end = affected.as_ref().map_or(doc.starts.len(), |change| change.new.end);
+        while line < end {
             let painted = source.painted_line(line, composition);
             let list_body = list_bodies.as_deref().and_then(|bodies| {
                 let range = doc.line_range(line);
@@ -235,9 +241,27 @@ fn measured_rows<'a>(
             );
             line = doc.folded_end_row(line).unwrap_or(line) + 1;
         }
+        let rows = if let (Some(change), Some(old)) = (affected, cache.as_ref()) {
+            if change.new.is_empty() {
+                old.rows.clone()
+            } else {
+                let first = old.rows.partition_point(|row| row.line < change.old.start);
+                let end = old.rows.partition_point(|row| row.line < change.old.end);
+                let mut next = Vec::with_capacity(first + rows.len() + old.rows.len() - end);
+                next.extend_from_slice(&old.rows[..first]);
+                next.extend(rows);
+                next.extend(old.rows[end..].iter().cloned().map(|mut row| {
+                    row.line = row.line.saturating_add_signed(change.shift);
+                    row
+                }));
+                next.into()
+            }
+        } else {
+            rows.into()
+        };
         *cache = Some(WrappedRows {
             key,
-            rows: rows.into(),
+            rows,
         });
     }
     VisualRows {
@@ -400,7 +424,6 @@ impl<'a> VisualRows<'a> {
         if let Some(rows) = &self.projected {
             return rows
                 .get(index)
-                .copied()
                 .flatten()
                 .filter(|line| *line < self.doc.starts.len())
                 .map(|line| VisualRow {

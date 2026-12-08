@@ -5,7 +5,7 @@ use gpui::{Bounds, Pixels};
 use nanobug_ui_model::{
     NodeKind, NodeSpec, PreparedResource, ResourceKind, ResourceRef, ResourceSlot,
 };
-use std::{rc::Rc, sync::Arc};
+use std::{rc::{Rc, Weak}, sync::Arc};
 
 pub(super) struct Snapshot {
     pub document: (u64, u64),
@@ -29,11 +29,17 @@ pub(super) struct Publication {
     version: u64,
     error: Option<String>,
     document: Option<((u64, u64), ResourceRef)>,
+    /// A rejected frame is retried only after its document or prepared layout changes.
+    rejected: Option<((u64, u64), Weak<PreviewLayout>)>,
 }
 
 impl Publication {
     /// Resource preparation is already complete; only immutable handles enter this transaction.
     pub fn frame(&mut self, preview: &MarkdownPreview) -> Result<Option<HostPaint<Snapshot>>, ()> {
+        if self.rejected.as_ref().is_some_and(|(document, layout)| {
+            *document == preview.document
+                && layout.upgrade().is_some_and(|old| Rc::ptr_eq(&old, &preview.layout))
+        }) { return Err(()); }
         if self
             .view
             .accepted_ref()
@@ -78,8 +84,10 @@ impl Publication {
                 ],
             ) {
                 self.error = Some(error);
+                self.rejected = Some((preview.document, Rc::downgrade(&preview.layout)));
                 return Err(());
             }
+            self.rejected = None;
         }
         Ok(self.view.begin_frame())
     }
@@ -97,5 +105,10 @@ impl Publication {
     #[cfg(test)]
     pub fn displayed_version(&self) -> Option<(u64, u64)> {
         self.view.displayed().map(|data| data.document)
+    }
+
+    #[cfg(test)]
+    pub fn displayed_bytes(&self) -> Option<usize> {
+        self.view.displayed().map(|data| data.layout.retained_bytes())
     }
 }

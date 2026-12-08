@@ -3,11 +3,11 @@ use super::*;
 use std::sync::mpsc::{Receiver,TryRecvError};
 
 pub(super) type Versions=[(u64,u64);2];
-pub(super) struct Job {pub name:String,pub columns:[String;2],pub versions:Versions,pub texts:[String;2]}
+pub(super) struct Job {pub name:String,pub columns:[String;2],pub versions:Versions,pub texts:[std::sync::Arc<nanobug::document::DocumentContent>;2]}
 pub(super) struct Completed {pub name:String,pub columns:[String;2],pub versions:Versions,pub changes:Vec<nanobug_comparison::Change>,pub views:[nanobug_plugin_sdk::panel::TextPresentation;2]}
 #[derive(Default)]
 pub(super) struct Worker {
-    active:Option<(String,Versions,Receiver<Completed>)>,
+    active:Option<(String,Versions,Receiver<Result<Completed,String>>,nanobug::comparison_service::Cancellation)>,
     queued:BTreeMap<String,Job>,
     pub started:u64,
     error:Option<String>,
@@ -50,30 +50,41 @@ mod tests {
 impl Worker {
     pub fn contains(&self,name:&str,versions:Versions)->bool{
         self.queued.get(name).is_some_and(|job|job.versions==versions)
-            || self.active.as_ref().is_some_and(|(active,current,_)|active==name&&*current==versions)
+            || self.active.as_ref().is_some_and(|(active,current,_,_)|active==name&&*current==versions)
     }
     pub fn busy(&self)->bool{self.active.is_some()||!self.queued.is_empty()}
-    pub fn has_group(&self,name:&str)->bool{self.queued.contains_key(name)||self.active.as_ref().is_some_and(|(active,_,_)|active==name)}
-    pub fn queue(&mut self,job:Job){self.queued.insert(job.name.clone(),job);self.start();}
+    pub fn has_group(&self,name:&str)->bool{self.queued.contains_key(name)||self.active.as_ref().is_some_and(|(active,_,_,_)|active==name)}
+    pub fn queue(&mut self,job:Job){
+        if let Some((name,versions,_,cancel))=&self.active && *name==job.name && *versions!=job.versions {cancel.cancel();}
+        self.queued.insert(job.name.clone(),job);self.start();
+    }
     fn start(&mut self){
         if self.active.is_some(){return;}
         let Some((_,job))=self.queued.pop_first()else{return;};
         let (sender,receiver)=std::sync::mpsc::sync_channel(1);
         let (name,versions)=(job.name.clone(),job.versions);
+        let cancel=nanobug::comparison_service::Cancellation::default();let worker_cancel=cancel.clone();
         match std::thread::Builder::new().name("native-comparison".into()).spawn(move||{
-            let comparison=nanobug_comparison::compare(&job.texts[1],&job.texts[0]);
-            let views=nanobug_plugin_sdk::comparison::two_way_row_presentations(&comparison.rows,&job.name);
-            let _=sender.send(Completed{name:job.name,columns:job.columns,versions:job.versions,changes:comparison.changes,views});
-        }) {Ok(_)=>{self.active=Some((name,versions,receiver));self.started+=1;},Err(error)=>self.error=Some(format!("无法重算差异：{error}"))}
+            let result=nanobug::comparison_service::prepare(job.texts,&worker_cancel).map(|comparison|{
+                let mut views=nanobug_plugin_sdk::comparison::compact_presentations(&comparison.alignment,&job.name);
+                for view in &mut views {view.host_compare=true;}
+                Completed{name:job.name,columns:job.columns,versions:job.versions,changes:comparison.alignment.changes().to_vec(),views}
+            });
+            let _=sender.send(result);
+        }) {Ok(_)=>{self.active=Some((name,versions,receiver,cancel));self.started+=1;},Err(error)=>self.error=Some(format!("无法重算差异：{error}"))}
     }
     pub fn poll(&mut self)->Option<Completed>{
-        let result=match self.active.as_ref(){Some((_,_,receiver))=>receiver.try_recv(),None=>{self.start();return None;}};
+        let result=match self.active.as_ref(){Some((_,_,receiver,_))=>receiver.try_recv(),None=>{self.start();return None;}};
         match result {
-            Ok(result)=>{self.active=None;self.start();Some(result)},
+            Ok(result)=>{let cancelled=self.active.as_ref().is_some_and(|(_,_,_,cancel)|cancel.cancelled());self.active=None;self.start();match result{Ok(result) if !cancelled=>Some(result),Err(error) if !cancelled=>{self.error=Some(error);None},_=>None}},
             Err(TryRecvError::Empty)=>None,
             Err(TryRecvError::Disconnected)=>{self.error=Some("差异重算线程已意外退出。".into());self.active=None;self.start();None},
         }
     }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self){if let Some((_,_,_,cancel))=&self.active{cancel.cancel();}}
 }
 
 impl NativePanel {

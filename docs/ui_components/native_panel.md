@@ -1,5 +1,11 @@
 # 原生插件组合面板
 
+## 宿主大文件快照
+
+契约 `native-panel-2026-12-08-1` 增加 `TextDocument.snapshot`、`TextPresentation.host_compare` 与 `row_spans`，兼容既有契约。`snapshot` 只能引用宿主授予当前插件、项目和运行代际的比较来源，禁止同时提供正文、可写绑定或编辑回调。`row_spans` 使用有界、单调的连续源行范围；宿主投影不经 WASM 往返，旧版离散 `rows` 仍支持非单调映射。具体接入和资源预算见 [Comparison](comparison.md)。
+
+正文和投影由宿主持有时，`reveal_line` / `reveal_revision` 以及 `annotations` 仍独立更新。`None` 保留行注释、`Some([])` 清除；定位请求只在真实快照已绑定后执行，不能被空占位文档提前消耗。
+
 ## 稀疏行与冷启动预算
 
 `Row` 在 JSON 中省略默认的空文本、空列、空折叠/勾选状态和 `false` 标志；`FileRow` 省略空装饰。反序列化沿用默认值，因此旧的完整行与新的稀疏行均可读取，显式 `Some(false)` 不会被省略。列表仍按声明顺序显示，行 ID 的唯一性检查使用散列表，不改变顺序。
