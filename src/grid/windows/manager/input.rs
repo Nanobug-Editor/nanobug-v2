@@ -18,6 +18,70 @@ pub(in crate::grid) enum ManagerCommand {
     Prefix(char),
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All fold keys reset descendants durably without affecting sibling trees or transfer marks.
+    #[test]
+    fn collapse_commands_reset_descendants_and_persist() -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let parent = root.join("parent");
+        let child = parent.join("child");
+        let deep = child.join("deep");
+        let leaf = deep.join("file.rs");
+        let sibling = root.join("parent-other/nested/file.rs");
+        std::fs::create_dir_all(&deep)?;
+        std::fs::create_dir(parent.join("closed"))?;
+        std::fs::create_dir_all(sibling.parent().unwrap())?;
+        for path in [&leaf, &sibling, &parent.join("direct.txt")] {
+            std::fs::write(path, "")?;
+        }
+
+        for (key, selected) in [
+            ("h", "parent"),
+            ("left", "parent"),
+            ("l", "parent"),
+            ("enter", "parent"),
+            ("h", "parent/direct.txt"),
+            ("left", "parent/closed"),
+        ] {
+            let mut manager = ManagerWindow::new(root.into());
+            assert!(manager.reveal_path(&leaf)?);
+            manager.key("s", None);
+            assert!(manager.reveal_path(&sibling)?);
+            assert!(manager.select_path(&root.join(selected)));
+            manager.key(key, None);
+            assert_eq!(manager.tree.entries[manager.tree.selected].path, parent);
+            assert!(!manager.select_path(&child));
+            assert!(manager.tree.entries.iter().any(|entry| entry.path == sibling));
+
+            let saved = serde_json::to_value(manager.project_snapshot())?;
+            let mut reopened = ManagerWindow::new(root.into());
+            reopened.restore_project_snapshot(serde_json::from_value(saved)?);
+            assert_eq!(reopened.tree.entries[reopened.tree.selected].path, parent);
+            reopened.key("right", None);
+            assert!(reopened.select_path(&child));
+            assert!(
+                !reopened.select_path(&deep),
+                "{key} on {selected} retained child expansion"
+            );
+            reopened.key("right", None);
+            assert!(reopened.select_path(&deep));
+            assert!(
+                !reopened.select_path(&leaf),
+                "{key} on {selected} retained deeper expansion"
+            );
+            reopened.key("right", None);
+            assert!(reopened.select_path(&leaf));
+            assert!(reopened.tree.marked.contains(&leaf));
+            assert!(reopened.tree.entries.iter().any(|entry| entry.path == sibling));
+        }
+        Ok(())
+    }
+}
+
 impl ManagerWindow {
     /// Interpret `key` after `prefix`, updating local state and returning scroll and host effects.
     pub(in crate::grid) fn key(

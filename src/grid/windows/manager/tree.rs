@@ -179,21 +179,23 @@ impl Explorer {
         Ok(())
     }
 
-    /// Activate the selected entry; return a file to open or toggle a directory's expansion.
+    /// Activate the selected entry; return a file to open or toggle a directory, folding descendants too.
     pub fn activate(&mut self) -> Option<PathBuf> {
         let entry = self.entries.get(self.selected)?;
         if !entry.directory {
             return Some(entry.path.clone());
         }
         let path = entry.path.clone();
-        if !self.expanded.remove(&path) {
+        if self.expanded.contains(&path) {
+            self.collapse(&path);
+        } else {
             self.expanded.insert(path);
         }
         let _ = self.refresh();
         None
     }
 
-    /// When `expand` is true, expand the selected directory. Otherwise fold the nearest branch.
+    /// Expand the selected directory when `expand` is true; otherwise recursively fold the nearest branch.
     pub fn branch(&mut self, expand: bool) {
         let Some(entry) = self.entries.get(self.selected) else {
             return;
@@ -201,15 +203,22 @@ impl Explorer {
         let path = entry.path.clone();
         if expand && entry.directory {
             self.expanded.insert(path);
-        } else if !expand
-            && !self.expanded.remove(&path)
-            && let Some(parent) = path.parent()
-            && let Some(index) = self.entries.iter().position(|e| e.path == parent)
-        {
-            self.selected = index;
-            self.expanded.remove(parent);
+        } else if !expand {
+            if self.expanded.contains(&path) {
+                self.collapse(&path);
+            } else if let Some(parent) = path.parent()
+                && let Some(index) = self.entries.iter().position(|e| e.path == parent)
+            {
+                self.selected = index;
+                self.collapse(parent);
+            }
         }
         let _ = self.refresh();
+    }
+
+    /// Forget expansion for `path` and its descendants, preserving sibling branches and transfer marks.
+    fn collapse(&mut self, path: &Path) {
+        self.expanded.retain(|expanded| !expanded.starts_with(path));
     }
 }
 
@@ -217,7 +226,7 @@ impl Explorer {
 mod tests {
     use super::*;
 
-    /// The project is a real root node; folding it retains nested expansion and preview semantics.
+    /// The project is a real root node; folding it resets nested expansion but not preview semantics.
     #[test]
     fn project_root_is_selectable_and_expanded_by_default() -> Result<()> {
         let project = tempfile::tempdir()?;
@@ -241,8 +250,8 @@ mod tests {
         tree.branch(false);
         assert_eq!(tree.entries[tree.selected].path, root);
         tree.branch(true);
-        assert_eq!(tree.entries.len(), 3);
-        assert!(tree.expanded.contains(&root.join("src")));
+        assert_eq!(tree.entries.len(), 2);
+        assert!(!tree.expanded.contains(&root.join("src")));
         let preview = Explorer::preview(root.into())?;
         assert_eq!(preview.len(), 1);
         assert_eq!(preview[0].path, root.join("src"));

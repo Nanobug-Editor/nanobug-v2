@@ -14,7 +14,7 @@ pub(in crate::grid) struct ExplorerSnapshot {
     /// Older snapshots had a fixed root label and therefore always showed its children.
     #[serde(default)]
     root_collapsed: bool,
-    /// Expanded directories, including branches nested below collapsed parents.
+    /// Expanded directories retained across project reopening.
     expanded: BTreeSet<PathBuf>,
     /// Paths marked for batch selection.
     marked: BTreeSet<PathBuf>,

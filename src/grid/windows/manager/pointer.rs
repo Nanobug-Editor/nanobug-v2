@@ -107,6 +107,12 @@ mod tests {
         assert!(click(&mut manager, 2, 2).is_none());
         assert!(click(&mut manager, 2, 1).is_none());
         assert_eq!(click(&mut manager, 2, 2), Some(file));
+        assert!(click(&mut manager, 0, 1).is_none());
+        assert!(click(&mut manager, 0, 2).is_none());
+        assert_eq!(manager.tree.visible.len(), 1);
+        assert!(click(&mut manager, 0, 1).is_none());
+        assert!(click(&mut manager, 0, 2).is_none());
+        assert_eq!(manager.tree.visible.len(), 2);
         Ok(())
     }
 }
