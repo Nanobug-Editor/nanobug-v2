@@ -253,30 +253,25 @@ impl Engine {
                 let Some(project) = self.projects.get(&id) else {
                     return;
                 };
-                let key = query::project_key(&project.root);
-                let mut permissions = self.project_execution.clone();
-                permissions.insert(key, allow);
-                match write_json(
-                    &self.store.state_root().join("execution.json"),
-                    &permissions,
-                ) {
+                match self.trust.set(&project.root, allow) {
                     Ok(()) => {
-                        self.project_execution = permissions;
-                        self.view.project_execution.insert(id, allow);
-                        if !allow && let Some(flag) = self.project_flags.remove(&id) {
-                            flag.store(true, Ordering::Release);
-                        }
+                        self.publish_project_trust();
                         self.message(if allow {
-                            "Project execution allowed"
+                            crate::i18n::text("plugin_feedback.execution_allowed")
                         } else {
-                            "Project execution blocked"
+                            crate::i18n::text("plugin_feedback.execution_blocked")
                         });
                     }
-                    Err(error) => self.message(format!(
-                        "Could not save project execution preference: {error:#}"
-                    )),
+                    Err(error) => self.message(crate::i18n::format("plugin_feedback.save_execution", &[("error", &format!("{error:#}"))])),
                 }
             }
+            Action::SetProjectTrust { project, choice, reply } => {
+                let result = self.projects.get(&project).context("Project was closed")
+                    .and_then(|project| self.trust.choose(&project.root, choice));
+                if result.is_ok() { self.publish_project_trust(); }
+                let _ = reply.try_send(result.map_err(|error| format!("{error:#}")));
+            }
+            Action::RequestProjectTrust(project) => self.request_project_trust(project),
             Action::SetDraft(key, text) => self.set_draft(key, text),
             Action::DrainForClose { project, reply } => self.drain_for_close(project, reply),
             Action::FlushDrafts { project, reply } => {

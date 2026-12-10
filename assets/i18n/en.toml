@@ -1,3 +1,19 @@
+[project_trust]
+title = "Project Trust"
+trusted = "Trusted project · shared by all plugins"
+restricted = "Restricted Mode · browsing and syntax highlighting remain available"
+description = "Trust permits native tools, language servers and project code to run."
+parent = "Optional trusted development directory (includes all descendants):"
+project = "&Trust this project"
+directory = "Trust this development &directory"
+restrict = "Keep this project &restricted"
+remove_directory = "&Untrust containing directory"
+close = "&Close"
+manager_description = "Manage this project's shared trust and trusted development directory."
+blocked = "Project is restricted. Open Project Trust in the plugin manager (t) to enable native tools."
+command_changed = "The plugin changed while confirming trust. Run the command again."
+directory_source = "Trusted directory: {path}"
+
 [settings_plugins]
 rules = "Loading rules"
 rule_mode = "Loading mode"

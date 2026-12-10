@@ -3,7 +3,6 @@
 use super::{Backoff, CallKind, Engine, Key, ResultEvent};
 use crate::plugins::{
     package::{Installed, ToolDecl},
-    query,
     tools::{
         self, Run, Source,
         background::{BackgroundProcess, BackgroundToolPhase, BackgroundToolStatus, Executable},
@@ -260,12 +259,11 @@ impl Engine {
         let project = self
             .projects
             .get(&key.instance.project)
-            .context("Project was closed")?;
+            .context("Project was closed")?.clone();
+        self.request_project_trust(project.id);
         ensure!(
-            self.project_execution
-                .get(&query::project_key(&project.root))
-                == Some(&true),
-            "Project execution is blocked. Review the project execution setting in Modules."
+            self.trust.decision(&project.root) == Some(true),
+            "Project is in Restricted Mode. Open Project Trust to enable native tools."
         );
         let configured_path = self.configured_tool_path(key, &record, &declaration);
         Ok(Source {
@@ -511,10 +509,7 @@ impl Engine {
                 .get(&key.instance.project)
                 .is_some_and(|project| {
                     project.root == job.source.project
-                        && self
-                            .project_execution
-                            .get(&query::project_key(&project.root))
-                            == Some(&true)
+                        && self.trust.decision(&project.root) == Some(true)
                 })
     }
 

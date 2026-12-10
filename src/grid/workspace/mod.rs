@@ -547,7 +547,8 @@ impl Workspace {
 
     /// Whether an overlay over the panes currently owns input.
     fn small_modal_open(&self) -> bool {
-        self.settings.is_some()
+        self.project_trust_area().is_some()
+            || self.settings.is_some()
             || self.vim_menu.is_some()
             || self.command_window.is_some()
             || self.language_selection.is_some()

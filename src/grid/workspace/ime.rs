@@ -55,6 +55,7 @@ impl Workspace {
 
     /// Read preedit from the surface that currently owns native input.
     fn composition(&self) -> Option<&Composition> {
+        if self.project_trust_area().is_some() { return None; }
         if let Some(settings) = &self.settings {
             return settings.accepts_text().then_some(&settings.composition);
         }
@@ -118,6 +119,7 @@ impl Workspace {
 
     /// Update preedit on the surface that currently owns native input.
     fn composition_mut(&mut self) -> Option<&mut Composition> {
+        if self.project_trust_area().is_some() { return None; }
         if self.settings.is_some() {
             return self
                 .settings
@@ -191,6 +193,7 @@ impl Workspace {
 
     /// Whether the active surface accepts native text input at this moment.
     pub(super) fn accepts_native_text(&self) -> bool {
+        if self.project_trust_area().is_some() { return false; }
         if let Some(settings) = &self.settings {
             return settings.accepts_text();
         }

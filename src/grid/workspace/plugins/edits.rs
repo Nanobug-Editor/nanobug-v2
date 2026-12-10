@@ -290,6 +290,7 @@ impl Workspace {
             self.plugin_refresh(window, cx);
             return;
         }
+        if self.defer_plugin_command_for_trust(&key, &id, &argument, window, cx) { return; }
         self.sync_plugin_projects();
         let Some(digest) = self
             .plugins

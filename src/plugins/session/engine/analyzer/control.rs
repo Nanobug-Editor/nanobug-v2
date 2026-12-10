@@ -318,7 +318,6 @@ mod tests {
     use super::*;
     use crate::plugins::{
         package::{InstallStore, Installed},
-        query,
         session::{Project, State, View, engine::runtime::Runtime},
         tools::rust_analyzer::Server,
     };
@@ -419,9 +418,8 @@ mod tests {
                 .unwrap_err()
                 .contains("permission")
         );
-        engine
-            .project_execution
-            .insert(query::project_key(&engine.projects[&1].root), true);
+        std::fs::create_dir_all(&engine.projects[&1].root).unwrap();
+        engine.trust.set(&engine.projects[&1].root, true).unwrap();
         assert_eq!(command(&mut engine, Enable), Ok(1));
         assert!(engine.server_controls.can_attach(&first_key));
     }
@@ -559,9 +557,7 @@ mod tests {
             fs::create_dir_all(&project.root)?;
             let source = project.root.join("test.ts");
             fs::write(&source, "let disk = 1;\n")?;
-            engine
-                .project_execution
-                .insert(query::project_key(&project.root), true);
+            engine.trust.set(&project.root, true)?;
             project.document = Some(Arc::new(DocumentSnapshot {
                 path: Some(source),
                 opening: id,

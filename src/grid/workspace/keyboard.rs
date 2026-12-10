@@ -816,6 +816,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.project_trust_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.fullscreen_key(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -885,6 +889,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.project_trust_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.vim_menu.is_some() {
             self.vim_menu_key(event, window, cx);
             cx.stop_propagation();

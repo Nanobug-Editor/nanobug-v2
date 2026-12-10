@@ -371,6 +371,10 @@ impl Workspace {
                 .plugin_manager_view()
                 .plugin_row_count(self.plugin_manager_area());
             match (completion_key, printable) {
+                (_, "t") if !event.is_held && self.plugins.language.is_none() && self.plugins.outline.is_none() => {
+                    self.open_project_trust(window, cx);
+                    return true;
+                }
                 ("escape", _) if !event.is_held => self.plugin_back(),
                 (_, "q") => self.plugin_back(),
                 (_, "?") => self.plugins.manager.help = true,
@@ -716,6 +720,7 @@ impl Workspace {
             return;
         };
         match row.target {
+            Target::ProjectTrust => self.open_project_trust(window, cx),
             Target::None => {}
             Target::Details(namespace) => {
                 self.plugins.manager.detail = Some(namespace);

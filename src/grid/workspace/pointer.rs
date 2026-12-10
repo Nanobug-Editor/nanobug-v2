@@ -188,6 +188,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.press_project_trust(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.settings.is_some() {
             self.click_settings(event.position, window, cx);
             cx.stop_propagation();
@@ -518,6 +522,11 @@ impl Workspace {
                 .read(cx)
                 .title_at(area, position, self.metrics)
         };
+        if let Some(area) = self.project_trust_area() {
+            let hit = popup_title(area);
+            if hit { self.cancel_project_trust(window, cx); }
+            return hit;
+        }
         if let Some(area) = self.editor_close_area() {
             let hit = popup_title(area);
             if hit {

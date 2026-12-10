@@ -1,3 +1,19 @@
+[project_trust]
+title = "项目信任"
+trusted = "已信任此项目 · 所有插件共用"
+restricted = "受限模式 · 可浏览文件和显示语法高亮"
+description = "信任后，允许原生工具、语言服务及项目代码运行。"
+parent = "可选的开发目录信任范围（包括其中所有子目录）："
+project = "信任此项目(&T)"
+directory = "信任此开发目录(&D)"
+restrict = "将此项目设为受限模式(&R)"
+remove_directory = "撤销所属目录信任(&U)"
+close = "关闭(&C)"
+manager_description = "统一管理当前项目及开发目录的信任，所有插件共用。"
+blocked = "此项目处于受限模式。可在插件管理器按 t 打开项目信任，启用原生工具。"
+command_changed = "确认信任期间插件已发生变化，请重新执行该命令。"
+directory_source = "已信任的所属目录：{path}"
+
 [settings_plugins]
 rules = "加载规则"
 rule_mode = "加载方式"

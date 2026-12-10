@@ -65,6 +65,9 @@ mod sql_dialect;
 mod surface_link;
 mod syntax_selection;
 mod workflow;
+mod trust;
+#[cfg(all(test, windows))]
+mod trust_tests;
 
 use super::{Workspace, editor_close::CloseTarget};
 use crate::grid::windows::plugin_manager::{
@@ -118,6 +121,12 @@ struct DraftClose {
 
 /// Retain host-owned input and the latest scene independently of plugin processes.
 pub(super) struct PluginCoordinator {
+    /// Unified project trust confirmation; plugin modules never own separate authorization prompts.
+    trust_dialog: Option<trust::Dialog>,
+    /// Prevent pending asynchronous publications from reopening a dialog already answered this session.
+    trust_presented: std::collections::BTreeSet<u64>,
+    /// One not-yet-dispatched user command waiting for the committed trust publication.
+    trust_command: Option<trust::DeferredCommand>,
     pub(super) surface: SurfaceWindow,
     options: Option<Options>,
     trace: Option<Trace>,
@@ -200,6 +209,9 @@ impl PluginCoordinator {
         cx: &mut Context<Workspace>,
     ) -> Self {
         Self {
+            trust_dialog: None,
+            trust_presented: Default::default(),
+            trust_command: None,
             surface: SurfaceWindow::default(),
             options,
             trace,

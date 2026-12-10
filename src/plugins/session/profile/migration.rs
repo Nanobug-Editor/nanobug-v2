@@ -26,6 +26,7 @@ const FILES: &[&str] = &[
     "drafts.json",
     "credentials.json",
     "execution.json",
+    "project-trust.json",
     "retained.json",
     "developer.json",
 ];

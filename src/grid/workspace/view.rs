@@ -476,6 +476,7 @@ fn visible_regions(
 impl Render for Workspace {
     /// Compose the workspace with the active popup, if any.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.maybe_prompt_project_trust(window, cx);
         self.sync_fullscreen(window);
         if self.prepare_markdown_sources(cx) {
             self.refresh_panels(cx);
@@ -563,7 +564,8 @@ impl Render for Workspace {
         let layers = &shell_scene.layers;
         let start = &shell_scene.start;
         let confirmation = self
-            .editor_close_area()
+            .project_trust_area()
+            .or_else(|| self.editor_close_area())
             .or_else(|| self.remove_recent_project_area());
         let language_picker = self.language_picker_area();
         let picker_prompt = self.file_picker_prompt_area();

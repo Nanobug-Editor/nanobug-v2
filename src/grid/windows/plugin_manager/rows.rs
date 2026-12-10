@@ -45,6 +45,8 @@ pub(in crate::grid) const HELP: &[&str] = &[
 ];
 
 pub(in crate::grid) enum Target {
+    /// Open the shared host project-trust window, independently of the selected plugin.
+    ProjectTrust,
     None,
     Details(String),
     Detail(Detail),
@@ -243,6 +245,13 @@ pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
                         )
                     }));
                 }
+            }
+            if ui.active.is_some() {
+                rows.push(row(
+                    i18n::text("project_trust.title"),
+                    i18n::text("project_trust.manager_description"),
+                    Target::ProjectTrust,
+                ));
             }
             rows
         }
@@ -722,20 +731,6 @@ fn module_labels<'a>(state: Option<&'a State>, rule: Option<&'a str>) -> (&'a st
 
 fn modules(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row> {
     let mut rows = Vec::new();
-    if record
-        .release
-        .manifest
-        .permissions
-        .contains(&Permission::RunTool)
-        && let Some(project) = ui.active
-    {
-        let allowed = ui.view.project_execution.get(&project) == Some(&true);
-        rows.push(row(
-            if allowed { "Block project execution" } else { "Allow project execution" },
-            "Native tools run with the editor's operating system permissions and may run project code.",
-            Target::Action(Action::SetProjectExecution(project, !allowed)),
-        ));
-    }
     for module in &record.release.manifest.modules {
         if ui.projects.is_empty() {
             rows.push(row(

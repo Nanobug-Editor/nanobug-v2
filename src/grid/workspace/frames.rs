@@ -170,6 +170,7 @@ impl Workspace {
 
     /// Update the workspace and active popup frames through `cx`.
     pub(super) fn refresh_panels(&mut self, cx: &mut Context<Self>) {
+        self.refresh_project_trust(cx);
         self.prepare_markdown_sources(cx);
         self.refresh_settings(cx);
         self.refresh_vim_menu(cx);

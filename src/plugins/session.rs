@@ -5,6 +5,8 @@ pub use engine::{FileSubscriptions, LanguageFileSubscriptions};
 mod profile;
 mod rules;
 mod trace;
+mod trust;
+pub use trust::{ProjectTrust, TrustChoice};
 pub use super::pipe::PROCESS_MEMORY_LABEL;
 pub use super::tools::rust_analyzer::ScanOverride;
 pub use super::tools::{
@@ -431,6 +433,10 @@ pub struct View {
     /// Authentication rejected the most recently read saved slot for this live module.
     pub credential_errors: BTreeMap<Key, BTreeSet<String>>,
     pub project_execution: BTreeMap<u64, bool>,
+    /// Shared project decisions and inherited directory scope for the native trust window.
+    pub project_trust: BTreeMap<u64, ProjectTrust>,
+    /// First execution needs one shared user decision; retained until chosen or project closed.
+    pub trust_requests: BTreeSet<u64>,
     pub background_tools: BTreeMap<Key, BTreeMap<String, BackgroundToolStatus>>,
     /// The latest explicitly opened operation history, keyed by plugin identity.
     pub tool_operations: Option<(String, Vec<ToolOperation>)>,
@@ -611,6 +617,14 @@ pub enum Action {
     RepositorySaved(u64, Result<(), String>),
     WorkspaceResult(u64,Result<serde_json::Value,String>),
     SetProjectExecution(u64, bool),
+    /// Request the initial trust decision for an open project without repeating a saved refusal.
+    RequestProjectTrust(u64),
+    /// Persist an explicit user `choice` for `project`; acknowledge durable success or failure.
+    SetProjectTrust {
+        project: u64,
+        choice: TrustChoice,
+        reply: async_channel::Sender<Result<(), String>>,
+    },
     /// Save or clear the preferred SQL language plugin for one project root.
     SetProjectSqlDialect {
         /// Open project scope to resolve to a profile-local preference file.

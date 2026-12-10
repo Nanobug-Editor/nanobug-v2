@@ -1,6 +1,7 @@
 //! Own plugin children, live project instances, install transitions and editor replies.
 
 mod actions;
+mod trust;
 mod file_changes;
 pub use file_changes::{FileSubscriptions, LanguageFileSubscriptions};
 mod assets;
@@ -163,7 +164,7 @@ struct Engine {
     close_drains: BTreeMap<Option<u64>, tool_control::CloseDrain>,
     backgrounds: BTreeMap<(Key, String), tool_control::BackgroundJob>,
     tool_review: Option<(u64, String)>,
-    project_execution: BTreeMap<String, bool>,
+    trust: trust::Trust,
     project_flags: BTreeMap<u64, Arc<AtomicBool>>,
     analyzers: BTreeMap<Key, analyzer::Binding>,
     /// Debounced checks from language plugins that supply their own diagnostics.
@@ -244,10 +245,7 @@ impl Engine {
         let (finish, events) = mpsc::channel();
         let state = store.state_root().to_path_buf();
         let (drafts, draft_error) = Drafts::load(state.clone());
-        let project_execution = read_json(&state.join("execution.json"), 512 * 1024)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let trust = trust::Trust::load(&state);
         let mut engine = Self {
             file_previews: Default::default(),
             requests: services::Requests::default(),
@@ -275,7 +273,7 @@ impl Engine {
             close_drains: BTreeMap::new(),
             backgrounds: BTreeMap::new(),
             tool_review: None,
-            project_execution,
+            trust,
             project_flags: BTreeMap::new(),
             analyzers: BTreeMap::new(),
             guest_diagnostics: Default::default(),
@@ -448,20 +446,7 @@ impl Engine {
             }
             live
         });
-        let execution = self
-            .projects
-            .iter()
-            .filter_map(|(&id, project)| {
-                self.project_execution
-                    .get(&query::project_key(&project.root))
-                    .copied()
-                    .map(|allow| (id, allow))
-            })
-            .collect();
-        if self.view.project_execution != execution {
-            self.view.project_execution = execution;
-            self.changed = true;
-        }
+        self.publish_project_trust();
         self.config.projects(self.projects.values());
         if self.sql_dialects.update(&self.projects, dialects)
             || types_changed
@@ -524,6 +509,9 @@ impl Engine {
     }
 
     fn tick(&mut self) {
+        if self.trust.refresh() {
+            self.publish_project_trust();
+        }
         if Instant::now() >= self.package_prune_due {
             let store = self.store.clone();
             if self.io.submit(move || {

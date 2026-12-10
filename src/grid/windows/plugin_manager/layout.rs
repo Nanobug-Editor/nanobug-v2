@@ -36,6 +36,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("picker.hint_open", "Enter"),
     ("plugin_manager.hint_tabs", "1/2/3"),
     ("picker.hint_help", "?"),
+    ("project_trust.title", "t"),
 ];
 
 /// Insets and text positions relative to the plugin window's outer border.

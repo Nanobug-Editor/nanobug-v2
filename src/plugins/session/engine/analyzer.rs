@@ -7,7 +7,6 @@ pub(super) use control::ServerControls;
 use super::{Answer, CallResult, Engine, Key, ResultEvent};
 use crate::plugins::{
     package::Provider,
-    query,
     session::{
         DocumentDiagnostics, DocumentSyntax, LanguageServerPhase, LanguageServerStatus, State,
         declared_server,
@@ -69,6 +68,24 @@ impl Engine {
     pub(super) fn sync_analyzers(&mut self) {
         self.server_controls
             .retain(|project| self.projects.contains_key(&project));
+        // Only selected language modules with an actual document/startup need ask for trust.
+        // Syntax-only modules and ordinary file browsing remain available without native execution.
+        let needs_trust: Vec<_> = self.lifecycle.wanted.iter().filter_map(|(key, module)| {
+            let project = self.projects.get(&key.instance.project)?;
+            (self.enabled && self.analyzer_kind(key).is_some()
+                && self.view.modules.get(key) == Some(&State::Ready)
+                && self.server_controls.can_attach(key)
+                && !self.installation.busy(&key.namespace)
+                && !self.is_draining(project.id)
+                && self.records.get(&key.namespace).is_some_and(|record| record.enabled
+                    && record.grants.contains(&nanobug_plugin_sdk::Permission::ReadDocument)
+                    && record.grants.contains(&nanobug_plugin_sdk::Permission::RunTool))
+                && (self.rules.start_language_server(key) || project.document.iter().chain(project.open_documents.iter()).any(|document| {
+                    document.path.as_deref().is_some_and(|path| path.starts_with(&project.root)
+                        && module.accepts_filetype(Some(path), self.document_filetype(project.id, document.opening)))
+                }))).then_some(project.id)
+        }).collect();
+        for project in needs_trust { self.request_project_trust(project); }
         let keys: Vec<_> = self
             .lifecycle
             .wanted
@@ -373,9 +390,7 @@ impl Engine {
                 .projects
                 .get(&key.instance.project)
                 .is_some_and(|project| {
-                    self.project_execution
-                        .get(&query::project_key(&project.root))
-                        == Some(&true)
+                    self.trust.decision(&project.root) == Some(true)
                 })
     }
 
@@ -894,9 +909,8 @@ mod tests {
         let mut engine = Engine::new(InstallStore::new(directory.path().join("plugins")), true);
         for id in [1, 2] {
             let root = directory.path().join(id.to_string());
-            engine
-                .project_execution
-                .insert(query::project_key(&root), true);
+            std::fs::create_dir_all(&root).unwrap();
+            engine.trust.set(&root, true).unwrap();
             engine.projects.insert(
                 id,
                 Project {

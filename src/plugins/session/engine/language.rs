@@ -204,7 +204,7 @@ impl Engine {
 
     /// Authorize formatting for the exact snapshot, applying native execution grants when needed.
     fn format_source(
-        &self,
+        &mut self,
         pending: &Pending,
         document: Option<Arc<DocumentSnapshot>>,
         tool: &str,
@@ -244,14 +244,11 @@ impl Engine {
         let project = self
             .projects
             .get(&key.instance.project)
-            .context("Project was closed")?;
+            .context("Project was closed")?.clone();
+        if native { self.request_project_trust(project.id); }
         ensure!(
-            !native
-                || self
-                    .project_execution
-                    .get(&query::project_key(&project.root))
-                    == Some(&true),
-            "Project execution is blocked. Choose Allow project execution in Modules."
+            !native || self.trust.decision(&project.root) == Some(true),
+            "Project is in Restricted Mode. Open Project Trust to enable native formatters."
         );
         Ok((project.root.clone(), path.to_owned(), document))
     }
