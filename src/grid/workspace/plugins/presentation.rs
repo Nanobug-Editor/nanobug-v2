@@ -472,17 +472,17 @@ impl Workspace {
     pub(in crate::grid::workspace) fn plugin_manager_view(&self) -> ManagerView<'_> {
         let ui = &self.plugins;
         let title = if ui.formatting.choices.is_some() {
-            Some("Choose a formatter".into())
+            Some(i18n::text("plugin_manager.choose_formatter").into())
         } else if let Some(results) = &ui.language {
             Some(results.title().into())
         } else if ui.outline.is_some() {
             Some(i18n::text("editor.document_outline").into())
         } else if ui.file_plan.is_some() || ui.file_busy || !ui.file_report.is_empty() {
-            Some("Plugin file operations".into())
+            Some(i18n::text("plugin_manager.file_operations").into())
         } else if ui.edit_plan.is_some() {
-            Some("Plugin edit preview".into())
+            Some(i18n::text("plugin_manager.edit_preview").into())
         } else if ui.close_draft.is_some() {
-            Some("Save plugin inputs".into())
+            Some(i18n::text("plugin_manager.save_inputs").into())
         } else {
             None
         };

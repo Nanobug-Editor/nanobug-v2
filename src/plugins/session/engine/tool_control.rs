@@ -523,7 +523,7 @@ impl Engine {
         if !self.lifecycle.wanted.contains_key(&address.0)
             || self.installation.busy(&address.0.namespace)
         {
-            self.message("Background tool is not available for retry");
+            self.message(crate::i18n::text("plugin_feedback.tool_unavailable"));
             return;
         }
         if let Some(job) = self.backgrounds.get_mut(&address)
@@ -677,7 +677,7 @@ impl Engine {
 
     pub(super) fn review_tool_operations(&mut self, namespace: String) {
         if !self.records.contains_key(&namespace) && !self.view.retained.contains_key(&namespace) {
-            self.message("Plugin operation history is unavailable");
+            self.message(crate::i18n::text("plugin_feedback.history_unavailable"));
             return;
         }
         let id = self.next();
@@ -693,7 +693,7 @@ impl Engine {
         }) {
             self.tool_review = Some((id, namespace));
         } else {
-            self.message("Native tool queue is busy. Try opening operation history again.");
+            self.message(crate::i18n::text("plugin_feedback.tool_queue_busy"));
         }
     }
 }

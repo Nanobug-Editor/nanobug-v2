@@ -401,7 +401,7 @@ impl Engine {
                 self.view.installations_loaded = true;
                 self.changed = true;
             }
-            Err(error) => self.message(format!("Could not read installed plugins: {error:#}")),
+            Err(error) => self.message(crate::i18n::format("plugin_feedback.read_installed", &[("error", &format!("{error:#}"))])),
         }
     }
 
@@ -509,14 +509,14 @@ impl Engine {
                 self.config_applies.insert(scope, revision);
             } else {
                 match self.config.commit(scope, revision) {
-                    Ok(()) => self.message("Configuration applied"),
+                    Ok(()) => self.message(crate::i18n::text("plugin_feedback.config_applied")),
                     Err(error) => {
                         self.config.note_apply_issue(
                             scope,
                             Some(revision),
                             config::ApplyIssue::Save,
                         );
-                        self.message(format!("Apply failed: {error:#}"));
+                        self.message(crate::i18n::format("plugin_feedback.apply_failed", &[("error", &format!("{error:#}"))]));
                     }
                 }
             }

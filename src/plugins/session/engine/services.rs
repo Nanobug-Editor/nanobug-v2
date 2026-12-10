@@ -92,7 +92,7 @@ impl Engine {
                         .context("Plugin is not installed")?;
                     self.config
                         .stage_sdk(scope, &record.release.manifest, values)?;
-                    self.message("Settings draft saved. Apply to use it.");
+                    self.message(crate::i18n::text("plugin_feedback.settings_draft"));
                     Ok(serde_json::Value::Null)
                 })()
                 .map_err(|error| error.to_string());
@@ -226,7 +226,7 @@ impl Engine {
                 generation,
                 ServiceResult {
                     token,
-                    value: Err("The system credential store is busy".into()),
+                    value: Err(crate::i18n::text("plugin_feedback.credentials_busy").into()),
                 },
             ));
         }

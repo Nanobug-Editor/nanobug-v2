@@ -56,7 +56,7 @@ impl Choices {
             .map(|(key, name)| {
                 row(
                     name,
-                    "Select a formatter for this session.",
+                    nanobug::i18n::text("plugin_feedback.formatter_session"),
                     Target::Formatter(key.clone()),
                 )
             })
@@ -85,7 +85,10 @@ impl Pending {
     }
 
     fn check_deadline(&self, now: Instant) -> anyhow::Result<()> {
-        anyhow::ensure!(now < self.deadline, "Formatter timed out");
+        anyhow::ensure!(
+            now < self.deadline,
+            nanobug::i18n::text("plugin_feedback.formatter_timeout")
+        );
         Ok(())
     }
 
@@ -170,7 +173,12 @@ impl Workspace {
                 if self.plugins.view.modules.get(&key) == Some(&State::Ready) {
                     providers.push((
                         key,
-                        format!("{} ({}) · {}", manifest.name, manifest.id, module.id),
+                        format!(
+                            "{} ({}) · {}",
+                            manifest.display(i18n::locale().tag()).0,
+                            manifest.id,
+                            module.id
+                        ),
                     ));
                 }
             }
@@ -234,7 +242,7 @@ impl Workspace {
             self.finish_format(
                 opening,
                 job.token,
-                Err("Formatting cancelled".into()),
+                Err(nanobug::i18n::text("plugin_feedback.format_cancelled").into()),
                 window,
                 cx,
             );
@@ -302,9 +310,9 @@ impl Workspace {
             }
             _ => {
                 let error = if providers.is_empty() {
-                    "No applicable formatter is ready"
+                    nanobug::i18n::text("plugin_feedback.formatter_none")
                 } else {
-                    "Choose a default formatter in plugin settings"
+                    nanobug::i18n::text("plugin_feedback.formatter_default")
                 };
                 if let Some(save) = save {
                     self.plugins.formatting.pending.remove(&opening);
@@ -316,7 +324,7 @@ impl Workspace {
             }
         };
         if doc.text.len() > 120 * 1024 {
-            let error = "This document exceeds the current plugin snapshot limit";
+            let error = nanobug::i18n::text("plugin_feedback.snapshot_limit");
             if let Some(save) = save {
                 self.plugins.formatting.pending.remove(&opening);
                 self.finish_save(scope, opening, save, Some(error), window, cx);
@@ -338,7 +346,7 @@ impl Workspace {
             .get(&provider.namespace)
             .map(|status| status.generation);
         let Some(generation) = generation else {
-            let error = "Formatter is unavailable";
+            let error = nanobug::i18n::text("plugin_feedback.formatter_unavailable");
             if let Some(save) = save {
                 self.plugins.formatting.pending.remove(&opening);
                 self.finish_save(scope, opening, save, Some(error), window, cx);
@@ -365,7 +373,7 @@ impl Workspace {
                 return;
             }
             if save.is_none() && prior.save.is_some() {
-                self.set_status("Save is waiting for its formatter".into());
+                self.set_status(nanobug::i18n::text("plugin_feedback.formatter_save_wait").into());
                 return;
             }
         }
@@ -392,12 +400,14 @@ impl Workspace {
                     scope,
                     opening,
                     save,
-                    Some("Formatter is unavailable"),
+                    Some(nanobug::i18n::text("plugin_feedback.formatter_unavailable")),
                     window,
                     cx,
                 );
             } else {
-                self.set_status("Formatter is unavailable".into());
+                self.set_status(
+                    nanobug::i18n::text("plugin_feedback.formatter_unavailable").into(),
+                );
             }
             return;
         }
@@ -417,13 +427,12 @@ impl Workspace {
                 save,
             },
         );
-        self.set_status("Formatting…".into());
+        self.set_status(nanobug::i18n::text("plugin_feedback.formatting").into());
         self.watch_format_deadline(opening, token, deadline, window, cx);
         cx.spawn_in(window, async move |workspace, cx| {
-            let result = receive
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Formatter stopped".into()));
+            let result = receive.recv().await.unwrap_or_else(|_| {
+                Err(nanobug::i18n::text("plugin_feedback.formatter_stopped").into())
+            });
             let _ = cx.update(|window, cx| {
                 workspace.update(cx, |workspace, cx| {
                     workspace.finish_format(opening, token, result, window, cx);
@@ -447,7 +456,7 @@ impl Workspace {
             let doc = &project.editor.vim().doc;
             project.plugin_scope != choices.scope || (doc.opening, doc.revision) != choices.version
         }) {
-            self.set_status("Document changed while choosing its formatter".into());
+            self.set_status(nanobug::i18n::text("plugin_feedback.formatter_changed").into());
             return;
         }
         self.plugins
@@ -475,7 +484,7 @@ impl Workspace {
                     workspace.finish_format(
                         opening,
                         token,
-                        Err("Formatter timed out".into()),
+                        Err(nanobug::i18n::text("plugin_feedback.formatter_timeout").into()),
                         window,
                         cx,
                     );
@@ -576,7 +585,8 @@ impl Workspace {
                 .iter_mut()
                 .find(|project| project.plugin_scope == job.project)
             {
-                project.status = error.unwrap_or_else(|| "Formatted".into());
+                project.status = error
+                    .unwrap_or_else(|| nanobug::i18n::text("plugin_feedback.formatted").into());
             }
             self.sync(window, cx);
         }
@@ -611,7 +621,12 @@ impl Workspace {
                 let project = self.projects.project_mut(tab);
                 project.status = format_error.map_or_else(
                     || i18n::text("workspace.saved").into(),
-                    |error| format!("Saved · {error}"),
+                    |error| {
+                        nanobug::i18n::format(
+                            "plugin_feedback.format_saved",
+                            &[("error", &(error))],
+                        )
+                    },
                 );
                 if let Some(manager) = &mut project.manager {
                     let _ = manager.refresh();

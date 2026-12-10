@@ -2,26 +2,31 @@
 
 use super::{PluginCoordinator, Row, Target};
 use crate::grid::windows::plugin_manager::rows::row;
+use nanobug::i18n;
 
 pub(super) fn rows(ui: &PluginCoordinator) -> Vec<Row> {
     if ui.credential_waiting {
-        return vec![row("Saving credential…", "", Target::None)];
+        return vec![row(
+            i18n::text("plugin_manager.saving_credential"),
+            "",
+            Target::None,
+        )];
     }
     if ui.credential_draft.is_some() {
         return vec![
             row(
-                "Apply credential",
-                "Save the new value in the system credential store.",
+                i18n::text("plugin_manager.apply_credential"),
+                i18n::text("plugin_manager.apply_credential_description"),
                 Target::ApplyCredential,
             ),
             row(
-                "Continue editing",
-                "Keep the new value in this session.",
+                i18n::text("plugin_manager.continue_editing"),
+                i18n::text("plugin_manager.continue_editing_description"),
                 Target::EditCredential,
             ),
             row(
-                "Discard pending value",
-                "Keep the currently saved credential.",
+                i18n::text("plugin_manager.discard_credential"),
+                i18n::text("plugin_manager.discard_credential_description"),
                 Target::DiscardCredential,
             ),
         ];
@@ -30,7 +35,11 @@ pub(super) fn rows(ui: &PluginCoordinator) -> Vec<Row> {
         return choices.rows();
     }
     if ui.file_busy {
-        return vec![row("Applying file operations…", "", Target::None)];
+        return vec![row(
+            i18n::text("plugin_manager.applying_files"),
+            "",
+            Target::None,
+        )];
     }
     if let Some(plan) = &ui.file_plan {
         return plan.rows();
@@ -53,8 +62,8 @@ pub(super) fn rows(ui: &PluginCoordinator) -> Vec<Row> {
     }
     if ui.edit_check.is_some() {
         return vec![row(
-            "Checking file versions…",
-            "Press Esc to cancel.",
+            i18n::text("plugin_manager.checking_files"),
+            i18n::text("plugin_manager.cancel_check"),
             Target::None,
         )];
     }
@@ -62,9 +71,9 @@ pub(super) fn rows(ui: &PluginCoordinator) -> Vec<Row> {
         if close.waiting {
             return vec![row(
                 if close.draining {
-                    "Waiting for plugin operations to finish…"
+                    i18n::text("plugin_manager.waiting_operations")
                 } else {
-                    "Saving confirmed plugin inputs…"
+                    i18n::text("plugin_manager.saving_inputs")
                 },
                 "",
                 Target::None,
@@ -73,42 +82,42 @@ pub(super) fn rows(ui: &PluginCoordinator) -> Vec<Row> {
         if close.draining {
             return vec![
                 row(
-                    "Wait for operations",
+                    i18n::text("plugin_manager.wait_operations"),
                     close
                         .error
                         .as_deref()
-                        .unwrap_or("Keep the editor open while writes finish."),
+                        .unwrap_or(i18n::text("plugin_manager.wait_operations_description")),
                     Target::RetryDraftClose,
                 ),
                 row(
-                    "Cancel close",
-                    "Return to editing.",
+                    i18n::text("plugin_manager.cancel_close"),
+                    i18n::text("plugin_manager.return_editing"),
                     Target::CancelDraftClose,
                 ),
             ];
         }
         return vec![
             row(
-                "Retry saving",
+                i18n::text("plugin_manager.retry_saving"),
                 close
                     .error
                     .as_deref()
-                    .unwrap_or("Plugin inputs could not be saved."),
+                    .unwrap_or(i18n::text("plugin_manager.save_failed")),
                 Target::RetryDraftClose,
             ),
             row(
-                "Export inputs and close",
-                "Save a copy of confirmed ordinary input to another path.",
+                i18n::text("plugin_manager.export_close"),
+                i18n::text("plugin_manager.export_close_description"),
                 Target::ExportDraft,
             ),
             row(
-                "Cancel close",
-                "Keep the editor open and keep inputs in memory.",
+                i18n::text("plugin_manager.cancel_close"),
+                i18n::text("plugin_manager.cancel_close_description"),
                 Target::CancelDraftClose,
             ),
             row(
-                "Discard unsaved plugin inputs and close",
-                "Keeps the last successfully saved input.",
+                i18n::text("plugin_manager.discard_close"),
+                i18n::text("plugin_manager.discard_close_description"),
                 Target::DiscardDraftClose,
             ),
         ];

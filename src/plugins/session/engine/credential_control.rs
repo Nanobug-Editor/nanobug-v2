@@ -85,7 +85,7 @@ impl Engine {
             Ok(outcome) => {
                 self.changed_credential(namespace, slot);
                 match outcome {
-                    DeleteOutcome::Removed => self.message("Saved credential removed"),
+                    DeleteOutcome::Removed => self.message(crate::i18n::text("plugin_feedback.credential_removed")),
                     DeleteOutcome::CleanupPending(message) => self.message(message),
                 }
             }

@@ -56,13 +56,35 @@ pub(in crate::grid) enum VisibleRows<'a> {
     Operation(&'a [Row]),
 }
 impl VisibleRows<'_> {
-    pub fn len(&self)->usize {match self {Self::Browser(rows)=>rows.len(),Self::Operation(rows)=>rows.len(),Self::Cached(frame)=>frame.rows.values.len()}}
-    pub fn is_empty(&self)->bool {self.len()==0}
-    pub fn get(&self,index:usize)->Option<&Row> {match self {Self::Browser(rows)=>rows.get(index),Self::Operation(rows)=>rows.get(index),Self::Cached(frame)=>frame.rows.values.get(index).map(AsRef::as_ref)}}
-    pub fn selected(&self,fallback:usize)->usize {match self {Self::Cached(frame)=>frame.selected,_=>fallback.min(self.len().saturating_sub(1))}}
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Browser(rows) => rows.len(),
+            Self::Operation(rows) => rows.len(),
+            Self::Cached(frame) => frame.rows.values.len(),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn get(&self, index: usize) -> Option<&Row> {
+        match self {
+            Self::Browser(rows) => rows.get(index),
+            Self::Operation(rows) => rows.get(index),
+            Self::Cached(frame) => frame.rows.values.get(index).map(AsRef::as_ref),
+        }
+    }
+    pub fn selected(&self, fallback: usize) -> usize {
+        match self {
+            Self::Cached(frame) => frame.selected,
+            _ => fallback.min(self.len().saturating_sub(1)),
+        }
+    }
 }
 impl std::ops::Index<usize> for VisibleRows<'_> {
-    type Output=Row;fn index(&self,index:usize)->&Row {self.get(index).expect("visible result row")}
+    type Output = Row;
+    fn index(&self, index: usize) -> &Row {
+        self.get(index).expect("visible result row")
+    }
 }
 
 impl ManagerView<'_> {
@@ -134,7 +156,10 @@ impl ManagerView<'_> {
     pub(in crate::grid) fn rows(&self) -> VisibleRows<'_> {
         match &self.presentation.rows {
             Some(rows) => VisibleRows::Operation(rows),
-            None => self.manager.list.rows(&self.data).map_or_else(||VisibleRows::Browser(rows::build(&self.data)),VisibleRows::Cached),
+            None => self.manager.list.rows(&self.data).map_or_else(
+                || VisibleRows::Browser(rows::build(&self.data)),
+                VisibleRows::Cached,
+            ),
         }
     }
     pub(in crate::grid) fn plugin_prompt_text(&self, columns: usize) -> (String, String) {
@@ -143,25 +168,28 @@ impl ManagerView<'_> {
         };
         let label = match &input.kind {
             Prompt::Search { .. } => "/ ",
-            Prompt::Development => "Build output path  ",
-            Prompt::DevSource { .. } => "Cargo project path  ",
-            Prompt::Rule { .. } => "Rule  ",
-            Prompt::Setting { .. } => "Value  ",
-            Prompt::Credential { .. } => "New credential  ",
-            Prompt::ExportDraft => "Export path  ",
-            Prompt::Shortcut { .. } => "Shortcut  ",
+            Prompt::Development => i18n::text("plugin_manager.prompt_build"),
+            Prompt::DevSource { .. } => i18n::text("plugin_manager.prompt_cargo"),
+            Prompt::Rule { .. } => i18n::text("plugin_manager.prompt_rule"),
+            Prompt::Setting { .. } => i18n::text("plugin_manager.prompt_value"),
+            Prompt::Credential { .. } => i18n::text("plugin_manager.prompt_credential"),
+            Prompt::ExportDraft => i18n::text("plugin_manager.prompt_export"),
+            Prompt::Shortcut { .. } => i18n::text("plugin_manager.prompt_shortcut"),
         };
         if let Prompt::Credential { value, .. } = &input.kind {
             let count = value
                 .graphemes(true)
                 .count()
-                .min(columns.saturating_sub(label.len() + 1));
+                .min(columns.saturating_sub(self.spacing.columns(label) + 1));
             return (label.into(), "•".repeat(count));
         }
         let content = input.value.rsplit('\n').next().unwrap_or_default();
         (
             label.into(),
-            tail(content, columns.saturating_sub(label.len() + 1)),
+            tail(
+                content,
+                columns.saturating_sub(self.spacing.columns(label) + 1),
+            ),
         )
     }
 
@@ -182,7 +210,12 @@ impl ManagerView<'_> {
         } else {
             manifest.map_or_else(
                 || i18n::text("plugin_manager.title").into(),
-                |manifest| i18n::format("plugin_manager.details", &[("name", &manifest.name)]),
+                |manifest| {
+                    i18n::format(
+                        "plugin_manager.details",
+                        &[("name", &manifest.display(i18n::locale().tag()).0)],
+                    )
+                },
             )
         };
         let list = self
@@ -202,7 +235,7 @@ impl ManagerView<'_> {
         let document_list = self.presentation.document_hint.is_some();
         if manager.help {
             for (index, line) in rows::HELP.iter().enumerate() {
-                frame.label(index + 1, 2..right, line, TEXT, self.spacing);
+                frame.label(index + 1, 2..right, i18n::text(line), TEXT, self.spacing);
             }
             for (index, binding) in self
                 .presentation
@@ -227,7 +260,9 @@ impl ManagerView<'_> {
                 2..right,
                 &format!(
                     "{}  {}  ({})",
-                    review.manifest.name, review.manifest.version, review.manifest.id
+                    review.manifest.display(i18n::locale().tag()).0,
+                    review.manifest.version,
+                    review.manifest.id
                 ),
                 TEXT,
                 self.spacing,
@@ -251,7 +286,10 @@ impl ManagerView<'_> {
                 frame.label(
                     area.h - 3,
                     2..right,
-                    &format!("{} / {}   ← Previous   → Next", page + 1, pages.len()),
+                    &i18n::format(
+                        "plugin_manager.review_pages",
+                        &[("page", &(page + 1)), ("total", &(pages.len()))],
+                    ),
                     MUTED,
                     self.spacing,
                 );
@@ -261,7 +299,7 @@ impl ManagerView<'_> {
                 frame.label(
                     area.h - 2,
                     2..right.saturating_sub(SEARCH_BUTTONS),
-                    "Enter continues review",
+                    i18n::text("plugin_manager.review_continue"),
                     MUTED,
                     self.spacing,
                 );
@@ -272,7 +310,7 @@ impl ManagerView<'_> {
             frame.label(
                 2,
                 2..right,
-                "Uninstall this plugin? Local settings and drafts will be kept.",
+                i18n::text("plugin_manager.remove_confirm"),
                 TEXT,
                 self.spacing,
             );
@@ -342,7 +380,14 @@ impl ManagerView<'_> {
                 _ => &rows[index].label,
             };
             if preview.is_none() && rows[index].disabled {
-                body.styled_label(index-offset,0..entries.w,text,TEXT,self.spacing,crate::grid::render::LabelStyle::Dimmed);
+                body.styled_label(
+                    index - offset,
+                    0..entries.w,
+                    text,
+                    TEXT,
+                    self.spacing,
+                    crate::grid::render::LabelStyle::Dimmed,
+                );
                 continue;
             }
             body.label(
@@ -467,7 +512,7 @@ impl ManagerView<'_> {
         for text in review
             .additional
             .iter()
-            .map(|permission| permission.description().to_owned())
+            .map(|permission| rows::permission_description(*permission).to_owned())
             .chain(
                 review
                     .additional_rule_paths

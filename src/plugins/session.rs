@@ -67,12 +67,12 @@ impl State {
     /// Short status for the module list and plugin details.
     pub fn label(&self) -> &str {
         match self {
-            Self::Disabled => "Disabled",
-            Self::Checking => "Checking rule",
-            Self::Unmatched => "Condition not met",
-            Self::Starting => "Starting",
-            Self::Ready => "Ready",
-            Self::Recovering => "Recovering",
+            Self::Disabled => crate::i18n::text("plugin_manager.state_disabled"),
+            Self::Checking => crate::i18n::text("plugin_manager.state_checking"),
+            Self::Unmatched => crate::i18n::text("plugin_manager.state_unmatched"),
+            Self::Starting => crate::i18n::text("plugin_manager.state_starting"),
+            Self::Ready => crate::i18n::text("plugin_manager.state_ready"),
+            Self::Recovering => crate::i18n::text("plugin_manager.state_recovering"),
             Self::Failed(reason) => reason,
         }
     }
@@ -95,7 +95,25 @@ pub struct CatalogEntry {
     pub version: semver::Version,
     #[serde(default)]
     pub description: String,
+    /// Optional display-only metadata; canonical identity still selects and verifies the ZIP.
+    #[serde(default)]
+    pub translations: BTreeMap<String, super::package::Translation>,
     pub zip: PathBuf,
+}
+
+impl CatalogEntry {
+    /// Match installed-package fallbacks for marketplace names and descriptions.
+    pub fn display(&self, language: &str) -> (&str, &str) {
+        let name = [language, "en"].into_iter()
+            .filter_map(|language| self.translations.get(language))
+            .map(|text| text.name.as_str()).find(|text| !text.trim().is_empty())
+            .unwrap_or(&self.identity.name);
+        let description = [language, "en"].into_iter()
+            .filter_map(|language| self.translations.get(language))
+            .map(|text| text.description.as_str()).find(|text| !text.trim().is_empty())
+            .unwrap_or(&self.description);
+        (name, description)
+    }
 }
 
 /// One complete surface and the last host-confirmed input for its owner.

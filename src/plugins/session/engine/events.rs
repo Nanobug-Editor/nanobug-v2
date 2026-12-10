@@ -75,7 +75,7 @@ impl Engine {
                     self.view.catalog = Arc::new(entries);
                     self.changed = true;
                 }
-                Err(error) => self.message(format!("Could not read Marketplace: {error:#}")),
+                Err(error) => self.message(crate::i18n::format("plugin_feedback.read_marketplace", &[("error", &format!("{error:#}"))])),
             },
             ResultEvent::Prepared(id, result) if self.installation.inspecting == Some(id) => {
                 self.installation.inspecting = None;
@@ -88,13 +88,13 @@ impl Engine {
                             self.installation.approve(id);
                             self.view.review = None;
                             self.view.installing = true;
-                            self.message("Waiting for plugin operations to finish…");
+                            self.message(crate::i18n::text("plugin_feedback.waiting_operations"));
                         } else {
-                            self.message("ZIP ready for review");
+                            self.message(crate::i18n::text("plugin_feedback.zip_review"));
                         }
                     }
                     Err(error) => {
-                        self.message(format!("Install rejected: {error:#}"));
+                        self.message(crate::i18n::format("plugin_feedback.install_rejected", &[("error", &format!("{error:#}"))]));
                         self.finish_direct_install(Err(format!("{error:#}")));
                     }
                 }
@@ -129,16 +129,13 @@ impl Engine {
                             key.namespace != record.release.manifest.identity().namespace()
                         });
                         self.frames.remove_plugin(&key);
-                        self.message(format!(
-                            "Installed {} {}",
-                            record.release.manifest.name, record.release.manifest.version
-                        ));
+                        self.message(crate::i18n::format("plugin_feedback.installed", &[("name", &record.release.manifest.display(crate::i18n::locale().tag()).0), ("version", &record.release.manifest.version)]));
                     }
                     Err(error) if development => {
                         self.log(&key, &format!("Development reload: {error:#}"));
-                        self.message("Development reload skipped. The active version was kept.");
+                        self.message(crate::i18n::text("plugin_feedback.reload_skipped"));
                     }
-                    Err(error) => self.message(format!("Could not install plugin: {error:#}")),
+                    Err(error) => self.message(crate::i18n::format("plugin_feedback.install_failed", &[("error", &format!("{error:#}"))])),
                 }
                 self.reload();
                 if let Some(receipt) = receipt {
@@ -209,7 +206,7 @@ impl Engine {
             ResultEvent::Config(scope, revision, result) => match result {
                 Ok(()) => {
                     if self.config_writes_pending(scope, revision) {
-                        self.message("Apply is waiting for affected plugin writes to finish…");
+                        self.message(crate::i18n::text("plugin_feedback.apply_waiting"));
                     }
                     let pending = self.config_applies.entry(scope).or_insert(revision);
                     *pending = (*pending).max(revision);
@@ -220,7 +217,7 @@ impl Engine {
                         Some(revision),
                         config::ApplyIssue::Validation,
                     ) {
-                        self.message(format!("Apply failed: {error:#}"));
+                        self.message(crate::i18n::format("plugin_feedback.apply_failed", &[("error", &format!("{error:#}"))]));
                     }
                 }
             },
@@ -340,7 +337,7 @@ impl Engine {
                             self.changed = true;
                         }
                         Err(error) => {
-                            self.message(format!("Could not read tool operations: {error:#}"))
+                            self.message(crate::i18n::format("plugin_feedback.read_tools", &[("error", &format!("{error:#}"))]))
                         }
                     }
                     match result.files {
@@ -349,7 +346,7 @@ impl Engine {
                             self.changed = true;
                         }
                         Err(error) => {
-                            self.message(format!("Could not read file operations: {error:#}"))
+                            self.message(crate::i18n::format("plugin_feedback.read_files", &[("error", &format!("{error:#}"))]))
                         }
                     }
                 }
@@ -387,7 +384,7 @@ impl Engine {
                                     ));
                                 }
                                 Ok(_) => self.message(
-                                    "Local build completed. The active version is unchanged.",
+                                    crate::i18n::text("plugin_feedback.build_unchanged"),
                                 ),
                                 Err(error) => {
                                     self.log(&namespace, &format!("Development build: {error:#}"))

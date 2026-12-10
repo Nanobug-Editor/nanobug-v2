@@ -130,7 +130,7 @@ pub(super) fn run_if_requested(args: &[OsString], cwd: &Path) -> Option<i32> {
         .and_then(|reply| {
             reply
                 .recv_blocking()
-                .context("Plugin installer stopped before replying")
+                .context(nanobug::i18n::text("plugin_feedback.installer_stopped"))
         });
     let report = match results {
         Ok(results) => Report::from_results(results),
@@ -152,12 +152,18 @@ pub(super) fn run_if_requested(args: &[OsString], cwd: &Path) -> Option<i32> {
     if let Some(file) = &mut report_file
         && let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all())
     {
-        eprintln!("Could not write installation report: {error}");
+        eprintln!(
+            "{}",
+            nanobug::i18n::format("plugin_feedback.report_write", &[("error", &error)])
+        );
         code = 1;
     }
     let mut stdout = std::io::stdout().lock();
     if let Err(error) = stdout.write_all(&bytes).and_then(|()| stdout.flush()) {
-        eprintln!("Could not write installation results: {error}");
+        eprintln!(
+            "{}",
+            nanobug::i18n::format("plugin_feedback.results_write", &[("error", &error)])
+        );
         if report_file.is_none() {
             code = 1;
         }
@@ -196,7 +202,10 @@ fn parse(args: &[OsString], cwd: &Path) -> Result<Request> {
             }
             Some("--install-plugin") => install = true,
             Some("--install-report") => {
-                ensure!(report.is_none(), "Specify only one installation report");
+                ensure!(
+                    report.is_none(),
+                    nanobug::i18n::text("plugin_feedback.one_report")
+                );
                 report = Some(cwd.join(value(&mut rest, "--install-report")?));
             }
             Some("--plugin-profile" | "--plugin-dev-profile" | "--plugin-trace") => {
@@ -204,18 +213,24 @@ fn parse(args: &[OsString], cwd: &Path) -> Result<Request> {
                 options.push(value(&mut rest, &arg.to_string_lossy())?.to_owned());
             }
             Some("--no-plugins") => options.push(arg.clone()),
-            Some(flag) if flag.starts_with('-') => bail!("Unknown installation option: {flag}"),
+            Some(flag) if flag.starts_with('-') => bail!(nanobug::i18n::format(
+                "plugin_feedback.unknown_option",
+                &[("flag", &flag)]
+            )),
             _ => archives.push(cwd.join(arg)),
         }
     }
-    ensure!(install, "--install-report requires --install-plugin");
+    ensure!(
+        install,
+        nanobug::i18n::text("plugin_feedback.report_requires_install")
+    );
     ensure!(
         !archives.is_empty(),
-        "--install-plugin expects one or more ZIP paths"
+        nanobug::i18n::text("plugin_feedback.zip_required")
     );
     ensure!(
         archives.len() <= 256,
-        "Install at most 256 ZIP files in one batch"
+        nanobug::i18n::text("plugin_feedback.zip_limit")
     );
     let mut options = Options::take(&mut options, cwd)?;
     options.enabled = false;
@@ -228,12 +243,12 @@ fn parse(args: &[OsString], cwd: &Path) -> Result<Request> {
 
 /// Read one required option value from `rest`, diagnosing a missing value for `flag`.
 fn value<'a>(rest: &mut impl Iterator<Item = &'a OsString>, flag: &str) -> Result<&'a OsStr> {
-    let value = rest
-        .next()
-        .with_context(|| format!("{flag} expects a path"))?;
+    let value = rest.next().with_context(|| {
+        nanobug::i18n::format("plugin_feedback.path_required", &[("flag", &flag)])
+    })?;
     ensure!(
         !value.is_empty() && !value.to_string_lossy().starts_with("--"),
-        "{flag} expects a path"
+        nanobug::i18n::format("plugin_feedback.path_required", &[("flag", &flag)])
     );
     Ok(value)
 }
@@ -245,12 +260,12 @@ fn reserve_report(request: &Request) -> Result<Option<File>> {
     };
     let parent = path
         .parent()
-        .context("Installation report needs a parent directory")?
+        .context(nanobug::i18n::text("plugin_feedback.report_parent"))?
         .canonicalize()
-        .context("Installation report directory must already exist")?;
+        .context(nanobug::i18n::text("plugin_feedback.report_directory"))?;
     let filename = path
         .file_name()
-        .context("Installation report needs a filename")?;
+        .context(nanobug::i18n::text("plugin_feedback.report_filename"))?;
     // A missing input must remain missing, rather than becoming the reserved JSON report.
     for archive in &request.archives {
         let same_name = archive.file_name().is_some_and(|name| {
@@ -270,20 +285,25 @@ fn reserve_report(request: &Request) -> Result<Option<File>> {
             .is_some_and(|path| path == parent);
         ensure!(
             !(same_name && same_parent),
-            "Installation report cannot be an input ZIP"
+            nanobug::i18n::text("plugin_feedback.report_input")
         );
     }
     let store = request.options.clone().store()?;
     for protected in [store.root(), store.state_root()] {
         ensure!(
             !parent.starts_with(protected.canonicalize()?),
-            "Installation reports must be outside plugin storage"
+            nanobug::i18n::text("plugin_feedback.report_storage")
         );
     }
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
-        .with_context(|| format!("Create a new installation report at {}", path.display()))
+        .with_context(|| {
+            nanobug::i18n::format(
+                "plugin_feedback.report_create",
+                &[("path", &path.display())],
+            )
+        })
         .map(Some)
 }

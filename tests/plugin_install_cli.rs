@@ -27,9 +27,15 @@ fn package(path: &Path, name: &str, id: &str, version: &str) {
 
 /// Invoke the shipped binary interface, bounding accidental GUI startup or stalled requests.
 fn run(root: &Path, args: &[&OsStr]) -> Output {
+    run_localized(root, args, "en")
+}
+
+/// Select a child process locale without changing the test runner's environment.
+fn run_localized(root: &Path, args: &[&OsStr], language: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_nanobug"))
         .current_dir(root)
         .args(args)
+        .env("NANOBUG_LANG", language)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -45,6 +51,42 @@ fn run(root: &Path, args: &[&OsStr]) -> Output {
         std::thread::sleep(Duration::from_millis(10));
     }
     child.wait_with_output().unwrap()
+}
+
+#[test]
+fn cli_localizes_diagnostics_but_keeps_json_protocol_and_identity_stable() {
+    let temp = tempfile::tempdir().unwrap();
+    for (language, diagnostic) in [
+        ("en", "--install-plugin expects one or more ZIP paths"),
+        ("zh-CN", "--install-plugin 需要一个或多个 ZIP 路径"),
+    ] {
+        let root = temp.path().join(language);
+        fs::create_dir(&root).unwrap();
+        let output = run_localized(&root, &[OsStr::new("--install-plugin")], language);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains(diagnostic)
+        );
+        package(&root.join("插件.zip"), "Canonical", "fixture", "1.0.0");
+        let output = run_localized(
+            &root,
+            &[
+                OsStr::new("--install-plugin"),
+                OsStr::new("插件.zip"),
+                OsStr::new("--plugin-profile"),
+                OsStr::new("profile"),
+            ],
+            language,
+        );
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["installed"], 1);
+        assert_eq!(report["results"][0]["status"], "installed");
+        assert_eq!(report["results"][0]["name"], "Canonical");
+        assert_eq!(report["results"][0]["id"], "fixture");
+    }
 }
 
 /// A single process accepts several ZIPs and emits the same structured receipt to stdout and disk.

@@ -10,7 +10,7 @@ use gpui::{Context, Window};
 use nanobug::{
     i18n,
     plugins::{
-        package::{Installed, SettingDecl},
+        package::{Installed, Manifest, SettingDecl},
         session::{
             Action, ConfigScope, ScanOverride, SettingPatch, SettingsCatalog, SettingsWrite,
         },
@@ -18,6 +18,27 @@ use nanobug::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+/// Keep translated tree captions distinct, including identical IDs from different canonical names.
+pub(super) fn package_label(manifest: &Manifest, installed: &[Installed]) -> String {
+    let name = manifest.display(i18n::locale().tag()).0;
+    let collisions = installed
+        .iter()
+        .filter(|record| record.release.manifest.display(i18n::locale().tag()).0 == name)
+        .collect::<Vec<_>>();
+    if collisions.len() < 2 {
+        name.into()
+    } else if collisions
+        .iter()
+        .filter(|record| record.release.manifest.id == manifest.id)
+        .count()
+        > 1
+    {
+        format!("{name} ({} / {})", manifest.name, manifest.id)
+    } else {
+        format!("{name} ({})", manifest.id)
+    }
+}
 
 /// A submitted write that may be awaited without holding the native window or its input thread.
 pub(super) struct PendingPluginWrite {
@@ -47,7 +68,7 @@ impl PendingPluginWrite {
             .result
             .recv()
             .await
-            .context("Plugin settings service stopped")?
+            .context(nanobug::i18n::text("plugin_feedback.settings_stopped"))?
             .map_err(anyhow::Error::msg)?;
         Ok(FinishedPluginWrite {
             page: self.page,
@@ -58,9 +79,27 @@ impl PendingPluginWrite {
 }
 
 impl Workspace {
-    /// Refresh built-in labels after a language change while preserving manifest text and opening snapshots.
-    pub(super) fn localized_plugin_settings_pages(&self, pages: &mut [Page]) {
+    /// Refresh host and author captions after a language change while preserving values and opening snapshots.
+    pub(in crate::grid::workspace) fn localized_plugin_settings_pages(&self, pages: &mut [Page]) {
         for page in pages.iter_mut().filter(|p| p.id.starts_with("plugin.")) {
+            if let Some(source) = self.plugins.settings_sources.get(&page.id)
+                && let Some(installed) = self.plugins.installed_packages().iter().find(|record| {
+                    record.release.manifest.identity().namespace() == source.namespace
+                })
+            {
+                let manifest = &installed.release.manifest;
+                page.path[1] = package_label(manifest, self.plugins.installed_packages());
+                if matches!(source.data, Data::Manifest { .. }) {
+                    for field in &mut page.fields {
+                        if let Some(decl) = manifest.settings.get(&field.id) {
+                            field.label = manifest
+                                .setting_display(&field.id, decl, i18n::locale().tag())
+                                .0
+                                .into();
+                        }
+                    }
+                }
+            }
             if super::rules::relabel(page) {
                 continue;
             }
@@ -119,7 +158,7 @@ impl Workspace {
             let catalog = result
                 .recv()
                 .await
-                .context("Plugin settings service stopped")
+                .context(nanobug::i18n::text("plugin_feedback.settings_stopped"))
                 .and_then(|result| result.map_err(anyhow::Error::msg));
             let _ = cx.update(|window, cx| {
                 workspace.update(cx, |workspace, cx| {
@@ -163,17 +202,7 @@ impl Workspace {
         for installed in catalog.installed.iter() {
             let manifest = &installed.release.manifest;
             let namespace = manifest.identity().namespace();
-            let name = if catalog
-                .installed
-                .iter()
-                .filter(|p| p.release.manifest.name == manifest.name)
-                .count()
-                > 1
-            {
-                format!("{} ({})", manifest.name, manifest.id)
-            } else {
-                manifest.name.clone()
-            };
+            let name = package_label(manifest, &catalog.installed);
             let mut add = |key: &str, label: &str, fields: Vec<Field>, data: Data| {
                 let id = format!("plugin.{namespace}.{key}");
                 let path = vec![
@@ -538,7 +567,10 @@ fn manifest_fields(
         };
         fields.push(Field {
             id: id.clone(),
-            label: decl.title.clone(),
+            label: manifest
+                .setting_display(id, decl, i18n::locale().tag())
+                .0
+                .into(),
             kind,
             value: display(&value),
             default: display(&decl.default),
@@ -636,6 +668,29 @@ fn single_change<'a>(changes: &'a [(String, Value)], id: &str) -> Result<&'a Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_settings_translation_collisions_keep_separate_tree_paths() -> Result<()> {
+        let installed = ["First", "Second"].into_iter().map(|name| {
+            serde_json::from_value::<Installed>(json!({
+                "release": {"manifest": {
+                    "name": name, "id": "same-id", "version": "1.0.0", "engines": {"nanobug": "*"},
+                    "translations": {"en": {"name": "SQL"}, "zh-CN": {"name": "SQL"}}
+                }, "digest": "fixture", "files": {}, "source": "fixture.zip"},
+                "grants": [], "enabled": true
+            }))
+        }).collect::<std::result::Result<Vec<_>, _>>()?;
+        let labels = installed
+            .iter()
+            .map(|record| package_label(&record.release.manifest, &installed))
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["SQL (First / same-id)", "SQL (Second / same-id)"]);
+        assert_eq!(
+            package_label(&installed[0].release.manifest, &installed[..1]),
+            "SQL"
+        );
+        Ok(())
+    }
 
     #[test]
     fn plugin_settings_preserve_explicit_edits_when_the_inherited_value_changed() -> Result<()> {

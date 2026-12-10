@@ -184,14 +184,14 @@ impl Plan {
 
     pub(super) fn rows(&self) -> Vec<Row> {
         let mut rows = vec![row(
-            "Apply all text changes",
-            "Updates buffers as one group. Unopened files open as unsaved buffers. Save files separately.",
+            nanobug::i18n::text("plugin_feedback.apply_edits"),
+            nanobug::i18n::text("plugin_feedback.apply_edits_description"),
             Target::ApplyEdits,
         )];
         for change in &self.documents {
             rows.push(row(
                 &change.title,
-                "Full text before and after the proposed edit.",
+                nanobug::i18n::text("plugin_feedback.edit_comparison"),
                 Target::None,
             ));
             rows.extend(
@@ -248,8 +248,8 @@ impl Workspace {
             });
         match (candidates.next(), candidates.next()) {
             (Some(key), None) => self.plugin_command(key, id.into(), window, cx),
-            (Some(_), Some(_)) => self.set_status(format!("Several active plugins declare {id}")),
-            _ => self.set_status(format!("No active plugin command {id}")),
+            (Some(_), Some(_)) => self.set_status(nanobug::i18n::format("plugin_feedback.command_multiple", &[("id", &id)])),
+            _ => self.set_status(nanobug::i18n::format("plugin_feedback.command_missing", &[("id", &id)])),
         }
     }
 
@@ -286,7 +286,7 @@ impl Workspace {
             .is_some_and(|(context, command)| command.applies(context));
         if !available {
             self.plugins.manager.feedback =
-                Some("Command is unavailable in this pane or mode".into());
+                Some(nanobug::i18n::text("plugin_feedback.command_unavailable").into());
             self.plugin_refresh(window, cx);
             return;
         }
@@ -320,7 +320,7 @@ impl Workspace {
             let result = receive
                 .recv()
                 .await
-                .unwrap_or_else(|_| Err("Plugin command stopped".into()));
+                .unwrap_or_else(|_| Err(nanobug::i18n::text("plugin_feedback.command_stopped").into()));
             let _ = cx.update(|window, cx| {
                 workspace.update(cx, |workspace, cx| {
                     if workspace.plugins.request_id != request {
@@ -333,7 +333,7 @@ impl Workspace {
                             generation: result.generation,
                         };
                         if !owner.current(&workspace.plugins.view) {
-                            return Err("Plugin changed while preparing its edit plan".into());
+                            return Err(nanobug::i18n::text("plugin_feedback.command_changed").into());
                         }
                         if workspace.plugins.active == Some(owner.key.instance.project)
                             && !result.output.message.is_empty()
@@ -346,7 +346,7 @@ impl Workspace {
                                 || !result.output.project_file_edits.is_empty()
                             {
                                 return Err(
-                                    "Submit text edits and file operations as separate plans"
+                                    nanobug::i18n::text("plugin_feedback.separate_plans")
                                         .into(),
                                 );
                             }
@@ -486,7 +486,7 @@ impl Workspace {
                     }
                     match result {
                         Ok(plan) => workspace.show_edit_preview(plan),
-                        Err(error) => workspace.set_status(format!("Plugin edit preview: {error}")),
+                        Err(error) => workspace.set_status(nanobug::i18n::format("plugin_feedback.edit_preview_error", &[("error", &error)])),
                     }
                     workspace.plugin_refresh(window, cx);
                 })
@@ -538,7 +538,7 @@ impl Workspace {
                         Ok(files) => workspace.publish_plugin_edits(plan, files, window, cx),
                         Err(error) => {
                             workspace.plugins.manager.feedback =
-                                Some(format!("No edits applied. {error}"));
+                                Some(nanobug::i18n::format("plugin_feedback.edits_not_applied", &[("error", &error)]));
                             workspace.plugin_refresh(window, cx);
                         }
                     }
@@ -603,7 +603,7 @@ impl Workspace {
                 self.plugins.undo_edits = Some(undo);
                 self.plugins.open = false;
                 self.set_status(
-                    "Plugin edits applied. Save changed files or use :undo-plugin.".into(),
+                    nanobug::i18n::text("plugin_feedback.edits_applied").into(),
                 );
             }
             Err(error) => self.plugins.manager.feedback = Some(error.to_string()),
@@ -617,7 +617,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(undo) = &self.plugins.undo_edits else {
-            self.set_status("No plugin edit group to undo".into());
+            self.set_status(nanobug::i18n::text("plugin_feedback.no_undo").into());
             return;
         };
         let undone = self
@@ -631,9 +631,9 @@ impl Workspace {
         }
         self.set_status(
             if undone {
-                "Plugin edit group undone"
+                nanobug::i18n::text("plugin_feedback.undone")
             } else {
-                "A document changed. The plugin edit group was kept."
+                nanobug::i18n::text("plugin_feedback.undo_kept")
             }
             .into(),
         );

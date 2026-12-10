@@ -142,10 +142,7 @@ pub(in crate::grid::workspace) fn bindings(
                 .unwrap_or_default();
             let title = record
                 .release
-                .command_mapping(&command.id)
-                .map_or(command.title.as_str(), |mapping| {
-                    mapping.title(nanobug::i18n::locale().tag(), &command.title)
-                });
+                .command_title(command, nanobug::i18n::locale().tag());
             let stroke = parse(&shortcut);
             let key = Key {
                 namespace: namespace.clone(),
@@ -155,22 +152,26 @@ pub(in crate::grid::workspace) fn bindings(
                 },
             };
             let issue = if shortcut.is_empty() {
-                Some("Unassigned")
+                Some(nanobug::i18n::text("plugin_feedback.shortcut_unassigned"))
             } else if !valid(shortcut) {
-                Some("Reserved or invalid key")
+                Some(nanobug::i18n::text("plugin_feedback.shortcut_invalid"))
             } else if !record.enabled {
-                Some("Plugin disabled")
+                Some(nanobug::i18n::text("plugin_feedback.shortcut_disabled"))
             } else if context.is_none_or(|context| !command.applies(context)) {
-                Some("Unavailable in this pane or mode")
+                Some(nanobug::i18n::text("plugin_feedback.shortcut_context"))
             } else if project.is_none() || view.modules.get(&key) != Some(&State::Ready) {
-                Some("Module unavailable")
+                Some(nanobug::i18n::text("plugin_feedback.shortcut_module"))
             } else {
                 None
             };
             candidates.push(Binding {
-                label: format!("{} · {}", manifest.name, title),
+                label: format!(
+                    "{} · {}",
+                    manifest.display(nanobug::i18n::locale().tag()).0,
+                    title
+                ),
                 title: title.into(),
-                plugin_title: manifest.name.clone(),
+                plugin_title: manifest.display(nanobug::i18n::locale().tag()).0.into(),
                 groups: record
                     .release
                     .keymaps
@@ -205,7 +206,7 @@ pub(in crate::grid::workspace) fn bindings(
                         .iter()
                         .any(|other| conflicts(other, &binding.shortcut))
             {
-                binding.issue = Some("Key conflicts with another command");
+                binding.issue = Some(nanobug::i18n::text("plugin_feedback.shortcut_conflict"));
             } else {
                 occupied.push(binding.shortcut.as_str());
             }
@@ -549,7 +550,13 @@ mod tests {
                             let mut expected = Frame::new(area.w, area.h);
                             expected.border("Plugin shortcuts", true, false, &workspace.spacing);
                             for (index, line) in rows::HELP.iter().enumerate() {
-                                expected.label(index + 1, 2..58, line, TEXT, &workspace.spacing);
+                                expected.label(
+                                    index + 1,
+                                    2..58,
+                                    nanobug::i18n::text(line),
+                                    TEXT,
+                                    &workspace.spacing,
+                                );
                             }
                             expected.label(
                                 rows::HELP.len() + 1,

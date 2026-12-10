@@ -34,14 +34,14 @@ pub(in crate::grid) struct RowContext<'a> {
 }
 
 pub(in crate::grid) const HELP: &[&str] = &[
-    "1–4           Switch page or detail tab",
-    "/             Search the plugin list",
-    "j / k         Next / previous row",
-    "↑ / ↓         Next / previous row",
-    "Home / End    First / last row",
-    "Enter         Open or confirm selected row",
-    "q / Esc       Go back or cancel",
-    "?             Close this help window",
+    "plugin_manager.help_tabs",
+    "plugin_manager.help_search",
+    "plugin_manager.help_jk",
+    "plugin_manager.help_arrows",
+    "plugin_manager.help_edges",
+    "plugin_manager.help_enter",
+    "plugin_manager.help_back",
+    "plugin_manager.help_close",
 ];
 
 pub(in crate::grid) enum Target {
@@ -139,8 +139,8 @@ pub(in crate::grid) fn manifest<'a>(ui: &RowContext<'a>) -> Option<&'a Manifest>
 pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
     if ui.view.waiting_for_operations {
         return vec![row(
-            "Later",
-            "Keep the current plugin while its operations finish.",
+            i18n::text("plugin_manager.later"),
+            i18n::text("plugin_manager.later_description"),
             Target::Action(Action::CancelInstall),
         )];
     }
@@ -207,8 +207,8 @@ pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
                 rows.insert(
                     0,
                     row(
-                        "Resume plugins",
-                        "Resume the installed plugins in this editor session.",
+                        i18n::text("plugin_manager.resume"),
+                        i18n::text("plugin_manager.resume_description"),
                         Target::Action(Action::ResumePlugins),
                     ),
                 );
@@ -220,24 +220,25 @@ pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
                     .filter(|(namespace, release)| {
                         !ui.view.installed.iter().any(|record| {
                             record.release.manifest.identity().namespace() == **namespace
-                        }) && matches(&release.manifest.name, &release.manifest.id)
+                        }) && (matches(display(&release.manifest).0, &release.manifest.id)
+                            || matches(&release.manifest.name, &release.manifest.id))
                     })
                     .collect::<Vec<_>>();
             if !retained.is_empty() {
                 rows.push(row(
                     if ui.manager.retained_open {
-                        "▾ Retained data"
+                        i18n::text("plugin_manager.retained_open")
                     } else {
-                        "▸ Retained data"
+                        i18n::text("plugin_manager.retained_closed")
                     },
-                    "Settings and input saved by uninstalled plugins.",
+                    i18n::text("plugin_manager.retained_description"),
                     Target::Retained,
                 ));
                 if ui.manager.retained_open {
                     rows.extend(retained.into_iter().map(|(namespace, release)| {
                         row(
-                            format!("  {}", release.manifest.name),
-                            &release.manifest.description,
+                            format!("  {}", display(&release.manifest).0),
+                            display(&release.manifest).1,
                             Target::Details(namespace.clone()),
                         )
                     }));
@@ -250,7 +251,10 @@ pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
             .catalog
             .iter()
             .filter_map(|entry| {
-                if !matches(&entry.identity.name, &entry.identity.id) {
+                let (title, description) = entry.display(i18n::locale().tag());
+                if !matches(title, &entry.identity.id)
+                    && !matches(&entry.identity.name, &entry.identity.id)
+                {
                     return None;
                 }
                 let installed = ui
@@ -275,7 +279,7 @@ pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
                         Target::Action(Action::InspectCatalog(entry.clone())),
                     )
                 };
-                let mut item = row(&entry.identity.name, &entry.description, target);
+                let mut item = row(title, description, target);
                 item.package = Some(PackageColumns {
                     version: entry.version.to_string(),
                     status: i18n::text(status),
@@ -304,51 +308,62 @@ pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
 
 fn retained(ui: &RowContext<'_>, namespace: &str) -> Vec<Row> {
     let Some(release) = ui.view.retained.get(namespace) else {
-        return vec![row("Plugin is not installed", "", Target::None)];
+        return vec![row(
+            i18n::text("plugin_manager.not_installed"),
+            "",
+            Target::None,
+        )];
     };
     if ui.manager.detail_page == Detail::Cleanup {
-        let controls=ui.manager.controls.view(ui.view.credential_owners.contains(namespace));
+        let controls = ui
+            .manager
+            .controls
+            .view(ui.view.credential_owners.contains(namespace));
         let mut rows = vec![row(
             if controls.local {
-                "✓ Local settings and input drafts"
+                i18n::text("plugin_manager.cleanup_local_selected")
             } else {
-                "○ Local settings and input drafts"
+                i18n::text("plugin_manager.cleanup_local_unselected")
             },
-            "The project's .nb files and activation rules are kept.",
+            i18n::text("plugin_manager.cleanup_keep_project"),
             Target::CleanLocal,
         )];
         if controls.available {
             rows.push(row(
                 if controls.credentials {
-                    "✓ Include saved credentials"
+                    i18n::text("plugin_manager.cleanup_credentials_selected")
                 } else {
-                    "○ Include saved credentials"
+                    i18n::text("plugin_manager.cleanup_credentials_unselected")
                 },
-                "Turn this on to also remove the plugin's local login information.",
+                i18n::text("plugin_manager.cleanup_credentials_description"),
                 Target::CleanCredentials,
             ));
         }
         rows.push(row(
-            "Clear selected local data",
-            "Delete the data shown above.",
-            if controls.enabled {Target::Action(Action::CleanLocalData {
-                namespace: namespace.into(),
-                local: controls.local,
-                credentials: controls.credentials,
-            })}else{Target::None},
+            i18n::text("plugin_manager.cleanup_apply"),
+            i18n::text("plugin_manager.cleanup_apply_description"),
+            if controls.enabled {
+                Target::Action(Action::CleanLocalData {
+                    namespace: namespace.into(),
+                    local: controls.local,
+                    credentials: controls.credentials,
+                })
+            } else {
+                Target::None
+            },
         ));
-        rows.last_mut().expect("cleanup action").disabled=!controls.enabled;
+        rows.last_mut().expect("cleanup action").disabled = !controls.enabled;
         return rows;
     }
     vec![
         row(
-            "Install",
-            "Check the previous source ZIP again.",
+            i18n::text("plugin_manager.install_again"),
+            i18n::text("plugin_manager.install_again_description"),
             Target::Action(Action::InspectZip(release.source.clone())),
         ),
         row(
-            "Clear local data…",
-            "Review local data and choose whether to include credentials.",
+            i18n::text("plugin_manager.cleanup"),
+            i18n::text("plugin_manager.cleanup_description"),
             Target::Detail(Detail::Cleanup),
         ),
         review_operations(),
@@ -357,16 +372,16 @@ fn retained(ui: &RowContext<'_>, namespace: &str) -> Vec<Row> {
 
 fn review_operations() -> Row {
     row(
-        "External operations…",
-        "Check the saved outcomes of native commands.",
+        i18n::text("plugin_manager.operations"),
+        i18n::text("plugin_manager.operations_description"),
         Target::Detail(Detail::Operations),
     )
 }
 
 fn operations(ui: &RowContext<'_>, namespace: &str) -> Vec<Row> {
     let mut rows = vec![row(
-        "Read operation results",
-        "Read saved command outcomes again.",
+        i18n::text("plugin_manager.read_operations"),
+        i18n::text("plugin_manager.read_operations_description"),
         Target::Action(Action::ReviewToolOperations(namespace.into())),
     )];
     if let Some((owner, operations)) = &ui.view.tool_operations
@@ -374,11 +389,15 @@ fn operations(ui: &RowContext<'_>, namespace: &str) -> Vec<Row> {
     {
         for operation in operations {
             let state = match operation.state {
-                ToolOperationState::Pending => "Result pending confirmation".into(),
-                ToolOperationState::NotStarted => "Did not start".into(),
+                ToolOperationState::Pending => {
+                    i18n::text("plugin_manager.operation_pending").into()
+                }
+                ToolOperationState::NotStarted => {
+                    i18n::text("plugin_manager.operation_not_started").into()
+                }
                 ToolOperationState::Exited => operation.code.map_or_else(
-                    || "Process exited".into(),
-                    |code| format!("Process exited with code {code}"),
+                    || i18n::text("plugin_manager.operation_exited").into(),
+                    |code| i18n::format("plugin_manager.operation_exit", &[("code", &(code))]),
                 ),
             };
             rows.push(row(
@@ -394,15 +413,15 @@ fn operations(ui: &RowContext<'_>, namespace: &str) -> Vec<Row> {
         for operation in operations {
             for step in &operation.steps {
                 let state = match step.state {
-                    FileStepState::NotRun => "Did not start",
-                    FileStepState::Pending => "Result pending confirmation",
-                    FileStepState::Done => "Done",
-                    FileStepState::Failed => "Failed",
+                    FileStepState::NotRun => i18n::text("plugin_manager.operation_not_started"),
+                    FileStepState::Pending => i18n::text("plugin_manager.operation_pending"),
+                    FileStepState::Done => i18n::text("plugin_manager.operation_done"),
+                    FileStepState::Failed => i18n::text("plugin_manager.operation_failed"),
                 };
                 let evidence = if step.destination_matches {
-                    format!(
-                        "{} · Current file matches the requested destination",
-                        operation.id
+                    i18n::format(
+                        "plugin_manager.operation_destination",
+                        &[("id", &(operation.id))],
                     )
                 } else {
                     operation.id.clone()
@@ -421,10 +440,39 @@ fn operations(ui: &RowContext<'_>, namespace: &str) -> Vec<Row> {
                 .as_ref()
                 .is_some_and(|(owner, _)| owner == namespace)
         {
-            rows.push(row("No recorded operations", "", Target::None));
+            rows.push(row(
+                i18n::text("plugin_manager.operations_empty"),
+                "",
+                Target::None,
+            ));
         }
     }
     rows
+}
+
+/// Localized OS memory metric; sampling continues to use the platform's original metric.
+fn memory_label() -> &'static str {
+    i18n::text(match PROCESS_MEMORY_LABEL {
+        "private committed memory" => "plugin_manager.memory_private",
+        "private resident memory" => "plugin_manager.memory_resident",
+        "physical footprint" => "plugin_manager.memory_footprint",
+        _ => "plugin_manager.memory_process",
+    })
+}
+
+/// Translate host permission explanations without changing SDK permission identities.
+pub(super) fn permission_description(permission: Permission) -> &'static str {
+    i18n::text(match permission {
+        Permission::ReadProject => "plugin_manager.permission_project",
+        Permission::ReadDocument => "plugin_manager.permission_document",
+        Permission::EditDocument => "plugin_manager.permission_edit",
+        Permission::ChangeFiles => "plugin_manager.permission_files",
+        Permission::RunTool => "plugin_manager.permission_tool",
+        Permission::Network => "plugin_manager.permission_network",
+        Permission::Credentials => "plugin_manager.permission_credentials",
+        Permission::Collaborate => "plugin_manager.permission_collaborate",
+        Permission::ReadRulePaths => "plugin_manager.permission_rule_paths",
+    })
 }
 
 fn display(manifest: &Manifest) -> (&str, &str) {
@@ -442,40 +490,52 @@ fn overview(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row
         row(
             format!(
                 "{}  {}  ·  {}",
-                manifest.name, manifest.version, manifest.id
+                display(manifest).0,
+                manifest.version,
+                manifest.id
             ),
             display(manifest).1,
             Target::None,
         ),
         row(
-            format!(
-                "Plugin API {}  ·  Nanobug {}",
-                manifest.api, manifest.engines.nanobug
+            i18n::format(
+                "plugin_manager.api_version",
+                &[
+                    ("api", &(manifest.api)),
+                    ("host", &(manifest.engines.nanobug)),
+                ],
             ),
             display(manifest).1,
             Target::None,
         ),
         row(
             ui.view.workers.get(namespace).map_or_else(
-                || "Runtime inactive".into(),
-                |pid| format!("Runtime PID {pid}"),
+                || i18n::text("plugin_manager.runtime_inactive").into(),
+                |pid| i18n::format("plugin_manager.runtime_pid", &[("pid", &(pid))]),
             ),
-            format!("{} declared modules", manifest.modules.len()),
+            i18n::format(
+                "plugin_manager.module_count",
+                &[("count", &(manifest.modules.len()))],
+            ),
             Target::None,
         ),
         row(
-            "Settings",
-            "Edit ordinary settings declared by the plugin.",
+            i18n::text("plugin_manager.settings"),
+            i18n::text("plugin_manager.settings_description"),
             Target::Detail(Detail::Settings),
         ),
         row(
-            if record.enabled { "Disable" } else { "Enable" },
+            if record.enabled {
+                i18n::text("plugin_manager.disable")
+            } else {
+                i18n::text("plugin_manager.enable")
+            },
             "",
             Target::Action(Action::SetEnabled(namespace.into(), !record.enabled)),
         ),
         row(
-            "Retry",
-            "Retry paused rules or modules.",
+            i18n::text("plugin_manager.retry"),
+            i18n::text("plugin_manager.retry_description"),
             Target::Action(Action::Retry(namespace.into())),
         ),
     ];
@@ -483,17 +543,25 @@ fn overview(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row
         rows.insert(
             3,
             row(
-                format!(
-                    "{} ready · {} pending · {} completed · {} errors",
-                    stats.ready_modules, stats.pending, stats.completed, stats.errors
+                i18n::format(
+                    "plugin_manager.runtime_counts",
+                    &[
+                        ("ready", &(stats.ready_modules)),
+                        ("pending", &(stats.pending)),
+                        ("completed", &(stats.completed)),
+                        ("errors", &(stats.errors)),
+                    ],
                 ),
                 stats.private_bytes.map_or_else(
-                    || format!("Last request took {} ms", stats.last_ms),
+                    || i18n::format("plugin_manager.request_time", &[("ms", &(stats.last_ms))]),
                     |bytes| {
-                        format!(
-                            "Last request took {} ms · {:.1} MiB {PROCESS_MEMORY_LABEL}",
-                            stats.last_ms,
-                            bytes as f64 / 1_048_576.
+                        i18n::format(
+                            "plugin_manager.request_memory",
+                            &[
+                                ("ms", &(stats.last_ms)),
+                                ("mib", &(format!("{:.1}", bytes as f64 / 1_048_576.))),
+                                ("memory", &(memory_label())),
+                            ],
                         )
                     },
                 ),
@@ -504,11 +572,14 @@ fn overview(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row
             rows.insert(
                 4,
                 row(
-                    format!(
-                        "{:.2} MiB of prepared drawing data",
-                        stats.canvas_bytes as f64 / 1_048_576.
+                    i18n::format(
+                        "plugin_manager.canvas_memory",
+                        &[(
+                            "mib",
+                            &(format!("{:.2}", stats.canvas_bytes as f64 / 1_048_576.)),
+                        )],
                     ),
-                    "Host memory for current plugin scenes, measured separately from the runtime.",
+                    i18n::text("plugin_manager.canvas_memory_description"),
                     Target::None,
                 ),
             );
@@ -533,46 +604,56 @@ fn overview(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row
         }
         if model_bytes + layout_bytes != 0 {
             rows.push(row(
-                format!("Host models and layout · {} KiB", (model_bytes + layout_bytes).div_ceil(1024)),
-                "Scene and layout data attributed to this plugin. Prepared drawings are shown separately.",
+                i18n::format(
+                    "plugin_manager.model_memory",
+                    &[("kib", &((model_bytes + layout_bytes).div_ceil(1024)))],
+                ),
+                i18n::text("plugin_manager.model_memory_description"),
                 Target::None,
             ));
         }
         if shared_document_bytes != 0 {
             rows.push(row(
-                format!(
-                    "Shared plugin data · {} KiB",
-                    ui.view.shared_plugin_resources.div_ceil(1024)
+                i18n::format(
+                    "plugin_manager.shared_memory",
+                    &[("kib", &(ui.view.shared_plugin_resources.div_ceil(1024)))],
                 ),
-                "Document snapshots are counted once across the session.",
+                i18n::text("plugin_manager.shared_memory_description"),
                 Target::None,
             ));
         }
         if stats.peak_request_bytes != 0 || stats.peak_reply_wire_bytes != 0 {
             rows.push(row(
-                format!(
-                    "Messages · {} KiB sending · {} KiB received",
-                    stats.request_bytes.div_ceil(1024),
-                    stats.reply_wire_bytes.div_ceil(1024)
+                i18n::format(
+                    "plugin_manager.message_memory",
+                    &[
+                        ("sending", &(stats.request_bytes.div_ceil(1024))),
+                        ("received", &(stats.reply_wire_bytes.div_ceil(1024))),
+                    ],
                 ),
-                format!(
-                    "Peak {} KiB sending · {} KiB received. Last pipe wait {} µs.",
-                    stats.peak_request_bytes.div_ceil(1024),
-                    stats.peak_reply_wire_bytes.div_ceil(1024),
-                    stats.last_write_wait_us,
+                i18n::format(
+                    "plugin_manager.message_peak",
+                    &[
+                        ("sending", &(stats.peak_request_bytes.div_ceil(1024))),
+                        ("received", &(stats.peak_reply_wire_bytes.div_ceil(1024))),
+                        ("wait", &(stats.last_write_wait_us)),
+                    ],
                 ),
                 Target::None,
             ));
         }
         if let Some(timing) = stats.last_worker_timing {
             rows.push(row(
-                format!(
-                    "Last worker request · {} µs waiting · {} µs computing",
-                    timing.queue_us, timing.compute_us
+                i18n::format(
+                    "plugin_manager.worker_time",
+                    &[
+                        ("wait", &(timing.queue_us)),
+                        ("compute", &(timing.compute_us)),
+                    ],
                 ),
-                format!(
-                    "Last Canvas preparation {} µs",
-                    stats.last_canvas_prepare_us.unwrap_or(0)
+                i18n::format(
+                    "plugin_manager.canvas_time",
+                    &[("time", &(stats.last_canvas_prepare_us.unwrap_or(0)))],
                 ),
                 Target::None,
             ));
@@ -580,18 +661,18 @@ fn overview(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row
         let sampling = ui.view.sampling.contains(namespace);
         rows.push(row(
             if sampling {
-                "Stop detailed sampling"
+                i18n::text("plugin_manager.sampling_stop")
             } else {
-                "Start detailed sampling"
+                i18n::text("plugin_manager.sampling_start")
             },
-            "Include per-request response times in Logs.",
+            i18n::text("plugin_manager.sampling_description"),
             Target::Action(Action::SampleRuntime(namespace.into(), !sampling)),
         ));
     }
     if ui.view.development && record.release.development {
         rows.push(row(
-            "Reload local build",
-            "Review the latest complete files before replacing the running build.",
+            i18n::text("plugin_manager.reload"),
+            i18n::text("plugin_manager.reload_description"),
             Target::Action(Action::InspectDevelopment(record.release.source.clone())),
         ));
     }
@@ -602,14 +683,17 @@ fn overview(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row
         .find(|entry| entry.identity == manifest.identity() && entry.version > manifest.version)
     {
         rows.push(row(
-            format!("Update to {}", entry.version),
-            &entry.description,
+            i18n::format(
+                "plugin_manager.update_version",
+                &[("version", &(entry.version))],
+            ),
+            entry.display(i18n::locale().tag()).1,
             Target::Action(Action::InspectCatalog(entry.clone())),
         ));
     }
     rows.push(row(
-        "Uninstall…",
-        "Removes the plugin package. Local settings and inputs are kept.",
+        i18n::text("plugin_manager.remove"),
+        i18n::text("plugin_manager.remove_description"),
         Target::Uninstall(namespace.into()),
     ));
     if !manifest.tools.is_empty() || manifest.permissions.contains(&Permission::ChangeFiles) {
@@ -622,14 +706,17 @@ fn module_labels<'a>(state: Option<&'a State>, rule: Option<&'a str>) -> (&'a st
     match state {
         Some(State::Failed(reason)) => (
             if rule.is_some() {
-                "Rule error"
+                i18n::text("plugin_manager.rule_error")
             } else {
-                "Failed"
+                i18n::text("plugin_manager.operation_failed")
             },
             rule.unwrap_or(reason),
         ),
         Some(state) => (state.label(), rule.unwrap_or_else(|| state.label())),
-        None => ("Preparing", "Preparing"),
+        None => (
+            i18n::text("plugin_manager.preparing"),
+            i18n::text("plugin_manager.preparing"),
+        ),
     }
 }
 
@@ -653,7 +740,7 @@ fn modules(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row>
         if ui.projects.is_empty() {
             rows.push(row(
                 &module.id,
-                "Open a project to see this module's runtime status.",
+                i18n::text("plugin_manager.modules_open_project"),
                 Target::None,
             ));
         }
@@ -694,25 +781,35 @@ fn modules(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row>
             if let Some(tools) = ui.view.background_tools.get(&key) {
                 for (name, status) in tools {
                     let phase = match status.phase {
-                        BackgroundToolPhase::Starting => "Starting",
-                        BackgroundToolPhase::Synchronizing => "Synchronizing",
-                        BackgroundToolPhase::Ready => "Ready",
-                        BackgroundToolPhase::Recovering => "Recovering",
-                        BackgroundToolPhase::Suspended => "Suspended",
-                        BackgroundToolPhase::Paused => "Paused",
+                        BackgroundToolPhase::Starting => i18n::text("plugin_manager.tool_starting"),
+                        BackgroundToolPhase::Synchronizing => {
+                            i18n::text("plugin_manager.tool_sync")
+                        }
+                        BackgroundToolPhase::Ready => i18n::text("plugin_manager.tool_ready"),
+                        BackgroundToolPhase::Recovering => {
+                            i18n::text("plugin_manager.tool_recovering")
+                        }
+                        BackgroundToolPhase::Suspended => {
+                            i18n::text("plugin_manager.tool_suspended")
+                        }
+                        BackgroundToolPhase::Paused => i18n::text("plugin_manager.tool_paused"),
                     };
                     let retry = status.phase == BackgroundToolPhase::Paused;
                     let description = if status.memory_paused {
-                        "Paused after exceeding the memory budget. Enter to retry.".into()
+                        i18n::text("plugin_manager.tool_memory_paused").into()
                     } else if retry {
-                        "Enter to retry this tool.".into()
+                        i18n::text("plugin_manager.tool_retry").into()
                     } else {
                         status.private_bytes.map_or_else(
                             || phase.to_owned(),
                             |bytes| {
-                                format!(
-                                    "{phase} · {:.1} MiB {PROCESS_MEMORY_LABEL}",
-                                    bytes as f64 / 1_048_576.
+                                i18n::format(
+                                    "plugin_manager.tool_memory",
+                                    &[
+                                        ("phase", &(phase)),
+                                        ("mib", &(format!("{:.1}", bytes as f64 / 1_048_576.))),
+                                        ("memory", &(memory_label())),
+                                    ],
                                 )
                             },
                         )
@@ -728,7 +825,9 @@ fn modules(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row>
                     ));
                 }
             }
-            if ui.active == Some(project.id) && state == "Ready" {
+            if ui.active == Some(project.id)
+                && matches!(ui.view.modules.get(&key), Some(State::Ready))
+            {
                 for command in record
                     .release
                     .manifest
@@ -737,7 +836,10 @@ fn modules(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row>
                     .filter(|command| command.module == module.id)
                 {
                     rows.push(row(
-                        format!("  {}", command.title),
+                        format!(
+                            "  {}",
+                            record.release.command_title(command, i18n::locale().tag())
+                        ),
                         &module.id,
                         Target::Command(key.clone(), command.id.clone()),
                     ));
@@ -754,8 +856,11 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
         return Vec::new();
     };
     let mut rows = vec![row(
-        format!("Scope  ·  {}", ui.manager.scope_label(ui.active)),
-        "Enter to switch between the current project and all projects.",
+        i18n::format(
+            "plugin_manager.scope",
+            &[("scope", &(ui.manager.scope_label(ui.active)))],
+        ),
+        i18n::text("plugin_manager.scope_description"),
         Target::Scope,
     )];
     let Some(view) = ui.view.configurations.get(&scope) else {
@@ -765,10 +870,18 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
     let values = config.plugin(namespace);
     let owner = manifest.identity();
     if let Some(error) = &view.error {
-        rows.push(row("Configuration error", error, Target::None));
+        rows.push(row(
+            i18n::text("plugin_manager.configuration_error"),
+            error,
+            Target::None,
+        ));
     }
     if let Some(issue) = view.apply_issue {
-        rows.push(row("Last Apply", issue, Target::None));
+        rows.push(row(
+            i18n::text("plugin_manager.last_apply"),
+            issue,
+            Target::None,
+        ));
     }
     if view.external.is_some() || view.replacement_conflict {
         rows.push(row(
@@ -787,12 +900,14 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
             let (label, text) = match override_value {
                 Some(Rule::Always) => ("true", "true"),
                 Some(Rule::Never) => ("false", "false"),
-                Some(Rule::Script(source)) => ("JS rule", source.as_str()),
-                None => ("Inherited", ""),
+                Some(Rule::Script(source)) => {
+                    (i18n::text("plugin_manager.js_rule"), source.as_str())
+                }
+                None => (i18n::text("plugin_manager.inherited"), ""),
             };
             rows.push(row(
                 format!("{}  ·  {label}", module.id),
-                "Enter true, false, inherit, or a JS function body.",
+                i18n::text("plugin_manager.rule_description"),
                 Target::Prompt(Input::new(
                     Prompt::Rule {
                         scope,
@@ -807,7 +922,10 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
         for (key, error) in &ui.view.settings_errors {
             if key.namespace == namespace && ui.active == Some(key.instance.project) {
                 rows.push(row(
-                    format!("Retry saved settings · {}", key.instance.module),
+                    i18n::format(
+                        "plugin_manager.retry_settings",
+                        &[("module", &(key.instance.module))],
+                    ),
                     error,
                     Target::Action(Action::RetrySettings(key.clone())),
                 ));
@@ -827,18 +945,48 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                rows.push(row(format!("Cargo project · {}", if value.is_empty() { "Choose a path…" } else { &value }),
-                    "The selected Cargo project can run build scripts with your current system permissions.",
-                    Target::Prompt(Input::new(Prompt::DevSource { namespace: namespace.into(), settings: settings.clone() }, value))));
+                rows.push(row(
+                    i18n::format(
+                        "plugin_manager.cargo_project",
+                        &[(
+                            "path",
+                            &(if value.is_empty() {
+                                i18n::text("plugin_manager.choose_path")
+                            } else {
+                                &value
+                            }),
+                        )],
+                    ),
+                    i18n::text("plugin_manager.dev_source_description"),
+                    Target::Prompt(Input::new(
+                        Prompt::DevSource {
+                            namespace: namespace.into(),
+                            settings: settings.clone(),
+                        },
+                        value,
+                    )),
+                ));
                 if settings.source.is_some() {
                     let mut toggled = settings.clone();
                     toggled.automatic = !settings.automatic;
-                    rows.push(row(format!("Auto build and reload · {}", if settings.automatic { "On" } else { "Off" }),
-                        "Only this development profile watches the selected source. Failed builds keep the running plugin.",
-                        Target::Action(Action::SetDeveloperSettings(namespace.into(), toggled))));
                     rows.push(row(
-                        "Build and reload now",
-                        "Compile the selected Cargo project and load the finished WASM.",
+                        i18n::format(
+                            "plugin_manager.auto_build",
+                            &[(
+                                "state",
+                                &(if settings.automatic {
+                                    i18n::text("plugin_manager.on")
+                                } else {
+                                    i18n::text("plugin_manager.off")
+                                }),
+                            )],
+                        ),
+                        i18n::text("plugin_manager.dev_auto_description"),
+                        Target::Action(Action::SetDeveloperSettings(namespace.into(), toggled)),
+                    ));
+                    rows.push(row(
+                        i18n::text("plugin_manager.build_reload"),
+                        i18n::text("plugin_manager.build_reload_description"),
                         Target::Action(Action::BuildDevelopment(namespace.into())),
                     ));
                 }
@@ -853,15 +1001,14 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                     .map(String::as_str)
                     .or_else(|| release.command_key(command))
                     .filter(|key| !key.is_empty())
-                    .unwrap_or("Unassigned");
-                let title = release
-                    .command_mapping(&command.id)
-                    .map_or(command.title.as_str(), |mapping| {
-                        mapping.title(i18n::locale().tag(), &command.title)
-                    });
+                    .unwrap_or(i18n::text("plugin_manager.unassigned"));
+                let title = release.command_title(command, i18n::locale().tag());
                 rows.push(row(
-                    format!("Shortcut · {title} · {effective}"),
-                    "Global mapping for every project. Apply to change it.",
+                    i18n::format(
+                        "plugin_manager.shortcut",
+                        &[("title", &(title)), ("effective", &(effective))],
+                    ),
+                    i18n::text("plugin_manager.shortcut_description"),
                     Target::Prompt(Input::new(
                         Prompt::Shortcut {
                             namespace: namespace.into(),
@@ -886,8 +1033,11 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                 .map(str::to_ascii_lowercase)
         {
             rows.push(row(
-                format!("Use this formatter for .{extension}"),
-                "Sets the default by plugin identity. Apply to use it.",
+                i18n::format(
+                    "plugin_manager.formatter_extension",
+                    &[("extension", &(extension))],
+                ),
+                i18n::text("plugin_manager.formatter_description"),
                 Target::Action(Action::EditConfig(
                     scope,
                     ConfigEdit::Formatter {
@@ -902,11 +1052,21 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                 .and_then(|formatting| formatting.on_save)
                 .unwrap_or(false);
             rows.push(row(
-                format!(
-                    "Format .{extension} on save  ·  {}",
-                    if prior { "On" } else { "Off" }
+                i18n::format(
+                    "plugin_manager.format_on_save",
+                    &[
+                        ("extension", &(extension)),
+                        (
+                            "state",
+                            &(if prior {
+                                i18n::text("plugin_manager.on")
+                            } else {
+                                i18n::text("plugin_manager.off")
+                            }),
+                        ),
+                    ],
                 ),
-                "Toggle the save setting. Apply to use it.",
+                i18n::text("plugin_manager.format_on_save_description"),
                 Target::Action(Action::EditConfig(
                     scope,
                     ConfigEdit::ToggleFormatOnSave(extension),
@@ -914,6 +1074,7 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
             ));
         }
         for (id, decl) in &manifest.settings {
+            let (title, description) = manifest.setting_display(id, decl, i18n::locale().tag());
             if decl.secret {
                 if scope == ConfigScope::AllProjects {
                     let rejected = ui.view.credential_errors.iter().any(|(key, slots)| {
@@ -922,21 +1083,24 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                             && slots.contains(id)
                     });
                     rows.push(row(
-                        &decl.title,
+                        title,
                         if rejected {
-                            "Authentication rejected the saved credential. Enter a new value to update it."
+                            i18n::text("plugin_manager.credential_rejected")
                         } else {
-                            "Enter a new credential, then choose Apply to save it."
+                            i18n::text("plugin_manager.credential_description")
                         },
-                        Target::Prompt(Input::new(Prompt::Credential {
+                        Target::Prompt(Input::new(
+                            Prompt::Credential {
                                 namespace: namespace.into(),
                                 slot: id.clone(),
                                 value: zeroize::Zeroizing::new(String::with_capacity(2048)),
-                            }, String::new())),
+                            },
+                            String::new(),
+                        )),
                     ));
                     rows.push(row(
-                        format!("Remove saved {}", decl.title),
-                        "Delete this local credential.",
+                        i18n::format("plugin_manager.credential_remove", &[("title", &(title))]),
+                        i18n::text("plugin_manager.credential_delete_description"),
                         Target::Action(Action::DeleteCredential {
                             namespace: namespace.into(),
                             slot: Some(id.clone()),
@@ -961,12 +1125,19 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
             rows.push(row(
                 format!(
                     "{}  ·  {}",
-                    decl.title,
-                    if text.is_empty() { "Inherited" } else { &text }
+                    title,
+                    if text.is_empty() {
+                        i18n::text("plugin_manager.inherited")
+                    } else {
+                        &text
+                    }
                 ),
-                format!(
-                    "{} Default {}. Enter a JSON value or inherit.",
-                    decl.description, decl.default
+                i18n::format(
+                    "plugin_manager.setting_description",
+                    &[
+                        ("description", &(description)),
+                        ("default", &(decl.default)),
+                    ],
                 )
                 .trim_start()
                 .to_owned(),
@@ -986,8 +1157,8 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                 && let Some(value) = current.filter(|value| decl.accepts_value(value))
             {
                 rows.push(row(
-                    format!("Prepare conversion · {}", decl.title),
-                    "Copy the compatible old value to the current setting. Apply to save the draft.",
+                    i18n::format("plugin_manager.convert_setting", &[("title", &(title))]),
+                    i18n::text("plugin_manager.convert_setting_description"),
                     Target::Action(Action::EditConfig(
                         scope,
                         ConfigEdit::Setting {
@@ -1012,8 +1183,8 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                 };
                 if ui.view.surfaces.contains_key(&key) {
                     rows.push(row(
-                        "Open custom settings",
-                        "The plugin can prepare settings drafts in its own panel.",
+                        i18n::text("plugin_manager.custom_settings"),
+                        i18n::text("plugin_manager.custom_settings_description"),
                         Target::Surface(key),
                     ));
                 }
@@ -1034,8 +1205,8 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                             && setting.project != matches!(scope, ConfigScope::Project(_))
                 }) {
                     rows.push(row(
-                        format!("Kept old setting · {id}"),
-                        "Review this value before replacing it with a compatible setting.",
+                        i18n::format("plugin_manager.kept_setting", &[("id", &(id))]),
+                        i18n::text("plugin_manager.kept_setting_description"),
                         Target::None,
                     ));
                 }
@@ -1044,8 +1215,8 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
     }
     if view.draft.is_some() && view.external.is_none() && !view.replacement_conflict {
         rows.push(row(
-            "Apply",
-            "Validate, save and use the current draft.",
+            i18n::text("plugin_manager.apply"),
+            i18n::text("plugin_manager.apply_description"),
             Target::Action(Action::ApplyConfig(scope)),
         ));
     }
@@ -1068,8 +1239,8 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
         };
         if changed {
             rows.push(row(
-                "Restore previous values to draft",
-                "Review the restored values and Apply to use them.",
+                i18n::text("plugin_manager.restore_values"),
+                i18n::text("plugin_manager.restore_values_description"),
                 Target::Action(Action::EditConfig(
                     scope,
                     ConfigEdit::Restore {

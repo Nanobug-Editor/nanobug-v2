@@ -144,21 +144,21 @@ impl Plan {
                     ensure!(contents.as_ref().is_none_or(|bytes|bytes.len()<=1024*1024),"File snapshot exceeds 1 MiB");
                     ensure!(expected_sha256.as_ref().is_none_or(|hash|hash.len()==64&&hash.bytes().all(|byte|byte.is_ascii_hexdigit())),"Invalid expected checksum");
                     ensure!(contents.is_some()||expected_sha256.is_some(),"Cannot remove an absent file");
-                    (vec![(path.as_str(),expected_sha256.is_some())],format!("{} {path}",if contents.is_none(){"Move to trash"}else if expected_sha256.is_some(){"Replace with snapshot"}else{"Create from snapshot"}))
+                    (vec![(path.as_str(),expected_sha256.is_some())],format!("{} {path}",if contents.is_none(){nanobug::i18n::text("plugin_feedback.file_trash")}else if expected_sha256.is_some(){nanobug::i18n::text("plugin_feedback.file_replace_snapshot")}else{nanobug::i18n::text("plugin_feedback.file_create_snapshot")}))
                 }
                 FileOperation::Create { path, text } => {
                     ensure!(
                         text.len() <= 256 * 1024 && !text.contains('\0'),
                         "Invalid new file content"
                     );
-                    (vec![(path.as_str(), false)], format!("Create {path}"))
+                    (vec![(path.as_str(), false)], nanobug::i18n::format("plugin_feedback.file_create", &[("path", &(path))]))
                 }
                 FileOperation::Remove { path } => {
-                    (vec![(path.as_str(), true)], format!("Move to trash {path}"))
+                    (vec![(path.as_str(), true)], nanobug::i18n::format("plugin_feedback.file_remove", &[("path", &(path))]))
                 }
                 FileOperation::Move { from, to } => (
                     vec![(from.as_str(), true), (to.as_str(), false)],
-                    format!("Move {from} → {to}"),
+                    nanobug::i18n::format("plugin_feedback.file_move", &[("from", &(from)), ("to", &(to))]),
                 ),
             };
             let mut sources = Vec::new();
@@ -227,8 +227,8 @@ impl Plan {
 
     pub(super) fn rows(&self) -> Vec<Row> {
         let mut rows = vec![row(
-            "Confirm file operations",
-            "Review the listed paths. Existing destinations are protected.",
+            nanobug::i18n::text("plugin_feedback.files_confirm"),
+            nanobug::i18n::text("plugin_feedback.files_confirm_description"),
             Target::ApplyFiles,
         )];
         rows.extend(
@@ -250,10 +250,10 @@ impl Plan {
                     from: entry.sources[0].path.clone(), to: entry.sources[1].path.clone(),
                 },
             }).collect::<Vec<_>>();
-            history.prepare(&operations, "插件文件操作")
+            history.prepare(&operations, nanobug::i18n::text("plugin_manager.file_operations"))
         }).transpose() {
             Ok(history) => history,
-            Err(error) => return (Vec::new(), vec![format!("Not run · {error:#}")]),
+            Err(error) => return (Vec::new(), vec![nanobug::i18n::format("plugin_feedback.file_not_run_error", &[("error", &(format!("{error:#}")))])]),
         };
         let intents = self.entries.iter().map(Entry::intent).collect();
         let mut journal = match FileOperationJournal::start(
@@ -264,11 +264,11 @@ impl Plan {
         ) {
             Ok(journal) => journal,
             Err(error) => {
-                let mut report = vec![format!("Unable to save file operation record · {error:#}")];
+                let mut report = vec![nanobug::i18n::format("plugin_feedback.file_record_failed", &[("error", &(format!("{error:#}")))])];
                 report.extend(
                     self.entries
                         .iter()
-                        .map(|entry| format!("Not run · {}", entry.label)),
+                        .map(|entry| nanobug::i18n::format("plugin_feedback.file_not_run", &[("label", &(entry.label))])),
                 );
                 return (Vec::new(), report);
             }
@@ -279,15 +279,12 @@ impl Plan {
         let mut failed = false;
         for (index, entry) in self.entries.into_iter().enumerate() {
             if failed {
-                report.push(format!("Not run · {}", entry.label));
+                report.push(nanobug::i18n::format("plugin_feedback.file_not_run", &[("label", &(entry.label))]));
                 continue;
             }
             if let Err(error) = journal.record(index, FileStepState::Pending) {
                 failed = true;
-                report.push(format!(
-                    "Not run · {} · Could not save pending record: {error:#}",
-                    entry.label
-                ));
+                report.push(nanobug::i18n::format("plugin_feedback.file_not_run_pending", &[("label", &(entry.label)), ("error", &(format!("{error:#}")))]));
                 continue;
             }
             let mut attempted = false;
@@ -312,10 +309,10 @@ impl Plan {
                     changes.push(change);
                     successful.push(index);
                     match journal.record(index, FileStepState::Done) {
-                        Ok(()) => report.push(format!("Done · {}", entry.label)),
+                        Ok(()) => report.push(nanobug::i18n::format("plugin_feedback.file_done", &[("label", &(entry.label))])),
                         Err(error) => {
                             failed = true;
-                            report.push(format!("Result pending confirmation · {} · Could not save outcome: {error:#}", entry.label));
+                            report.push(nanobug::i18n::format("plugin_feedback.file_outcome_failed", &[("label", &(entry.label)), ("error", &(format!("{error:#}")))]));
                         }
                     }
                 }
@@ -324,16 +321,16 @@ impl Plan {
                     let status = if (!attempted || entry.verify(&self.root).is_ok())
                         && journal.record(index, FileStepState::Failed).is_ok()
                     {
-                        "Failed"
+                        nanobug::i18n::text("plugin_feedback.file_failed")
                     } else {
-                        "Result pending confirmation"
+                        nanobug::i18n::text("plugin_feedback.file_pending")
                     };
                     report.push(format!("{status} · {} · {error:#}", entry.label));
                 }
             }
         }
         if let Some(history) = history && let Err(error) = history.finish(&successful) {
-            report.push(format!("Local history warning · {error:#}"));
+            report.push(nanobug::i18n::format("plugin_feedback.file_history_warning", &[("error", &(format!("{error:#}")))]));
         }
         (changes, report)
     }
@@ -379,7 +376,7 @@ impl Workspace {
                         }
                         Ok(_) => {
                             workspace.plugins.manager.feedback =
-                                Some("Plugin changed after it prepared the file plan".into())
+                                Some(nanobug::i18n::text("plugin_feedback.files_changed").into())
                         }
                         Err(error) => {
                             workspace.plugins.manager.feedback = Some(format!("{error:#}"))
@@ -398,11 +395,11 @@ impl Workspace {
         };
         if !plan.owner.current(&self.plugins.view) {
             self.plugins.manager.feedback =
-                Some("The plugin changed after it prepared the file plan".into());
+                Some(nanobug::i18n::text("plugin_feedback.files_changed_other").into());
             return;
         }
         let Some(profile) = self.plugins.view.operation_root.clone() else {
-            self.plugins.manager.feedback = Some("File operation history is unavailable".into());
+            self.plugins.manager.feedback = Some(nanobug::i18n::text("plugin_feedback.files_history_unavailable").into());
             self.plugins.file_plan = Some(plan);
             return;
         };
@@ -414,7 +411,7 @@ impl Workspace {
             .any(|source| dirty.contains(&source.path))
         {
             self.plugins.manager.feedback =
-                Some("Save affected buffers before applying file operations".into());
+                Some(nanobug::i18n::text("plugin_feedback.files_save_buffers").into());
             self.plugins.file_plan = Some(plan);
             return;
         }
@@ -435,7 +432,7 @@ impl Workspace {
         let background = cx.background_executor().clone();
         cx.spawn_in(window, async move |workspace, cx| {
             let permitted = response.recv().await.unwrap_or_else(|_| {
-                Err("Plugin manager stopped before applying the file plan".into())
+                Err(nanobug::i18n::text("plugin_feedback.files_manager_stopped").into())
             });
             let (changes, report) = match permitted {
                 Ok(()) => {

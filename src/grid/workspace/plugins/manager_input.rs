@@ -441,7 +441,7 @@ impl Workspace {
             };
             if !accepted {
                 self.plugins.manager.feedback =
-                    Some("Input is too long. The text was kept unchanged.".into());
+                    Some(nanobug::i18n::text("plugin_feedback.input_kept").into());
             }
             self.plugins.manager.live_search();
         } else {
@@ -457,7 +457,7 @@ impl Workspace {
             {
                 self.plugins.request_draft();
             } else {
-                self.set_status("Plugin input is too long. The draft was kept unchanged.".into());
+                self.set_status(nanobug::i18n::text("plugin_feedback.draft_unchanged").into());
             }
         }
         self.plugin_refresh(window, cx);

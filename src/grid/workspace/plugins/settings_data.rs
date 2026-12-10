@@ -4,6 +4,15 @@ use nanobug::plugins::session::{ConfigScope, Rule, ScanOverride};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+impl super::PluginCoordinator {
+    /// Read installed metadata for relabeling settings without exposing session state for mutation.
+    pub(in crate::grid::workspace) fn installed_packages(
+        &self,
+    ) -> &[nanobug::plugins::package::Installed] {
+        &self.view.installed
+    }
+}
+
 /// Immutable release and backend affected by an open settings page.
 pub(in crate::grid::workspace) struct Source {
     pub namespace: String,

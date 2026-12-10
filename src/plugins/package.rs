@@ -2,6 +2,7 @@
 
 use super::pipe::{Worker, check_scripts};
 mod keymaps;
+mod localization;
 mod rule_paths;
 use anyhow::{Context, Result, bail, ensure};
 pub use keymaps::{KeymapBinding, KeymapGroup, Keymaps, parse_leader_keys};
@@ -283,6 +284,18 @@ pub struct ToolBackground {
 pub struct Translation {
     pub name: String,
     pub description: String,
+    /// Display captions keyed by stable command ID; never used for dispatch.
+    pub commands: BTreeMap<String, String>,
+    /// Per-field display text keyed by stable setting ID; values are never translated.
+    pub settings: BTreeMap<String, SettingTranslation>,
+}
+
+/// Optional translated labels for one declared setting, with independent fallbacks.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SettingTranslation {
+    pub title: String,
+    pub description: String,
 }
 
 /// Files and static contributions referenced by the version-one manifest.
@@ -334,21 +347,6 @@ impl Manifest {
             name: self.name.clone(),
             id: self.id.clone(),
         }
-    }
-
-    /// Per-field fallback to canonical manifest text.
-    pub fn display(&self, language: &str) -> (&str, &str) {
-        let translation = self.translations.get(language);
-        (
-            translation
-                .map(|value| value.name.as_str())
-                .filter(|value| !value.is_empty())
-                .unwrap_or(&self.name),
-            translation
-                .map(|value| value.description.as_str())
-                .filter(|value| !value.is_empty())
-                .unwrap_or(&self.description),
-        )
     }
 
     /// Validate cross-references without running any package code.

@@ -75,7 +75,7 @@ impl Engine {
                         self.view.developer_settings = next;
                         self.development.developer_stamps.remove(&namespace);
                         self.cancel_development(&namespace);
-                        self.message("Development settings saved");
+                        self.message(crate::i18n::text("plugin_feedback.development_saved"));
                     }
                     Err(error) => self.message(format!("{error:#}")),
                 }
@@ -143,14 +143,14 @@ impl Engine {
                 if self.installation.approve(token) {
                     self.view.review = None;
                     self.view.installing = true;
-                    self.message("Waiting for plugin operations to finish…");
+                    self.message(crate::i18n::text("plugin_feedback.waiting_operations"));
                 }
             }
             Action::CancelInstall if !self.installation.direct_active() => {
                 if self.installation.cancel() {
                     self.view.review = None;
                     self.view.installing = false;
-                    self.message("Cancelled");
+                    self.message(crate::i18n::text("plugin_feedback.cancelled"));
                 }
             }
             Action::Uninstall(namespace)
@@ -163,7 +163,7 @@ impl Engine {
             {
                 self.installation.pending_change = Some(Change::Remove(namespace));
                 self.view.installing = true;
-                self.message("Waiting for plugin operations to finish…");
+                self.message(crate::i18n::text("plugin_feedback.waiting_operations"));
             }
             Action::SetEnabled(namespace, enabled)
                 if !self.installation.direct_active()
@@ -174,9 +174,9 @@ impl Engine {
                     Ok(()) => {
                         self.reload();
                         self.message(if enabled {
-                            "Plugin enabled"
+                            crate::i18n::text("plugin_feedback.enabled")
                         } else {
-                            "Plugin disabled"
+                            crate::i18n::text("plugin_feedback.disabled")
                         });
                     }
                     Err(error) => self.message(error.to_string()),
@@ -304,12 +304,12 @@ impl Engine {
                 if let Some(startup) = &mut self.startup
                     && let Err(error) = startup.clean()
                 {
-                    self.message(format!("Could not clear startup recovery: {error:#}"));
+                    self.message(crate::i18n::format("plugin_feedback.clear_recovery", &[("error", &format!("{error:#}"))]));
                     return;
                 }
                 self.view.core_only = false;
                 self.enabled = true;
-                self.message("Plugins resumed");
+                self.message(crate::i18n::text("plugin_feedback.resumed"));
             }
             Action::ExportDrafts {
                 path,
@@ -340,15 +340,15 @@ impl Engine {
                 if self.records.contains_key(&namespace)
                     || !self.view.retained.contains_key(&namespace)
                 {
-                    self.message("Local cleanup requires an uninstalled plugin");
+                    self.message(crate::i18n::text("plugin_feedback.cleanup_uninstalled"));
                     return;
                 }
                 if local {
                     if let Err(error) = self.clean_local(&namespace) {
-                        self.message(format!("Could not clean local data: {error:#}"));
+                        self.message(crate::i18n::format("plugin_feedback.clean_data", &[("error", &format!("{error:#}"))]));
                         return;
                     }
-                    self.message("Local settings and input drafts cleared");
+                    self.message(crate::i18n::text("plugin_feedback.cleanup_done"));
                 }
                 if credentials {
                     self.action(Action::DeleteCredential {
@@ -521,19 +521,19 @@ impl Engine {
                 }
             }
             Action::StageConfig(scope, value) => match self.config.stage(scope, value) {
-                Ok(()) => self.message("Draft saved. Apply to use it."),
+                Ok(()) => self.message(crate::i18n::text("plugin_feedback.draft_saved")),
                 Err(error) => self.message(format!("{error:#}")),
             },
             Action::EditConfig(scope, edit) => match self.config.edit(scope, edit) {
-                Ok(()) => self.message("Draft saved. Apply to use it."),
+                Ok(()) => self.message(crate::i18n::text("plugin_feedback.draft_saved")),
                 Err(error) => self.message(format!("{error:#}")),
             },
             Action::ResolveConfig(scope, revision, external) => {
                 match self.config.resolve(scope, revision, external) {
                     Ok(()) if external => {
-                        self.message("External version copied to draft. Apply to use it.")
+                        self.message(crate::i18n::text("plugin_feedback.external_draft"))
                     }
-                    Ok(()) => self.message("Draft kept. Apply to use it."),
+                    Ok(()) => self.message(crate::i18n::text("plugin_feedback.draft_kept")),
                     Err(error) => self.message(format!("{error:#}")),
                 }
             }
@@ -558,7 +558,7 @@ impl Engine {
                         .map_err(|error| error.to_string());
                     let _ = answer.try_send(result);
                 }) {
-                    let _ = reply.try_send(Err("The system credential store is busy".into()));
+                    let _ = reply.try_send(Err(crate::i18n::text("plugin_feedback.credentials_busy").into()));
                 }
             }
             Action::DeleteCredential { namespace, slot } => {
@@ -574,7 +574,7 @@ impl Engine {
                     let result = credential.delete(&namespace, slot.as_deref());
                     let _ = finish.send(ResultEvent::Credential(namespace, slot, result));
                 }) {
-                    self.message("The system credential store is busy");
+                    self.message(crate::i18n::text("plugin_feedback.credentials_busy"));
                 }
             }
             Action::ApplyConfig(scope) => match self.config.prepare(scope, &self.records) {
@@ -584,9 +584,9 @@ impl Engine {
                         let result = check_scripts(scripts);
                         let _ = finish.send(ResultEvent::Config(scope, revision, result));
                     }) {
-                        self.message("Checking configuration…");
+                        self.message(crate::i18n::text("plugin_feedback.checking_config"));
                     } else {
-                        self.message("Plugin manager is busy");
+                        self.message(crate::i18n::text("plugin_feedback.manager_busy"));
                     }
                 }
                 Err(error) => {

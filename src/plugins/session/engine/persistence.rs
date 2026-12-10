@@ -29,7 +29,7 @@ impl Engine {
         if patch.is_empty() || !self.ui_state_enabled(key) { return; }
         let Some(slot) = self.ui_state_slot(key) else { return; };
         let result = self.ui_state.lock().unwrap().record(slot, patch);
-        if let Err(error) = result { self.message(format!("Could not checkpoint plugin UI state: {error:#}")); }
+        if let Err(error) = result { self.message(crate::i18n::format("plugin_feedback.checkpoint", &[("error", &format!("{error:#}"))])); }
     }
 
     /// Debounced cache failures are notifications only; they never join the draft shutdown gate.
@@ -55,7 +55,7 @@ impl Engine {
 
     pub(super) fn set_draft(&mut self, key: Key, text: String) {
         if text.len() > MAX_DRAFT {
-            self.message("Plugin input is too long");
+            self.message(crate::i18n::text("plugin_feedback.input_long"));
             return;
         }
         let Some(project) = self.projects.get(&key.instance.project) else {
@@ -107,7 +107,7 @@ impl Engine {
         self.draft_write = Instant::now();
         let result = self.draft.flush(scope);
         if let Err(error) = &result {
-            self.message(format!("Could not save plugin input: {error:#}"));
+            self.message(crate::i18n::format("plugin_feedback.save_input", &[("error", &format!("{error:#}"))]));
         }
         self.publish_draft_state();
         result

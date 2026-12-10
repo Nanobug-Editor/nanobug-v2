@@ -70,17 +70,7 @@ pub(super) fn pages(
     for installed in catalog.installed.iter() {
         let manifest = &installed.release.manifest;
         let namespace = manifest.identity().namespace();
-        let name = if catalog
-            .installed
-            .iter()
-            .filter(|item| item.release.manifest.name == manifest.name)
-            .count()
-            > 1
-        {
-            format!("{} ({})", manifest.name, manifest.id)
-        } else {
-            manifest.name.clone()
-        };
+        let name = super::plugins::package_label(manifest, &catalog.installed);
         let mut scopes = vec![("global", ConfigScope::AllProjects)];
         if let Some(project) = project {
             scopes.push(("project", ConfigScope::Project(project)));

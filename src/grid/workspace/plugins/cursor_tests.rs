@@ -700,6 +700,142 @@ impl Drop for RestoreLocale {
     }
 }
 
+/// The same live manager keeps commands and drafts intact while all host captions change locale.
+#[test]
+#[ignore = "requires the Windows native renderer and serialized locale changes"]
+fn plugin_i18n_switch_preserves_commands_settings_and_permission_layout() -> Result<()> {
+    use crate::grid::windows::settings::{Field, Kind, Page};
+    use super::{Detail, settings_data::{Data, Source}, rows::Target};
+    use nanobug::plugins::package::Installed;
+    use nanobug_plugin_sdk::Permission;
+    use serde_json::json;
+
+    run_workspace(async |handle, app| {
+        let _locale = RestoreLocale(i18n::locale());
+        let installed: Installed = serde_json::from_value(json!({
+            "release": {
+                "manifest": {
+                    "name": "Canonical SQL", "id": "sql", "version": "1.0.0",
+                    "engines": {"nanobug": "*"}, "description": "SQL support",
+                    "modules": [{"id": "sql"}],
+                    "commands": [{"id": "dialect", "module": "sql", "title": "Switch dialect", "key": "F10"}],
+                    "settings": {"query": {"title": "Query", "default": "SELECT * FROM users"}},
+                    "translations": {"zh-CN": {
+                        "name": "SQL 插件", "description": "SQL 语言支持",
+                        "commands": {"dialect": "切换方言"},
+                        "settings": {"query": {"title": "查询"}}
+                    }}
+                },
+                "digest": "fixture", "files": {}, "source": "fixture.zip"
+            },
+            "grants": [], "enabled": true
+        }))?;
+        let namespace = installed.release.manifest.identity().namespace();
+        let key = session::Key { namespace: namespace.clone(), instance: Instance { project: 7, module: "sql".into() } };
+        app.update(|app| handle.update(app, |workspace, window, cx| {
+            workspace.plugins.view = Arc::new(session::View {
+                installed: Arc::new(vec![installed.clone()]),
+                modules: BTreeMap::from([(key.clone(), session::State::Ready)]),
+                ..Default::default()
+            });
+            workspace.plugins.active = Some(7);
+            workspace.plugins.projects = vec![session::Project {
+                id: 7, root: "C:/i18n-fixture".into(), document: None, open_documents: vec![]
+            }];
+            workspace.plugins.open = true;
+            workspace.sync(window, cx);
+        }))?;
+
+        for (locale, name, command, field, ready) in [
+            (Locale::English, "Canonical SQL", "Switch dialect", "Query", "Ready"),
+            (Locale::SimplifiedChinese, "SQL 插件", "切换方言", "查询", "就绪"),
+            (Locale::English, "Canonical SQL", "Switch dialect", "Query", "Ready"),
+        ] {
+            app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
+                i18n::set_locale(locale);
+                workspace.plugins.manager.detail = None;
+                workspace.plugins.manager.search.clear();
+                workspace.plugins.manager.prompt = None;
+                ensure!(workspace.plugin_manager_view().rows()[0].label == name);
+                workspace.plugins.manager.search = name.into();
+                ensure!(workspace.plugin_manager_view().rows().len() >= 1);
+                workspace.plugins.manager.search = "Canonical SQL".into();
+                ensure!(workspace.plugin_manager_view().rows()[0].label == name);
+                workspace.plugins.manager.search.clear();
+                workspace.plugins.manager.detail = Some(namespace.clone());
+                workspace.plugins.manager.detail_page = Detail::Modules;
+                let view = workspace.plugin_manager_view();
+                let rows = view.rows();
+                ensure!(rows[0].label.ends_with(ready));
+                ensure!((0..rows.len()).any(|index| rows[index].label.trim() == command
+                    && matches!(&rows[index].target, Target::Command(target, id) if target == &key && id == "dialect")));
+                let bindings = super::shortcuts::bindings(&workspace.plugins.view, Some(7),
+                    Some(nanobug::plugins::package::CommandContext::EditorNormal));
+                ensure!(bindings.iter().any(|binding| binding.command == "dialect" && binding.title == command
+                    && binding.shortcut == "F10" && binding.issue.is_none()));
+
+                let page_id = format!("plugin.{namespace}.global");
+                workspace.plugins.settings_sources.insert(page_id.clone(), Source {
+                    namespace: namespace.clone(), digest: "fixture".into(),
+                    data: Data::Manifest {scope: session::ConfigScope::AllProjects, owner_was_absent: true, fields: BTreeMap::new()}
+                });
+                let mut pages = vec![Page {
+                    id: page_id, path: vec!["Plugins".into(), "Canonical SQL".into(), "Global".into()],
+                    fields: vec![Field {id: "query".into(), label: "Query".into(), kind: Kind::Text,
+                        value: json!("SELECT '用户草稿'"), default: json!("SELECT * FROM users")}]
+                }];
+                workspace.localized_plugin_settings_pages(&mut pages);
+                ensure!(pages[0].path[1] == name && pages[0].fields[0].label == field);
+                ensure!(pages[0].fields[0].value == json!("SELECT '用户草稿'"));
+
+                workspace.plugins.manager.prompt = Some(Input::new(Prompt::Credential {
+                    namespace: namespace.clone(), slot: "token".into(),
+                    value: zeroize::Zeroizing::new("secret".repeat(8)),
+                }, String::new()));
+                let (label, masked) = workspace.plugin_manager_view().plugin_prompt_text(24);
+                ensure!(masked.chars().all(|ch| ch == '•'));
+                ensure!(workspace.spacing.columns(&label) + masked.chars().count() == 23);
+                workspace.plugins.manager.prompt = None;
+                workspace.sync(window, cx);
+                Ok(())
+            }))??;
+            if let Some(evidence) = std::env::var_os("NANOBUG_PLUGIN_I18N_EVIDENCE") {
+                let path = Path::new(&evidence).join(format!("modules-{}.png", locale.tag()));
+                fs::create_dir_all(Path::new(&evidence))?;
+                app.update(|app| app.update_window(handle.into(), |_, window, cx| -> Result<()> {
+                    window.draw(cx).clear(cx);
+                    window.render_to_image()?.save(&path)?;
+                    Ok(())
+                }))??;
+            }
+            app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
+                let review = session::InstallReview { token: 1, manifest: installed.release.manifest.clone(),
+                    additional: [Permission::ReadDocument, Permission::RunTool, Permission::ReadRulePaths].into(),
+                    additional_rule_paths: vec!["C:/用户/{raw}/config.toml".into()] };
+                let (pages, _) = workspace.plugin_manager_view().install_review_page(&review, workspace.plugin_manager_area());
+                let text = pages.into_iter().flatten().collect::<String>();
+                ensure!(text.contains(if locale == Locale::English { "Read open documents" } else { "读取已打开的文档" }));
+                ensure!(text.contains("C:/用户/{raw}/config.toml"));
+                Arc::make_mut(&mut workspace.plugins.view).review = Some(review);
+                workspace.sync(window, cx);
+                Ok(())
+            }))??;
+            if let Some(evidence) = std::env::var_os("NANOBUG_PLUGIN_I18N_EVIDENCE") {
+                let path = Path::new(&evidence).join(format!("permissions-{}.png", locale.tag()));
+                app.update(|app| app.update_window(handle.into(), |_, window, cx| -> Result<()> {
+                    window.draw(cx).clear(cx);
+                    window.render_to_image()?.save(&path)?;
+                    Ok(())
+                }))??;
+            }
+            app.update(|app| handle.update(app, |workspace, _, _| {
+                Arc::make_mut(&mut workspace.plugins.view).review = None;
+            }))?;
+        }
+        Ok(())
+    })
+}
+
 #[test]
 #[ignore = "requires the Windows native renderer and serialized locale changes"]
 fn plugin_search_buttons_keep_key_underline_and_pointer_actions_in_both_languages() -> Result<()> {
@@ -1597,6 +1733,7 @@ fn manager_list_view() -> Result<session::View> {
         identity: installed[2].release.manifest.identity(),
         version: "0.2.0".parse()?,
         description: "A newer Markdown release".into(),
+        translations: Default::default(),
         zip: "markdown.zip".into(),
     }];
     Ok(session::View {

@@ -72,16 +72,16 @@ impl Engine {
         reply: async_channel::Sender<Vec<ZipInstallResult>>,
     ) {
         let rejection = if paths.is_empty() || paths.len() > super::super::MAX_INSTALL_ZIPS {
-            Some("Specify between 1 and 256 plugin ZIP files")
+            Some(crate::i18n::text("plugin_feedback.zip_count"))
         } else if self.installation.direct.len() >= 16 {
-            Some("Too many plugin installation batches are queued")
+            Some(crate::i18n::text("plugin_feedback.zip_queue_full"))
         } else if !self.installation.direct_active()
             && (self.installation.occupied()
                 || self.development.developer_job.is_some()
                 || self.development.developer_ready.is_some()
                 || self.development.developer_install.is_some())
         {
-            Some("Plugin installer is busy; finish or cancel the current installation first")
+            Some(crate::i18n::text("plugin_feedback.installer_finish_first"))
         } else {
             None
         };
@@ -103,7 +103,7 @@ impl Engine {
             reply,
         });
         self.view.installing = true;
-        self.message("Plugin ZIP installation queued");
+        self.message(crate::i18n::text("plugin_feedback.zip_queued"));
     }
 
     /// Start only the next archive, using the same verifier and commit slots as a reviewed ZIP.
@@ -122,7 +122,7 @@ impl Engine {
         };
         batch.current = Some(path.clone());
         if !self.start_inspection(path, None, false) {
-            self.finish_direct_install(Err("Plugin installer is busy".into()));
+            self.finish_direct_install(Err(crate::i18n::text("plugin_feedback.installer_busy").into()));
         }
     }
 
@@ -178,14 +178,14 @@ impl Engine {
             })();
             let _ = finish.send(ResultEvent::Catalog(result));
         }) {
-            self.message("Marketplace is busy. Reopen Marketplace to read it.");
+            self.message(crate::i18n::text("plugin_feedback.marketplace_busy"));
         }
     }
 
     /// Inspect an `archive` chosen in the local file browser and save its parent for the next open.
     pub(super) fn inspect_chosen_zip(&mut self, archive: PathBuf) {
         if self.installation.direct_active() {
-            self.message("Direct plugin installation is in progress");
+            self.message(crate::i18n::text("plugin_feedback.direct_installing"));
             return;
         }
         let saved = if let Some(directory) = archive.parent().filter(|path| path.is_absolute()) {
@@ -201,9 +201,7 @@ impl Engine {
         };
         self.inspect(archive, None, false);
         if let Err(error) = saved {
-            self.message(format!(
-                "Could not remember the local ZIP directory: {error:#}"
-            ));
+            self.message(crate::i18n::format("plugin_feedback.remember_zip", &[("error", &format!("{error:#}"))]));
         }
     }
 
@@ -214,7 +212,7 @@ impl Engine {
         development: bool,
     ) {
         if self.installation.direct_active() {
-            self.message("Direct plugin installation is in progress");
+            self.message(crate::i18n::text("plugin_feedback.direct_installing"));
             return;
         }
         self.start_inspection(path, expected, development);
@@ -264,10 +262,10 @@ impl Engine {
         }) {
             self.installation.inspecting = Some(id);
             self.view.installing = true;
-            self.message("Checking ZIP…");
+            self.message(crate::i18n::text("plugin_feedback.checking_zip"));
             true
         } else {
-            self.message("Installer is busy");
+            self.message(crate::i18n::text("plugin_feedback.busy"));
             false
         }
     }
@@ -367,11 +365,11 @@ impl Engine {
                     self.development.developer_install =
                         cancelled.map(|cancelled| (key.clone(), cancelled));
                     self.installation.mutating = Some(key);
-                    self.message("Preparing and installing plugin…");
+                    self.message(crate::i18n::text("plugin_feedback.installing"));
                 } else {
                     self.view.installing = false;
-                    self.message("Installer is busy. Select the ZIP again.");
-                    self.finish_direct_install(Err("Plugin installer is busy".into()));
+                    self.message(crate::i18n::text("plugin_feedback.choose_zip_again"));
+                    self.finish_direct_install(Err(crate::i18n::text("plugin_feedback.installer_busy").into()));
                 }
             }
             Change::Remove(namespace) => {
@@ -383,7 +381,7 @@ impl Engine {
                 let result = self.store.uninstall(&namespace);
                 self.reload();
                 match result {
-                    Ok(()) => self.message("Plugin uninstalled. Local data kept."),
+                    Ok(()) => self.message(crate::i18n::text("plugin_feedback.uninstalled")),
                     Err(error) => self.message(format!("{error:#}")),
                 }
             }
@@ -404,13 +402,11 @@ impl Engine {
                     .surfaces
                     .retain(|key, _| key.namespace != namespace);
                 self.reload();
-                self.message("Plugin could not start. Previous version restored.");
+                self.message(crate::i18n::text("plugin_feedback.restored"));
                 true
             }
             Err(error) => {
-                self.message(format!(
-                    "Plugin could not start. Could not restore previous version: {error:#}"
-                ));
+                self.message(crate::i18n::format("plugin_feedback.restore_failed", &[("error", &format!("{error:#}"))]));
                 false
             }
         }

@@ -66,7 +66,7 @@ impl Controls {
         }
         nodes.push(
             NodeSpec::new("clear", NodeKind::Button).with_props(NodeProps {
-                text: "Clear selected local data".into(),
+                text: nanobug::i18n::text("plugin_manager.cleanup_apply").into(),
                 enabled: data.enabled,
                 ..Default::default()
             }),

@@ -96,7 +96,13 @@ fn localized<'a>(translations: &'a BTreeMap<String, String>, language: &str) -> 
     translations
         .get(language)
         .map(String::as_str)
-        .filter(|title| !title.is_empty())
+        .filter(|title| !title.trim().is_empty())
+        .or_else(|| {
+            translations
+                .get("en")
+                .map(String::as_str)
+                .filter(|title| !title.trim().is_empty())
+        })
 }
 
 fn validate_caption(title: &str, translations: &BTreeMap<String, String>) -> Result<()> {

@@ -25,6 +25,60 @@ fn write_manifest(path: &Path, manifest: &str) {
     zip.finish().unwrap();
 }
 
+/// Translation metadata survives a real ZIP install and index reload without changing identity or values.
+#[test]
+fn installed_metadata_uses_per_field_english_fallback_without_changing_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = root.path().join("localized.zip");
+    write_manifest(
+        &archive,
+        r#"
+name = "Canonical"
+id = "localized"
+version = "1.0.0"
+description = "Canonical description"
+[engines]
+nanobug = "^0.1.0"
+[settings.query]
+title = "Canonical title"
+description = "Canonical hint"
+default = "SELECT * FROM users"
+[translations.en]
+name = "English name"
+description = "English description"
+[translations.en.settings.query]
+title = "Query"
+description = "Keep SQL unchanged."
+[translations.zh-CN]
+name = "中文名称"
+description = " "
+[translations.zh-CN.settings.query]
+title = "查询"
+"#,
+    );
+    let store = InstallStore::new(root.path().join("profile"));
+    let installed = store
+        .install(store.prepare(&archive).unwrap(), &Default::default())
+        .unwrap();
+    let identity = installed.release.manifest.identity();
+    let reloaded = store.list().unwrap().pop().unwrap();
+    let manifest = &reloaded.release.manifest;
+    let setting = &manifest.settings["query"];
+    for (language, name, title) in [
+        ("zh-CN", "中文名称", "查询"),
+        ("en", "English name", "Query"),
+        ("fr", "English name", "Query"),
+    ] {
+        assert_eq!(manifest.display(language), (name, "English description"));
+        assert_eq!(
+            manifest.setting_display("query", setting, language),
+            (title, "Keep SQL unchanged.")
+        );
+        assert_eq!(manifest.identity(), identity);
+        assert_eq!(setting.default, "SELECT * FROM users");
+    }
+}
+
 #[test]
 fn abandoned_and_invalid_packages_preserve_the_installed_release() {
     let root = tempfile::tempdir().unwrap();

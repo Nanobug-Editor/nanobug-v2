@@ -103,12 +103,12 @@ impl Engine {
             {
                 let token = self.next();
                 self.review_package(token, change);
-                self.message("Review the new permissions before reloading this plugin.");
+                self.message(crate::i18n::text("plugin_feedback.review_permissions"));
                 return;
             }
             self.installation.pending_change = Some(change);
             self.view.installing = true;
-            self.message("Local build ready. Waiting for plugin operations to finish…");
+            self.message(crate::i18n::text("plugin_feedback.build_waiting"));
             return;
         }
         if Instant::now() < self.development.developer_due {
