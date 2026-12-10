@@ -377,12 +377,22 @@ impl Workspace {
                     let Some(panel) = &surface.frame.panel else {
                         continue;
                     };
+                    // A failed guest cannot acknowledge its declared close command. Detach
+                    // locally so retained pane state and drafts remain available on reopening.
+                    if action == "close"
+                        && panel.metadata_actions.iter().any(|action| action == "close")
+                        && matches!(self.plugins.view.modules.get(&key), Some(nanobug::plugins::session::State::Failed(_)))
+                    {
+                        self.close_plugin_surface();
+                        continue;
+                    }
                     self.plugins.send(Action::PanelAction {
                         key,
                         generation: surface.generation,
                         surface_revision: surface.revision,
                         panel_id: panel.id.clone(),
                         panel_revision: panel.revision,
+                        menu: (pane == "@menu").then(|| panel.menu.clone()).flatten(),
                         pane,
                         action,
                         argument,

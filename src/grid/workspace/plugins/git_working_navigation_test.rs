@@ -205,6 +205,45 @@ fn native_git_working_files_reenter_after_escape() -> Result<()> {
                 })
                 .await?;
             }
+            // Directory s/S applies to hidden descendants and repaints without a movement key.
+            step(app, window, |workspace, native, cx| native_key(workspace, "h", native, cx))?;
+            let directory = "file-dir:unstaged:.codex/work/before-0/src/grid/windows";
+            observe_publication(app, window, "collapsed directory cursor", |workspace| workspace.plugins.surface.native()
+                .is_some_and(|panel| panel.list_navigation("work-files").is_some_and(|navigation| navigation.0.as_deref() == Some(directory)))).await?;
+            for (token, checked) in [("s", true), ("S", false), ("s", true)] {
+                step(app, window, |workspace, native, cx| native_key(workspace, token, native, cx))?;
+                observe_publication(app, window, "recursive directory checks without further input", |workspace| workspace.plugins.surface.native()
+                    .is_some_and(|panel| panel.list_navigation("work-files").is_some_and(|navigation| navigation.0.as_deref() == Some(directory))
+                        && panel.frame().panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content, Content::List { rows, .. } if
+                            rows.iter().enumerate().filter(|(_, row)| row.id.starts_with("unstaged:.codex/work/before-0/"))
+                                .all(|(index, row)| panel.frame().row(&pane.id, index, row).checkbox == Some(if checked {
+                                    nanobug_plugin_sdk::panel::CheckState::Checked
+                                } else { nanobug_plugin_sdk::panel::CheckState::Unchecked })))))).await?;
+            }
+            // Clicking the leading group checkbox selects/clears all 252 files without opening it.
+            step(app, window, |workspace, native, cx| native_key(workspace, "home", native, cx))?;
+            until(app, window, "group checkbox scrolled into its displayed hit position", |workspace| Ok(workspace.plugins.surface.native()
+                .and_then(|panel| panel.list_navigation("work-files"))
+                .is_some_and(|(selected, position, target)| selected.as_deref() == Some("group:unstaged")
+                    && position.abs() < 0.01 && target == 0))).await?;
+            for checked in [true, false] {
+                observe_native_hit_frame(app, window).await?;
+                step(app, window, |workspace, native, cx| {
+                    let area = workspace.plugins.surface.native().context("Git pane")?.pane_area("work-files").context("working files")?;
+                    workspace.mouse_down(&MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: workspace.metrics.at(area.x as f32 + 2.5, area.y as f32 + 1.5),
+                        click_count: 1, ..Default::default()
+                    }, native, cx);
+                    Ok(())
+                })?;
+                until(app, window, if checked { "mouse checks all files" } else { "mouse clears all files" }, |workspace| Ok(workspace.plugins.surface.native()
+                    .is_some_and(|panel| panel.frame().panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content, Content::List { rows, .. } if
+                        rows.iter().enumerate().filter(|(_, row)| row.id.starts_with("unstaged:"))
+                            .all(|(index, row)| panel.frame().row(&pane.id, index, row).checkbox == Some(if checked {
+                                nanobug_plugin_sdk::panel::CheckState::Checked
+                            } else { nanobug_plugin_sdk::panel::CheckState::Unchecked }))))))).await?;
+            }
             step(app, window, |workspace, _, _| {
                 ensure!(
                     workspace.plugins.view.runtime_status[&namespace].errors == 0,

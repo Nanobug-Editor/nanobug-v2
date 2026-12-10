@@ -4,6 +4,82 @@ mod performance;
 
 use super::*;
 
+/// Reproduce a real project's cached navigation in an isolated profile without any repository writes.
+#[test]
+#[ignore = "requires Windows GPUI, Git ZIP, NANOBUG_GIT_FLOW_REPOSITORY and NANOBUG_GIT_FLOW_UI_STATE"]
+fn native_git_cached_project_navigation_remains_operable() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.project = std::env::var_os("NANOBUG_GIT_FLOW_REPOSITORY")
+        .map(PathBuf::from).context("NANOBUG_GIT_FLOW_REPOSITORY")?;
+    let state = std::env::var_os("NANOBUG_GIT_FLOW_UI_STATE")
+        .map(PathBuf::from).context("NANOBUG_GIT_FLOW_UI_STATE")?;
+    fixture.ordinary = git(&fixture.project, &["rev-parse", "HEAD"])?;
+    copy_cached_ui(&state, &fixture.profile.join("ui-state"))?;
+    let before = git(&fixture.project, &["status", "--porcelain=v1"])?;
+    run_native(fixture.project.clone(), options(&fixture.project, &fixture.profile)?, |_| {}, async move |window, app| {
+        fixture.open(app, window).await?;
+        for section in ["remote", "local", "remote", "local"] {
+            observe_native_hit_frame(app, window).await?;
+            let position = step(app, window, |workspace, native, cx| {
+                let panel = workspace.plugins.surface.native().context("cached Git panel")?;
+                let area = panel.pane_area(section).context("cached reference pane")?;
+                let row = usize::from(section == "remote");
+                let position = workspace.metrics.at(area.x as f32 + 5.5, area.y as f32 + row as f32 + 1.5);
+                workspace.mouse_down(&MouseDownEvent { button: MouseButton::Left, position,
+                    click_count: 1, ..Default::default() }, native, cx);
+                Ok(position)
+            })?;
+            observe_native_hit_frame(app, window).await?;
+            step(app, window, |workspace, native, cx| {
+                workspace.mouse_down(&MouseDownEvent { button: MouseButton::Left, position,
+                    click_count: 2, ..Default::default() }, native, cx);
+                Ok(())
+            })?;
+            until(app, window, "cached cross-pane double click enters history", |workspace| Ok(workspace.plugins.surface.native()
+                .is_some_and(|panel| panel.focus() == "history") && workspace.plugins.view.repository_tools.is_empty()
+                && workspace.plugins.view.runtime_status.values().all(|status| status.pending == 0))).await?;
+        }
+        step(app, window, |workspace, native, cx| {
+            native_key(workspace, "home", native, cx)?;
+            native_key(workspace, "enter", native, cx)
+        })?;
+        until(app, window, "cached history opens real detail", |workspace| Ok(workspace.plugins.surface.native()
+            .is_some_and(|panel| panel.focus() == "files" && panel.pane_text("new").is_some_and(|text| !text.is_empty())))).await?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
+        until(app, window, "cached diff entered", |workspace| Ok(workspace.plugins.surface.native()
+            .is_some_and(|panel| panel.focus() == "new"))).await?;
+        for expected in ["files", "history"] {
+            step(app, window, |workspace, native, cx| native_key(workspace, "escape", native, cx))?;
+            until(app, window, "cached return remains live", |workspace| Ok(workspace.plugins.surface.native()
+                .is_some_and(|panel| panel.focus() == expected))).await?;
+        }
+        step(app, window, |workspace, native, cx| native_key(workspace, "q", native, cx))?;
+        until(app, window, "cached panel closes", |workspace| Ok(workspace.plugins.surface.native().is_none())).await?;
+        step(app, window, |workspace, native, cx| {
+            for key in ["space", "g", "g"] { native_key(workspace, key, native, cx)?; }
+            Ok(())
+        })?;
+        until(app, window, "cached panel reopens", |workspace| Ok(workspace.plugins.surface.native().is_some())).await?;
+        ensure!(git(&fixture.project, &["rev-parse", "HEAD"])? == fixture.ordinary);
+        ensure!(git(&fixture.project, &["status", "--porcelain=v1"])? == before);
+        Ok(())
+    })
+}
+
+/// Copy only persisted JSON UI data from `source`; live locks, settings and credentials are excluded.
+fn copy_cached_ui(source: &std::path::Path, target: &std::path::Path) -> Result<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() { copy_cached_ui(&entry.path(), &target.join(entry.file_name()))?; }
+        else if kind.is_file() && entry.path().extension().is_some_and(|extension| extension == "json") {
+            fs::copy(entry.path(), target.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Printable Windows keys must reach the native text handler instead of being consumed as commands.
 #[test]
 #[ignore = "requires Windows GPUI, matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
@@ -176,8 +252,8 @@ fn native_git_history_blame_traces_commit_and_previous_version() -> Result<()> {
         step(app,window,|workspace,native,cx|{for key in ["space","g","a"]{native_key(workspace,key,native,cx)?;}Ok(())})?;
         flat_action(app,window,"blame-open-commit").await?;
         until(app,window,"attributed commit diff",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-            panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if document.text=="first version\n"))&&
-            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if document.text=="revised version\n"))))).await?;
+            panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")=="first version\n"))&&
+            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")=="revised version\n"))))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"q",native,cx))?;
         until(app,window,"return to attributed editor",|workspace|Ok(workspace.plugins.surface.native().is_none())).await?;
         step(app,window,|workspace,native,cx|{for key in ["space","g","a"]{native_key(workspace,key,native,cx)?;}Ok(())})?;
@@ -262,7 +338,7 @@ fn run_line_history_case(dirty:bool) -> Result<()> {
             rows.len()==2&&rows[0].id==tracked&&rows[1].id==birth))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
         until(app,window,"line history diff",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if document.text.contains("tracked changed")))))).await?;
+            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("").contains("tracked changed")))))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"q",native,cx))?;
         until(app,window,"line history source restored",|workspace|Ok(workspace.plugins.surface.native().is_none())).await?;
         step(app,window,|workspace,_,_|{let doc=&workspace.projects.active().editor.vim().doc;ensure!(doc.location(doc.cursor).0==if dirty{2}else{1});ensure!(doc.modified()==dirty);Ok(())})?;
@@ -341,6 +417,10 @@ impl Fixture {
             .is_some_and(|status| status.completed > before && status.pending == 0))).await?;
         step(app, window, |workspace, native, cx| { for key in ["space","g","g"] { native_key(workspace,key,native,cx)?; } Ok(()) })?;
         until(app, window, "history fixture list", |workspace| Ok(rows(workspace).is_some_and(|rows| rows.iter().any(|row| row.id == self.ordinary)))).await?;
+        // A real persisted profile can reopen in a detail pane instead of the fresh local list.
+        step(app, window, |workspace, native, cx| native_key(workspace,"2",native,cx))?;
+        until(app, window, "local reference focused", |workspace| Ok(workspace.plugins.surface.native()
+            .is_some_and(|panel| panel.focus() == "local"))).await?;
         step(app, window, |workspace, native, cx| native_key(workspace,"enter",native,cx))?;
         until(app, window, "history focused", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "history")
             &&workspace.plugins.view.repository_tools.is_empty()&&workspace.plugins.view.runtime_status.values().all(|status|status.pending==0))).await
@@ -394,7 +474,7 @@ fn native_git_history_uses_focused_file_context() -> Result<()> {
         until(app,window,"Git file history",|workspace|Ok(rows(workspace).is_some_and(|rows|rows.len()==1&&rows[0].id==fixture.root))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
         until(app,window,"file history content",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if document.text=="first version\n"))))).await?;
+            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")=="first version\n"))))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"q",native,cx))?;
         until(app,window,"file history closed",|workspace|Ok(workspace.plugins.surface.native().is_none())).await?;
         step(app,window,|workspace,native,cx| {
@@ -477,7 +557,7 @@ fn native_git_history_deleted_literal_file_returns_to_detail() -> Result<()> {
         fixture.open(app,window).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
         until(app,window,"deleted file preview",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-            panel.focus()=="files"&&panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if document.text=="original literal file\n"))))).await?;
+            panel.focus()=="files"&&panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")=="original literal file\n"))))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"m",native,cx))?;
         until(app,window,"historical file menu",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
             panel.frame().menu.as_ref().is_some_and(|menu|menu.items.iter().any(|item|item.action=="file-history"))))).await?;
@@ -488,7 +568,7 @@ fn native_git_history_deleted_literal_file_returns_to_detail() -> Result<()> {
         until(app,window,"literal deleted file history",|workspace|Ok(rows(workspace).is_some_and(|rows|rows.len()==2&&rows.iter().any(|row|row.id==added)))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"escape",native,cx))?;
         until(app,window,"original deleted file detail",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-            panel.focus()=="files"&&panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if document.text=="original literal file\n"))))).await?;
+            panel.focus()=="files"&&panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")=="original literal file\n"))))).await?;
         ensure!(!fixture.project.join(name).exists());
         ensure!(git(&fixture.project,&["status","--porcelain=v1"] )?.is_empty());
         Ok(())
@@ -526,8 +606,8 @@ fn native_git_history_classifies_and_dims_merges() -> Result<()> {
             panel.frame().context_menu.is_none() && !panel.frame().dim_column_styles))).await?;
         step(app,window,|workspace,native,cx| { native_key(workspace,"end",native,cx)?; native_key(workspace,"enter",native,cx) })?;
         until(app,window,"root file initial content",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if document.text=="first version\n"))
-            &&panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if document.text.is_empty()))))).await?;
+            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")=="first version\n"))
+            &&panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("").is_empty()))))).await?;
         ensure!(git(&fixture.project,&["rev-parse","HEAD"])?==fixture.ordinary,"read-only history moved HEAD");
         ensure!(git(&fixture.project,&["status","--porcelain=v1"])?==before,"read-only history changed files");
         ensure!(!fixture.root.is_empty());
@@ -766,7 +846,7 @@ fn native_git_history_compares_unsaved_file_without_saving() -> Result<()> {
         commit_menu(app,window,"work-diff").await?;
         until(app,window,"unchanged disk file admitted for shared comparison",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
             panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if document.binding.is_some()&&!document.read_only))&&
-            panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if document.read_only&&document.text=="first version\n"))))).await?;
+            panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if document.read_only&&panel.pane_text(&pane.id).unwrap_or("")=="first version\n"))))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
         until(app,window,"unsaved shared text",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.focus()=="new"&&panel.editor().is_some_and(|editor|editor.vim().doc.text.contains("unsaved prefix"))))).await?;
         step(app,window,|workspace,native,cx|{native_key(workspace,"i",native,cx)?;workspace.replace_text_in_range(None,"comparison edit",native,cx);native_key(workspace,"escape",native,cx)})?;
@@ -819,12 +899,12 @@ fn native_git_history_compares_fixed_nonancestor_endpoints() -> Result<()> {
         until(app,window,"base accepted",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.frame().context_menu.is_none()))).await?;
         select_history(app,window,&target).await?;commit_menu(app,window,"compare-trees").await?;
         until(app,window,"nonancestor tree comparison",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-            panel.frame().panes.iter().any(|pane|pane.id=="new"&&pane.title.contains(&target[..8])&&matches!(&pane.content,Content::Text{document} if document.read_only&&document.text=="main\n"))&&
-            panel.frame().panes.iter().any(|pane|pane.id=="old"&&pane.title.contains(&base[..8])&&matches!(&pane.content,Content::Text{document} if document.read_only&&document.text.is_empty()))))).await?;
+            panel.frame().panes.iter().any(|pane|pane.id=="new"&&pane.title.contains(&target[..8])&&matches!(&pane.content,Content::Text{document} if document.read_only&&panel.pane_text(&pane.id).unwrap_or("")=="main\n"))&&
+            panel.frame().panes.iter().any(|pane|pane.id=="old"&&pane.title.contains(&base[..8])&&matches!(&pane.content,Content::Text{document} if document.read_only&&panel.pane_text(&pane.id).unwrap_or("").is_empty()))))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"S",native,cx))?;
         until(app,window,"swapped fixed endpoints",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-            panel.frame().panes.iter().any(|pane|pane.id=="new"&&pane.title.contains(&base[..8])&&matches!(&pane.content,Content::Text{document} if document.read_only&&document.text.is_empty()))&&
-            panel.frame().panes.iter().any(|pane|pane.id=="old"&&pane.title.contains(&target[..8])&&matches!(&pane.content,Content::Text{document} if document.read_only&&document.text=="main\n"))))).await?;
+            panel.frame().panes.iter().any(|pane|pane.id=="new"&&pane.title.contains(&base[..8])&&matches!(&pane.content,Content::Text{document} if document.read_only&&panel.pane_text(&pane.id).unwrap_or("").is_empty()))&&
+            panel.frame().panes.iter().any(|pane|pane.id=="old"&&pane.title.contains(&target[..8])&&matches!(&pane.content,Content::Text{document} if document.read_only&&panel.pane_text(&pane.id).unwrap_or("")=="main\n"))))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"escape",native,cx))?;
         until(app,window,"comparison returns original query",|workspace|Ok(rows(workspace).is_some_and(|rows|rows.len()==5)&&workspace.plugins.surface.native().is_some_and(|panel|panel.focus()=="history"))).await?;
         ensure!(git(&fixture.project,&["rev-parse","HEAD"])?==fixture.ordinary);Ok(())
@@ -861,7 +941,7 @@ fn native_git_history_reviews_actual_three_parent_result() -> Result<()> {
         fixture.open(app,window).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
         until(app,window,"review source loaded",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.frame().panes.iter().any(|pane|
-            pane.id=="new"&&matches!(&pane.content,Content::Text{document} if document.text=="actual resolved result\nshared\n"))))).await?;
+            pane.id=="new"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")=="actual resolved result\nshared\n"))))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"m",native,cx))?;
         flat_action(app,window,"history-merge-open").await?;
         until(app,window,"actual three readonly versions",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
@@ -916,11 +996,11 @@ fn native_git_history_groups_actual_merge_parents() -> Result<()> {
         until(app,window,"second parent files and diff",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
             panel.frame().panes.iter().any(|pane|pane.id=="files"&&matches!(&pane.content,Content::List{rows,..} if
                 ["main.txt","side.txt"].iter().all(|path|rows.iter().any(|row|row.file.as_ref().is_some_and(|file|file.path==*path)))))
-            &&panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if document.text=="main\n"))
-            &&panel.frame().panes.iter().any(|pane|pane.id=="old"&&pane.title.contains(&parents[1][..8])&&matches!(&pane.content,Content::Text{document} if document.text.is_empty()))))).await?;
+            &&panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")=="main\n"))
+            &&panel.frame().panes.iter().any(|pane|pane.id=="old"&&pane.title.contains(&parents[1][..8])&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("").is_empty()))))).await?;
         step(app,window,|workspace,native,cx|{native_key(workspace,"home",native,cx)?;native_key(workspace,"j",native,cx)})?;
         until(app,window,"first parent cached selection",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if document.text=="side\n"))
+            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")=="side\n"))
             &&panel.frame().panes.iter().any(|pane|pane.id=="old"&&pane.title.contains(&parents[0][..8]))))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
         until(app,window,"group diff focused",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.focus()=="new"))).await?;
@@ -1009,8 +1089,8 @@ fn native_git_history_follows_renames_and_reads_both_paths() -> Result<()> {
             rows.iter().map(|row|row.id.as_str()).collect::<Vec<_>>()==[fixture.ordinary.as_str(),first.as_str(),birth.as_str()]))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
         until(app,window,"renamed version pair",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-            panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if document.text==original&&document.path.as_deref()==Some("middle 中文.txt")))&&
-            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if document.text==changed)) ))).await?;
+            panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")==original&&document.path.as_deref()==Some("middle 中文.txt")))&&
+            panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if panel.pane_text(&pane.id).unwrap_or("")==changed)) ))).await?;
         inspect_native(app,"history-renamed-paths").await?;
         ensure!(git(&fixture.project,&["rev-parse","HEAD"])?==fixture.ordinary);Ok(())
     })

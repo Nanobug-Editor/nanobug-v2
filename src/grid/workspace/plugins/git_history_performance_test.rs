@@ -49,7 +49,7 @@ fn native_git_investigation_performance() -> Result<()> {
         step(app,window,|workspace,native,cx|{native_key(workspace,"home",native,cx)?;native_key(workspace,"enter",native,cx)})?;
         let started=Instant::now();
         until(app,window,"measured immutable diff",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.frame().panes.iter().any(|pane|
-            pane.id=="new"&&matches!(&pane.content,Content::Text{document} if !document.text.is_empty()))))).await?;
+            pane.id=="new"&&matches!(&pane.content,Content::Text{document} if !panel.pane_text(&pane.id).unwrap_or("").is_empty()))))).await?;
         let diff_ms=started.elapsed().as_secs_f64()*1000.;
         let mut wheel=Vec::new();
         for tick in 0..120 {

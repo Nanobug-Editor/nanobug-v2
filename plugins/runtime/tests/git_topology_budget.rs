@@ -123,8 +123,8 @@ impl Worker {
     /// Execute `request` and reject errors, including fuel exhaustion, instead of accepting a stale frame.
     fn result(&mut self, id: u64, request: Request) -> Result<Output> {
         let started = std::time::Instant::now();
-        let maintenance = matches!(&request, Request::Call { input, .. }
-            if matches!(&input.event, PluginEvent::UiPublication { notice: nanobug_plugin_sdk::ui::Notice::Maintenance }));
+        let control = matches!(&request, Request::Call { input, .. }
+            if matches!(&input.event, PluginEvent::UiPublication { .. }));
         let ordinary = matches!(&request, Request::Call { input, .. }
             if matches!(&input.event, PluginEvent::Ui { .. } | PluginEvent::Command { .. }));
         send(&mut self.input, &request)?;
@@ -152,7 +152,7 @@ impl Worker {
                         ensure!(acknowledgement.services.is_empty(),"receipt ran business requests");
                         (self.last_compute_us,self.last_wire_bytes,self.last_history_rows)=metrics;
                     }
-                    if output.ui_maintenance && !maintenance {
+                    if output.ui_maintenance && !control {
                         let metrics=(self.last_compute_us,self.last_wire_bytes,self.last_history_rows);
                         let mut complete=false;
                         for _ in 0..2048 {
@@ -161,6 +161,9 @@ impl Worker {
                             if !reply.ui_maintenance { complete=true; break; }
                         }
                         ensure!(complete,"UI cleanup did not quiesce");
+                        let handle = self.ui_grant.as_ref().unwrap().surfaces[0];
+                        let panel = self.ui_adapter.prepare(self.ui_store.surface(nanobug_plugin_sdk::ui::OwnerContext::new(9,1),handle).unwrap()).map_err(anyhow::Error::msg)?;
+                        output.surface = Some(nanobug_plugin_sdk::GridSurface { panel:Some(panel),..Default::default() });
                         (self.last_compute_us,self.last_wire_bytes,self.last_history_rows)=metrics;
                     }
                     self.last_roundtrip=started.elapsed();
@@ -421,6 +424,50 @@ fn negotiated_git_cold_work_tree_restores_long_paths_and_keeps_gestures_bounded(
     let (index,row) = rows.iter().enumerate().find(|(_,row)| row.id == selected).context("restored leaf")?;
     ensure!(frame.row("work-files",index,row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked), "cold tree did not repaint its first checkbox");
     eprintln!("cold first checkbox: compute={}us, wire={}B", cold.last_compute_us, cold.last_wire_bytes);
+    Ok(())
+}
+
+/// Require a valid complete native `output` before inspecting rows or menu/focus transitions.
+#[test]
+#[ignore = "requires a built Git ZIP and the production interactive budget"]
+fn negotiated_git_directory_checks_remain_bounded() -> Result<()> {
+    let archive = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("Git ZIP")?;
+    let temp = tempfile::tempdir()?;
+    let wasm = temp.path().join("git.wasm");
+    let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
+    copy(&mut zip.by_name("nanobug_git_plugin.wasm")?, &mut File::create(&wasm)?)?;
+    let count = std::env::var("NANOBUG_GIT_CHECK_FILES").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(252);
+    let files: Vec<_> = (0..count).map(|index| json!({
+        "path":format!(".codex/work/before-{}/src/grid/windows/module-{index:04}.rs", index % 12),
+        "status":"A","source":{"kind":"unstaged"},"version":"a".repeat(64)
+    })).collect();
+    let snapshot = json!({"root":"C:/fixture","head":oid(0),"branch":"main","references":[],
+        "files":files,"remotes":[],"upstream":null,"merge":null});
+    let mut worker = Worker::start()?;
+    worker.enable_publication();
+    let opened = worker.open(wasm)?;
+    worker.service(opened.services[0].token, json!({"kind":"snapshot","snapshot":snapshot}))?;
+    let work = worker.ui("section", json!({"section":"commit"}))?;
+    worker.service(work.services[0].token, json!({"kind":"work_preview","snapshot":snapshot,"diff":null,"diff_error":null,"message":""}))?;
+    for checked in [true, false, true, false] {
+        let output = worker.ui("check-file", json!({"pane":"work-files","id":"group:unstaged"}))?;
+        let frame = panel(&output)?;
+        let rows = list(&output,"work-files")?.0;
+        ensure!(rows.iter().enumerate().filter(|(_, row)| row.id.starts_with("unstaged:")).all(|(index,row)|
+            frame.row("work-files",index,row).checkbox == Some(if checked {
+                nanobug_plugin_sdk::panel::CheckState::Checked
+            } else { nanobug_plugin_sdk::panel::CheckState::Unchecked })), "incomplete batch selection");
+        eprintln!("directory {count} checked={checked}: compute={}us wire={}B settled={:?}",worker.last_compute_us,worker.last_wire_bytes,worker.last_roundtrip);
+        if checked {
+            let refresh = worker.ui("refresh", json!({"pane":"work-files"}))?;
+            worker.service(refresh.services[0].token, json!({"kind":"work_preview","snapshot":snapshot,"diff":null,"diff_error":null,"message":""}))?;
+            worker.ui("escape", json!({"pane":"work-files"}))?;
+            let closed = worker.ui("close", json!({"pane":"commit"}))?;
+            ensure!(panel(&closed)?.closed, "q did not close after a large selection");
+            let reopened = worker.call(PluginEvent::Command { id:"open".into(), argument:Value::Null })?;
+            ensure!(!panel(&reopened)?.closed, "large selection blocked reopening");
+        }
+    }
     Ok(())
 }
 

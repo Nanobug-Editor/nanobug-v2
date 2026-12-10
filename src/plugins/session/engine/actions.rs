@@ -379,6 +379,7 @@ impl Engine {
                 surface_revision,
                 panel_id,
                 panel_revision,
+                menu,
                 pane,
                 action,
                 mut argument,
@@ -397,6 +398,11 @@ impl Engine {
                     }
                     if surface.revision == surface_revision && panel.revision == panel_revision
                         && panel.validated_action(&pane, &action) { return true; }
+                    // Preview completion may repaint an open legacy menu. Only the exact
+                    // host-displayed menu retains authority; changed targets/options do not.
+                    let same_menu = pane == "@menu" && menu.is_some() && menu == panel.menu
+                        && surface_revision <= surface.revision && panel_revision <= panel.revision
+                        && panel.validated_action(&pane, &action);
                     // Full-text edit reports may outlive a paint revision, but never their document or worker.
                     let same_document_edit = panel.panes.iter().find(|candidate| candidate.id == pane).is_some_and(|pane| {
                         matches!(&pane.content, nanobug_plugin_sdk::panel::Content::Text { document }
@@ -410,15 +416,22 @@ impl Engine {
                             || panel.validated_return(&pane, &action, &argument)
                             || panel.validated_row_activation(&pane, &action, &argument)
                             || panel.validated_row_menu(&pane, &action, &argument)
-                            // Dismissal carries no row target. An accepted operation may publish
-                            // between Enter and q; the still-declared close binding remains valid.
+                            // Dismissal belongs to the panel, not a transient form pane. Escape
+                            // may remove that pane before an already queued q is dispatched.
                             || (action=="close" && panel.metadata_actions.contains(&action)
-                                && panel.validated_action(&pane,&action)));
-                    same_document_edit || same_pagination || same_navigation
+                                && panel.panes.iter().any(|candidate| panel.validated_action(&candidate.id,&action))));
+                    same_menu || same_document_edit || same_pagination || same_navigation
                 });
                 if available {
                     // These identities come from the displayed host pane, not guest-controlled arguments.
                     if let Some(fields) = argument.as_object_mut() {
+                        // Keep the current return focus when the dismissed form has already gone.
+                        if action == "close" && let Some(panel) = latest.and_then(|surface| surface.frame.panel.as_ref())
+                            && !panel.panes.iter().any(|candidate| candidate.id == pane)
+                            && let Some(focus) = &panel.focus
+                        {
+                            fields.insert("focus".into(), serde_json::Value::String(focus.clone()));
+                        }
                         fields.insert("pane".into(), serde_json::Value::String(pane));
                         fields.insert("panel_revision".into(), panel_revision.into());
                     }

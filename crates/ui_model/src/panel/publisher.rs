@@ -43,6 +43,15 @@ impl PanelPublisher {
     pub fn update_current(&mut self, panel: Panel) -> Result<Option<UiTransaction>, String> {
         self.update(panel, self.guards.clone())
     }
+    /// Reuse validated states for unchanged row baselines while changing layout/focus. Each named
+    /// pane carries only new sparse marks; other panes retain the ordinary full-state semantics.
+    pub fn update_current_with_row_states(
+        &mut self,
+        panel: Panel,
+        states: &[(&str, &BTreeMap<usize, Property<ListRowState>>)],
+    ) -> Result<Option<UiTransaction>, String> {
+        self.update_with_row_states(panel, self.guards.clone(), states)
+    }
     pub fn new(surface: SurfaceHandle) -> Self {
         Self {
             publisher: UiPublisher::new([surface]),
@@ -83,8 +92,17 @@ impl PanelPublisher {
     /// must match the exact baseline; a malformed partial declaration leaves the desired view alone.
     pub fn update(
         &mut self,
+        panel: Panel,
+        guards: Vec<ViewGuard>,
+    ) -> Result<Option<UiTransaction>, String> {
+        self.update_with_row_states(panel, guards, &[])
+    }
+
+    fn update_with_row_states(
+        &mut self,
         mut panel: Panel,
         guards: Vec<ViewGuard>,
+        states: &[(&str, &BTreeMap<usize, Property<ListRowState>>)],
     ) -> Result<Option<UiTransaction>, String> {
         panel.validate()?;
         let mut row_cache = self.rows.clone();
@@ -147,8 +165,18 @@ impl PanelPublisher {
                     };
                     node.resources
                         .insert(ResourceSlot::Content, reference.clone());
-                    node.row_states = RowStates::from_map(std::mem::take(&mut snapshot.row_states));
-                    node.row_states.validate_with(|index| baseline.get(index))?;
+                    if snapshot.retain_rows && let Some((_, changes)) = states.iter().find(|(id, _)| *id == pane.id) {
+                        if !snapshot.row_states.is_empty() { return Err("retained row states also supplied a full map".into()); }
+                        let old = self.desired.as_ref().and_then(|view| crate::structure::find(&view.root, &pane.id))
+                            .ok_or("missing retained row states")?;
+                        if old.resources.get(&ResourceSlot::Content) != Some(&reference) {
+                            return Err("retained row states changed their baseline".into());
+                        }
+                        node.row_states = old.row_states.patched_with(|index| baseline.get(index), changes)?;
+                    } else {
+                        node.row_states = RowStates::from_map(std::mem::take(&mut snapshot.row_states));
+                        node.row_states.validate_with(|index| baseline.get(index))?;
+                    }
                     row_cache.insert(pane.id.clone(), (snapshot.revision, reference, baseline));
                     snapshot.retain_rows = true;
                     snapshot.append_from = None;
@@ -293,7 +321,23 @@ impl PanelPublisher {
         {
             return Ok(None);
         }
-        self.publisher.acknowledge(receipt)?;
+        if let Some(mut transaction) = self.publisher.acknowledge_retained(receipt)? {
+            // PatchRows owns copied edits for exact Busy retries. Once acknowledged, destroying
+            // a large replacement belongs to bounded maintenance, not this small control event.
+            for surface in &mut transaction.surfaces {
+                if let SurfaceChange::Patch { operations, .. } = &mut surface.change {
+                    for operation in operations {
+                        if let UiOp::PatchRows { edits, .. } = operation {
+                            for edit in edits {
+                                if !edit.rows.is_empty() {
+                                    self.retired.retire(RetainedRows::from_rows(std::mem::take(&mut edit.rows)));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if matches!(receipt, UiReceipt::Busy { .. }) {
             self.busy = true;
             return Ok(None);
@@ -321,10 +365,16 @@ impl PanelPublisher {
                     .collect();
                 self.resync_attempted = false;
             } else {
-                self.accepted = None;
+                // Stale/rejected transactions are atomic: the host still owns the previous
+                // accepted scene and resources. Losing that baseline would resend every file
+                // row on the next focus gesture, potentially exhausting a WASM UI turn.
+                // Only an explicit sequence resynchronization requires a full declaration.
+                if matches!(receipt, UiReceipt::NeedSnapshot { .. }) {
+                    self.accepted = None;
+                }
                 self.blocked = !newer_target &&
                     (!matches!(receipt, UiReceipt::NeedSnapshot { .. }) || self.resync_attempted);
-                self.resync_attempted = true;
+                self.resync_attempted = matches!(receipt, UiReceipt::NeedSnapshot { .. });
             }
         }
         self.busy = false;

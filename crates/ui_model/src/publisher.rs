@@ -77,12 +77,17 @@ impl UiPublisher {
 
     /// Only the complete, matching host receipt confirms a batch; malformed replies are ignored.
     pub fn acknowledge(&mut self, receipt: &UiReceipt) -> Result<(), String> {
+        self.acknowledge_retained(receipt).map(|_| ())
+    }
+
+    /// Native adapters may reclaim large row edits incrementally after the receipt is accepted.
+    pub(crate) fn acknowledge_retained(&mut self, receipt: &UiReceipt) -> Result<Option<UiTransaction>, String> {
         let id = receipt.id();
         let Some(pending) = self.pending.get(&id) else {
-            return Ok(());
+            return Ok(None);
         };
         match receipt {
-            UiReceipt::Busy { .. } => return Ok(()),
+            UiReceipt::Busy { .. } => return Ok(None),
             UiReceipt::Accepted { surfaces, .. } | UiReceipt::Duplicate { surfaces, .. } => {
                 let expected: BTreeSet<_> = pending
                     .surfaces
@@ -125,8 +130,7 @@ impl UiPublisher {
             }
             UiReceipt::Stale { .. } | UiReceipt::Rejected { .. } => {}
         }
-        self.pending.remove(&id);
-        Ok(())
+        Ok(self.pending.remove(&id))
     }
 }
 

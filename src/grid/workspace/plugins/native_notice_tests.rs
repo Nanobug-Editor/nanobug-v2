@@ -197,8 +197,10 @@ fn native_runtime_failure_warns_once_without_changing_focus() -> Result<()> {
                     instance: Instance { project: workspace.projects.active().plugin_scope, module:"panel".into() } };
                 let frame = serde_json::from_value(serde_json::json!({
                     "id":"failed", "revision":1, "focus":"files",
+                    "metadata_actions":["close"],
                     "layout":{"type":"pane","id":"files"},
-                    "panes":[{"id":"files","title":"Files","content":{"type":"list","rows":[]}}]
+                    "panes":[{"id":"files","title":"Files","content":{"type":"list","rows":[]},
+                        "bindings":[{"key":"q","action":"close"}]}]
                 }))?;
                 publish(workspace, &key, frame, window, cx);
                 ensure!(workspace.notification_layer(cx).is_none());
@@ -222,7 +224,9 @@ fn native_runtime_failure_warns_once_without_changing_focus() -> Result<()> {
                 workspace.sync_native_plugin_panel();
                 workspace.flush_notifications(window, cx);
                 ensure!(workspace.notification_layer(cx).is_some(), "a later failure must warn again");
-                workspace.close_plugin_surface();
+                workspace.key_down(&KeyDownEvent { keystroke: gpui::Keystroke::parse("q")?,
+                    is_held:false, prefer_character_input:false }, window, cx);
+                ensure!(workspace.plugins.surface.native().is_none(), "a failed guest must not trap its close key");
                 ensure!(workspace.notification_layer(cx).is_none());
                 Ok(())
             }))??;

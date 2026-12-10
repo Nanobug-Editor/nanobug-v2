@@ -12,6 +12,35 @@ fn panel() -> Panel {
 }
 
 #[test]
+fn focus_updates_reuse_checked_rows_and_apply_only_new_marks() {
+    let owner = OwnerContext::new(102, 1);
+    let mut store = SceneStore::default();
+    let surface = store.open(owner, 1).unwrap();
+    let mut publisher = PanelPublisher::new(surface);
+    let initial = publisher.update_current(panel()).unwrap().unwrap();
+    publisher.acknowledge(&store.apply(owner, &initial)).unwrap();
+    let checked = ListRowState { checkbox:Some(nanobug_ui_model::panel::CheckState::Checked), ..Default::default() };
+    let first = publisher.patch_row_states("files", 7, &BTreeMap::from([(0, Property::Set(checked.clone()))]), &BTreeMap::new()).unwrap().unwrap();
+    publisher.acknowledge(&store.apply(owner, &first)).unwrap();
+    let mut focused = panel();
+    focused.focus = Some("files".into());
+    focused.focus_revision = 3;
+    focused.list_snapshots.get_mut("files").unwrap().retain_rows = true;
+    let Content::List { rows, .. } = &mut focused.panes[0].content else { panic!() };
+    rows.clear();
+    let second = publisher.update_current_with_row_states(focused.clone(), &[("files", &BTreeMap::from([(1, Property::Set(checked))]))]).unwrap().unwrap();
+    assert!(second.resources.iter().all(|resource| !matches!(resource, ResourceChange::Provide { content:ResourceContent::Rows(_), .. })));
+    let receipt = store.apply(owner, &second);
+    assert!(matches!(receipt, UiReceipt::Accepted { .. }));
+    publisher.acknowledge(&receipt).unwrap();
+    let prepared = NativeResourceAdapter::default().prepare(store.surface(owner, surface).unwrap()).unwrap();
+    let Content::List { rows, .. } = &prepared.panes[0].content else { panic!() };
+    assert!(rows.iter().enumerate().all(|(index, row)| prepared.row("files", index, row).checkbox == Some(nanobug_ui_model::panel::CheckState::Checked)));
+    focused.list_snapshots.get_mut("files").unwrap().revision = 8;
+    assert!(publisher.update_current_with_row_states(focused, &[("files", &BTreeMap::new())]).is_err(), "changed baselines cannot reuse old marks");
+}
+
+#[test]
 fn busy_holds_the_exact_transaction_without_retrying_until_ready() {
     let mut publisher = PanelPublisher::new(SurfaceHandle { id: 1, opening: 1 });
     let first = publisher.update(panel(), vec![]).unwrap().unwrap();
@@ -204,8 +233,33 @@ fn rejection_of_an_older_inflight_view_does_not_swallow_a_newer_user_target() {
     assert!(publisher.update_current(later).unwrap().is_none());
     let next=publisher.acknowledge(&UiReceipt::Stale{id:inflight.id}).unwrap();
     assert!(next.is_some(),"an obsolete reply suppressed a newer user target");
-    let receipt=store.apply(owner,&next.unwrap());
+    let next = next.unwrap();
+    assert!(!next.resources.iter().any(|change| matches!(change,
+        ResourceChange::Provide { content: ResourceContent::Rows(_), .. })),
+        "a stale focus update must not resend the already accepted file/history rows");
+    let receipt=store.apply(owner,&next);
     assert!(matches!(receipt,UiReceipt::Accepted{..}),"{receipt:?}");
+}
+
+#[test]
+fn stale_focus_does_not_consume_the_sequence_resynchronization_attempt() {
+    let owner = OwnerContext::new(83, 1);
+    let mut store = SceneStore::default();
+    let surface = store.open(owner, 1).unwrap();
+    let mut publisher = PanelPublisher::new(surface);
+    let first = publisher.update_current(panel()).unwrap().unwrap();
+    publisher.acknowledge(&store.apply(owner, &first)).unwrap();
+    let mut earlier = panel(); earlier.focus = Some("files".into());
+    let inflight = publisher.update_current(earlier).unwrap().unwrap();
+    let mut later = panel(); later.focus = Some("buttons".into());
+    publisher.update_current(later).unwrap();
+    let mut next = publisher.acknowledge(&UiReceipt::Stale { id: inflight.id }).unwrap().unwrap();
+    let SurfaceChange::Patch { base_sequence, .. } = &mut next.surfaces[0].change else { panic!() };
+    *base_sequence = 999;
+    let receipt = store.apply(owner, &next);
+    assert!(matches!(receipt, UiReceipt::NeedSnapshot { .. }));
+    let reset = publisher.acknowledge(&receipt).unwrap().expect("first explicit resync remains available");
+    assert!(matches!(store.apply(owner, &reset), UiReceipt::Accepted { .. }));
 }
 
 #[test]

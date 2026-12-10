@@ -643,6 +643,8 @@ pub enum Action {
         surface_revision: u64,
         panel_id: String,
         panel_revision: u64,
+        /// Exact host-displayed legacy menu, allowing unchanged targets across paint revisions.
+        menu: Option<nanobug_plugin_sdk::panel::Menu>,
         pane: String,
         action: String,
         argument: serde_json::Value,

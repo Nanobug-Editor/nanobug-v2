@@ -1585,6 +1585,8 @@ async fn observe_list_selection(
     if result.is_err() {
         app.update(|app| window.update(app, |workspace, _, _| {
             if let Some(panel) = workspace.plugins.surface.native() {
+                eprintln!("Comparison grants {:?}; pane sources {:?}", workspace.plugins.view.comparison_bindings.keys(),
+                    panel.snapshot_bindings().iter().map(|(pane, source)| (pane, source, panel.has_snapshot(pane, *source), panel.pane_text(pane).map(str::len))).collect::<Vec<_>>());
                 eprintln!("Runtime counters: {:?}; binding handles: {:?}; bound panes: {:?}",
                     workspace.plugins.view.runtime_status, workspace.plugins.view.document_bindings.keys(),
                     panel.document_bindings().iter().map(|(pane, handle)| (pane, handle, panel.bound_document(pane, *handle))).collect::<Vec<_>>());
@@ -2099,6 +2101,12 @@ async fn until(
     };
     if result.is_err() {
         step(app, window, |workspace, _, _| {
+            eprintln!("Modules: {:?}; logs: {:?}; message: {}", workspace.plugins.view.modules,
+                workspace.plugins.view.logs, workspace.plugins.view.message);
+            eprintln!("Published panels: {:?}; runtime: {:?}", workspace.plugins.view.surfaces.values()
+                .map(|surface| (surface.generation, surface.revision, surface.frame.panel.as_ref()
+                    .map(|panel| (&panel.id, panel.closed, &panel.focus, panel.revision))))
+                .collect::<Vec<_>>(), workspace.plugins.view.runtime_status);
             if let Some(panel) = workspace.plugins.surface.native() {
                 eprintln!("Runtime counters: {:?}; binding handles: {:?}; bound panes: {:?}",
                     workspace.plugins.view.runtime_status, workspace.plugins.view.document_bindings.keys(),

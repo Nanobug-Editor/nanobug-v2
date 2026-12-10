@@ -48,9 +48,9 @@ pub(super) fn verify_reference_and_deleted_file(project: &std::path::Path, profi
             })?;
             observe_publication(app, window, "deleted file automatically previewed", |workspace| workspace.plugins.surface.native().is_some_and(|panel| {
                 panel.focus() == "files" && panel.frame().panes.iter().any(|pane| matches!(&pane.content,
-                    Content::Text { document } if pane.id == "old" && document.text == deleted))
+                    Content::Text { document } if pane.id == "old" && panel.pane_text(&pane.id).unwrap_or("") == deleted))
                     && panel.frame().panes.iter().any(|pane| matches!(&pane.content,
-                    Content::Text { document } if pane.id == "new" && document.path.as_deref() == Some("deleted.rs") && document.text.is_empty()))
+                    Content::Text { document } if pane.id == "new" && document.path.as_deref() == Some("deleted.rs") && panel.pane_text(&pane.id).unwrap_or("").is_empty()))
             })).await?;
             step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
             observe_publication(app, window, "deleted empty side entered", |workspace| workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "new")).await?;
@@ -175,8 +175,7 @@ async fn verify_summary_double_click_collapse(app: &gpui::AsyncApp, window: gpui
                 && panel.list_navigation("history").as_ref() == Some(&navigation)))).await?;
         step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
         until(app, window, "history Enter can reopen after summary collapse", |workspace| Ok(workspace.plugins.surface.native()
-            .is_some_and(|panel| panel.focus() == "files" && panel.frame().panes.iter().any(|pane|
-                pane.id == "new" && matches!(&pane.content, Content::Text { document } if document.text.contains("fn main")))))).await?;
+            .is_some_and(|panel| panel.focus() == "files" && panel.pane_text("new").is_some_and(|text| text.contains("fn main"))))).await?;
     }
     Ok(())
 }
@@ -241,8 +240,7 @@ fn native_git_pointer_navigation_survives_cross_pane_clicks() -> Result<()> {
             .is_some_and(|panel| panel.frame_areas().iter().any(|(title, _)| title == "提交历史")))).await?;
         step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
         until(app, window, "nested file preview", |workspace| Ok(workspace.plugins.surface.native()
-            .is_some_and(|panel| panel.focus() == "files" && panel.frame().panes.iter().any(|pane|
-                pane.id == "new" && matches!(&pane.content, Content::Text { document } if document.text.contains("fn main")))))).await?;
+            .is_some_and(|panel| panel.focus() == "files" && panel.pane_text("new").is_some_and(|text| text.contains("fn main"))))).await?;
         for (key, directory, expanded) in [("left", "history-dir:src/nested", false),
             ("right", "history-dir:src/nested", true), ("left", "history-dir:src/nested", false),
             ("h", "history-dir:src", false), ("right", "history-dir:src", true)] {

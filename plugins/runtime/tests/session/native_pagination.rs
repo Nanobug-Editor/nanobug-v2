@@ -9,7 +9,8 @@ fn package(path: &Path) {
         &json!({"message":"calls-0","surface":{"title":"calls-0","panel":{
             "id":"paging","layout":{"type":"pane","id":"list"},
             "panes":[{"id":"list","title":"List","content":{"type":"list",
-                "rows":[{"id":"first"},{"id":"last"}],"on_select":"select","on_reach_end":"more"}}]
+                "rows":[{"id":"first"},{"id":"last"}],"on_select":"select","on_reach_end":"more"}}],
+            "menu":{"title":"Frozen target","items":[{"label":"Choose","action":"choose","argument":{"id":"first"}}]}
         }}}),
     )
     .unwrap();
@@ -113,6 +114,7 @@ fn native_pagination_survives_paint_revision_but_rejects_stale_regular_actions()
                 surface_revision: old.revision,
                 panel_id: old_panel.id.clone(),
                 panel_revision: old_panel.revision,
+                menu: None,
                 pane: "list".into(),
                 action: action.into(),
                 argument,
@@ -152,4 +154,37 @@ fn native_pagination_survives_paint_revision_but_rejects_stale_regular_actions()
         before + 3,
         "different data or worker cannot reuse a pagination request"
     );
+}
+
+/// Legacy menu targets may outlive a visual repaint, but never a changed menu or owner.
+#[test]
+fn unchanged_native_menu_survives_repaint_without_accepting_a_different_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive = temp.path().join("menu.zip");
+    package(&archive);
+    let editor = session(&temp.path().join("profile"), false);
+    editor.projects(Some(1), vec![project(temp.path(), 1)]);
+    let namespace = install(&editor, archive, "1.0.0");
+    let key = key(&namespace, 1);
+    wait(&editor, |view| view.modules.get(&key) == Some(&State::Ready));
+    barrier(&editor, &key);
+    let old = editor.view().surfaces[&key].clone();
+    let old_panel = old.frame.panel.as_ref().unwrap();
+    let original = old_panel.menu.clone().unwrap();
+    let before = barrier(&editor, &key);
+    let send = |menu, generation| editor.send(Action::PanelAction {
+        key: key.clone(), generation, surface_revision: old.revision,
+        panel_id: old_panel.id.clone(), panel_revision: old_panel.revision,
+        menu: Some(menu), pane: "@menu".into(), action: "choose".into(),
+        argument: json!({"id":"first"}),
+    }).unwrap();
+    send(original.clone(), old.generation);
+    assert_eq!(barrier(&editor, &key), before + 2, "unchanged menu action was silently dropped after repaint");
+    let mut replaced = original.clone();
+    replaced.items[0].argument = json!({"id":"different"});
+    send(replaced, old.generation);
+    let mut disabled = original.clone(); disabled.items[0].disabled = true;
+    send(disabled, old.generation);
+    send(original, old.generation + 1);
+    assert_eq!(barrier(&editor, &key), before + 3, "changed menu or owner reused stale action authority");
 }

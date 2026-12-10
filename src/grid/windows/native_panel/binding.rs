@@ -2,6 +2,11 @@
 use super::*;
 
 impl NativePanel {
+    /// Observe the actual pane document in native integration tests, including host-owned snapshots.
+    #[cfg(test)]
+    pub(in crate::grid) fn pane_text(&self, pane: &str) -> Option<&str> {
+        self.panes.get(pane)?.editor.as_ref().map(|editor| editor.vim().doc.text.as_str())
+    }
     /// Only the workspace may resolve these generation-scoped grants against Session state.
     pub(in crate::grid) fn snapshot_bindings(&self)->Vec<(String,nanobug_plugin_sdk::panel::ComparisonSnapshot)>{
         self.frame.panes.iter().filter_map(|pane|match &pane.content{

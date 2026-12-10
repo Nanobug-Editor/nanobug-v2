@@ -26,7 +26,7 @@ pub(super) fn action(session: &Session, key: &Key, pane: &str, action: &str, arg
     let panel = surface.frame.panel.as_ref().unwrap();
     eprintln!("Git action {pane}::{action}, panel={}, revision={}", panel.id, panel.revision);
     session.send(Action::PanelAction { key: key.clone(), generation: surface.generation, surface_revision: surface.revision,
-        panel_id: panel.id.clone(), panel_revision: panel.revision, pane: pane.into(), action: action.into(), argument }).unwrap();
+        panel_id: panel.id.clone(), panel_revision: panel.revision, menu: (pane=="@menu").then(||panel.menu.clone()).flatten(), pane: pane.into(), action: action.into(), argument }).unwrap();
 }
 
 /// Wait for a committed native view rather than sleeping for an assumed worker duration.
