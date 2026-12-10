@@ -58,6 +58,12 @@ pub(in crate::grid) struct EditorWindow {
     buffers: Vec<Buffer>,
     /// Buffer displayed in this window.
     active: usize,
+    /// Visible title endpoints retained independently for this pane's buffer strip.
+    header_viewport: std::cell::Cell<Option<header::HeaderViewport>>,
+    /// Fractional wheel notches owned only by this pane's title strip.
+    header_wheel: f32,
+    /// Smooth title placement, independent of the document viewport.
+    header_motion: std::cell::RefCell<header::HeaderMotion>,
     /// Stable ID of the last buffer displayed before the current one.
     alternate: Option<u64>,
     /// Previous name retained by :file without adding a visible buffer label.
@@ -123,6 +129,9 @@ impl EditorWindow {
             result_rows:Default::default(),
             buffers: vec![buffer],
             active: 0,
+            header_viewport: Default::default(),
+            header_wheel: 0.,
+            header_motion: Default::default(),
             alternate: None,
             alternate_path: None,
             directory: DirectorySlot::default(),

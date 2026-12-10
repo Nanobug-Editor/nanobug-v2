@@ -1,5 +1,9 @@
 //! Lay out the current page's buffer labels for painting and pointer hit testing.
 
+mod edges;
+mod motion;
+pub(super) use motion::HeaderMotion;
+
 use super::EditorWindow;
 use crate::ui::components::grid_tab_bar::{GridTabBar, TabAlign, TabGrowth, TabKind, TabOptions};
 use crate::{
@@ -12,7 +16,7 @@ use crate::{
 };
 use gpui::{Pixels, Point, point, px};
 use nanobug::i18n;
-use std::{ops::Range, path::Path};
+use std::{cell::Cell, ops::Range, path::Path};
 
 /// Grid columns for the file icon and its padding.
 const ICON_COLUMNS: usize = 2;
@@ -56,6 +60,7 @@ impl Entry {
 }
 
 /// One measured segment of the title, with its local hit interval if interactive.
+#[derive(Clone)]
 struct Segment {
     /// Local columns, including any icon and modifier.
     columns: Range<usize>,
@@ -67,6 +72,16 @@ struct Segment {
     icon: Option<EntryIcon>,
     /// Whether this is the selected buffer.
     active: bool,
+    /// Fractional-column placement during a scroll transition, in text spacing units.
+    animated: Option<Range<usize>>,
+    /// Stable identity of the buffer preceding an inert separator.
+    separator_after: Option<u64>,
+    /// Unclipped content origin in text units; left-edge captions may begin before the viewport.
+    origin: isize,
+    /// Interpolated content origin, independent of the clipped visible interval.
+    animated_origin: Option<isize>,
+    /// Adjacent caption exposed only partially, still counted by its overflow indicator.
+    partial: bool,
 }
 
 /// Editor header geometry for one grid rectangle.
@@ -75,6 +90,21 @@ pub(in crate::grid) struct EditorHeader {
     title: Rect,
     /// File labels and their separators in left-to-right order.
     buffers: Vec<Segment>,
+}
+
+/// Retain a pane's visible title endpoints by buffer identity until its available width changes.
+#[derive(Clone, Copy)]
+pub(super) struct HeaderViewport {
+    /// Stable identity of the first visible buffer title.
+    first: u64,
+    /// Stable identity of the last visible buffer title.
+    last: u64,
+    /// Available title columns; a width change allows the strip to fit afresh.
+    width: usize,
+    /// Actual selected buffer when this geometry was calculated.
+    active: u64,
+    /// Manual browsing anchor; it may differ from the selected buffer.
+    browse: Option<u64>,
 }
 
 impl EditorWindow {
@@ -93,6 +123,13 @@ impl EditorWindow {
         };
         let columns = visible.border_title_columns(None);
         let active = self.buffer().id;
+        if self
+            .header_viewport
+            .get()
+            .is_some_and(|previous| previous.active != active || previous.width != columns.len())
+        {
+            self.header_motion.borrow_mut().clear();
+        }
         let buffers = self.visible_buffers().map(|buffer| {
             let doc = &buffer.vim.doc;
             let path = doc.path.as_deref();
@@ -110,8 +147,11 @@ impl EditorWindow {
             } else if buffer.vim.is_help() && path.is_none() {
                 label = i18n::text("vim_g.help_title").into();
             }
-            if doc.disk_missing() { label.push_str(i18n::text("file_sync.missing_marker")); }
-            else if doc.has_disk_conflict() { label.push_str(i18n::text("file_sync.conflict_marker")); }
+            if doc.disk_missing() {
+                label.push_str(i18n::text("file_sync.missing_marker"));
+            } else if doc.has_disk_conflict() {
+                label.push_str(i18n::text("file_sync.conflict_marker"));
+            }
             let icon = EntryIcon::for_path(path.unwrap_or_else(|| Path::new("")), false, false);
             Entry {
                 label,
@@ -121,14 +161,89 @@ impl EditorWindow {
                 modified: doc.modified(),
             }
         });
+        let buffers = fit_buffers(buffers, columns, spacing, &self.header_viewport);
         EditorHeader {
             title,
-            buffers: fit_buffers(buffers, columns, spacing),
+            buffers: self.header_motion.borrow().present(buffers),
         }
+    }
+
+    /// Browse `steps` adjacent hidden titles in `area`, retaining buffer selection and document scroll.
+    /// `spacing` and `visible_cols` match drawing; `now` starts the shared scroll animation.
+    pub(in crate::grid) fn scroll_header(
+        &mut self,
+        steps: isize,
+        area: Rect,
+        spacing: &TextSpacing,
+        visible_cols: usize,
+        now: f64,
+    ) -> bool {
+        let before = self.header(area, spacing, visible_cols).buffers;
+        let mut changed = false;
+        for _ in 0..steps.unsigned_abs().min(self.buffers.len()) {
+            let Some(mut viewport) = self.header_viewport.get() else {
+                break;
+            };
+            let target = if steps > 0 {
+                self.buffer_index(viewport.last)
+                    .and_then(|index| self.buffers.get(index + 1))
+            } else {
+                self.buffer_index(viewport.first)
+                    .and_then(|index| index.checked_sub(1))
+                    .and_then(|index| self.buffers.get(index))
+            };
+            let Some(target) = target else { break };
+            viewport.browse = Some(target.id);
+            self.header_viewport.set(Some(viewport));
+            self.header(area, spacing, visible_cols);
+            changed = true;
+        }
+        if changed {
+            self.header_motion
+                .borrow_mut()
+                .start(before, steps > 0, now);
+        }
+        changed
+    }
+
+    /// Accumulate normalized wheel `notches`, forgetting opposite-direction partial input.
+    pub(in crate::grid) fn header_wheel_steps(&mut self, notches: f32) -> isize {
+        if self.header_wheel.signum() != notches.signum() {
+            self.header_wheel = 0.;
+        }
+        self.header_wheel += notches;
+        let steps = self.header_wheel.trunc() as isize;
+        self.header_wheel -= steps as f32;
+        steps
+    }
+
+    /// Advance header motion to `now`; report whether its retained paint geometry changed.
+    pub(in crate::grid) fn advance_header_scroll(&mut self, now: f64) -> bool {
+        self.header_motion.borrow_mut().advance(now)
+    }
+
+    /// Whether this pane's header needs another animation frame.
+    pub(in crate::grid) fn header_scrolling(&self) -> bool {
+        self.header_motion.borrow().is_active()
     }
 }
 
 impl EditorHeader {
+    /// Hit the entire symmetric title strip, including its padding and unused space, at `position`.
+    pub(in crate::grid) fn contains_position(
+        &self,
+        position: Point<Pixels>,
+        metrics: Metrics,
+    ) -> bool {
+        if !self.title.pixels(metrics).contains(&position) {
+            return false;
+        }
+        let columns = self.title.border_title_columns(None);
+        let column = f32::from(position.x - self.title.pixels(metrics).left()) / metrics.cw;
+        let shift = BORDER_TITLE_SHIFT as f32 / UNITS_PER_COLUMN as f32;
+        column >= columns.start as f32 + shift - LABEL_HIT_PADDING as f32
+            && column < columns.end as f32 + shift + LABEL_HIT_PADDING as f32
+    }
     /// Resolve window-local `position` using `metrics`, undoing the painted title offset before rounding.
     /// The caller removes any vertical pane-border offset; icon and label padding share the same target.
     pub(in crate::grid) fn target_at_position(
@@ -144,13 +259,14 @@ impl EditorHeader {
         let column = f32::from(position.x - self.title.pixels(metrics).left()) / metrics.cw;
         for (index, segment) in self.buffers.iter().enumerate() {
             if segment.hit.is_some()
-                || column < segment.columns.start as f32
-                || column >= segment.columns.end as f32
+                || column < segment.units().start as f32 / UNITS_PER_COLUMN as f32
+                || column >= segment.units().end as f32 / UNITS_PER_COLUMN as f32
             {
                 continue;
             }
             // Blank space belongs to the neighboring tab; only the pipe's thin stroke stays inert.
-            let center = (segment.columns.start + segment.columns.end) as f32 * 0.5;
+            let units = segment.units();
+            let center = (units.start + units.end) as f32 * 0.5 / UNITS_PER_COLUMN as f32;
             let distance = (column - center) * metrics.cw;
             let half_stroke = (metrics.font_size * 0.06).max(1.);
             let neighbor = if distance < -half_stroke {
@@ -168,8 +284,7 @@ impl EditorHeader {
                     .map(|(target, _)| *target)
             });
         }
-        let (x, y) = metrics.cell(position);
-        self.target_at(x, y)
+        self.target_at_units(column * UNITS_PER_COLUMN as f32)
     }
 
     /// Return the action for the screen-relative title cell (`x`, `y`), including label padding.
@@ -177,38 +292,64 @@ impl EditorHeader {
         if !self.title.contains(x, y) {
             return None;
         }
-        let column = x - self.title.x;
+        self.target_at_units(((x - self.title.x) * UNITS_PER_COLUMN) as f32)
+    }
+
+    /// Resolve a title-local horizontal `position` in text spacing units.
+    fn target_at_units(&self, position: f32) -> Option<HeaderTarget> {
         self.buffers.iter().find_map(|item| {
             let (target, columns) = item.hit.as_ref()?;
-            columns.contains(&column).then_some(*target)
+            let hit = if item.partial {
+                item.units()
+            } else {
+                item.animated
+                    .clone()
+                    .unwrap_or(columns.start * UNITS_PER_COLUMN..columns.end * UNITS_PER_COLUMN)
+            };
+            (position >= hit.start as f32 && position < hit.end as f32).then_some(*target)
         })
     }
 
     /// Draw the fitted labels into `frame` using `spacing`, returning the end column for the border gap.
     pub(super) fn paint(&self, frame: &mut Frame, spacing: &TextSpacing) -> Option<usize> {
+        // Keep the standard border-title offset stable while the first caption is moving.
+        if let Some(start) = self.buffers.iter().map(|item| item.columns.start).min() {
+            frame.label(0, start..start + 1, " ", TEXT, spacing);
+        }
         for item in &self.buffers {
-            if item.hit.is_none() {
-                frame.title_separator(0, item.columns.clone(), MUTED, spacing);
+            let units = item.units();
+            if units.is_empty() {
                 continue;
             }
-            let mut columns = item.columns.clone();
+            if item.hit.is_none() {
+                let origin = item.content_origin()
+                    + ((SEPARATOR_COLUMNS - 1) * UNITS_PER_COLUMN / 2) as isize;
+                frame.clipped_label(0, origin, units, "|", MUTED, spacing);
+                continue;
+            }
+            let mut origin = item.content_origin();
             if let Some(icon) = item.icon {
-                frame.icon(columns.start, 0, icon.image());
-                columns.start += ICON_COLUMNS;
+                if origin < units.end as isize
+                    && origin + (ICON_COLUMNS * UNITS_PER_COLUMN) as isize > units.start as isize
+                {
+                    frame.clipped_icon(0, origin, units.clone(), icon.image());
+                }
+                origin += (ICON_COLUMNS * UNITS_PER_COLUMN) as isize;
             }
             let color = if item.active { ACCENT } else { TEXT };
-            frame.label(0, columns, &item.label, color, spacing);
+            frame.clipped_label(0, origin, units, &item.label, color, spacing);
         }
-        self.buffers.last().map(|item| item.columns.end)
+        self.buffers.iter().map(|item| item.columns.end).max()
     }
 }
 
 /// Fit a contiguous slice of `entries` into `columns`, with overflow indicators.
-/// `spacing` measures header glyphs in grid cells.
+/// `spacing` measures header glyphs; `viewport` retains the visible range across buffer navigation.
 fn fit_buffers(
     entries: impl Iterator<Item = Entry>,
     columns: Range<usize>,
     spacing: &TextSpacing,
+    viewport: &Cell<Option<HeaderViewport>>,
 ) -> Vec<Segment> {
     if columns.is_empty() {
         return Vec::new();
@@ -217,35 +358,71 @@ fn fit_buffers(
     if entries.is_empty() {
         return Vec::new();
     }
-    let active = entries.iter().position(|item| item.active).unwrap_or(0);
+    let selected = entries.iter().position(|item| item.active).unwrap_or(0);
+    let browse = viewport
+        .get()
+        .filter(|previous| previous.active == entries[selected].id)
+        .and_then(|previous| previous.browse)
+        .filter(|id| entries.iter().any(|entry| entry.id == *id));
+    let active = browse
+        .and_then(|id| entries.iter().position(|entry| entry.id == id))
+        .unwrap_or(selected);
+    let retained = viewport
+        .get()
+        .filter(|previous| previous.width == columns.len())
+        .and_then(|previous| {
+            let first = entries
+                .iter()
+                .position(|entry| entry.id == previous.first)?;
+            let last = entries.iter().position(|entry| entry.id == previous.last)?;
+            (first <= last).then_some(first..last + 1)
+        });
     let widths: Vec<_> = entries.iter().map(|item| item.width(spacing)).collect();
-    let bar = GridTabBar::fit(
+    let width = columns.len();
+    let bar = GridTabBar::fit_with_counter(
         entries.len(),
         |index| widths[index],
         active,
-        columns,
+        columns.clone(),
         TabOptions {
             gap: SEPARATOR_COLUMNS,
             hit_padding: LABEL_HIT_PADDING,
             minimum: 1 + usize::from(entries[active].icon.is_some()) * ICON_COLUMNS,
-            growth: TabGrowth::Narrowest,
-            align: TabAlign::Start,
+            growth: retained.map_or(TabGrowth::Narrowest, TabGrowth::RetainRange),
+            align: TabAlign::Fill,
+        },
+        1,
+        |count| {
+            if count == 0 {
+                0
+            } else {
+                spacing.columns(&format!("{count}←… "))
+            }
         },
     );
-    bar.slots
+    viewport.set(Some(HeaderViewport {
+        first: entries[bar.visible.start].id,
+        last: entries[bar.visible.end - 1].id,
+        width,
+        active: entries[selected].id,
+        browse,
+    }));
+    let mut previous = None;
+    let mut segments: Vec<_> = bar
+        .slots
         .into_iter()
         .map(|slot| {
             let columns = slot.columns;
             let (label, target, icon, active) = match slot.kind {
                 TabKind::Gap => (String::new(), None, None, false),
                 TabKind::Before { count, target } => (
-                    format!("{count}← "),
+                    format!("{count}←… "),
                     Some(HeaderTarget::Overflow(entries[target].id)),
                     None,
                     false,
                 ),
                 TabKind::After { count, target } => (
-                    format!(" →{count}"),
+                    format!(" …→{count}"),
                     Some(HeaderTarget::Overflow(entries[target].id)),
                     None,
                     false,
@@ -270,15 +447,26 @@ fn fit_buffers(
                     )
                 }
             };
+            let separator_after = target.is_none().then_some(previous).flatten();
+            if let Some(HeaderTarget::Buffer(id)) = target {
+                previous = Some(id);
+            }
             Segment {
+                origin: (columns.start * UNITS_PER_COLUMN) as isize,
                 columns,
                 label,
                 hit: target.map(|target| (target, slot.hit)),
                 icon,
                 active,
+                animated: None,
+                separator_after,
+                animated_origin: None,
+                partial: false,
             }
         })
-        .collect()
+        .collect();
+    edges::expose(&entries, bar.visible, columns, spacing, &mut segments);
+    segments
 }
 
 #[cfg(test)]
@@ -292,6 +480,33 @@ mod tests {
         TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.)
     }
 
+    /// Overflow counters occupy symmetric edges and use standard arrows and a single ellipsis.
+    #[test]
+    fn buffer_title_overflow_uses_symmetric_edges_and_continuation_dots() {
+        let mut editor = EditorWindow::new(nanobug::document::Document::new(""));
+        for index in 0..15 {
+            let mut doc = nanobug::document::Document::new("");
+            doc.path = Some(format!("buffer-{index:02}.rs").into());
+            editor.retain_document(doc);
+        }
+        editor.select_buffer(editor.buffers()[7].id, 0.);
+        let area = Rect {
+            x: 6,
+            y: 3,
+            w: 96,
+            h: 12,
+        };
+        let header = editor.header(area, &spacing(), 120);
+        let left = header.buffers.first().unwrap();
+        let right = header.buffers.last().unwrap();
+        assert!(left.label.ends_with("←… "), "{}", left.label);
+        assert!(right.label.starts_with(" …→"), "{}", right.label);
+        let shift = BORDER_TITLE_SHIFT as f32 / UNITS_PER_COLUMN as f32;
+        let inset = left.columns.start as f32 + shift - LABEL_HIT_PADDING as f32;
+        let end = right.columns.end as f32 + shift + LABEL_HIT_PADDING as f32;
+        assert_eq!(inset, area.w as f32 - end);
+    }
+
     /// Model the named file at `id` with an icon and its `active` status.
     fn buffer(id: u64, name: &str, active: bool) -> Entry {
         Entry {
@@ -301,6 +516,334 @@ mod tests {
             active,
             modified: false,
         }
+    }
+
+    /// Both clipped neighbors occupy spare width and resolve clicks to their actual buffers.
+    #[test]
+    fn clipped_neighbors_preserve_suffix_prefix_icons_and_click_targets() {
+        let entries = [
+            buffer(1, "left-buffer-name.rs", false),
+            buffer(2, "active.rs", true),
+            buffer(3, "right-buffer-name.rs", false),
+        ];
+        let viewport = Cell::new(Some(HeaderViewport {
+            first: 2,
+            last: 2,
+            width: 36,
+            active: 2,
+            browse: None,
+        }));
+        let header = EditorHeader {
+            title: Rect {
+                x: 0,
+                y: 0,
+                w: 44,
+                h: 1,
+            },
+            buffers: fit_buffers(entries.into_iter(), 4..40, &spacing(), &viewport),
+        };
+        let clipped: Vec<_> = header.buffers.iter().filter(|item| item.partial).collect();
+        assert_eq!(clipped.len(), 2);
+        let left = clipped[0];
+        let right = clipped[1];
+        assert!(left.origin < left.units().start as isize);
+        assert_eq!(right.origin, right.units().start as isize);
+        assert_eq!(left.label, "left-buffer-name.rs");
+        assert_eq!(right.label, "right-buffer-name.rs");
+        assert!(left.icon.is_some() && right.icon.is_some());
+        assert_eq!(left.columns.start, header.buffers[0].columns.end);
+        assert_eq!(
+            right.columns.end,
+            header.buffers.last().unwrap().columns.start
+        );
+        let metrics = Metrics {
+            cw: 9.,
+            lh: 22.,
+            font_size: 16.,
+            origin: point(px(0.), px(0.)),
+        };
+        for (item, id) in [(left, 1), (right, 3)] {
+            for x in [
+                item.columns.start as f32 + 0.05,
+                item.columns.end as f32 - 0.05,
+            ] {
+                assert_eq!(
+                    header.target_at_position(metrics.at(x - 0.5, 0.5), metrics),
+                    Some(HeaderTarget::Buffer(id))
+                );
+            }
+        }
+        assert_eq!(header.buffers[0].label, "1←… ");
+        assert_eq!(header.buffers.last().unwrap().label, " …→1");
+        // Choosing a partially exposed title promotes it into the full navigation range.
+        let mut entries = [
+            buffer(1, "left-buffer-name.rs", false),
+            buffer(2, "active.rs", false),
+            buffer(3, "right-buffer-name.rs", true),
+        ];
+        entries[2].active = true;
+        let promoted = fit_buffers(entries.into_iter(), 4..40, &spacing(), &viewport);
+        assert!(promoted.iter().any(|item| !item.partial && item.active));
+        assert_eq!(viewport.get().unwrap().last, 3);
+    }
+
+    /// Navigate mixed-width titles through both overflow targets and the actual bracket-key actions.
+    #[test]
+    fn buffer_header_navigation_reveals_one_hidden_title_at_a_time() {
+        use nanobug::{document::Document, vim::Action};
+
+        let spacing = spacing();
+        let area = Rect {
+            x: 0,
+            y: 0,
+            w: 68,
+            h: 10,
+        };
+        let document = |index| {
+            let mut doc = Document::new("");
+            let name = if index < 4 {
+                format!("long-buffer-{index:02}.rs")
+            } else {
+                format!("{index:02}.rs")
+            };
+            doc.path = Some(name.into());
+            doc
+        };
+        let visible = |editor: &EditorWindow| {
+            let header = editor.header(area, &spacing, area.w);
+            let indices: Vec<_> = header
+                .buffers
+                .iter()
+                .filter(|segment| !segment.partial)
+                .filter_map(|segment| {
+                    let (HeaderTarget::Buffer(id), _) = segment.hit.as_ref()? else {
+                        return None;
+                    };
+                    editor.buffer_index(*id)
+                })
+                .collect();
+            *indices.first().unwrap()..indices.last().unwrap() + 1
+        };
+        for pointer in [true, false] {
+            let mut editor = EditorWindow::new(document(0));
+            for index in 1..12 {
+                editor.retain_document(document(index));
+            }
+            for forward in [true, false] {
+                let mut previous = visible(&editor);
+                loop {
+                    let target = if forward {
+                        if previous.end == editor.buffers().len() {
+                            break;
+                        }
+                        previous.end
+                    } else {
+                        let Some(index) = previous.start.checked_sub(1) else {
+                            break;
+                        };
+                        index
+                    };
+                    if pointer {
+                        let id = editor.buffers()[target].id;
+                        let header = editor.header(area, &spacing, area.w);
+                        let column = (area.x..area.x + area.w)
+                            .find(|&column| {
+                                header.target_at(column, area.y) == Some(HeaderTarget::Overflow(id))
+                            })
+                            .expect("adjacent hidden buffer must have a clickable counter");
+                        let Some(HeaderTarget::Overflow(id)) = header.target_at(column, area.y)
+                        else {
+                            unreachable!()
+                        };
+                        assert!(editor.select_buffer(id, 0.));
+                    } else {
+                        let edge = if forward {
+                            previous.end - 1
+                        } else {
+                            previous.start
+                        };
+                        editor.select_buffer(editor.buffers()[edge].id, 0.);
+                        assert_eq!(
+                            visible(&editor),
+                            previous,
+                            "visible selection must not rearrange titles"
+                        );
+                        for key in [if forward { "]" } else { "[" }, "b"] {
+                            let action = editor
+                                .key(
+                                    &gpui::Keystroke::parse(key).unwrap(),
+                                    area,
+                                    &spacing,
+                                    Path::new("."),
+                                    false,
+                                )
+                                .unwrap()
+                                .edit
+                                .action;
+                            if let Action::BracketBuffer {
+                                forward,
+                                edge,
+                                count,
+                            } = action
+                            {
+                                assert!(editor.navigate_buffers(forward, edge, count));
+                            }
+                        }
+                    }
+                    assert_eq!(editor.active_index(), target);
+                    let next = visible(&editor);
+                    assert!(next.contains(&target));
+                    if forward {
+                        assert_eq!(
+                            next.end,
+                            previous.end + 1,
+                            "one right action must reveal one title: {previous:?} -> {next:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            next.start + 1,
+                            previous.start,
+                            "one left action must reveal one title: {previous:?} -> {next:?}"
+                        );
+                    }
+                    assert_eq!(
+                        visible(&editor),
+                        next,
+                        "redrawing must retain the visible range"
+                    );
+                    previous = next;
+                }
+            }
+        }
+    }
+
+    /// Reindexing buffers keeps the same visible identities, while resizing refits the strip.
+    #[test]
+    fn retained_buffer_header_handles_close_and_resize() {
+        use nanobug::document::Document;
+
+        let document = |index| {
+            let mut doc = Document::new("");
+            doc.path = Some(format!("buffer-{index:02}.rs").into());
+            doc
+        };
+        let mut editor = EditorWindow::new(document(0));
+        for index in 1..10 {
+            editor.retain_document(document(index));
+        }
+        let last = editor.buffers().last().unwrap().id;
+        editor.select_buffer(last, 0.);
+        let spacing = spacing();
+        let area = Rect {
+            x: 0,
+            y: 0,
+            w: 62,
+            h: 10,
+        };
+        let ids = |header: EditorHeader| {
+            header
+                .buffers
+                .iter()
+                .filter_map(|segment| {
+                    if let Some((HeaderTarget::Buffer(id), _)) = segment.hit.as_ref() {
+                        Some(*id)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = ids(editor.header(area, &spacing, area.w));
+        assert!(before.len() > 1 && before.len() < editor.buffers().len());
+        let first = editor.buffers()[0].id;
+        assert!(editor.remove_buffer_tab(first, 0.));
+        assert_eq!(ids(editor.header(area, &spacing, area.w)), before);
+        assert!(editor.remove_buffer_tab(before[0], 0.));
+        assert!(ids(editor.header(area, &spacing, area.w)).contains(&last));
+        let wide = Rect { w: 250, ..area };
+        assert_eq!(
+            ids(editor.header(wide, &spacing, wide.w)).len(),
+            editor.buffers().len()
+        );
+        let narrow = Rect { w: 16, ..area };
+        assert_eq!(ids(editor.header(narrow, &spacing, narrow.w)), [last]);
+        assert_eq!(ids(editor.header(narrow, &spacing, narrow.w)), [last]);
+    }
+
+    /// Manual browsing stays independent of selection and shares fractional paint/hit geometry.
+    #[test]
+    fn header_wheel_reverses_smoothly_and_stops_at_both_edges() {
+        use nanobug::document::Document;
+        let document = |index| {
+            let mut doc = Document::new("line\n");
+            doc.path = Some(format!("buffer-{index:02}.rs").into());
+            doc
+        };
+        let mut editor = EditorWindow::new(document(0));
+        for index in 1..16 {
+            editor.retain_document(document(index));
+        }
+        let selected = editor.buffer().id;
+        let spacing = spacing();
+        let area = Rect {
+            x: 0,
+            y: 0,
+            w: 85,
+            h: 10,
+        };
+        let metrics = Metrics {
+            cw: 9.,
+            lh: 22.,
+            font_size: 16.,
+            origin: point(px(0.), px(0.)),
+        };
+        editor.header(area, &spacing, area.w);
+        assert_eq!(editor.header_wheel_steps(0.5), 0);
+        assert_eq!(editor.header_wheel_steps(0.5), 1);
+        assert!(editor.scroll_header(1, area, &spacing, area.w, 1.));
+        assert!(editor.header_scrolling());
+        editor.advance_header_scroll(1.06);
+        let header = editor.header(area, &spacing, area.w);
+        assert!(
+            header
+                .buffers
+                .iter()
+                .any(|item| item.units().start % UNITS_PER_COLUMN != 0)
+        );
+        for item in &header.buffers {
+            let Some((HeaderTarget::Buffer(id), _)) = item.hit else {
+                continue;
+            };
+            let units = item.units();
+            if units.len() < UNITS_PER_COLUMN {
+                continue;
+            }
+            let x = (units.start + units.end) as f32 * 0.5 / UNITS_PER_COLUMN as f32 - 0.5;
+            assert_eq!(
+                header.target_at_position(metrics.at(x, 0.5), metrics),
+                Some(HeaderTarget::Buffer(id))
+            );
+        }
+        assert_eq!(editor.header_wheel_steps(0.5), 0);
+        assert_eq!(editor.header_wheel_steps(-0.5), 0);
+        assert_eq!(editor.header_wheel_steps(-0.5), -1);
+        assert!(editor.scroll_header(-1, area, &spacing, area.w, 1.06));
+        editor.advance_header_scroll(2.);
+        assert!(!editor.header_scrolling());
+        assert!(!editor.scroll_header(-1, area, &spacing, area.w, 2.));
+        assert!(editor.scroll_header(100, area, &spacing, area.w, 2.));
+        editor.advance_header_scroll(3.);
+        assert!(!editor.scroll_header(1, area, &spacing, area.w, 3.));
+        assert!(editor.scroll_header(-100, area, &spacing, area.w, 3.));
+        editor.advance_header_scroll(4.);
+        assert!(!editor.scroll_header(-1, area, &spacing, area.w, 4.));
+        assert_eq!(editor.buffer().id, selected);
+        assert_eq!(editor.buffer().scroll.y().target(), 0);
+        assert_eq!(editor.buffer().scroll.x().target(), 0);
+        assert!(editor.select_buffer(editor.buffers()[15].id, 4.));
+        let header = editor.header(area, &spacing, area.w);
+        assert!(header.buffers.iter().any(|item| item.active));
+        assert!(editor.header_viewport.get().unwrap().browse.is_none());
     }
 
     /// Hidden counts use adjacent buffer IDs, and hit testing uses the measured display columns.
@@ -321,20 +864,20 @@ mod tests {
                 h: 8,
             })
             .title(),
-            buffers: fit_buffers(entries.into_iter(), 3..21, &spacing),
+            buffers: fit_buffers(entries.into_iter(), 3..21, &spacing, &Cell::default()),
         };
         let labels: Vec<_> = header
             .buffers
             .iter()
             .map(|item| item.label.as_str())
             .collect();
-        assert_eq!(labels, ["2← ", "active.rs", " →1"]);
+        assert_eq!(labels, ["2←… ", "active.…", " …→1"]);
         assert_eq!(header.target_at(8, 7), Some(HeaderTarget::Overflow(2)));
         assert_eq!(header.target_at(10, 7), Some(HeaderTarget::Overflow(2)));
-        assert_eq!(header.target_at(11, 7), Some(HeaderTarget::Buffer(3)));
+        assert_eq!(header.target_at(15, 7), Some(HeaderTarget::Buffer(3)));
         assert_eq!(header.target_at(22, 7), Some(HeaderTarget::Overflow(4)));
         assert_eq!(header.target_at(24, 7), Some(HeaderTarget::Overflow(4)));
-        assert_eq!(header.target_at(11, 8), None);
+        assert_eq!(header.target_at(15, 8), None);
     }
 
     /// Outer padding accepts clicks while the full centered separator slot stays inert.
@@ -348,7 +891,7 @@ mod tests {
                 w: 30,
                 h: 1,
             },
-            buffers: fit_buffers(entries.into_iter(), 3..27, &spacing()),
+            buffers: fit_buffers(entries.into_iter(), 3..27, &spacing(), &Cell::default()),
         };
         for x in [7, 8, 13] {
             assert_eq!(header.target_at(x, 7), Some(HeaderTarget::Buffer(1)));
@@ -397,6 +940,7 @@ mod tests {
                 [buffer(1, "a.rs", true), buffer(2, "b.rs", false)].into_iter(),
                 3..27,
                 &spacing(),
+                &Cell::default(),
             ),
         };
         let metrics = Metrics {
@@ -436,7 +980,7 @@ mod tests {
         let spacing = spacing();
         let mut entry = buffer(1, "long-file-名字.rs", true);
         entry.modified = true;
-        let items = fit_buffers(std::iter::once(entry), 3..13, &spacing);
+        let items = fit_buffers(std::iter::once(entry), 3..13, &spacing, &Cell::default());
         assert_eq!(items[0].label, "lon… [+]");
         assert!(items[0].icon.is_some());
         assert!(items[0].active);

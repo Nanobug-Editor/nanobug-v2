@@ -138,6 +138,8 @@ struct Run {
     decoration: Decoration,
     /// Label-only visual centering adjustment, shared by painting and backdrop sampling.
     baseline_shift: Pixels,
+    /// Optional panel-local mask for a partially visible measured label.
+    clip: Option<Range<Pixels>>,
 }
 
 /// The line style requested by a highlight group.
@@ -607,6 +609,7 @@ impl Panel {
                 raster.fill(area.intersect(&clip), color);
             }
             for run in prepared.runs.iter().chain(&prepared.label_runs) {
+                let clip = super::clipping::horizontal_clip(bounds, run.clip.as_ref()).intersect(&clip);
                 let origin = point(bounds.origin.x + run.x, y);
                 let baseline = origin + point(px(0.), run.baseline(metrics.lh));
                 run.paint_decorations(origin, metrics.lh, source_clip.as_ref(), |area, color| {
@@ -664,7 +667,8 @@ impl Panel {
         }
         for icon in &data.frame.icons {
             let origin = bounds.origin + point(px(0.), data.frame.title_offset(icon.row));
-            raster.icon(icon.icon.clone(), icon.bounds(origin, metrics, scale), clip);
+            raster.icon(icon.icon.clone(), icon.bounds(origin, metrics, scale),
+                icon.clip_bounds(bounds, metrics).intersect(&clip));
         }
         for (path, checkbox) in data.frame.checkbox_paths(bounds.origin, metrics) {
             raster.path(&path, clip, (data.style.foreground(checkbox.ink()) << 8) | checkbox.alpha());
@@ -978,6 +982,7 @@ impl PanelData {
                 self.style,
                 &mut prepared.label_backgrounds,
             );
+            let first_run = prepared.label_runs.len();
             Self::shape_runs(
                 &label.text,
                 label.x as isize,
@@ -987,6 +992,12 @@ impl PanelData {
                 self.style,
                 &mut prepared.label_runs,
             );
+            for run in &mut prepared.label_runs[first_run..] {
+                run.clip = label.clip.as_ref().map(|clip| {
+                    self.metrics.spacing_px(clip.start as isize)
+                        ..self.metrics.spacing_px(clip.end as isize)
+                });
+            }
         }
         *cached = Some(Arc::new(prepared));
         cached.as_deref()
@@ -1140,6 +1151,7 @@ impl PanelData {
                 opacity,
                 decoration,
                 baseline_shift: px(0.),
+                clip: None,
             };
             if units != (width * UNITS_PER_COLUMN) as isize {
                 // Native shaping can leave small advance differences. Move each whole cluster
@@ -1316,57 +1328,65 @@ impl PanelData {
                     ));
                 }
                 for run in row.runs.iter().chain(&row.label_runs) {
-                    let origin = point(bounds.origin.x + run.x, y);
-                    run.paint_decorations(
-                        origin,
-                        self.metrics.lh,
-                        source_clip.as_ref(),
-                        |area, color| {
-                            window.paint_quad(fill(area, rgba(color)));
-                        },
-                    );
-                    let waves_here = self.waves.iter().any(|wave| {
-                        (f32::from(y) + self.metrics.lh * 0.5 - wave.center.y).abs()
-                            <= wave.front() + 7.
-                    });
-                    let run_fits = graphemes_fit(
-                        source_clip.as_ref(),
-                        origin.x,
-                        run.clusters.len() as f32 * run.advance,
-                    );
-                    if waves_here || !run.shifts.is_empty() || !run_fits {
-                        let waves = if waves_here {
-                            self.waves.as_slice()
-                        } else {
-                            &[]
-                        };
-                        paint_glyph_run(
-                            run,
+                    let mut paint_run = |window: &mut Window| {
+                        let origin = point(bounds.origin.x + run.x, y);
+                        run.paint_decorations(
                             origin,
                             self.metrics.lh,
-                            waves,
-                            self.style,
                             source_clip.as_ref(),
-                            window,
+                            |area, color| {
+                                window.paint_quad(fill(area, rgba(color)));
+                            },
                         );
-                        continue;
+                        let waves_here = self.waves.iter().any(|wave| {
+                            (f32::from(y) + self.metrics.lh * 0.5 - wave.center.y).abs()
+                                <= wave.front() + 7.
+                        });
+                        let run_fits = graphemes_fit(
+                            source_clip.as_ref(),
+                            origin.x,
+                            run.clusters.len() as f32 * run.advance,
+                        );
+                        if waves_here || !run.shifts.is_empty() || !run_fits {
+                            let waves = if waves_here {
+                                self.waves.as_slice()
+                            } else {
+                                &[]
+                            };
+                            paint_glyph_run(
+                                run,
+                                origin,
+                                self.metrics.lh,
+                                waves,
+                                self.style,
+                                source_clip.as_ref(),
+                                window,
+                            );
+                            return;
+                        }
+                        let _ = run.shadow.paint(
+                            origin + point(px(0.), px(1.)),
+                            px(self.metrics.lh),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                        let _ = run.line.paint(
+                            origin,
+                            px(self.metrics.lh),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                    };
+                    if run.clip.is_some() {
+                        let bounds = super::clipping::horizontal_clip(bounds, run.clip.as_ref());
+                        window.with_content_mask(Some(ContentMask { bounds }), paint_run);
+                    } else {
+                        paint_run(window);
                     }
-                    let _ = run.shadow.paint(
-                        origin + point(px(0.), px(1.)),
-                        px(self.metrics.lh),
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
-                    let _ = run.line.paint(
-                        origin,
-                        px(self.metrics.lh),
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
                 }
             }
             for (path, area) in self.frame.hatch_paths(bounds.origin, self.metrics, clip) {
@@ -1409,12 +1429,21 @@ impl PanelData {
             }
             for icon in &self.frame.icons {
                 let origin = bounds.origin + point(px(0.), self.frame.title_offset(icon.row));
-                cx.global::<IconCache>().paint(
-                    icon.icon.clone(),
-                    icon.bounds(origin, self.metrics, scale),
-                    window,
-                    cx,
-                );
+                let paint_icon = |window: &mut Window| {
+                    cx.global::<IconCache>().paint(
+                        icon.icon.clone(),
+                        icon.bounds(origin, self.metrics, scale),
+                        window,
+                        cx,
+                    );
+                };
+                if icon.clip.is_some() {
+                    window.with_content_mask(Some(ContentMask {
+                        bounds: icon.clip_bounds(bounds, self.metrics),
+                    }), paint_icon);
+                } else {
+                    paint_icon(window);
+                }
             }
             for (path, checkbox) in self.frame.checkbox_paths(bounds.origin, self.metrics) {
                 window.paint_path(path, rgba((self.style.foreground(checkbox.ink()) << 8) | checkbox.alpha()));

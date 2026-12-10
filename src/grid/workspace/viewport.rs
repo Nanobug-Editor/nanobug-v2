@@ -307,6 +307,7 @@ impl Workspace {
             .as_ref()
             .map_or(0, |manager| manager.scroll().first_cell());
         let now = self.scroll_epoch.elapsed().as_secs_f64();
+        let header_changed = project.editor.advance_header_scroll(now);
         let (tree_changed, tree_delta) = project.manager.as_mut().map_or((false, 0.), |manager| {
             manager.track_view(tree_input, ManagerWindow::body(self.layout.tree).h, now)
         });
@@ -404,7 +405,7 @@ impl Workspace {
         if bound_shift != 0 {
             self.shift_scrollbound_editors(bound_shift, None);
         }
-        self.advance_inactive_editor_scrolling() || changed
+        self.advance_inactive_editor_scrolling() || changed || header_changed
     }
 
     /// Synchronize bound editors' relative offsets in the selected Tabpage.
@@ -1042,6 +1043,7 @@ impl Workspace {
                 || project
                     .editor
                     .markdown_scroll_active(self.active_editor_area())
+                || project.editor.header_scrolling()
                 || self.inactive_editor_scroll_active()
         } else {
             false

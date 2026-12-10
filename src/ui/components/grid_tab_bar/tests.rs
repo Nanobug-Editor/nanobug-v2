@@ -36,32 +36,36 @@ fn tight_strips_leave_a_clickable_active_tab_before_reserving_arrows() {
     let widths = [3, 45, 5, 20, 3];
     for budget in 1..64 {
         for active in 0..widths.len() {
-            let bar = GridTabBar::fit(
-                widths.len(),
-                |i| widths[i],
-                active,
-                5..5 + budget,
-                TabOptions {
-                    gap: 3,
-                    hit_padding: 1,
-                    minimum: 1,
-                    growth: TabGrowth::Narrowest,
-                    align: TabAlign::Start,
-                },
-            );
-            assert!(bar.visible.contains(&active));
-            let selected = bar
-                .slots
-                .iter()
-                .find(|s| s.target() == Some(active))
-                .unwrap();
-            assert!(!selected.columns.is_empty() && selected.hit.contains(&selected.columns.start));
-            let mut end = 0;
-            for slot in bar.slots {
-                assert!(slot.columns.start >= 5 && slot.columns.end <= 5 + budget);
-                if slot.target().is_some() {
-                    assert!(slot.hit.start >= end);
-                    end = slot.hit.end;
+            for growth in [TabGrowth::Narrowest, TabGrowth::RetainRange(1..4)] {
+                let bar = GridTabBar::fit(
+                    widths.len(),
+                    |i| widths[i],
+                    active,
+                    5..5 + budget,
+                    TabOptions {
+                        gap: 3,
+                        hit_padding: 1,
+                        minimum: 1,
+                        growth,
+                        align: TabAlign::Start,
+                    },
+                );
+                assert!(bar.visible.contains(&active));
+                let selected = bar
+                    .slots
+                    .iter()
+                    .find(|s| s.target() == Some(active))
+                    .unwrap();
+                assert!(
+                    !selected.columns.is_empty() && selected.hit.contains(&selected.columns.start)
+                );
+                let mut end = 0;
+                for slot in bar.slots {
+                    assert!(slot.columns.start >= 5 && slot.columns.end <= 5 + budget);
+                    if slot.target().is_some() {
+                        assert!(slot.hit.start >= end);
+                        end = slot.hit.end;
+                    }
                 }
             }
         }

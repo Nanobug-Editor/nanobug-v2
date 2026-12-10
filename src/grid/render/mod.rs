@@ -2,6 +2,7 @@
 //! Frames contain derived display data; panels retain shaped rows until those rows change.
 
 mod components;
+mod clipping;
 mod cursor;
 mod geometry;
 mod graph;
@@ -237,6 +238,8 @@ struct Label {
     text: FrameRow,
     /// Font or decoration for the label's text.
     style: LabelStyle,
+    /// Optional horizontal mask in panel-local spacing units; glyphs keep their original advances.
+    clip: Option<Range<usize>>,
 }
 
 impl Label {
@@ -275,6 +278,7 @@ impl Label {
             x: 0,
             text: row,
             style,
+            clip: None,
         })
     }
 
@@ -308,6 +312,8 @@ struct RowIcon {
     icon: Icon,
     /// Placement of the icon's canvas within the row.
     placement: IconPlacement,
+    /// Optional horizontal mask in panel-local spacing units.
+    clip: Option<Range<usize>>,
 }
 
 /// Determine the size and anchor of an SVG canvas.
@@ -941,6 +947,7 @@ impl Frame {
             row,
             icon,
             placement: IconPlacement::Default,
+            clip: None,
         });
     }
 
@@ -959,6 +966,7 @@ impl Frame {
             row,
             icon,
             placement: IconPlacement::RightAligned(percent),
+            clip: None,
         });
     }
 
@@ -988,6 +996,7 @@ impl Frame {
             row,
             icon,
             placement: IconPlacement::Custom(canvas),
+            clip: None,
         });
     }
 
@@ -1187,11 +1196,19 @@ impl Frame {
                 if (title.start * UNITS_PER_COLUMN..title.end * UNITS_PER_COLUMN).contains(&label.x)
                 {
                     label.x = label.x.saturating_add_signed(shift);
+                    if let Some(clip) = &mut label.clip {
+                        clip.start = clip.start.saturating_add_signed(shift);
+                        clip.end = clip.end.saturating_add_signed(shift);
+                    }
                 }
             }
             for icon in &mut self.icons {
                 if icon.row == area.y && title.contains(&icon.column) {
                     icon.offset_x += shift;
+                    if let Some(clip) = &mut icon.clip {
+                        clip.start = clip.start.saturating_add_signed(shift);
+                        clip.end = clip.end.saturating_add_signed(shift);
+                    }
                 }
             }
         }

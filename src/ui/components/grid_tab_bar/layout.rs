@@ -1,11 +1,14 @@
 use std::ops::Range;
 
-/// Which adjacent tab to admit first when there is space on both sides.
+/// How to grow or retain a contiguous strip around the active tab.
 pub(crate) enum TabGrowth {
     Narrowest,
     LeftFirst,
     /// Preserve the previous first tab until it crowds the active one.
     Retain(usize),
+    /// Retain visible tabs, revealing an outside active tab without filling farther past it.
+    /// When they no longer fit, discard tabs from the opposite edge of that navigation.
+    RetainRange(Range<usize>),
 }
 
 pub(crate) enum TabAlign {
@@ -85,7 +88,29 @@ impl GridTabBar {
         units_per_column: usize,
     ) -> Self {
         debug_assert!(units_per_column > 0);
-        let counter = |count| counter(count) * units_per_column;
+        Self::fit_with_counter(
+            count,
+            width,
+            active,
+            columns,
+            options,
+            units_per_column,
+            |count| counter(count) * units_per_column,
+        )
+    }
+
+    /// Fit tabs using the caller's measured `counter` width for a hidden count (zero means absent).
+    /// Other arguments use the same units and semantics as `fit_in_units`.
+    pub(crate) fn fit_with_counter(
+        count: usize,
+        width: impl Fn(usize) -> usize,
+        active: usize,
+        columns: Range<usize>,
+        options: TabOptions,
+        units_per_column: usize,
+        counter: impl Fn(usize) -> usize,
+    ) -> Self {
+        debug_assert!(units_per_column > 0);
         if count == 0 || columns.is_empty() {
             return Self {
                 visible: 0..0,
@@ -95,20 +120,34 @@ impl GridTabBar {
         let budget = columns.len();
         let gap = options.gap;
         let active = active.min(count - 1);
-        let mut start = match options.growth {
-            TabGrowth::Retain(first) => first.min(active),
+        let mut start = match &options.growth {
+            TabGrowth::Retain(first) => (*first).min(active),
+            TabGrowth::RetainRange(visible) => visible.start.min(active),
             _ => active,
         };
-        let mut end = active + 1;
+        let mut end = match &options.growth {
+            TabGrowth::RetainRange(visible) => visible.end.max(active + 1).min(count),
+            _ => active + 1,
+        };
         let mut used = (start..end).map(&width).sum::<usize>() + (end - start - 1) * gap;
         let fits = |start: usize, end: usize, used: usize| {
             used + counter(start) + counter(count - end) <= budget
         };
-        while start < active && !fits(start, end, used) {
-            used -= width(start) + gap;
-            start += 1;
+        while !fits(start, end, used) {
+            let trim_right = matches!(&options.growth,
+                TabGrowth::RetainRange(visible) if active < visible.end)
+                && end > active + 1;
+            if trim_right {
+                end -= 1;
+                used -= width(end) + gap;
+            } else if start < active {
+                used -= width(start) + gap;
+                start += 1;
+            } else {
+                break;
+            }
         }
-        loop {
+        while !matches!(options.growth, TabGrowth::RetainRange(_)) {
             let left = start
                 .checked_sub(1)
                 .map(&width)
@@ -124,6 +163,7 @@ impl GridTabBar {
                     TabGrowth::Narrowest => a <= b,
                     TabGrowth::LeftFirst => true,
                     TabGrowth::Retain(_) => false,
+                    TabGrowth::RetainRange(_) => unreachable!(),
                 },
             };
             if take_left {

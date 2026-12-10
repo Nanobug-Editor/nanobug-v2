@@ -263,6 +263,7 @@ impl Workspace {
             let Some(editor) = project.editor_by_id_mut(pane) else {
                 continue;
             };
+            changed |= editor.advance_header_scroll(now);
             changed |= editor
                 .track_view(area, false, &self.spacing, [ScrollInput::Advance; 2], now)
                 .0;
@@ -293,6 +294,7 @@ impl Workspace {
                         .terminal()
                         .is_some_and(|terminal| terminal.scrolling())
                         || editor.markdown_scroll_active(area)
+                        || editor.header_scrolling()
                         || editor.markdown_view_mode() != Some(MarkdownViewMode::Preview)
                             && buffer.scroll.is_active()
                 })

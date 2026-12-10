@@ -1,5 +1,7 @@
 //! Pointer hit testing, selection, pane resizing and wheel input.
 
+mod header;
+
 #[cfg(all(test, windows))]
 mod tests;
 
@@ -854,6 +856,10 @@ impl Workspace {
             ..event.clone()
         };
         let event = &mapped;
+        if self.wheel_editor_header(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let (x, y) = self.metrics.cell(event.position);
         let delta = event.delta.pixel_delta(px(self.metrics.cw));
         if self.wheel_image_preview(event, window, cx) {

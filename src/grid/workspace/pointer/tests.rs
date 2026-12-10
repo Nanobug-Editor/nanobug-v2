@@ -32,6 +32,237 @@ fn press_left(
     );
 }
 
+/// Shift-wheel browses a pane's buffer titles without switching its buffer or moving document text.
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_shift_wheel_browses_buffer_titles_without_changing_selection() -> anyhow::Result<()> {
+    let project = tempfile::tempdir()?;
+    let options = Options::take(
+        &mut vec![
+            "--plugin-profile".into(),
+            project.path().join("profile").into_os_string(),
+            "--no-plugins".into(),
+        ],
+        project.path(),
+    )?;
+    super::super::native_test::run_async(
+        project.path().into(),
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _keep_project = project;
+            app.update_window(handle.into(), |_, window, _| {
+                window.resize(gpui::size(px(1100.), px(700.)))
+            })?;
+            app.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
+            let (before, selected) = handle.update(
+                app,
+                |workspace, window, cx| -> anyhow::Result<(Vec<u64>, u64)> {
+                    let editor = &mut workspace.projects.active_mut().editor;
+                    for index in 0..18 {
+                        let mut doc = nanobug::document::Document::new(&"line\n".repeat(100));
+                        let path = _keep_project.path().join(format!("buffer-{index:02}.rs"));
+                        std::fs::write(&path, "line\n".repeat(100))?;
+                        doc.path = Some(path);
+                        editor.retain_document(doc);
+                    }
+                    let selected = editor.buffer().id;
+                    workspace.sync(window, cx);
+                    settle_layout(workspace);
+                    let visible = |workspace: &Workspace| {
+                        let area = workspace.active_editor_area();
+                        let editor = &workspace.projects.active().editor;
+                        let header =
+                            editor.header(area, &workspace.spacing, workspace.layout.visible_cols);
+                        let mut ids = Vec::new();
+                        for x in area.x..area.x + area.w {
+                            if let Some(HeaderTarget::Overflow(id)) = header.target_at(x, area.y)
+                                && ids.last() != Some(&id)
+                            {
+                                ids.push(id);
+                            }
+                        }
+                        ids
+                    };
+                    let before = visible(workspace);
+                    let area = workspace.active_editor_area();
+                    let top = pane_border_offsets(
+                        area,
+                        &workspace.workspace_pane_areas(),
+                        workspace.metrics,
+                    )
+                    .0;
+                    let position = workspace
+                        .metrics
+                        .at((area.x + area.w - 8) as f32, area.y as f32 + 0.5)
+                        + gpui::point(px(0.), top);
+                    workspace.scroll(
+                        &gpui::ScrollEvent {
+                            position,
+                            delta: gpui::ScrollDelta::Pixels(gpui::point(
+                                px(-3. * workspace.metrics.cw),
+                                px(0.),
+                            )),
+                            modifiers: gpui::Modifiers {
+                                shift: true,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                    // Let the native frame path publish the final title range before observing it.
+                    Ok((before, selected))
+                },
+            )??;
+            app.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            handle.update(app, |workspace, _, _| -> anyhow::Result<()> {
+                let editor = &workspace.projects.active().editor;
+                let area = workspace.active_editor_area();
+                let header = editor.header(area, &workspace.spacing, workspace.layout.visible_cols);
+                let last = (area.x..area.x + area.w)
+                    .filter_map(|x| match header.target_at(x, area.y) {
+                        Some(HeaderTarget::Overflow(id)) => Some(id),
+                        _ => None,
+                    })
+                    .last();
+                let next = editor.buffer_index(*before.last().unwrap()).unwrap() + 1;
+                ensure!(
+                    last == Some(editor.buffers()[next].id),
+                    "Shift-wheel did not reveal exactly one hidden title"
+                );
+                ensure!(editor.buffer().id == selected);
+                ensure!(
+                    editor.buffer().scroll.y().target() == 0
+                        && editor.buffer().scroll.x().target() == 0
+                );
+                Ok(())
+            })??;
+            if let Some(directory) = std::env::var_os("NANOBUG_HEADER_CAPTURE_DIR") {
+                let directory = std::path::PathBuf::from(directory);
+                std::fs::create_dir_all(&directory)?;
+                let image = app.update_window(handle.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.render_to_image()
+                })??;
+                image.save(directory.join("buffer-titles.png"))?;
+            }
+            handle.update(app, |workspace, window, cx| -> anyhow::Result<()> {
+                let area = workspace.active_editor_area();
+                let editor = &workspace.projects.active().editor;
+                let header = editor.header(area, &workspace.spacing, workspace.layout.visible_cols);
+                let partial = (area.x..area.x + area.w).filter_map(|x| {
+                    match header.target_at(x, area.y) {
+                        Some(HeaderTarget::Overflow(id)) => Some(id), _ => None,
+                    }
+                }).last().context("right overflow target")?;
+                let column = (area.x..area.x + area.w).find(|&x| {
+                    header.target_at(x, area.y) == Some(HeaderTarget::Buffer(partial))
+                }).context("the adjacent hidden title must expose a clickable slice")?;
+                let top = pane_border_offsets(area, &workspace.workspace_pane_areas(), workspace.metrics).0;
+                let position = workspace.metrics.at(column as f32, area.y as f32 + 0.5)
+                    + gpui::point(px(0.), top);
+                press_left(workspace, position, window, cx);
+                ensure!(workspace.projects.active().editor.buffer().id == partial,
+                    "clicking the exposed icon must select its own buffer");
+                workspace.projects.active_mut().editor.select_buffer(selected, 0.);
+                workspace.sync(window, cx);
+                Ok(())
+            })??;
+            let (pane, focused, expected) =
+                handle.update(app, |workspace, window, cx| -> anyhow::Result<_> {
+                    let pane = workspace.projects.active().active_editor_id();
+                    workspace.open_editor_split(false, None, window, cx);
+                    workspace.sync(window, cx);
+                    settle_layout(workspace);
+                    let focused = workspace.projects.active().active_editor_id();
+                    ensure!(pane != focused);
+                    let area = workspace
+                        .editor_rects()
+                        .into_iter()
+                        .find(|(id, _)| *id == pane)
+                        .unwrap()
+                        .1;
+                    let editor = workspace.projects.active().editor_by_id(pane).unwrap();
+                    let header =
+                        editor.header(area, &workspace.spacing, workspace.layout.visible_cols);
+                    let last = (area.x..area.x + area.w)
+                        .filter_map(|x| match header.target_at(x, area.y) {
+                            Some(HeaderTarget::Overflow(id)) => Some(id),
+                            _ => None,
+                        })
+                        .last()
+                        .unwrap();
+                    let expected = editor.buffers()[editor.buffer_index(last).unwrap() + 1].id;
+                    let top = pane_border_offsets(
+                        area,
+                        &workspace.workspace_pane_areas(),
+                        workspace.metrics,
+                    )
+                    .0;
+                    let position = workspace
+                        .metrics
+                        .at((area.x + 7) as f32, area.y as f32 + 0.5)
+                        + gpui::point(px(0.), top);
+                    workspace.scroll(
+                        &gpui::ScrollEvent {
+                            position,
+                            delta: gpui::ScrollDelta::Lines(gpui::point(
+                                -super::header::wheel_characters_per_notch(),
+                                0.,
+                            )),
+                            modifiers: gpui::Modifiers {
+                                shift: true,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                    ensure!(workspace.projects.active().active_editor_id() == focused);
+                    Ok((pane, focused, expected))
+                })??;
+            app.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            handle.update(app, |workspace, _, _| -> anyhow::Result<()> {
+                ensure!(workspace.projects.active().active_editor_id() == focused);
+                let editor = workspace.projects.active().editor_by_id(pane).unwrap();
+                ensure!(editor.buffer().id == selected);
+                let area = workspace
+                    .editor_rects()
+                    .into_iter()
+                    .find(|(id, _)| *id == pane)
+                    .unwrap()
+                    .1;
+                let header = editor.header(area, &workspace.spacing, workspace.layout.visible_cols);
+                let last = (area.x..area.x + area.w)
+                    .filter_map(|x| match header.target_at(x, area.y) {
+                        Some(HeaderTarget::Overflow(id)) => Some(id),
+                        _ => None,
+                    })
+                    .last();
+                ensure!(
+                    last == Some(expected),
+                    "one Windows wheel notch must browse one title in the hovered split"
+                );
+                ensure!(
+                    editor.buffer().scroll.y().target() == 0
+                        && editor.buffer().scroll.x().target() == 0
+                );
+                Ok(())
+            })??;
+            Ok(())
+        },
+    )
+}
+
 /// The project name scrolls with its children and retains tree navigation when scrolled back.
 #[test]
 #[ignore = "requires Windows DirectWrite and DirectX"]
