@@ -338,18 +338,22 @@ impl Workspace {
         let visible_syntax = self
             .projects
             .active_project()
-            .filter(|project| !project.editor_zoomed())
             .into_iter()
             .flat_map(|project| {
                 let scope = project.plugin_scope;
                 let focused = project.active_editor_id();
                 project
                     .page_editors()
-                    .filter(move |(pane, _)| *pane != focused)
+                    .filter(move |(pane, _)| !project.editor_zoomed() || *pane == focused)
                     .map(move |(_, editor)| (scope, editor.vim()))
             })
             .filter_map(|(scope, vim)| {
                 let doc = &vim.doc;
+                // The active file still needs syntax when no plugin reads documents, or when
+                // it exceeds the ordinary plugin snapshot budget. Reuse an existing publication.
+                if projects.iter().any(|project| project.id == scope && project.document.as_ref().is_some_and(|snapshot| snapshot.opening == doc.opening)) {
+                    return None;
+                }
                 if doc.text.len() > nanobug_plugin_sdk::syntax::MAX_TEXT_BYTES {
                     return None;
                 }

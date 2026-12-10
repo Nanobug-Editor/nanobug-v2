@@ -30,6 +30,8 @@ pub(super) struct Markdown {
     pub(super) source_rows: usize,
     /// Bounded unique image requests collected during parsing, not during a UI frame.
     pub(super) image_urls: Vec<String>,
+    /// Original code byte mappings keyed by opening-fence row, excluding raw HTML pre blocks.
+    pub(super) code_blocks: std::collections::BTreeMap<usize, nanobug::syntax::markdown::CodeBlock>,
 }
 
 /// A block and its first physical source row when one can be identified.
@@ -132,6 +134,7 @@ const MAX_NESTING: usize = 128;
 
 /// Parses the unsaved Markdown `source` and its HTML into native preview blocks.
 pub(super) fn parse(source: &str) -> Markdown {
+    let code_blocks = nanobug::syntax::markdown::code_blocks(source).into_iter().map(|block| (block.row, block)).collect();
     let source = SourceTree::parse(source);
     let blocks = blocks(
         source.html.root_element(),
@@ -146,6 +149,7 @@ pub(super) fn parse(source: &str) -> Markdown {
         blocks,
         source_rows: source.source_rows,
         image_urls,
+        code_blocks,
     }
 }
 

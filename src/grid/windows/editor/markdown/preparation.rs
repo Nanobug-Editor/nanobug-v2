@@ -14,10 +14,13 @@ struct Job {
 }
 
 impl Preparation {
+    /// Shape `markdown` and its matching `syntax` for `key`; publish only the latest requested layout.
+    /// `window` and `cx` provide image handles, font services and the completion repaint.
     pub(super) fn prepare(
         &self,
         key: LayoutKey,
         markdown: Arc<Markdown>,
+        syntax: super::code::CodeSyntax,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<PreviewLayout> {
@@ -35,7 +38,7 @@ impl Preparation {
         let system = WindowTextSystem::new(cx.text_system().clone());
         let weak = Rc::downgrade(&self.0);
         let task = cx.background_executor().spawn(async move {
-            let layout = PreviewLayout::prepared(&markdown, &key, &system, images);
+            let layout = PreviewLayout::prepared(&markdown, &key, &system, images, syntax);
             (key, layout)
         });
         cx.spawn(async move |cx| {

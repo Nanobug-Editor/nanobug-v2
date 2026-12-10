@@ -18,6 +18,11 @@ pub(super) struct TextPlan {
 }
 
 impl TextPlan {
+    /// Inspect retained paint instructions without forcing offscreen native glyph allocation.
+    #[cfg(test)]
+    pub(super) fn foreground_of(&self, needle: &str) -> Option<Hsla> {
+        text_foreground(&self.text, &self.styles, needle)
+    }
     /// Release the expensive native glyph arrays after preserving exact wrapping and geometry.
     pub(super) fn from_line(line: TextLine, font_size: Pixels) -> Self {
         let mut rows = vec![0];

@@ -13,6 +13,7 @@ use nanobug_plugin_sdk::{
 
 mod cache;
 pub(super) mod large;
+mod markdown;
 
 /// One bounded lane reuses compiled guests and content caches; parsers never attach an LSP.
 #[derive(Default)]
@@ -20,9 +21,12 @@ pub(super) struct PreviewSyntax {
     worker: Option<Worker>,
     parser: Syntax,
     cache: cache::Cache,
+    /// Unique parser identity across all parent requests and their embedded documents.
+    opening: u64,
 }
 
 /// Immutable matching provider and configuration captured on the supervisor thread.
+#[derive(Clone)]
 struct ProviderInput {
     record: Arc<Installed>,
     module: String,
@@ -142,10 +146,11 @@ impl Engine {
                 for module in &record.release.manifest.modules {
                     let explicit = module.provides.contains(&Provider::Syntax);
                     if !(explicit || module.provides.contains(&Provider::Document))
-                        || !module.accepts_filetype(
-                            request.document.path.as_deref(),
-                            request.filetype.as_deref(),
-                        )
+                        || (!markdown::matches(&request)
+                            && !module.accepts_filetype(
+                                request.document.path.as_deref(),
+                                request.filetype.as_deref(),
+                            ))
                     {
                         continue;
                     }
@@ -195,10 +200,16 @@ impl Engine {
             if reply.is_closed() {
                 return;
             }
-            let response = preview
-                .lock()
-                .unwrap()
-                .highlight(id, &store, providers, request, &reply);
+            let mut id = id;
+            let response = preview.lock().unwrap().highlight(
+                &mut id,
+                &store,
+                &providers,
+                request,
+                &reply,
+                Instant::now() + PREPARE_TIMEOUT,
+                true,
+            );
             reply.send(response);
         }) {
             let (request, reply) = job.lock().unwrap().take().expect("rejected syntax job");
@@ -209,17 +220,21 @@ impl Engine {
 
 impl PreviewSyntax {
     /// Cache theme-independent spans by source and provider configuration, never caller version IDs.
+    /// Parent and child `request`s share protocol `id`, captured `providers`, `store`, cancellation
+    /// through `reply` and the overall `deadline`; `embedded` allows one level of fenced code.
     fn highlight(
         &mut self,
-        mut id: u64,
+        id: &mut u64,
         store: &InstallStore,
-        providers: Vec<ProviderInput>,
+        providers: &[ProviderInput],
         request: SyntaxRequest,
         reply: &Answer,
+        deadline: Instant,
+        embedded: bool,
     ) -> SyntaxResponse {
         // The compatibility API retains its installed-provider-only contract.
         let include_builtins = !matches!(reply, Answer::Preview(..));
-        let key = cache::key(&request, &providers, include_builtins);
+        let key = cache::key(&request, providers, include_builtins, embedded);
         if let Some(mut response) = self.cache.get(store.root(), &key) {
             response.opening = request.document.opening;
             response.revision = request.document.revision;
@@ -237,12 +252,26 @@ impl PreviewSyntax {
         }
         let mut response = SyntaxResponse::empty(&request.document, SyntaxStatus::Unavailable);
         let mut failure = None;
-        let deadline = Instant::now() + PREPARE_TIMEOUT;
         // Parser identities are host-generated, so untrusted caller IDs cannot alias cached parse trees.
         let mut document = request.document.clone();
-        document.opening = id;
+        self.opening = self.opening.wrapping_add(1);
+        document.opening = self.opening;
         document.revision = 0;
-        for provider in providers {
+        for provider in providers.iter().filter(|provider| {
+            provider
+                .record
+                .release
+                .manifest
+                .modules
+                .iter()
+                .any(|module| {
+                    module.id == provider.module
+                        && module.accepts_filetype(
+                            request.document.path.as_deref(),
+                            request.filetype.as_deref(),
+                        )
+                })
+        }) {
             if reply.is_closed() {
                 return response;
             }
@@ -253,17 +282,17 @@ impl PreviewSyntax {
             );
             let mut parser = std::mem::take(&mut self.parser);
             let result = self.provider(
-                &mut id,
+                id,
                 store,
                 &mut parser,
-                provider,
+                provider.clone(),
                 &document,
                 request.filetype.clone(),
                 deadline,
                 reply,
             );
             self.parser = parser;
-            if self.close(&mut id).is_err()
+            if self.close(id).is_err()
                 || self
                     .worker
                     .as_ref()
@@ -284,19 +313,23 @@ impl PreviewSyntax {
             }
         }
         if include_builtins && response.status != SyntaxStatus::Ready && !reply.is_closed() {
-            let markdown = request.filetype.as_deref().map_or_else(
-                || {
-                    document
-                        .path
-                        .as_deref()
-                        .is_some_and(crate::syntax::markdown::is_markdown)
-                },
-                |t| matches!(t, "markdown" | "md"),
-            );
-            if markdown {
+            if markdown::matches(&request) {
                 response.highlights = crate::syntax::markdown::parse(&document.text).spans;
                 response.provider = Some("builtin:markdown".into());
                 response.status = SyntaxStatus::Ready;
+                if embedded
+                    && self.markdown_fences(
+                        id,
+                        store,
+                        providers,
+                        &request,
+                        reply,
+                        deadline,
+                        &mut response,
+                    )
+                {
+                    failure = Some("Some fenced code could not be highlighted".into());
+                }
             } else if let Some(grammar) = crate::plugins::session::builtin_syntax_grammar(
                 document.path.as_deref(),
                 request.filetype.as_deref(),
@@ -304,7 +337,7 @@ impl PreviewSyntax {
                 match self
                     .parser
                     .parse(
-                        id,
+                        *id,
                         grammar.into(),
                         document.clone(),
                         Some(nanobug_plugin_sdk::language::HIGHLIGHT_QUERY_PREFIX.into()),

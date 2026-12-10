@@ -6,6 +6,202 @@ use nanobug::plugins::session::Options;
 use std::{fs, time::Duration};
 
 #[test]
+#[ignore = "requires Windows DirectWrite/DirectX and the real Rust plugin ZIP"]
+fn native_markdown_fence_colors_refresh_in_source_and_preview() -> Result<()> {
+    use crate::ui::theme::{ThemeComponent, style, syntax_color};
+    use nanobug::plugins::{package::InstallStore, session::Action};
+    use nanobug_plugin_sdk::language::SyntaxKind;
+    use std::{path::PathBuf, time::Instant};
+
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("workspace");
+    fs::create_dir(&project)?;
+    let path = project.join("README.md");
+    let source = "# 中文\n\n```rs\nfn sample() {\n\tlet greeting = \"中文\";\n}\n```\n\n> ```rust\n> fn quoted() {}\n> ```\n";
+    fs::write(&path, source)?;
+    let profile = temp.path().join("profile");
+    let store = InstallStore::new(profile.clone());
+    let archive =
+        PathBuf::from(std::env::var_os("NANOBUG_RUST_PLUGIN_ZIP").expect("Rust plugin ZIP"));
+    let prepared = store.prepare(&archive)?;
+    let grants = prepared.release.manifest.permissions.clone();
+    let record = store.install(prepared, &grants)?;
+    let namespace = record.release.manifest.identity().namespace();
+    let options = Options::take(
+        &mut vec!["--plugin-profile".into(), profile.into_os_string()],
+        &project,
+    )?;
+    native_test::run_async_visible(
+        project,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _keep = temp;
+            app.update(|app| {
+                handle.update(app, |ws, window, cx| {
+                    ws.open(path, window, cx);
+                    ws.sync(window, cx);
+                })
+            })?;
+            for phase in 0..5 {
+                if phase > 0 {
+                    app.update(|app| {
+                        handle.update(app, |ws, window, cx| -> Result<()> {
+                            if phase == 1 {
+                                ws.projects.active_mut().editor.edit(|vim, _| {
+                                    let offset = vim.doc.text.find("\"中文\"").unwrap();
+                                    vim.doc.replace(
+                                        offset..offset + "\"中文\"".len(),
+                                        "12345",
+                                        true,
+                                    );
+                                    nanobug::vim::Action::None
+                                });
+                            } else if phase < 4 {
+                                ws.plugins
+                                    .session
+                                    .as_ref()
+                                    .unwrap()
+                                    .send(Action::SetEnabled(namespace.clone(), phase == 3))?;
+                                if phase == 2 {
+                                    ws.projects.active_mut().editor.edit(|vim, _| {
+                                        let offset = vim.doc.text.find("12345").unwrap();
+                                        vim.doc.replace(offset..offset + 5, "\"fallback\"", true);
+                                        nanobug::vim::Action::None
+                                    });
+                                }
+                            } else {
+                                // Cross both the ordinary plugin snapshot and background preview thresholds.
+                                ws.projects.active_mut().editor.edit(|vim, _| {
+                                    let end = vim.doc.text.len();
+                                    vim.doc.replace(
+                                        end..end,
+                                        &format!("\n<!--{}-->\n", "x".repeat(130 * 1024)),
+                                        true,
+                                    );
+                                    nanobug::vim::Action::None
+                                });
+                            }
+                            ws.sync(window, cx);
+                            Ok(())
+                        })
+                    })??;
+                }
+                let deadline = Instant::now() + Duration::from_secs(20);
+                loop {
+                    app.background_executor()
+                        .timer(Duration::from_millis(25))
+                        .await;
+                    let ready = app.update(|app| {
+                        handle.update(app, |ws, _, cx| -> Result<bool> {
+                            let editor = &ws.projects.active().editor;
+                            let doc = &editor.vim().doc;
+                            let target = doc.text.find("fn sample").unwrap();
+                            let view = ws.plugins.session.as_ref().unwrap().view();
+                            let syntax = view
+                                .builtin_syntax
+                                .values()
+                                .find(|data| data.version == (doc.opening, doc.revision));
+                            if ws.markdown_cache.displayed_version()
+                                != Some((doc.opening, doc.revision))
+                                || !ws
+                                    .editor_panels
+                                    .text
+                                    .read(cx)
+                                    .presented_document()
+                                    .is_some_and(|stamp| {
+                                        (stamp.opening, stamp.revision)
+                                            == (doc.opening, doc.revision)
+                                            && stamp.syntax > 0
+                                    })
+                            {
+                                return Ok(false);
+                            }
+                            let keyword = syntax.is_some_and(|data| {
+                                data.highlights.iter().any(|span| {
+                                    span.kind == SyntaxKind::Keyword && span.range.start == target
+                                })
+                            });
+                            let theme = style(cx).for_component(ThemeComponent::Editor);
+                            let keyword_color = Some(
+                                gpui::rgb(theme.foreground(syntax_color(SyntaxKind::Keyword)))
+                                    .into(),
+                            );
+                            let preview = ws.markdown_cache.foreground_of("fn sample");
+                            if phase == 2 {
+                                // Rust has a built-in fallback; disabling its plugin must still color the new revision.
+                                if !view.installed.iter().any(|record| {
+                                    record.release.manifest.identity().namespace() == namespace
+                                        && !record.enabled
+                                }) {
+                                    return Ok(false);
+                                }
+                            }
+                            if !keyword
+                                || preview != keyword_color
+                                || ws.markdown_cache.foreground_of("fn quoted") != keyword_color
+                            {
+                                return Ok(false);
+                            }
+                            let (needle, kind) = match phase {
+                                0 => ("\"中文\"", SyntaxKind::String),
+                                1 => ("12345", SyntaxKind::Number),
+                                _ => ("\"fallback\"", SyntaxKind::String),
+                            };
+                            let expected =
+                                Some(gpui::rgb(theme.foreground(syntax_color(kind))).into());
+                            ensure!(
+                                view.language_servers.is_empty(),
+                                "fenced syntax started an LSP"
+                            );
+                            ensure!(
+                                view.background_tools.is_empty(),
+                                "fenced syntax started a project tool"
+                            );
+                            Ok(ws.markdown_cache.foreground_of(needle) == expected)
+                        })
+                    })??;
+                    if ready {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        let details = app.update(|app| {
+                            handle.update(app, |ws, _, _| {
+                                let view = ws.plugins.session.as_ref().unwrap().view();
+                                format!(
+                                    "source={:?}; preview={:?}/{:?}/{:?}; installed={:?}",
+                                    view.builtin_syntax
+                                        .values()
+                                        .map(|data| (&data.version, &data.highlights))
+                                        .collect::<Vec<_>>(),
+                                    ws.markdown_cache.foreground_of("fn sample"),
+                                    ws.markdown_cache.foreground_of("fn quoted"),
+                                    ws.markdown_cache.foreground_of("\"fallback\""),
+                                    view.installed
+                                        .iter()
+                                        .map(|record| (&record.release.manifest.id, record.enabled))
+                                        .collect::<Vec<_>>()
+                                )
+                            })
+                        })?;
+                        anyhow::bail!(
+                            "Markdown colors did not converge in phase {phase}: {details}"
+                        );
+                    }
+                }
+                if phase == 0
+                    && let Some(path) = std::env::var_os("NANOBUG_MARKDOWN_SYNTAX_EVIDENCE")
+                {
+                    app.update_window(handle.into(), |_, window, _| window.render_to_image())??
+                        .save(path)?;
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
 #[ignore = "requires Windows DirectWrite and DirectX"]
 fn native_large_markdown_prepares_latest_revision_without_followup_input() -> Result<()> {
     use gpui::size;
@@ -73,18 +269,17 @@ fn native_large_markdown_prepares_latest_revision_without_followup_input() -> Re
                         app.background_executor()
                             .timer(Duration::from_millis(20))
                             .await;
-                        let (preview_version, source_stamp) = app.update(|app| {
-                            handle.update(app, |ws, _, cx| {
-                                (
-                                    ws.markdown_cache.displayed_version(),
-                                    ws.editor_panels
-                                        .text
-                                        .read(cx)
-                                        .presented_document()
-                                        .map(|stamp| (stamp.opening, stamp.revision, stamp.syntax)),
-                                )
-                            })
-                        })?;
+                        let (preview_version, source_stamp) =
+                            app.update(|app| {
+                                handle.update(app, |ws, _, cx| {
+                                    (
+                                        ws.markdown_cache.displayed_version(),
+                                        ws.editor_panels.text.read(cx).presented_document().map(
+                                            |stamp| (stamp.opening, stamp.revision, stamp.syntax),
+                                        ),
+                                    )
+                                })
+                            })?;
                         let ready = preview_version == Some(expected)
                             && source_stamp.is_some_and(|(opening, revision, syntax)| {
                                 syntax > 0 && (opening, revision) == expected
@@ -122,23 +317,39 @@ fn native_large_markdown_prepares_latest_revision_without_followup_input() -> Re
             eprintln!(
                 "LARGE_MARKDOWN_LOCAL_SYNC_MS={samples:?}; background parse/layout excluded, not pixel latency"
             );
-            ensure!(samples.iter().all(|ms| *ms < 250.),
-                "local Markdown edits stalled the UI thread: {samples:?}");
+            ensure!(
+                samples.iter().all(|ms| *ms < 250.),
+                "local Markdown edits stalled the UI thread: {samples:?}"
+            );
             // Visit distant pages and reverse direction through the actual smooth-scroll path.
             // Complete source navigation stays available while published native glyphs stay bounded.
             for target in [40_000, 90_000, 10_000, usize::MAX, 0] {
-                app.update(|app| handle.update(app, |ws, window, cx| {
-                    ws.scroll_markdown_preview(nanobug::animation::scroll::ScrollInput::Position(target), window, cx);
-                }))?;
-                app.background_executor().timer(Duration::from_millis(250)).await;
-                app.update(|app| handle.update(app, |ws, _, _| -> Result<()> {
-                    let bytes = ws.markdown_cache.displayed_bytes()
-                        .ok_or_else(|| anyhow::anyhow!("preview disappeared on scroll"))?;
-                    ensure!(bytes > 0 && bytes < 2 * 1024 * 1024,
-                        "preview published unbounded glyph data: {bytes}");
-                    ensure!(ws.markdown_cache.take_error().is_none());
-                    Ok(())
-                }))??;
+                app.update(|app| {
+                    handle.update(app, |ws, window, cx| {
+                        ws.scroll_markdown_preview(
+                            nanobug::animation::scroll::ScrollInput::Position(target),
+                            window,
+                            cx,
+                        );
+                    })
+                })?;
+                app.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                app.update(|app| {
+                    handle.update(app, |ws, _, _| -> Result<()> {
+                        let bytes = ws
+                            .markdown_cache
+                            .displayed_bytes()
+                            .ok_or_else(|| anyhow::anyhow!("preview disappeared on scroll"))?;
+                        ensure!(
+                            bytes > 0 && bytes < 2 * 1024 * 1024,
+                            "preview published unbounded glyph data: {bytes}"
+                        );
+                        ensure!(ws.markdown_cache.take_error().is_none());
+                        Ok(())
+                    })
+                })??;
             }
             app.update(|app| {
                 handle.update(app, |ws, window, cx| {

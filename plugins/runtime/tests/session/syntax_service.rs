@@ -86,6 +86,95 @@ fn syntax_installed_provider_is_callable_without_project_and_invalidates_when_di
 }
 
 #[test]
+fn syntax_markdown_fences_use_installed_provider_and_refresh() {
+    use nanobug_plugin_sdk::language::SyntaxKind;
+
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let archive = temp.path().join("syntax.zip");
+    bundle_guest(
+        &archive,
+        "name='Fence Syntax'\nid='fence-syntax'\nversion='1.0.0'\npermissions=['read_document']\n\
+         [engines]\nnanobug='^0.1.1'\n[[modules]]\nid='workspace'\nwasm='main.wasm'\nrule='detect.js'\n\
+         provides=['syntax']\ndocument_extensions=['nbx']\ndocument_filetypes=['fixture']\n",
+        "false",
+        r#"{"document_features":{"highlights":[{"range":{"start":0,"end":5},"kind":"keyword"}],"folds":[],"symbols":[]}}"#,
+        false,
+    );
+    let namespace = install(&editor, archive, "1.0.0");
+    // UTF-8 prefixes, quote markers and CRLF must never shift colors into Markdown delimiters.
+    let source = "中文\n\n```fixture\nhello world\n```\n\n> ```fixture\r\n> hello 二\r\n> ```\r\n\n```unknown\nhello fallback\n```\n";
+    let result = highlight(&editor, "guide.md", source);
+    assert_eq!(result.status, SyntaxStatus::Ready, "{:?}", result.message);
+    for text in ["hello world", "hello 二"] {
+        let start = source.find(text).unwrap();
+        assert!(
+            result.highlights.iter().any(|span| {
+                span.kind == SyntaxKind::Keyword
+                    && span.range.start == start
+                    && span.range.end == start + 5
+            }),
+            "missing fenced keyword at {start}: {:?}",
+            result.highlights
+        );
+    }
+    let unknown = source.find("hello fallback").unwrap();
+    assert!(
+        !result
+            .highlights
+            .iter()
+            .any(|span| span.kind == SyntaxKind::Keyword && span.range.start == unknown)
+    );
+    let edited = format!("新的一行\n{source}");
+    let updated = highlight(&editor, "guide.md", &edited);
+    assert!(
+        updated
+            .highlights
+            .iter()
+            .any(|span| span.kind == SyntaxKind::Keyword
+                && span.range.start == edited.find("hello world").unwrap())
+    );
+    assert!(
+        editor.view().modules.is_empty(),
+        "fences must not activate project modules"
+    );
+    editor
+        .send(Action::SetEnabled(namespace.clone(), false))
+        .unwrap();
+    wait(&editor, |view| {
+        view.installed
+            .iter()
+            .any(|r| r.release.manifest.identity().namespace() == namespace && !r.enabled)
+    });
+    let disabled = highlight(&editor, "guide.md", source);
+    assert_eq!(disabled.status, SyntaxStatus::Ready);
+    assert!(
+        !disabled
+            .highlights
+            .iter()
+            .any(|span| span.kind == SyntaxKind::Keyword)
+    );
+    assert!(
+        disabled
+            .highlights
+            .iter()
+            .any(|span| span.kind == SyntaxKind::MarkupCodeBlock)
+    );
+    editor
+        .send(Action::SetEnabled(namespace.clone(), true))
+        .unwrap();
+    wait(&editor, |view| {
+        view.installed
+            .iter()
+            .any(|r| r.release.manifest.identity().namespace() == namespace && r.enabled)
+    });
+    assert_eq!(
+        highlight(&editor, "guide.md", source).highlights,
+        result.highlights
+    );
+}
+
+#[test]
 fn syntax_builtin_large_source_reaches_tail_and_cache_preserves_version() {
     let temp = tempfile::tempdir().unwrap();
     let editor = session(&temp.path().join("profile"), false);

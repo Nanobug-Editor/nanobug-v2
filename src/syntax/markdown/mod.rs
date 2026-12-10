@@ -1,5 +1,7 @@
 //! Shared Markdown source parsing for editor views, plugin previews and syntax requests.
+mod code_blocks;
 mod folds;
+pub use code_blocks::{CodeBlock, code_blocks, code_extension};
 use folds::SourceFolds;
 use nanobug_plugin_sdk::language::{ByteRange, Highlight, SyntaxKind};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};

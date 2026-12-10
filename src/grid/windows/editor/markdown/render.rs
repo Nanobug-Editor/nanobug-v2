@@ -9,6 +9,7 @@ use super::parser::{
     AlignedText, Alignment, Block, ImageSize, ImageWidth, Inline, InlineStyle, LocatedBlock,
     Markdown,
 };
+use super::code::CodeSyntax;
 use crate::ui::{
     backdrop::BackdropRaster,
     text::chinese_base,
@@ -51,15 +52,23 @@ pub(in crate::grid::windows::editor) struct PreviewLayout {
 }
 
 impl PreviewLayout {
+    /// Inspect the actual shaped run containing `needle` in native rendering acceptance tests.
+    #[cfg(test)]
+    pub(super) fn foreground_of(&self, needle: &str) -> Option<Hsla> {
+        self.text.iter().find_map(|line| text_foreground(&line.line.text, &line.styles, needle))
+            .or_else(|| self.deferred.iter().find_map(|line| line.foreground_of(needle)))
+    }
     /// Shape `markdown` at the pane's `width` and user font size using `window` and `cx`.
     /// In `split` mode, leave one Chinese character of space inside the pane beyond the divider column.
     /// Resolve relative images from `document_path` and load remote images asynchronously.
+    /// `syntax` supplies source-mapped code colors for this exact Markdown revision.
     pub(super) fn new(
         markdown: &Markdown,
         width: Pixels,
         split: bool,
         font_size: f32,
         document_path: Option<&Path>,
+        syntax: CodeSyntax,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
@@ -82,6 +91,7 @@ impl PreviewLayout {
             theme,
             &system,
             Some(&mut lookup),
+            syntax,
         )
     }
 
@@ -92,13 +102,13 @@ impl PreviewLayout {
     }
 
     /// Prepare a complete immutable layout on a worker with its own shaper cache.
-    pub(super) fn prepared(markdown: &Markdown, key: &super::LayoutKey, system: &WindowTextSystem, images: HashMap<String, ImageState>) -> Self {
+    pub(super) fn prepared(markdown: &Markdown, key: &super::LayoutKey, system: &WindowTextSystem, images: HashMap<String, ImageState>, syntax: CodeSyntax) -> Self {
         let em = px(key.font_size);
         let padding = (em * 1.5).min(key.width * 0.10);
         let inset = key.split.then(|| system.advance(system.resolve_font(&GRID_CHINESE_FONT), em, '中').map_or(em, |size| size.width));
         let mut lookup = |url: &str| images.get(url).cloned().unwrap_or(ImageState::Failed);
         Self::shape_index(markdown, Column::preview(key.width, em, padding, inset), padding, em,
-            key.style.for_component(ThemeComponent::Editor), system, Some(&mut lookup), true)
+            key.style.for_component(ThemeComponent::Editor), system, Some(&mut lookup), true, syntax)
     }
 
     /// Conservatively account retained geometry, text and links; raster bytes belong to ImageCache.
@@ -136,26 +146,28 @@ impl PreviewLayout {
             theme,
             window.text_system(),
             None,
+            CodeSyntax::default(),
         )
     }
 
     /// Retain geometry for `markdown` using `column`, vertical `padding`, font size `em`,
     /// the `theme`, the text `system`, and any `images` available to this view.
     fn shape<'a>(
-        markdown: &Markdown,
+        markdown: &'a Markdown,
         column: Column,
         padding: Pixels,
         em: Pixels,
         theme: Style,
         system: &'a WindowTextSystem,
         images: Option<&'a mut dyn FnMut(&str) -> ImageState>,
+        syntax: CodeSyntax,
     ) -> Self {
-        Self::shape_index(markdown, column, padding, em, theme, system, images, false)
+        Self::shape_index(markdown, column, padding, em, theme, system, images, false, syntax)
     }
 
     /// Measure the full scroll geometry off-thread; large previews discard native glyphs as they go.
     fn shape_index<'a>(
-        markdown: &Markdown,
+        markdown: &'a Markdown,
         column: Column,
         padding: Pixels,
         em: Pixels,
@@ -163,6 +175,7 @@ impl PreviewLayout {
         system: &'a WindowTextSystem,
         images: Option<&'a mut dyn FnMut(&str) -> ImageState>,
         deferred: bool,
+        syntax: CodeSyntax,
     ) -> Self {
         let mut builder = LayoutBuilder {
             shapes: Self {
@@ -182,6 +195,9 @@ impl PreviewLayout {
             font: theme.font.descriptor(),
             em,
             images,
+            code_blocks: &markdown.code_blocks,
+            syntax,
+            theme,
         };
         let bottom = builder.blocks(&markdown.blocks, column, padding, builder.colors.body);
         builder.shapes.height = bottom + padding;
@@ -388,6 +404,14 @@ impl PreviewLayout {
         .h(viewport.size.height)
         .into_any_element()
     }
+}
+
+/// Find the paint color at `needle` in shaped `text` and its consecutive native `runs`.
+#[cfg(test)]
+fn text_foreground(text: &str, runs: &[TextRun], needle: &str) -> Option<Hsla> {
+    let offset = text.find(needle)?;
+    let mut end = 0;
+    runs.iter().find(|run| { end += run.len; offset < end }).map(|run| run.color)
 }
 
 /// Horizontal constraints shared by blocks and table cells.
@@ -776,6 +800,12 @@ struct LayoutBuilder<'a> {
     em: Pixels,
     /// Resources for file previews that can resolve image references.
     images: Option<&'a mut dyn FnMut(&str) -> ImageState>,
+    /// Original fence coordinates for this parsed Markdown revision.
+    code_blocks: &'a std::collections::BTreeMap<usize, nanobug::syntax::markdown::CodeBlock>,
+    /// Matching source colors and resolved syntax style overrides.
+    syntax: CodeSyntax,
+    /// Component palette for language kinds without explicit overrides.
+    theme: Style,
 }
 
 impl LayoutBuilder<'_> {
@@ -814,14 +844,14 @@ impl LayoutBuilder<'_> {
             if !anchors_only {
                 self.mark_source(*source_row, y);
             }
-            y = self.block(block, column, y, foreground);
+            y = self.block(block, *source_row, column, y, foreground);
             after_content |= !anchors_only;
         }
         y
     }
 
-    /// Lay out `block` in `column` at `y`, inheriting the surrounding text `foreground`.
-    fn block(&mut self, block: &Block, column: Column, y: Pixels, foreground: Hsla) -> Pixels {
+    /// Lay out `block` from `source_row` in `column` at `y`, inheriting text `foreground`.
+    fn block(&mut self, block: &Block, source_row: Option<usize>, column: Column, y: Pixels, foreground: Hsla) -> Pixels {
         let body = Typography::body(self.em, foreground);
         match block {
             Block::Heading {
@@ -865,7 +895,7 @@ impl LayoutBuilder<'_> {
                 content,
                 alignment,
                 line_sources,
-            } => self.code(content, line_sources, column, y, body.aligned(*alignment)),
+            } => self.code(content, source_row, line_sources, column, y, body.aligned(*alignment)),
             Block::Quote(blocks) => {
                 let inset = self.em.min(column.width * 0.25);
                 let bottom = self
@@ -897,9 +927,11 @@ impl LayoutBuilder<'_> {
     }
 
     /// Paint `code` in `column` at `y` using `type_style`, recording the actual `line_sources`.
+    /// `source_row` locates its fence mapping; raw HTML pre blocks keep their ordinary ink.
     fn code(
         &mut self,
         code: &str,
+        source_row: Option<usize>,
         line_sources: &[Option<usize>],
         column: Column,
         y: Pixels,
@@ -908,27 +940,60 @@ impl LayoutBuilder<'_> {
         let side_pad = self.em.min(column.width * 0.16);
         let top_pad = self.em * 0.75;
         let text_column = column.inset(side_pad, side_pad);
-        let plain = InlineStyle::default();
+        let spans = source_row.and_then(|row| self.code_blocks.get(&row))
+            .filter(|block| block.text == code)
+            .zip(self.syntax.document.as_ref())
+            .map(|(block, data)| block.code_highlights(&data.highlights))
+            .unwrap_or_default();
+        let spans: Vec<_> = spans.into_iter().filter(|span| span.kind != nanobug_plugin_sdk::language::SyntaxKind::MarkupCodeBlock).collect();
         let mut bottom = y + top_pad;
-        let mut lines = code.lines().peekable();
+        let mut lines = code.split_inclusive('\n').peekable();
         if lines.peek().is_none() {
             bottom += type_style.line_height;
         }
-        for (index, line) in lines.enumerate() {
+        let mut offset = 0;
+        for (index, raw) in lines.enumerate() {
+            let line = raw.strip_suffix('\n').unwrap_or(raw);
+            let line = line.strip_suffix('\r').unwrap_or(line);
             self.mark_source(line_sources.get(index).copied().flatten(), bottom);
             let mut shaped = InlineLine::default();
-            self.append(
-                &mut shaped,
-                &expand_code_tabs(line),
-                &plain,
-                type_style,
-                false,
-            );
+            let mut column = 0;
+            let end = offset + line.len();
+            let mut at = offset;
+            let first = spans.partition_point(|span| span.range.end <= offset);
+            for span in spans[first..].iter().take_while(|span| span.range.start < end) {
+                let start = span.range.start.max(offset);
+                let stop = span.range.end.min(end);
+                self.append_code(&mut shaped, &code[at..start], &mut column, type_style, None);
+                self.append_code(&mut shaped, &code[start..stop], &mut column, type_style, Some(*span));
+                at = stop;
+            }
+            self.append_code(&mut shaped, &code[at..end], &mut column, type_style, None);
+            offset += raw.len();
             bottom = self.shape(shaped, text_column, bottom, type_style);
         }
         bottom += top_pad;
         self.decoration(column, y, bottom, self.colors.shade, px(6.));
         bottom
+    }
+
+    /// Append code `text` to `line` using `typography` and optional semantic `span`.
+    /// The shared `column` preserves tab stops across colored fragments of the same physical line.
+    fn append_code(&self, line: &mut InlineLine, text: &str, column: &mut usize,
+        mut typography: Typography, span: Option<nanobug_plugin_sdk::language::Highlight>) {
+        let style = span.map(|span| self.syntax.style(span, self.theme));
+        let attributes = style.map(|style| style.attributes).unwrap_or_default();
+        if let Some(color) = style.and_then(|style| style.foreground) { typography.foreground = rgb(color).into(); }
+        let inline = InlineStyle { bold: attributes.bold, italic: attributes.italic,
+            strike: attributes.strikethrough, ..Default::default() };
+        let first = line.runs.len();
+        self.append(line, &expand_code_tabs_at(text, column), &inline, typography, false);
+        if attributes.underline || attributes.undercurl {
+            for run in &mut line.runs[first..] {
+                run.underline = Some(UnderlineStyle { thickness: (self.em * 0.06).max(px(1.)),
+                    color: style.and_then(|style| style.special).map(|color| rgb(color).into()), wavy: attributes.undercurl });
+            }
+        }
     }
 
     /// Draw one marker per item and align its recursively rendered blocks with a hanging indent.
@@ -1414,18 +1479,17 @@ fn inline_columns(inline: &Inline) -> usize {
     }
 }
 
-/// Expand code tabs to common four-column stops before passing the line to the native shaper.
-fn expand_code_tabs(text: &str) -> String {
-    let mut column = 0;
+/// Expand a code fragment using the `column` already occupied by preceding styled fragments.
+fn expand_code_tabs_at(text: &str, column: &mut usize) -> String {
     let mut expanded = String::with_capacity(text.len());
     for ch in text.chars() {
         if ch == '\t' {
-            let count = 4 - column % 4;
+            let count = 4 - *column % 4;
             expanded.extend(std::iter::repeat_n(' ', count));
-            column += count;
+            *column += count;
         } else {
             expanded.push(ch);
-            column += ch.width().unwrap_or(0);
+            *column += ch.width().unwrap_or(0);
         }
     }
     expanded

@@ -17,6 +17,7 @@ pub(super) fn key(
     request: &SyntaxRequest,
     providers: &[ProviderInput],
     include_builtins: bool,
+    embedded: bool,
 ) -> String {
     let mut hash = Sha256::new();
     hash.update(b"nanobug-syntax-v2");
@@ -24,6 +25,8 @@ pub(super) fn key(
     static RULES: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
         let mut h = Sha256::new();
         h.update(include_bytes!("../../../../syntax/markdown/mod.rs"));
+        h.update(include_bytes!("../../../../syntax/markdown/code_blocks.rs"));
+        h.update(include_bytes!("markdown.rs"));
         h.update(include_bytes!(
             "../../../../../plugins/runtime/src/syntax/highlight.rs"
         ));
@@ -32,6 +35,7 @@ pub(super) fn key(
     });
     hash.update(*RULES);
     hash.update([u8::from(include_builtins)]);
+    hash.update([u8::from(embedded)]);
     hash.update(serde_json::to_vec(&(&request.document.path, &request.filetype)).unwrap());
     hash.update(request.document.text.as_bytes());
     for provider in providers {

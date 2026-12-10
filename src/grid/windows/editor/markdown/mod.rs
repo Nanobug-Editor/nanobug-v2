@@ -4,6 +4,7 @@ use crate::ui::components::grid_view::GridView;
 
 
 mod parser;
+mod code;
 mod render;
 mod source;
 pub(super) use source::BACKGROUND_BYTES;
@@ -101,6 +102,10 @@ struct LayoutKey {
     foreground: u32,
     /// Last settled remote image state represented by this layout.
     image_revision: u64,
+    /// Async lexical completion invalidates colors even when source bytes remain unchanged.
+    syntax_generation: u64,
+    /// Resolved source-editor styles invalidate preview colors after theme/Ex changes.
+    syntax_styles: Arc<[Option<nanobug::vim::HighlightStyle>]>,
 }
 
 /// Retain parsed blocks across zoom, appearance and window-width changes.
@@ -117,6 +122,11 @@ pub(in crate::grid) struct MarkdownCache {
 }
 
 impl MarkdownCache {
+    /// Observe preview ink through its retained native drawing in workspace acceptance tests.
+    #[cfg(test)]
+    pub(in crate::grid) fn foreground_of(&self, needle: &str) -> Option<gpui::Hsla> {
+        self.layout.as_ref()?.1.foreground_of(needle)
+    }
     pub(in crate::grid) fn take_error(&self) -> Option<String> { self.publication.borrow_mut().take_error() }
     /// Release closed/hidden preview resources and invalidate any weak asynchronous recipient.
     pub(in crate::grid) fn clear(&mut self) {
@@ -184,6 +194,7 @@ impl MarkdownSnippet {
                 }],
                 source_rows: text.lines().count(),
                 image_urls: Vec::new(),
+                code_blocks: Default::default(),
             },
             text,
             layout: RefCell::new(None),
@@ -448,6 +459,8 @@ impl EditorWindow {
                 .for_component(crate::ui::theme::ThemeComponent::Editor)
                 .foreground(crate::ui::theme::TEXT),
             image_revision: render::image_revision(doc.path.as_deref(), cx),
+            syntax_generation: buffer.syntax_generation,
+            syntax_styles: self.register.input_mappings().syntax_styles(),
         };
         let reflow = cache.layout.as_ref().is_none_or(|(old, _)| *old != key);
         if reflow {
@@ -461,9 +474,13 @@ impl EditorWindow {
                 } else { Some((key.document, Arc::new(parser::parse(&doc.text)))) };
             }
             if let Some((_, blocks)) = &cache.parsed {
+                let syntax = code::CodeSyntax {
+                    document: buffer.syntax_layers[0].as_ref().filter(|data| data.version == key.document && Some(&data.path) == doc.path.as_ref()).cloned(),
+                    styles: key.syntax_styles.clone(),
+                };
                 let prepared = if doc.text.len() >= source::BACKGROUND_BYTES {
-                    cache.pending.prepare(key.clone(), blocks.clone(), window, cx)
-                } else { Some(PreviewLayout::new(blocks, key.width, key.split, key.font_size, key.path.as_deref(), window, cx)) };
+                    cache.pending.prepare(key.clone(), blocks.clone(), syntax, window, cx)
+                } else { Some(PreviewLayout::new(blocks, key.width, key.split, key.font_size, key.path.as_deref(), syntax, window, cx)) };
                 if let Some(layout) = prepared { cache.layout = Some((key, Rc::new(layout))); }
             }
         }
