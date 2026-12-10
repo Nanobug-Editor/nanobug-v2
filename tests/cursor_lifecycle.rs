@@ -4,6 +4,50 @@ use nanobug::animation::{
     scroll::GridScroll,
 };
 
+/// Native startup can publish a temporary distant origin before the real client bounds arrive.
+#[test]
+fn distant_initial_cursor_origin_keeps_outlines_and_afterimages_finite() {
+    for effect in [
+        Effect::Fluid,
+        Effect::Elastic,
+        Effect::Afterglow,
+        Effect::Ripple,
+    ] {
+        let mut cursor = CursorMotion::default();
+        cursor.set_effect(effect);
+        cursor.retarget_caret(
+            Geometry::new(-715_827_600., 50., 9.33, 21.33),
+            0.,
+            9.33,
+            true,
+        );
+        cursor.set_visible(true, 0.);
+        cursor.retarget_caret(Geometry::new(54., 479., 3., 21.33), 0.01, 9.33, false);
+        for frame in 1..=240 {
+            cursor.advance(0.01 + frame as f64 / 120.);
+            let finite = |point: Vec2| point.x.is_finite() && point.y.is_finite();
+            assert!(
+                cursor.outline().into_iter().all(finite),
+                "{effect:?} outline at frame {frame}"
+            );
+            assert!(
+                cursor.fluid_outline().into_iter().all(|curve| {
+                    [curve.start, curve.control_a, curve.control_b, curve.end]
+                        .into_iter()
+                        .all(finite)
+                }),
+                "{effect:?} curve at frame {frame}"
+            );
+            assert!(
+                cursor
+                    .ghosts()
+                    .all(|(outline, _)| outline.into_iter().all(finite)),
+                "{effect:?} afterimage at frame {frame}"
+            );
+        }
+    }
+}
+
 /// Idle layers share a stage, wake after a delay, and reset together on input.
 #[test]
 fn idle_effects_combine_and_restart() {

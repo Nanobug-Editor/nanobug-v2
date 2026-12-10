@@ -632,20 +632,22 @@ impl CursorMotion {
     }
     /// Bias the trail vector toward the most delayed springs while blending direction continuously.
     fn movement_pull(&self) -> Vec2 {
-        let mut drag = Vec2::default();
-        let mut total_weight = 0.;
+        // Distant startup coordinates can overflow f32's fifth-power weighted sum before
+        // normalization, even though the final average fits the original pixel coordinates.
+        let (mut drag_x, mut drag_y, mut total_weight) = (0_f64, 0_f64, 0_f64);
         for (corner, anchor) in self.trail_corners().into_iter().zip(self.head().corners()) {
-            let lag = Vec2::new(corner.x - anchor.x, corner.y - anchor.y);
-            let weight = (lag.x * lag.x + lag.y * lag.y).powi(2);
-            drag.x += lag.x * weight;
-            drag.y += lag.y * weight;
+            let lag_x = f64::from(corner.x) - f64::from(anchor.x);
+            let lag_y = f64::from(corner.y) - f64::from(anchor.y);
+            let weight = (lag_x * lag_x + lag_y * lag_y).powi(2);
+            drag_x += lag_x * weight;
+            drag_y += lag_y * weight;
             total_weight += weight;
         }
-        if total_weight > f32::EPSILON {
-            drag.x /= total_weight;
-            drag.y /= total_weight;
+        if total_weight > f64::from(f32::EPSILON) {
+            drag_x /= total_weight;
+            drag_y /= total_weight;
         }
-        drag
+        Vec2::new(drag_x as f32, drag_y as f32)
     }
 
     /// Apply viewport drag and movement lag to the same trailing vertex.
