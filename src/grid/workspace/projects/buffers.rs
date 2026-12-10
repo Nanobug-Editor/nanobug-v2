@@ -48,30 +48,26 @@ impl Project {
         if let Some(entry) = self.detached_buffers.get_mut(&number) { entry.view.vim.doc.relocate(path.to_owned()); }
     }
 
-    /// Attach installation `store` to visible, inactive and unloaded Session buffers.
+    /// Attach `store` to retained Session buffers and return their initial history writes.
     pub(in crate::grid::workspace) fn attach_file_history(
         &mut self,
         store: std::sync::Arc<nanobug::file_history::HistoryStore>,
-    ) {
+    ) -> Vec<nanobug::document::HistoryBaseline> {
         let scope = self.manager.as_ref().map(|_| self.root.clone());
-        self.editor
+        let mut baselines = self
+            .editor
             .attach_file_history(store.clone(), scope.clone());
         for editor in self.inactive_editors.values_mut() {
-            editor.attach_file_history(store.clone(), scope.clone());
+            baselines.extend(editor.attach_file_history(store.clone(), scope.clone()));
         }
         for buffer in self.detached_buffers.values_mut() {
             if buffer.view.supports_shared_view() {
-                if let Some(scope) = &scope {
-                    buffer
-                        .view
-                        .vim
-                        .doc
-                        .attach_history(store.clone(), scope.clone());
-                } else {
-                    buffer.view.vim.doc.attach_standalone_history(store.clone());
-                }
+                baselines.extend(
+                    buffer.view.vim.doc.attach_history_deferred(store.clone(), scope.clone()),
+                );
             }
         }
+        baselines
     }
 
     /// Consume one failure from any retained file buffer for a passive workspace toast.

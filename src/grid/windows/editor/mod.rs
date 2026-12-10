@@ -89,6 +89,8 @@ pub(in crate::grid) struct EditorWindow {
         std::sync::Arc<nanobug::file_history::HistoryStore>,
         Option<std::path::PathBuf>,
     )>,
+    /// Initial revisions awaiting the workspace's background history writer.
+    history_baselines: Vec<nanobug::document::HistoryBaseline>,
 }
 
 impl EditorWindow {
@@ -135,6 +137,7 @@ impl EditorWindow {
             projection_generation: 0,
             normal_navigation: false,
             file_history: None,
+            history_baselines: Vec::new(),
         };
         if let Some(text)=result_text {editor.update_result_rows(&text,None);}
         editor
@@ -164,11 +167,9 @@ impl EditorWindow {
     fn push_buffer(&mut self, mut buffer: Buffer) {
         if buffer.supports_shared_view() {
             if let Some((store, scope)) = &self.file_history {
-                if let Some(scope) = scope {
-                    buffer.vim.doc.attach_history(store.clone(), scope.clone());
-                } else {
-                    buffer.vim.doc.attach_standalone_history(store.clone());
-                }
+                self.history_baselines.extend(
+                    buffer.vim.doc.attach_history_deferred(store.clone(), scope.clone()),
+                );
             }
         }
         buffer.vim.set_jump_history(self.jump_history.clone());

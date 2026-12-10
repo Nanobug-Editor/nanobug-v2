@@ -29,22 +29,21 @@ impl EditorWindow {
         result
     }
 
-    /// Attach `store` with fixed project `scope`, or follow standalone files when it is absent.
+    /// Attach `store` with project `scope` (or standalone paths) and drain initial background writes.
     pub(in crate::grid) fn attach_file_history(
         &mut self,
         store: std::sync::Arc<nanobug::file_history::HistoryStore>,
         scope: Option<PathBuf>,
-    ) {
+    ) -> Vec<nanobug::document::HistoryBaseline> {
         self.file_history = Some((store.clone(), scope.clone()));
         for buffer in &mut self.buffers {
             if buffer.supports_shared_view() {
-                if let Some(scope) = &scope {
-                    buffer.vim.doc.attach_history(store.clone(), scope.clone());
-                } else {
-                    buffer.vim.doc.attach_standalone_history(store.clone());
-                }
+                self.history_baselines.extend(
+                    buffer.vim.doc.attach_history_deferred(store.clone(), scope.clone()),
+                );
             }
         }
+        std::mem::take(&mut self.history_baselines)
     }
 
     /// Format command or search input with preedit and any completion output after the prompt.

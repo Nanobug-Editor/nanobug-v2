@@ -30,7 +30,9 @@ fn native_file_sync_project_root_handoff_preserves_history_and_save_target() -> 
             workspace
                 .projects
                 .active_mut()
-                .attach_file_history(retained);
+                .attach_file_history(retained)
+                .into_iter()
+                .for_each(|baseline| baseline.persist());
         },
         async move |handle, app| {
             let deadline = Instant::now() + Duration::from_secs(5);

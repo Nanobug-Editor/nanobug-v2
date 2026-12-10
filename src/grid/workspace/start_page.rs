@@ -15,6 +15,9 @@ use gpui::{Context, KeyDownEvent, MouseDownEvent, Pixels, Point, Task, Window};
 use nanobug::i18n;
 use std::path::{Path, PathBuf};
 
+#[cfg(all(test, windows))]
+mod tests;
+
 /// One directory scan for the selected project in the visible picker.
 pub(super) struct StartPreview {
     /// Directory whose immediate children belong to this scan.

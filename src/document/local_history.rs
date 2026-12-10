@@ -16,6 +16,20 @@ pub(super) struct HistoryContext {
     scope: Option<PathBuf>,
     /// Last persistence failure awaiting a passive workspace notification.
     error: Mutex<Option<String>>,
+    /// Original bytes retained until the background writer or a subsequent edit boundary saves them.
+    baseline: Mutex<Option<(PathBuf, Arc<Vec<u8>>)>>,
+}
+
+/// An initial file revision that the host can persist away from its input thread.
+/// The document shares this job and completes it before any later history publication.
+#[must_use = "persist the initial revision on a background worker"]
+pub struct HistoryBaseline(Arc<HistoryContext>);
+
+impl HistoryBaseline {
+    /// Complete the initial revision once; later saves wait for the same publication if needed.
+    pub fn persist(self) {
+        self.0.persist_baseline();
+    }
 }
 
 impl HistoryContext {
@@ -24,6 +38,42 @@ impl HistoryContext {
         self.scope
             .as_deref()
             .unwrap_or_else(|| path.parent().unwrap_or(path))
+    }
+
+    /// Serialize the retained original with saves/reloads, including a worker already writing it.
+    fn persist_baseline(&self) {
+        let mut pending = self.baseline.lock().expect("pending file history baseline");
+        if let Some((path, bytes)) = pending.take() {
+            self.record_baseline(&path, &bytes);
+        }
+    }
+
+    /// Archive exact `bytes` at `path` only when this lineage does not already retain them.
+    fn record_baseline(&self, path: &Path, bytes: &[u8]) {
+        if self.store.is_storage_path(path) {
+            return;
+        }
+        let result = (|| -> anyhow::Result<()> {
+            let digest = format!("{:x}", Sha256::digest(bytes));
+            if !self
+                .store
+                .list_file(self.scope_for(path), path)?
+                .iter()
+                .any(|entry| entry.object == digest)
+            {
+                self.store.capture(
+                    self.scope_for(path),
+                    path,
+                    bytes,
+                    HistorySource::Baseline,
+                    None,
+                )?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            *self.error.lock().expect("file history notification") = Some(format!("{error:#}"));
+        }
     }
 }
 
@@ -40,35 +90,53 @@ impl Document {
     /// Attach `store` and project `scope` to this buffer and all of its shared views.
     /// The exact original bytes are protected before any later save or reload replaces them.
     pub fn attach_history(&mut self, store: Arc<HistoryStore>, scope: PathBuf) {
-        self.attach_history_context(store, Some(scope));
+        let _ = self.attach_history_deferred(store, Some(scope));
+        if let Some(context) = &self.history_context {
+            context.persist_baseline();
+        }
     }
 
     /// Attach `store` to a standalone buffer, using each recorded path's parent as its scope.
     pub fn attach_standalone_history(&mut self, store: Arc<HistoryStore>) {
-        self.attach_history_context(store, None);
+        let _ = self.attach_history_deferred(store, None);
+        if let Some(context) = &self.history_context {
+            context.persist_baseline();
+        }
     }
 
-    /// Share `store` with a fixed project `scope`, or follow standalone destination directories.
-    fn attach_history_context(&mut self, store: Arc<HistoryStore>, scope: Option<PathBuf>) {
+    /// Attach `store` without history I/O and return the initial revision for a background worker.
+    /// `scope` fixes the project namespace; `None` follows standalone file destinations.
+    /// Saves and reloads complete the shared initial revision before publishing newer bytes.
+    pub fn attach_history_deferred(
+        &mut self,
+        store: Arc<HistoryStore>,
+        scope: Option<PathBuf>,
+    ) -> Option<HistoryBaseline> {
         self.refresh_shared();
-        if self
-            .history_context
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(&current.store, &store) && (current.scope == scope || current.scope.as_ref().zip(scope.as_ref()).is_some_and(|(before, after)| store.same_live_scope(before, after))))
-        {
-            return;
+        if self.history_context.as_ref().is_some_and(|current| {
+            Arc::ptr_eq(&current.store, &store)
+                && (current.scope == scope
+                    || current
+                        .scope
+                        .as_ref()
+                        .zip(scope.as_ref())
+                        .is_some_and(|(before, after)| store.same_live_scope(before, after)))
+        }) {
+            return None;
         }
-        self.history_context = Some(Arc::new(HistoryContext {
+        let baseline = (!self.is_image())
+            .then(|| self.path.clone().zip(self.history_baseline.clone()))
+            .flatten();
+        let pending = baseline.is_some();
+        let context = Arc::new(HistoryContext {
             store,
             scope,
             error: Mutex::new(None),
-        }));
+            baseline: Mutex::new(baseline),
+        });
+        self.history_context = Some(context.clone());
         self.publish_content();
-        if !self.is_image() {
-            if let (Some(path), Some(bytes)) = (&self.path, &self.history_baseline) {
-                self.record_baseline(path, bytes);
-            }
-        }
+        pending.then_some(HistoryBaseline(context))
     }
 
     /// Consume one shared history-write failure without changing document text or save state.
@@ -121,6 +189,7 @@ impl Document {
         if context.store.is_storage_path(path) || self.is_image() {
             return;
         }
+        context.persist_baseline();
         if let Err(error) =
             context
                 .store
@@ -138,27 +207,8 @@ impl Document {
         if context.store.is_storage_path(path) || self.is_image() {
             return;
         }
-        let result = (|| -> anyhow::Result<()> {
-            let digest = format!("{:x}", Sha256::digest(bytes));
-            if !context
-                .store
-                .list_file(context.scope_for(path), path)?
-                .iter()
-                .any(|entry| entry.object == digest)
-            {
-                context.store.capture(
-                    context.scope_for(path),
-                    path,
-                    bytes,
-                    HistorySource::Baseline,
-                    None,
-                )?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.history_error(error);
-        }
+        context.persist_baseline();
+        context.record_baseline(path, bytes);
     }
 
     /// Publish the latest `error` once to every view of this logical document.
@@ -174,6 +224,97 @@ mod tests {
     use super::super::Document;
     use crate::file_history::{HistorySource, HistoryStore};
     use std::sync::Arc;
+
+    /// An immediate Save As from another pane archives the source before a delayed worker runs.
+    #[test]
+    fn deferred_history_save_as_preserves_original_and_publication_order() -> anyhow::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("original.txt");
+        let target = fixture.path().join("saved.txt");
+        let original = b"\xef\xbb\xbforiginal\r\n";
+        std::fs::write(&path, original)?;
+        let store = Arc::new(HistoryStore::open(fixture.path().join("history"))?);
+        let mut doc = Document::open(&path)?;
+        let pending = doc.attach_history_deferred(store.clone(), None).unwrap();
+        let mut view = doc.shared_view();
+        assert!(view.attach_history_deferred(store.clone(), None).is_none());
+        assert!(store.list_file(fixture.path(), &path)?.is_empty());
+        view.replace(0..view.text.len(), "saved\n", true);
+        view.save(Some(&target))?;
+        pending.persist();
+        let before = store.list_file(fixture.path(), &path)?;
+        let after = store.list_file(fixture.path(), &target)?;
+        assert_eq!(before.len(), 1);
+        assert_eq!(after.len(), 1);
+        assert_eq!(store.read(&before[0])?, original);
+        assert_eq!(store.read(&after[0])?, b"\xef\xbb\xbfsaved\r\n");
+        assert!(before[0].change_set < after[0].change_set);
+        Ok(())
+    }
+
+    /// A reload cannot publish a newer disk version ahead of the deferred original bytes.
+    #[test]
+    fn deferred_history_reload_preserves_original_before_external_version() -> anyhow::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("reload.txt");
+        std::fs::write(&path, b"original\r\n")?;
+        let store = Arc::new(HistoryStore::open(fixture.path().join("history"))?);
+        let mut doc = Document::open(&path)?;
+        let pending = doc
+            .attach_history_deferred(store.clone(), Some(fixture.path().into()))
+            .unwrap();
+        std::fs::write(&path, b"external\n")?;
+        doc.reload_file()?;
+        pending.persist();
+        let entries = store.list_file(fixture.path(), &path)?;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].source, HistorySource::ExternalChange);
+        assert_eq!(store.read(&entries[0])?, b"external\n");
+        assert_eq!(store.read(&entries[1])?, b"original\r\n");
+        Ok(())
+    }
+
+    /// Dropping a modified buffer after opening still protects its baseline and latest draft.
+    #[test]
+    fn deferred_history_close_checkpoint_retains_original_and_draft() -> anyhow::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("close.txt");
+        std::fs::write(&path, b"original\n")?;
+        let store = Arc::new(HistoryStore::open(fixture.path().join("history"))?);
+        let mut doc = Document::open(&path)?;
+        let pending = doc
+            .attach_history_deferred(store.clone(), Some(fixture.path().into()))
+            .unwrap();
+        doc.replace(0..doc.text.len(), "draft\n", true);
+        doc.checkpoint_history();
+        drop(doc);
+        pending.persist();
+        let entries = store.list_file(fixture.path(), &path)?;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].source, HistorySource::Checkpoint);
+        assert_eq!(store.read(&entries[0])?, b"draft\n");
+        assert_eq!(store.read(&entries[1])?, b"original\n");
+        Ok(())
+    }
+
+    /// Failed background I/O remains available to the existing passive notification consumer.
+    #[test]
+    fn deferred_history_failure_is_reported_without_changing_document() -> anyhow::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("failure.txt");
+        let history = fixture.path().join("history");
+        std::fs::write(&path, b"original\n")?;
+        let store = Arc::new(HistoryStore::open(&history)?);
+        let mut doc = Document::open(&path)?;
+        let pending = doc.attach_history_deferred(store, None).unwrap();
+        std::fs::create_dir(history.join("history.lock"))?;
+        pending.persist();
+        assert!(doc.take_history_error().is_some());
+        assert!(doc.take_history_error().is_none());
+        assert_eq!(doc.text, "original\n");
+        assert!(!doc.modified());
+        Ok(())
+    }
 
     /// Standalone Save As protects both paths in their own directory's history namespace.
     #[test]

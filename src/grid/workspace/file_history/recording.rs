@@ -50,7 +50,7 @@ impl Batch {
 }
 
 impl Workspace {
-    /// Attach recording before a newly opened buffer can be edited or saved, then surface errors.
+    /// Attach save hooks immediately, archive opening baselines in the background, and surface errors.
     pub(in crate::grid::workspace) fn sync_file_history(
         &mut self,
         window: &mut Window,
@@ -66,8 +66,9 @@ impl Workspace {
             return;
         };
         let mut error = None;
+        let mut baselines = Vec::new();
         for project in self.projects.iter_mut() {
-            project.attach_file_history(store.clone());
+            baselines.extend(project.attach_file_history(store.clone()));
             if let Some(manager) = &mut project.manager {
                 manager.set_file_history(Some(nanobug::filesystem::OperationHistory::new(
                     store.clone(),
@@ -77,6 +78,22 @@ impl Workspace {
             if let Some(message) = project.take_file_history_error() {
                 error = Some(message);
             }
+        }
+        if !baselines.is_empty() {
+            let writes = cx.background_executor().spawn(async move {
+                for baseline in baselines {
+                    baseline.persist();
+                }
+            });
+            cx.spawn_in(window, async move |view, cx| {
+                writes.await;
+                let _ = cx.update(|window, cx| {
+                    view.update(cx, |workspace, cx| {
+                        workspace.sync_file_history(window, cx);
+                    })
+                });
+            })
+            .detach();
         }
         if let Some(message) = error {
             if self.file_history.error.as_ref() != Some(&message) {

@@ -19,6 +19,7 @@ use folds::Folds;
 pub(crate) use folds::{FoldChange, FoldEdge, FoldLevel};
 use history::{History, Snapshot};
 pub use image::is_image_path;
+pub use local_history::HistoryBaseline;
 pub(crate) use mark_modifiers::MarkEdit;
 pub use mark_modifiers::{MarkModifiers, current_mark_modifiers, with_mark_modifiers};
 pub use recovery::RecoveryDraft;
