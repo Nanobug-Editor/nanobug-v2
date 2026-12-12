@@ -153,57 +153,70 @@ pub(crate) fn run() {
         let (bounds, display_id) = window_geometry::startup(geometry_path.as_deref(), cx);
         let (projects, startup, blocked_files) =
             projects.join().expect("startup project preparation");
-        let workspace = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(bounds),
-                    display_id,
-                    window_min_size: Some(size(px(800.), px(480.))),
-                    window_background: WindowBackgroundAppearance::Blurred,
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Nanobug V2".into()),
-                        appears_transparent: cfg!(windows),
-                        ..Default::default()
-                    }),
+        let workspace = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                display_id,
+                window_min_size: Some(size(px(800.), px(480.))),
+                window_background: WindowBackgroundAppearance::Blurred,
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Nanobug V2".into()),
+                    appears_transparent: cfg!(windows),
                     ..Default::default()
-                },
-                move |window, cx| {
-                    let appearance = fonts.join().expect("bundled font preparation");
-                    #[cfg(feature = "plugin-probe")]
-                    if let Some(probe) = &mut probe {
-                        probe.milestone("fonts_registered");
+                }),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let appearance = fonts.join().expect("bundled font preparation");
+                #[cfg(feature = "plugin-probe")]
+                if let Some(probe) = &mut probe {
+                    probe.milestone("fonts_registered");
+                }
+                cx.new(|cx| {
+                    let mut workspace = Workspace::new(
+                        projects,
+                        glyphs,
+                        appearance,
+                        window,
+                        cx,
+                        plugins,
+                        plugin_trace.clone(),
+                        #[cfg(feature = "plugin-probe")]
+                        probe,
+                    )
+                    .with_window_geometry_path(geometry_path);
+                    for path in blocked_files {
+                        workspace.warn_file_open(&path);
                     }
-                    cx.new(|cx| {
-                        let mut workspace = Workspace::new(
-                            projects,
-                            glyphs,
-                            appearance,
-                            window,
-                            cx,
-                            plugins,
-                            plugin_trace.clone(),
-                            #[cfg(feature = "plugin-probe")]
-                            probe,
-                        )
-                        .with_window_geometry_path(geometry_path);
-                        for path in blocked_files {
-                            workspace.warn_file_open(&path);
-                        }
-                        if let Some(trace) = &plugin_trace {
-                            trace.mark("workspace_ready", serde_json::Value::Null);
-                        }
-                        workspace
-                    })
-                },
-            )
-            .expect("create Nanobug native window");
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
-        if let Some(command) = startup {
-            let _ = workspace.update(cx, |workspace, window, cx| {
-                workspace.run_restart_command(&command, window, cx);
+                    if let Some(trace) = &plugin_trace {
+                        trace.mark("workspace_ready", serde_json::Value::Null);
+                    }
+                    workspace
+                })
+            },
+        );
+        // Dropping a pending GPUI open task cancels creation of the native window.
+        cx.spawn(async move |cx| {
+            let opened = workspace.await;
+            cx.update(|cx| {
+                let workspace = match opened {
+                    Ok(workspace) => workspace,
+                    Err(error) => {
+                        eprintln!("Could not open Nanobug: {error:#}");
+                        cx.quit();
+                        return;
+                    }
+                };
+                cx.on_window_closed(|cx, _| cx.quit()).detach();
+                cx.activate(true);
+                if let Some(command) = startup {
+                    let _ = workspace.update(cx, |workspace, window, cx| {
+                        workspace.run_restart_command(&command, window, cx);
+                    });
+                }
             });
-        }
+        })
+        .detach();
     });
     if let Some(restart) = RESTART.lock().expect("restart request").take() {
         if let Err(error) = launch_restart(restart) {

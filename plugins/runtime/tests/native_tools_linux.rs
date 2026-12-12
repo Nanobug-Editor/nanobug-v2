@@ -145,9 +145,11 @@ fn existing_native_tool_requires_permission_and_keeps_a_durable_result() {
     });
     invoke(&editor, &key);
     wait(&editor, |view| {
-        view.logs[&owner]
-            .iter()
-            .any(|line| line.contains("Restricted Mode") && line.contains("Project Trust"))
+        view.trust_requests.contains(&1)
+            && view.project_execution.get(&1) != Some(&true)
+            && view.logs[&owner]
+                .iter()
+                .any(|line| line.contains("Restricted Mode") && line.contains("Project Trust"))
     });
     assert!(!profile.join("operations").exists());
 

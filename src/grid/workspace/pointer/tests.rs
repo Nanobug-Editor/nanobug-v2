@@ -967,6 +967,14 @@ fn native_middle_click_closes_the_hit_grid_title() -> anyhow::Result<()> {
         |_| {},
         async move |handle, app| {
             let _keep_project = project;
+            // A hidden Win32 window can retain the default placement sentinel
+            // until the first resize. Hit-test against a real client rectangle.
+            app.update_window(handle.into(), |_, window, _| {
+                window.resize(gpui::size(px(960.), px(640.)))
+            })?;
+            app.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
             let key = |workspace: &mut Workspace,
                        key: &'static str,
                        window: &mut Window,
@@ -1064,7 +1072,9 @@ fn native_middle_click_closes_the_hit_grid_title() -> anyhow::Result<()> {
 
                     middle(workspace, title_padding(workspace, picker), window, cx);
                     ensure!(workspace.file_picker.is_none());
+                    settle_layout(workspace);
                     let explorer = workspace.layout.tree;
+                    ensure!(explorer.pixels(workspace.metrics).left() >= px(0.));
                     middle(workspace, title_padding(workspace, explorer), window, cx);
                     ensure!(workspace.projects.active().hidden_pane == Some(Focus::Manager));
                     Ok(())

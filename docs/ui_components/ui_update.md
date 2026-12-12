@@ -129,7 +129,7 @@ Canvas 的新通道用 SDK `ui::canvas_content(&Canvas)` 提供 `ResourceContent
 
 `FrameRequest` 只防止同一所有者重复排队，不提供另一个时钟；动画结束且没有 PTY 损坏时不重新申请帧。光标仍按既有闪烁截止时间唤醒，平滑滚动、布局以及 Canvas 主动动画仍由原本的 GPUI 帧时钟驱动。
 
-Windows 原生性能验证在 `gpui-pre-windows` 的 `test-support` 构建下记录成功 DXGI Present 的时刻，队列有界且默认关闭。它测量内容已接受到实际交换链提交的延迟，不把 `render_to_image` 的同步读回时间作为呈现延迟，也不声称测到了 DWM 合成后的物理显示器扫描。时序测试先等待实际内容 paint 和相应 Present，再单独读取像素验证内容。
+Windows 原生性能验证通过 `gpui_platform_windows` 的 `test-support` 启用 `gpui_renderer_d3d11` 的采样队列。队列只记录成功的 DXGI Present，最多保留 4,096 条。测量从内容被接受到提交交换链为止，排除 `render_to_image` 的同步读回时间。DWM 合成与物理显示器扫描在测量范围之外。时序测试等待实际内容 paint 和相应 Present，再单独读取像素验证内容。
 
 ## 最终交付边界
 

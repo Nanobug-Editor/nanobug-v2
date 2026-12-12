@@ -147,7 +147,10 @@ impl GridTabBar {
                 break;
             }
         }
-        while !matches!(options.growth, TabGrowth::RetainRange(_)) {
+        loop {
+            if matches!(options.growth, TabGrowth::RetainRange(_)) {
+                break;
+            }
             let left = start
                 .checked_sub(1)
                 .map(&width)

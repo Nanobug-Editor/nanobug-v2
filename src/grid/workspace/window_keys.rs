@@ -1995,7 +1995,18 @@ mod tests {
                         ensure!(narrow_lower.x == lower.x + 3 && narrow_lower.y == lower.y);
 
                         let column = (narrow_upper.x + 2) as f32 + 0.5;
-                        let gutter = (narrow_upper.y + narrow_upper.h) as f32 - 0.1;
+                        // The six-pixel resize band follows the painted border during transitions.
+                        let gutter = workspace
+                            .editor_dividers()
+                            .into_iter()
+                            .enumerate()
+                            .find_map(|(index, (axis, gap))| {
+                                (axis == crate::grid::workspace::editor_splits::SplitAxis::Rows)
+                                    .then(|| workspace.animated_divider_bounds(index, axis, gap))
+                            })
+                            .context("stacked editor resize band")?;
+                        let gutter = f32::from(gutter.center().y - workspace.metrics.origin.y)
+                            / workspace.metrics.lh;
                         drag(
                             workspace,
                             (column, gutter),

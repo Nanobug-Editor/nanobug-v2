@@ -117,6 +117,7 @@ try {
 
         # Keep the original notices with their assets and include the full text in each release.
         $noticeSources = [ordered]@{
+            '[GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9) including Nanobug Windows and D3D11 adaptations (Apache-2.0)' = 'vendor\gpui_platform_windows\LICENSE-APACHE'
             'Alibaba PuHuiTi 3.0' = 'assets\fonts\AlibabaPuHuiTi-3-Notice.txt'
             'Maple Mono'          = 'assets\fonts\MapleMono-OFL.txt'
             'Recursive'           = 'assets\fonts\Recursive-OFL.txt'

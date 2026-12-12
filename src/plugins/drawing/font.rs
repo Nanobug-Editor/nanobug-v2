@@ -1,7 +1,8 @@
 //! Shape plugin-owned OpenType fonts without registering them in the editor's font collection.
 
+use crate::path::{FillOptions, Path, PathBuilder, PathStyle};
 use anyhow::{Context, Result, ensure};
-use gpui::{FillOptions, Path, PathBuilder, PathStyle, Pixels, point, px};
+use gpui::{Pixels, point, px};
 use nanobug_plugin_sdk::canvas::Point;
 use rustybuzz::{
     Direction, Face, GlyphBuffer, UnicodeBuffer, shape,
@@ -49,7 +50,7 @@ impl<'a> FontLine<'a> {
     }
 
     /// Tessellate the shaped glyph outlines in logical pixels relative to the requested baseline.
-    pub(super) fn outline(&self, baseline: Point) -> Result<Path<Pixels>> {
+    pub(super) fn outline(&self, baseline: Point) -> Result<Path> {
         let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions::non_zero()));
         let mut outline = GlyphOutline {
             path: &mut path,

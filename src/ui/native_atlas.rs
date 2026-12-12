@@ -229,6 +229,11 @@ impl Platform for NativePlatform {
         fn is_screen_capture_supported() -> bool;
         fn screen_capture_sources() -> oneshot::Receiver<Result<Vec<Rc<dyn ScreenCaptureSource>>>>;
         fn window_appearance() -> WindowAppearance;
+        fn text_scale_factor() -> f32;
+        fn on_text_scale_factor_change(callback: Box<dyn FnMut()>);
+        fn debug_state() -> serde_json::Value;
+        fn power_mode() -> gpui::PowerMode;
+        fn on_power_mode_change(callback: Box<dyn FnMut()>);
         fn set_window_appearance(appearance: Option<WindowAppearance>);
         fn button_layout() -> Option<WindowButtonLayout>;
         fn open_url(url: &str);
@@ -260,7 +265,7 @@ impl Platform for NativePlatform {
         fn prevent_idle_sleep(reason: &str) -> Task<Result<ActivityGuard>>;
         fn set_app_identity(identifier: &str, name: &str);
         fn show_system_notification(notification: SystemNotification);
-        fn dismiss_system_notification(tag: &str);
+        fn dismiss_system_notification(tag: &str) -> Task<()>;
         fn on_system_notification_response(callback: Box<dyn FnMut(SystemNotificationResponse)>);
         fn compositor_name() -> &'static str;
         fn graphical_environment() -> Option<GraphicalEnvironment>;

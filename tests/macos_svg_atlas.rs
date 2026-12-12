@@ -8,7 +8,8 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().any(|arg| arg == "--run") {
         #[cfg(target_os = "macos")]
         {
-            gpui_apple::metal_renderer::MetalRenderer::test_atlas_retirement_order()?;
+            // The official Metal atlas owns in-flight retirement. Exercise its
+            // externally visible reuse via the same real-window soak as Linux.
             return native_atlas::tests::run();
         }
         #[cfg(not(target_os = "macos"))]

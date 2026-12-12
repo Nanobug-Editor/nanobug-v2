@@ -67,7 +67,7 @@ impl Project {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use super::super::model::{List,Entry};
