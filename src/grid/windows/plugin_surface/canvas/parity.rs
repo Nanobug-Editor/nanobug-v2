@@ -10,10 +10,10 @@ use anyhow::{Context as _, Result, ensure};
 use gpui::{
     App, AppContext, BorderStyle, Bounds, BoxShadow, ColorSpace, ContentMask, Context, Corners,
     Edges, Image, ImageFormat, Interactivity, IntoElement, ParentElement, PathBuilder, PathStyle,
-    Pixels, Point, Render, RenderImage, StrikethroughStyle, StrokeOptions, Styled, SvgRenderer,
-    TextAlign, TextRun, Transform, Transformation, TransformationMatrix, UnderlineStyle, Window,
-    WindowBounds, WindowOptions, canvas, checkerboard, div, fill, font, linear_color_stop,
-    linear_gradient, outline, pattern_slash, point, px, quad, radians, rgba, size, svg,
+    Pixels, Point, Render, RenderImage, StrikethroughStyle, Styled, SvgRenderer, TextAlign,
+    TextRun, Transform, Transformation, TransformationMatrix, UnderlineStyle, Window, WindowBounds,
+    WindowOptions, canvas, checkerboard, div, fill, font, linear_color_stop, linear_gradient,
+    outline, pattern_slash, point, px, quad, radians, rgba, size, svg,
 };
 use image::{Delay, DynamicImage, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
 use nanobug::plugins::{
@@ -24,7 +24,6 @@ use nanobug_plugin_sdk::canvas::{LineUnderlines, UnderlineGeometry};
 use std::{
     cell::RefCell,
     fs::{self, File},
-    hash::{DefaultHasher, Hash, Hasher},
     io::{Cursor, Write},
     path::Path,
     rc::Rc,
@@ -75,8 +74,36 @@ fn sdk_canvas_matches_native_directx_pixels() -> Result<()> {
     let saved = Rc::clone(&result);
     let platform = Rc::new(gpui_windows::WindowsPlatform::new(false)?);
     gpui::Application::new_inaccessible(platform).run(move |cx| {
-        *saved.borrow_mut() = Some(compare(cx, surface, assets, "plugin-canvas-parity"));
-        cx.quit();
+        let underlines = Rc::new(RefCell::new(None));
+        let reports = Rc::clone(&underlines);
+        let reference = assets.clone();
+        let pending = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(rect(
+                    point(px(0.), px(0.)),
+                    [0., 0., WIDTH * 2., HEIGHT * 2.],
+                ))),
+                titlebar: None,
+                focus: false,
+                show: false,
+                ..WindowOptions::default()
+            },
+            move |_, cx| {
+                cx.new(|_| SceneView {
+                    surface,
+                    reference: Some(reference),
+                    underlines: reports,
+                })
+            },
+        );
+        cx.spawn(async move |cx| {
+            let opened = pending.await;
+            *saved.borrow_mut() = Some(opened.and_then(|handle| {
+                cx.update(|cx| compare(cx, handle, assets, underlines, "plugin-canvas-parity"))
+            }));
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
     });
     result
         .borrow_mut()
@@ -120,12 +147,20 @@ fn sdk_canvas_matches_native_metal_pixels() -> Result<()> {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn compare_offscreen(text_system: Arc<dyn gpui::PlatformTextSystem>, evidence: &str) -> Result<()> {
     let (surface, assets) = prepare_fixture()?;
-    gpui::HeadlessAppContext::with_platform(
+    let mut app = gpui::HeadlessAppContext::with_platform(
         text_system,
         Arc::new(()),
         gpui_platform::current_headless_renderer,
-    )
-    .update(|cx| compare(cx, surface, assets, evidence))
+    );
+    let underlines = Rc::new(RefCell::new(None));
+    let handle = app.open_window(size(px(WIDTH * 2.), px(HEIGHT * 2.)), |_, cx| {
+        cx.new(|_| SceneView {
+            surface,
+            reference: Some(assets.clone()),
+            underlines: Rc::clone(&underlines),
+        })
+    })?;
+    app.update(|cx| compare(cx, handle, assets, underlines, evidence))
 }
 
 fn prepare_fixture() -> Result<(Surface, NativeAssets)> {
@@ -352,30 +387,13 @@ impl Render for SceneView {
 }
 
 /// Use the same window for both captures so device scale and subpixel origin are equal.
-fn compare(cx: &mut App, surface: Surface, assets: NativeAssets, evidence: &str) -> Result<()> {
-    let reference = assets.clone();
-    let underlines = Rc::new(RefCell::new(None));
-    // GPUI's offscreen platform sizes its texture independently of the window's scale override.
-    let extent = 2.;
-    let handle = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(rect(
-                point(px(0.), px(0.)),
-                [0., 0., WIDTH * extent, HEIGHT * extent],
-            ))),
-            titlebar: None,
-            focus: false,
-            show: false,
-            ..WindowOptions::default()
-        },
-        |_, cx| {
-            cx.new(|_| SceneView {
-                surface,
-                reference: Some(reference),
-                underlines: Rc::clone(&underlines),
-            })
-        },
-    )?;
+fn compare(
+    cx: &mut App,
+    handle: gpui::WindowHandle<SceneView>,
+    assets: NativeAssets,
+    underlines: Rc<RefCell<Option<Vec<LineUnderlines>>>>,
+    evidence: &str,
+) -> Result<()> {
     let capture = |cx: &mut App| -> Result<(RgbaImage, f32)> {
         cx.update_window(handle.into(), |_, window, cx| {
             verify_font_measurement(window)?;
@@ -599,7 +617,7 @@ fn paint_reference(
         ));
 
         let batch = origin + point(px(25.), px(76.));
-        window.paint_layer(rect(batch, [0., 0., 220., 37.]), |window| {
+        window.paint_layer(|window| {
             paint_path(batch, window);
             let mut opacity = Interactivity::default();
             opacity.base_style.opacity = Some(0.30);
@@ -643,8 +661,9 @@ fn paint_polygon_strip(origin: Point<Pixels>, window: &mut Window) {
             rgba(0x99ed84ff),
             BorderStyle::Solid,
         ));
-        let mut fill =
-            PathBuilder::fill().with_style(PathStyle::Fill(gpui::FillOptions::non_zero()));
+        let mut fill = PathBuilder::fill().with_style(PathStyle::Fill(gpui::FillOptions {
+            fill_rule: gpui::FillRule::NonZero,
+        }));
         fill.add_polygon(
             &[at(72., 0.), at(106., 0.), at(106., 8.), at(72., 8.)],
             true,
@@ -678,9 +697,9 @@ fn paint_local_style(
         bounds: rect(at, [0., 0., 106., 40.]),
     };
     window.with_content_mask(Some(clip), |window| {
-        window.paint_layer(rect(at, [0., 0., 118., 45.]), |window| {
+        window.paint_layer(|window| {
             window.paint_quad(fill(rect(at, [-4., 0., 113., 29.]), rgba(0x398dceff)));
-            window.paint_layer(rect(at, [4., 2., 102., 24.]), |window| {
+            window.paint_layer(|window| {
                 let mut opacity = Interactivity::default();
                 opacity.base_style.opacity = Some(0.65);
                 opacity.paint(
@@ -789,11 +808,8 @@ fn paint_native_assets(
         let text = "A";
         let size = px(25.);
         let ink = rgba(0x95dcefff).into();
-        let mut hash = DefaultHasher::new();
-        text.hash(&mut hash);
-        let glyph = window.text_system().shape_line_by_hash(
-            hash.finish(),
-            text.len(),
+        let glyph = window.text_system().shape_line(
+            text.into(),
             size,
             &[TextRun {
                 len: text.len(),
@@ -802,7 +818,6 @@ fn paint_native_assets(
                 ..TextRun::default()
             }],
             None,
-            || text.into(),
         );
         let run = &glyph.runs[0];
         let glyph = &run.glyphs[0];
@@ -890,9 +905,11 @@ fn paint_native_assets(
             )
             .expect("paint native affine SVG");
 
-        let mut path =
-            PathBuilder::fill().with_style(PathStyle::Fill(gpui::FillOptions::even_odd()));
-        let at = |x, y| origin + point(px(x), px(y));
+        let mut path = PathBuilder::fill();
+        // Decompose the arc in its local coordinate system. Adding the group
+        // origin first changes the rounding of Lyon's arc control points.
+        path.translate(origin);
+        let at = |x, y| point(px(x), px(y));
         path.move_to(at(145., 55.));
         path.arc_to(point(px(19.), px(9.)), px(13.), false, true, at(182., 59.));
         path.curve_to(at(145., 55.), at(160., 84.));
@@ -962,11 +979,8 @@ fn verify_font_measurement(window: &Window) -> Result<()> {
             "fallbacks": [FONTS.1],
         },
     }))?;
-    let mut hash = DefaultHasher::new();
-    text.hash(&mut hash);
-    let line = window.text_system().shape_line_by_hash(
-        hash.finish(),
-        text.len(),
+    let line = window.text_system().shape_line(
+        text.into(),
         px(16.),
         &[TextRun {
             len: text.len(),
@@ -974,7 +988,6 @@ fn verify_font_measurement(window: &Window) -> Result<()> {
             ..TextRun::default()
         }],
         None,
-        || text.into(),
     );
     let positions = text.grapheme_indices(true).map(|(offset, _)| offset)
         .chain([text.len()])
@@ -992,6 +1005,9 @@ fn verify_font_measurement(window: &Window) -> Result<()> {
 }
 
 fn paint_path(origin: Point<Pixels>, window: &mut Window) {
+    // Only this asymmetric dashed stroke needs the host outline adapter. Build the
+    // reference without going through the SDK's style, segment or offset translation.
+    use nanobug::path::{PathBuilder, PathStyle, StrokeOptions};
     let mut path = PathBuilder::stroke(px(4.))
         .with_style(PathStyle::Stroke(
             StrokeOptions::default()
@@ -1018,7 +1034,9 @@ fn paint_path(origin: Point<Pixels>, window: &mut Window) {
     );
     path.line_to(point(px(77.), px(8.)));
     window.paint_path(
-        path.build().expect("build native transformed path"),
+        path.build()
+            .expect("build native transformed path")
+            .to_gpui(Point::default()),
         rgba(0x4ecbc5ff),
     );
 }

@@ -1300,7 +1300,7 @@ impl PanelData {
                     title_ink,
                     self.outline_pixel_size(outline, bounds),
                 ) {
-                    window.paint_path(path, rgb(self.style.foreground(outline.color)));
+                    window.paint_path(path.to_gpui(Default::default()), rgb(self.style.foreground(outline.color)));
                 }
             }
             for (i, row) in self.cache.iter().enumerate() {
@@ -1391,7 +1391,7 @@ impl PanelData {
             }
             for (path, area) in self.frame.hatch_paths(bounds.origin, self.metrics, clip) {
                 window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                    window.paint_path(path, rgba((self.style.foreground(crate::ui::theme::TEXT) << 8) | super::hatch::OPACITY));
+                    window.paint_path(path.to_gpui(Default::default()), rgba((self.style.foreground(crate::ui::theme::TEXT) << 8) | super::hatch::OPACITY));
                 });
             }
             for &chevron in &self.frame.chevrons {
@@ -1423,7 +1423,7 @@ impl PanelData {
                 if let Some(path) = graph.path(bounds.origin, self.metrics) {
                     let graph_clip = graph.clip(bounds.origin, self.metrics).intersect(&clip);
                     window.with_content_mask(Some(ContentMask { bounds: graph_clip }), |window| {
-                        window.paint_path(path, rgb(self.style.foreground(graph.color)));
+                        window.paint_path(path.to_gpui(Default::default()), rgb(self.style.foreground(graph.color)));
                     });
                 }
             }
@@ -1446,7 +1446,7 @@ impl PanelData {
                 }
             }
             for (path, checkbox) in self.frame.checkbox_paths(bounds.origin, self.metrics) {
-                window.paint_path(path, rgba((self.style.foreground(checkbox.ink()) << 8) | checkbox.alpha()));
+                window.paint_path(path.to_gpui(Default::default()), rgba((self.style.foreground(checkbox.ink()) << 8) | checkbox.alpha()));
             }
         });
     }

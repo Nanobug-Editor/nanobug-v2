@@ -145,9 +145,7 @@ fn existing_native_tool_requires_permission_and_keeps_a_durable_result() {
     });
     invoke(&editor, &key);
     wait(&editor, |view| {
-        view.logs[&owner]
-            .iter()
-            .any(|line| line.contains("Project execution is blocked"))
+        view.trust_requests.contains(&1) && view.project_execution.get(&1) != Some(&true)
     });
     assert!(!profile.join("operations").exists());
 

@@ -44,8 +44,10 @@ async fn compare_x11(
     assets: NativeAssets,
 ) -> Result<()> {
     let underlines = Rc::new(RefCell::new(None));
-    let handle = cx.update(|cx| {
-        cx.open_window(
+    let reference = assets.clone();
+    let reports = Rc::clone(&underlines);
+    let handle = cx
+        .open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(rect(
                     point(px(0.), px(0.)),
@@ -54,15 +56,15 @@ async fn compare_x11(
                 titlebar: None,
                 ..Default::default()
             },
-            |_, cx| {
+            move |_, cx| {
                 cx.new(|_| SceneView {
                     surface,
-                    reference: Some(assets.clone()),
-                    underlines: Rc::clone(&underlines),
+                    reference: Some(reference),
+                    underlines: reports,
                 })
             },
         )
-    })?;
+        .await?;
     cx.background_executor()
         .timer(Duration::from_millis(200))
         .await;

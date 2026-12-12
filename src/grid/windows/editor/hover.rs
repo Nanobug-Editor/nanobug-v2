@@ -230,7 +230,7 @@ impl DefinitionHoverPopup {
                 if let Some(path) =
                     outline_path(outline, OutlineStyle::Solid, metrics.font_size, &[], &[])
                 {
-                    window.paint_path(path, rgb(theme.foreground(MUTED)));
+                    window.paint_path(path.to_gpui(Default::default()), rgb(theme.foreground(MUTED)));
                 }
             },
         )

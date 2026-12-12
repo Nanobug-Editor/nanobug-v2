@@ -90,19 +90,15 @@ fn run_async_with_visibility(
                 })
             },
         );
-        match window {
-            Ok(window) => cx
-                .spawn(async move |cx| {
-                    let result = test(window, cx).await;
-                    *saved.borrow_mut() = Some(result);
-                    cx.update(|app| app.quit());
-                })
-                .detach(),
-            Err(error) => {
-                *saved.borrow_mut() = Some(Err(error));
-                cx.quit();
-            }
-        }
+        cx.spawn(async move |cx| {
+            let result = match window.await {
+                Ok(window) => test(window, cx).await,
+                Err(error) => Err(error),
+            };
+            *saved.borrow_mut() = Some(result);
+            cx.update(|app| app.quit());
+        })
+        .detach();
     });
     result
         .borrow_mut()

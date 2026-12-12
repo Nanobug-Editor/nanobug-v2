@@ -1,7 +1,8 @@
 //! Viewport-bounded diagonal hatching shared by live painting and backdrop capture.
 
 use super::{Frame, Metrics};
-use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
+use crate::ui::path::{Path, PathBuilder};
+use gpui::{Bounds, Pixels, Point, point, px};
 #[cfg(test)]
 use std::ops::Range;
 
@@ -38,7 +39,7 @@ impl Frame {
         origin: Point<Pixels>,
         metrics: Metrics,
         viewport: Bounds<Pixels>,
-    ) -> impl Iterator<Item = (Path<Pixels>, Bounds<Pixels>)> + '_ {
+    ) -> impl Iterator<Item = (Path, Bounds<Pixels>)> + '_ {
         self.hatches.iter().filter_map(move |rows| {
             let area = Bounds::from_corners(
                 point(

@@ -1,7 +1,8 @@
 //! Retained topology strokes and nodes, clipped independently of neighboring list text.
 
 use super::{Frame, Metrics, Rect};
-use gpui::{Bounds, Path, PathBuilder, Pixels, Point, point, px};
+use crate::ui::path::{Path, PathBuilder};
+use gpui::{Bounds, Pixels, Point, point, px};
 use std::{f32::consts::TAU, ops::Range};
 
 /// A graph decoration in integer half-cell coordinates so unchanged frames remain comparable.
@@ -24,7 +25,7 @@ impl GraphPrimitive {
     }
 
     /// Tessellate the same path for native painting and backdrop raster capture.
-    pub fn path(&self, origin: Point<Pixels>, metrics: Metrics) -> Option<Path<Pixels>> {
+    pub fn path(&self, origin: Point<Pixels>, metrics: Metrics) -> Option<Path> {
         let at = |(x, y): (usize, usize)| {
             origin
                 + point(

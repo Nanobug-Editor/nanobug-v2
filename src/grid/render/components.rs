@@ -31,7 +31,7 @@ impl Frame {
 
     /// Build paths for only the visible controls using the same cell bounds in both renderers.
     pub(super) fn checkbox_paths(&self, origin: gpui::Point<gpui::Pixels>, metrics: super::Metrics)
-        -> impl Iterator<Item = (gpui::Path<gpui::Pixels>, crate::ui::components::grid_checkbox::GridCheckbox)> + '_ {
+        -> impl Iterator<Item = (crate::ui::path::Path, crate::ui::components::grid_checkbox::GridCheckbox)> + '_ {
         self.checkboxes.iter().filter_map(move |&(column, row, checkbox)| {
             let area = gpui::Bounds::new(origin + gpui::point(gpui::px(column as f32 * metrics.cw), gpui::px(row as f32 * metrics.lh)),
                 gpui::size(gpui::px(metrics.cw * crate::ui::components::grid_checkbox::GridCheckbox::COLUMNS as f32), gpui::px(metrics.lh)));

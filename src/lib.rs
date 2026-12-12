@@ -9,6 +9,8 @@ pub mod file_history;
 pub use nanobug_comparison as comparison;
 pub mod comparison_service;
 pub mod i18n;
+#[path = "ui/path.rs"]
+pub mod path;
 pub mod plugins;
 pub mod syntax;
 pub mod vim;

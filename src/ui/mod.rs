@@ -11,6 +11,7 @@ pub(crate) mod keys;
 pub(crate) mod mnemonic;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) mod native_atlas;
+pub(crate) use nanobug::path;
 pub(crate) mod text;
 pub(crate) mod theme;
 pub(crate) mod window_geometry;

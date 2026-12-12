@@ -19,14 +19,53 @@ use zeroize::Zeroizing;
 /// The runtime installed beside the editor binary, including Cargo integration test binaries.
 pub(super) fn runtime_path() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
-    let mut dir = exe.parent().context("editor has no executable directory")?;
-    if dir.file_name().is_some_and(|name| name == "deps") {
-        dir = dir.parent().context("invalid Cargo executable directory")?;
-    }
+    let dir = runtime_directory(&exe).context("editor has no executable directory")?;
     Ok(dir.join(format!(
         "nanobug-plugin-runtime{}",
         std::env::consts::EXE_SUFFIX
     )))
+}
+
+fn runtime_directory(exe: &Path) -> Option<&Path> {
+    let dir = exe.parent()?;
+    if dir.file_name().is_some_and(|name| name == "deps") {
+        return dir.parent();
+    }
+    // Cargo 1.100 places test executables in build/<package>/<hash>/out.
+    // Both the editor and the worker's integration tests start the bundled worker.
+    if dir.ends_with("out")
+        && let Some(hash_dir) = dir.parent()
+        && let Some(hash) = hash_dir.file_name().and_then(|s| s.to_str())
+        && hash.len() == 16
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && exe
+            .file_stem()?
+            .to_str()?
+            .rsplit_once('-')
+            .is_some_and(|(_, suffix)| suffix == hash)
+        && let Some(package) = hash_dir.parent()
+        && (package.ends_with("build/nanobug") || package.ends_with("build/nanobug-plugin-runtime"))
+    {
+        return package.parent()?.parent();
+    }
+    Some(dir)
+}
+
+#[test]
+fn runtime_stays_beside_the_editor_or_cargo_profile() {
+    for exe in [
+        "target/release/nanobug.exe",
+        "target/release/deps/nanobug-abc",
+        "target/release/build/nanobug/abcdef0123456789/out/nanobug-abcdef0123456789.exe",
+        "target/release/build/nanobug-plugin-runtime/1234567890abcdef/out/session-1234567890abcdef",
+    ] {
+        assert_eq!(
+            runtime_directory(Path::new(exe)),
+            Some(Path::new("target/release"))
+        );
+    }
+    let installed = Path::new("tools/build/nanobug/abcdef0123456789/out/Nanobug.exe");
+    assert_eq!(runtime_directory(installed), installed.parent());
 }
 
 /// A single role. Its queues are independent of the editor's native event loop.

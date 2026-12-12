@@ -100,7 +100,7 @@ pub(crate) fn startup(path: Option<&Path>, cx: &App) -> (WindowBounds, Option<Di
         .flatten()
     });
     let Some(saved) = saved else {
-        return (WindowBounds::centered(size(px(1320.), px(840.)), cx), None);
+        return (WindowBounds::centered(None, size(px(1320.), px(840.)), cx), None);
     };
     let mut rect = saved.bounds.get_bounds();
     let matched = cx

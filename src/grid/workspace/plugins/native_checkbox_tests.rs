@@ -89,7 +89,8 @@ fn checkbox_publication_paints_without_followup_input() -> Result<()> {
                             pixel(bounds.left()),
                             pixel(bounds.top()),
                             pixel(bounds.right()),
-                            pixel(bounds.bottom()),
+                            // The animated leaf caret can cover the shared bottom scanline.
+                            pixel(bounds.bottom()).saturating_sub(1),
                         ),
                     ))
                 })
@@ -160,13 +161,26 @@ fn checkbox_publication_paints_without_followup_input() -> Result<()> {
                     "publication {step} has no real paint completion"
                 );
                 let (left, top, right, bottom) = region;
-                let changed = (top..bottom).any(|y| {
-                    (left..right).any(|x| before.get_pixel(x, y) != after.get_pixel(x, y))
-                });
-                ensure!(
-                    changed,
-                    "checkbox publication {step} kept stale ancestor pixels until followup input"
-                );
+                if step < 2
+                    && let Some(output) = std::env::var_os("NANOBUG_CHECKBOX_CAPTURE")
+                {
+                    let output = std::path::PathBuf::from(output);
+                    std::fs::create_dir_all(&output)?;
+                    let crop = |image: &::image::RgbaImage| {
+                        ::image::imageops::crop_imm(image, left, top, right - left, bottom - top)
+                            .to_image()
+                    };
+                    crop(&unchecked).save(output.join("unchecked.png"))?;
+                    crop(&after).save(output.join(format!("after-{step}.png")))?;
+                }
+                let middle = (top + bottom).div_ceil(2);
+                for row in [top..middle, middle..bottom] {
+                    ensure!(
+                        row.clone().any(|y| (left..right)
+                            .any(|x| before.get_pixel(x, y) != after.get_pixel(x, y))),
+                        "checkbox publication {step} kept stale ancestor pixels in {row:?}"
+                    );
+                }
                 if step % 2 == 1 {
                     ensure!(
                         (top..bottom).all(|y| (left..right)

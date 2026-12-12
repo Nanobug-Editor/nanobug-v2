@@ -194,6 +194,7 @@ fn native_terminal_updates_share_frames_and_stop_when_idle() -> Result<()> {
             let image =
                 app.update_window(handle.into(), |_, window, _| window.render_to_image())??;
             ensure!(trace.samples().len() == count);
+            fs::create_dir_all("test-output/unified-ui")?;
             image.save("test-output/unified-ui/19-terminal.png")?;
             Ok(())
         },

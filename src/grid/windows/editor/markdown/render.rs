@@ -75,7 +75,7 @@ impl PreviewLayout {
         let em = px(font_size);
         let padding = (em * 1.5).min(width * 0.10);
         let theme = style(cx).for_component(ThemeComponent::Editor);
-        let system = Arc::clone(window.text_system());
+        let system = Rc::clone(window.text_system());
         let split_inset = split.then(|| {
             let font = system.resolve_font(&GRID_CHINESE_FONT);
             system.advance(font, em, '中').map_or(em, |size| size.width)
@@ -121,7 +121,7 @@ impl PreviewLayout {
             + std::mem::size_of_val(self.scroll_points.as_slice()) + self.text.iter().map(|line| {
                 std::mem::size_of::<TextLine>() + std::mem::size_of_val(line.styles.as_slice())
                     + line.line.text.len()
-                    + line.line.unwrapped_layout.runs.iter().map(|run| std::mem::size_of_val(run.glyphs.as_slice())).sum::<usize>()
+                    + line.line.unwrapped_layout.runs.iter().map(|run| std::mem::size_of_val(&run.glyphs[..])).sum::<usize>()
                     + line.links.iter().map(|(_, link)| link.len()).sum::<usize>()
             }).sum::<usize>()
     }

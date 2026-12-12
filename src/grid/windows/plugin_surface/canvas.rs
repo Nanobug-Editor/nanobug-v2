@@ -207,14 +207,10 @@ impl Painter<'_> {
         Hsla::from(rgba(color))
     }
 
-    /// Paint the next tessellated outline at this group's logical origin.
+    /// Project the immutable scene path into this group's logical coordinates.
     fn paint_path(&mut self, fill: Background, window: &mut Window) {
-        let mut path = self.resources.paths[self.path].clone();
+        let path = self.resources.paths[self.path].to_gpui(self.origin);
         self.path += 1;
-        path.bounds.origin += self.origin;
-        for vertex in &mut path.vertices {
-            vertex.xy_position += self.origin;
-        }
         window.paint_path(path, fill);
     }
 
@@ -624,8 +620,11 @@ impl Painter<'_> {
                     let layer = layer.map(|rect| self.rect(rect));
                     window.with_content_mask(mask, |window| {
                         let mut paint = |window: &mut Window, cx: &mut App| {
-                            if let Some(layer) = layer {
-                                window.paint_layer(layer, |window| self.paint(draw, window, cx));
+                            // SDK layer bounds only gate batching. The clip above alone masks ink.
+                            if layer.is_some_and(|rect| {
+                                !rect.intersect(&window.content_mask().bounds).is_empty()
+                            }) {
+                                window.paint_layer(|window| self.paint(draw, window, cx));
                             } else {
                                 self.paint(draw, window, cx);
                             }

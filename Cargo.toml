@@ -18,13 +18,14 @@ nanobug-probe-wire = { path = "experiments/plugin-probe/wire", optional = true }
 dirs = "5.0.1"
 encoding_rs = "=0.8.42"
 ego-tree = "0.11"
-gpui = { package = "gpui-pre", version = "=0.3.10", default-features = false }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", default-features = false }
+gpui = { version = "=0.3.0", default-features = false }
 html5ever = "0.40"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp", "bmp", "ico", "tiff"] }
 resvg = "=0.46.0"
 keyring = "=4.2.0"
 lyon_path = "=1.0.19"
+lyon_algorithms = "=1.0.22"
+lyon_tessellation = "=1.0.23"
 percent-encoding = "2.3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 roxmltree = "0.20"
@@ -63,7 +64,8 @@ zip = { version = "8.6", default-features = false, features = ["deflate-flate2-z
 futures-channel = "=0.3.34"
 
 [target.'cfg(windows)'.dependencies]
-gpui_windows = { package = "gpui-pre-windows", version = "=0.3.10", default-features = false }
+gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
+gpui_windows = { package = "gpui_platform_windows", version = "=0.3.0", default-features = false, features = ["d3d11"] }
 keyring-core = "=1.0.1"
 raw-window-handle = "0.6.2"
 windows-sys = { version = "0.61.2", features = [
@@ -85,7 +87,8 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
-gpui_windows = { package = "gpui-pre-windows", version = "=0.3.10", default-features = false, features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", default-features = false }
+gpui_windows = { package = "gpui_platform_windows", version = "=0.3.0", default-features = false, features = ["test-support"] }
 
 [dev-dependencies]
 wat = "1"
@@ -96,22 +99,25 @@ embed-resource = "=3.0.12"
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1.1.5", features = ["fs", "process"] }
 
+[target.'cfg(not(windows))'.dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false }
+
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", default-features = false, features = ["wayland", "x11"] }
-gpui_linux = { package = "gpui-pre-linux", version = "=0.3.10", default-features = false, features = ["x11-modal-ime", "wayland-modal-ime"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
+gpui_linux = { package = "gpui_platform_linux", version = "=0.3.0", default-features = false, features = ["x11-modal-ime", "wayland-modal-ime"] }
 secret-service = { version = "=5.2.0", default-features = false }
 zbus = { version = "=5.19.0", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", default-features = false, features = ["font-kit"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
 libc = "0.2"
 security-framework = "=3.7.0"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", default-features = false, features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_apple = { package = "gpui-pre-apple", version = "=0.3.10", default-features = false, features = ["font-kit", "atlas-test-support"] }
+gpui_apple = { package = "gpui_platform_apple", version = "=0.3.0", default-features = false, features = ["font-kit", "test-support"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["CFDictionary"] }
@@ -136,9 +142,9 @@ strip = true
 [workspace]
 members = ["experiments/plugin-probe", "experiments/plugin-probe/wire", "plugins/runtime", "plugins/sdk", "crates/comparison", "crates/ui_model", "crates/change_store"]
 default-members = ["."]
-exclude = ["vendor/gpui-pre-apple", "vendor/gpui-pre-linux", "vendor/gpui-pre-windows"]
+exclude = ["vendor/gpui_renderer_d3d11", "vendor/gpui_platform_linux", "vendor/gpui_platform_windows"]
 
 [patch.crates-io]
-gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
-gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
-gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+gpui_platform_linux = { path = "vendor/gpui_platform_linux" }

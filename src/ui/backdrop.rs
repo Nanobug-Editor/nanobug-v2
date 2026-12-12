@@ -1,7 +1,7 @@
 //! Rasterize retained workspace layers for a popup's transparent Gaussian backdrop.
-use crate::ui::icons::Icon;
+use crate::ui::{icons::Icon, path::Path};
 use gpui::{
-    Bounds, DevicePixels, ObjectFit, Path, Pixels, PlatformTextSystem, Point, RenderGlyphParams,
+    Bounds, DevicePixels, ObjectFit, Pixels, PlatformTextSystem, Point, RenderGlyphParams,
     RenderImage, Size, SvgRenderer, point, size,
 };
 use image::{GrayImage, ImageBuffer, Luma, Pixel, Rgba, RgbaImage, imageops};
@@ -169,14 +169,14 @@ impl<'a> BackdropRaster<'a> {
     }
 
     /// Blend the tessellated `path` into the raster in RGBA `color`, within the panel `clip`.
-    pub(crate) fn path(&mut self, path: &Path<Pixels>, clip: Bounds<Pixels>, color: u32) {
+    pub(crate) fn path(&mut self, path: &Path, clip: Bounds<Pixels>, color: u32) {
         self.path_sampled(path, clip, |_| color);
     }
 
     /// Blend the tessellated `path` inside `clip`, sampling RGBA color at logical pixel centers.
     pub(crate) fn path_sampled(
         &mut self,
-        path: &Path<Pixels>,
+        path: &Path,
         clip: Bounds<Pixels>,
         sample: impl Fn(Point<f32>) -> u32,
     ) {
@@ -487,7 +487,8 @@ fn rounded_exterior(at: Point<f32>, popup: Bounds<Pixels>, radius: f32, scale: f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{PathBuilder, px};
+    use crate::ui::path::PathBuilder;
+    use gpui::px;
 
     /// Colored glyph pixels retain their native palette while honoring text opacity and clipping.
     #[test]

@@ -1,7 +1,8 @@
 //! Rounded and square path strokes shared by grid frames and popup decorations.
 
 use super::{Metrics, Rect};
-use gpui::{Bounds, Path, PathBuilder, Pixels, Point, Size, point, px};
+use crate::ui::path::{Path, PathBuilder};
+use gpui::{Bounds, Pixels, Point, Size, point, px};
 use smallvec::SmallVec;
 use std::{f32::consts::FRAC_PI_2, ops::Range};
 
@@ -60,7 +61,7 @@ impl Outline {
         metrics: Metrics,
         title_ink: Option<Range<Pixels>>,
         pixel_size: Option<Size<Pixels>>,
-    ) -> Option<Path<Pixels>> {
+    ) -> Option<Path> {
         let metrics = Metrics { origin, ..metrics };
         let gaps = |gaps: &EdgeGaps| {
             gaps.iter()
@@ -124,7 +125,7 @@ pub(in crate::grid) fn outline_path(
     font_size: f32,
     top: &[Range<Pixels>],
     bottom: &[Range<Pixels>],
-) -> Option<Path<Pixels>> {
+) -> Option<Path> {
     if bounds.is_empty() {
         return None;
     }
@@ -177,7 +178,7 @@ pub(in crate::grid) fn outline_path(
         OutlineStyle::Solid => solid_stroke_width(font_size),
         _ => px(DASHED_STROKE_WIDTH),
     };
-    let mut outline = Path::new(bounds.origin);
+    let mut builder = PathBuilder::stroke(width);
     for mut span in spans {
         span.dedup();
         if closed && span.first() == span.last() {
@@ -186,7 +187,6 @@ pub(in crate::grid) fn outline_path(
         if span.len() < 2 {
             continue;
         }
-        let mut builder = PathBuilder::stroke(width);
         if style != OutlineStyle::Solid {
             let length = span
                 .windows(2)
@@ -197,12 +197,15 @@ pub(in crate::grid) fn outline_path(
                 } else {
                     0.
                 };
-            builder = builder.dash_array(&equal_dashes(length));
+            builder
+                .add_dashed_polygon(&span, closed, &equal_dashes(length))
+                .ok()?;
+        } else {
+            builder.add_polygon(&span, closed);
         }
-        builder.add_polygon(&span, closed);
-        outline.vertices.extend(builder.build().ok()?.vertices);
     }
-    // GPUI uses the path bounds when clipping and scheduling the mesh.
+    let mut outline = builder.build().ok()?;
+    // Retain the complete frame bounds for CPU clipping even when edges contain gaps.
     outline.bounds = bounds.dilate(width);
     (!outline.vertices.is_empty()).then_some(outline)
 }

@@ -706,7 +706,8 @@ mod tests {
 
     fn surface() -> Surface {
         Surface {
-            publication: None, generation: 1,
+            publication: None,
+            generation: 1,
             revision: 2,
             frame: Arc::new(nanobug_plugin_sdk::GridSurface::default()),
             drawing: Some(Arc::new(PreparedCanvas {
@@ -769,50 +770,57 @@ mod tests {
         let result = Rc::new(RefCell::new(None));
         let saved = result.clone();
         gpui::Application::new_inaccessible(platform).run(move |cx| {
-            let check = (|| -> anyhow::Result<()> {
-                let handle = cx.open_window(
-                    gpui::WindowOptions {
-                        show: false,
-                        focus: false,
-                        ..Default::default()
-                    },
-                    |_, cx| cx.new(|_| gpui::Empty),
-                )?;
-                handle.update(cx, |_, window, cx| -> anyhow::Result<()> {
-                    let viewport = Bounds::new(point(px(0.), px(0.)), size(px(160.), px(96.)));
-                    let mut raster = BackdropRaster::new(
-                        viewport.size,
-                        text.as_ref(),
-                        SvgRenderer::new(Arc::new(())),
-                    );
-                    stamp_backdrop(&surface, viewport, &mut raster, window, cx);
-                    let image = raster.finish(
-                        Bounds::new(point(px(1000.), px(1000.)), size(px(1.), px(1.))),
-                        0.,
-                    );
-                    let bytes = image.as_bytes(0).context("missing raster frame")?;
-                    let width = image.size(0).width.0 as usize;
-                    let pixel =
-                        |x: usize, y: usize| &bytes[(y * width + x) * 4..(y * width + x + 1) * 4];
-                    ensure!(
-                        pixel(17, 17)[1] > 240 && pixel(17, 17)[3] > 200,
-                        "nested image was lost"
-                    );
-                    ensure!(
-                        pixel(4, 4)[3] == 0 && pixel(30, 17)[3] == 0,
-                        "nested clip or translation was lost"
-                    );
-                    let text_alpha: u32 = (9..27)
-                        .flat_map(|y| (35..78).map(move |x| (x, y)))
-                        .map(|(x, y)| u32::from(pixel(x, y)[3]))
-                        .sum();
-                    ensure!(text_alpha > 1500, "native text was lost from the backdrop");
+            cx.spawn(async move |cx| {
+                let check = async {
+                    let handle = cx
+                        .open_window(
+                            gpui::WindowOptions {
+                                show: false,
+                                focus: false,
+                                ..Default::default()
+                            },
+                            |_, cx| cx.new(|_| gpui::Empty),
+                        )
+                        .await?;
+                    handle.update(cx, |_, window, cx| -> anyhow::Result<()> {
+                        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(160.), px(96.)));
+                        let mut raster = BackdropRaster::new(
+                            viewport.size,
+                            text.as_ref(),
+                            SvgRenderer::new(Arc::new(())),
+                        );
+                        stamp_backdrop(&surface, viewport, &mut raster, window, cx);
+                        let image = raster.finish(
+                            Bounds::new(point(px(1000.), px(1000.)), size(px(1.), px(1.))),
+                            0.,
+                        );
+                        let bytes = image.as_bytes(0).context("missing raster frame")?;
+                        let width = image.size(0).width.0 as usize;
+                        let pixel = |x: usize, y: usize| {
+                            &bytes[(y * width + x) * 4..(y * width + x + 1) * 4]
+                        };
+                        ensure!(
+                            pixel(17, 17)[1] > 240 && pixel(17, 17)[3] > 200,
+                            "nested image was lost"
+                        );
+                        ensure!(
+                            pixel(4, 4)[3] == 0 && pixel(30, 17)[3] == 0,
+                            "nested clip or translation was lost"
+                        );
+                        let text_alpha: u32 = (9..27)
+                            .flat_map(|y| (35..78).map(move |x| (x, y)))
+                            .map(|(x, y)| u32::from(pixel(x, y)[3]))
+                            .sum();
+                        ensure!(text_alpha > 1500, "native text was lost from the backdrop");
+                        Ok(())
+                    })??;
                     Ok(())
-                })??;
-                Ok(())
-            })();
-            *saved.borrow_mut() = Some(check);
-            cx.quit();
+                }
+                .await;
+                *saved.borrow_mut() = Some(check);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
         });
         result
             .borrow_mut()

@@ -5,14 +5,14 @@ mod apple;
 mod font;
 
 use super::package::{InstallStore, Release, hash_bytes};
+use crate::path::{
+    FillOptions, Path, PathBuilder, PathStyle as GeometryStyle, StrokeOptions, Transform,
+};
 use anyhow::{Context, Result, ensure};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub use apple::AppleSurface;
 use font::FontLine;
-use gpui::{
-    FillOptions, Path, PathBuilder, Pixels, RenderImage, SharedString, StrokeOptions, Transform,
-    point, px,
-};
+use gpui::{Pixels, RenderImage, SharedString, point, px};
 use image::{AnimationDecoder, Frame, ImageDecoder, ImageFormat, ImageReader, Limits};
 use nanobug_plugin_sdk::canvas::{
     Canvas, Draw, FillRule, LineCap, LineJoin, MeasureText, PackageFont, PathStyle, Point, Segment,
@@ -30,7 +30,7 @@ const MAX_VERTICES: usize = 48_000;
 /// A complete scene with its resolved assets and pre-tessellated paths in command order.
 #[derive(Debug)]
 pub struct PreparedCanvas {
-    pub paths: Vec<Path<Pixels>>,
+    pub paths: Vec<Path>,
     pub assets: BTreeMap<String, Asset>,
     pub resource_bytes: usize,
     /// Whether a tagged native line will populate the next-frame reply.
@@ -109,8 +109,7 @@ pub(super) fn prepare(
     result
         .assets
         .retain(|_, asset| !matches!(asset, Asset::Font(_)));
-    result.resource_bytes =
-        image_bytes + vertices * std::mem::size_of::<gpui::PathVertex<Pixels>>();
+    result.resource_bytes += image_bytes;
     result.resource_bytes += result
         .assets
         .values()
@@ -266,12 +265,13 @@ fn prepare_draw(draw: &[Draw], scene: &mut PreparedCanvas, vertices: &mut usize)
 }
 
 /// Retain one tessellated path in paint order after checking the whole scene's vertex budget.
-fn push_path(scene: &mut PreparedCanvas, vertices: &mut usize, path: Path<Pixels>) -> Result<()> {
+fn push_path(scene: &mut PreparedCanvas, vertices: &mut usize, path: Path) -> Result<()> {
     *vertices += path.vertices.len();
     ensure!(
         *vertices <= MAX_VERTICES,
         "Drawing exceeds the path vertex budget"
     );
+    scene.resource_bytes += path.resource_bytes();
     scene.paths.push(path);
     Ok(())
 }
@@ -282,14 +282,14 @@ fn build_path(
     style: Option<PathStyle>,
     dash: &[f32],
     transform: Option<[f32; 6]>,
-) -> Result<Path<Pixels>> {
+) -> Result<Path> {
     let mut path = stroke.map_or_else(PathBuilder::fill, |width| PathBuilder::stroke(px(width)));
     if let Some(style) = style {
         path = path.with_style(native_path_style(style));
     }
     if !dash.is_empty() {
         ensure!(
-            segments.len() <= 128 && matches!(path.style, gpui::PathStyle::Stroke(_)),
+            segments.len() <= 128 && matches!(path.style, GeometryStyle::Stroke(_)),
             "Dashed paths require a bounded stroked path"
         );
         path = path.dash_array(&dash.iter().copied().map(px).collect::<Vec<_>>());
@@ -325,14 +325,14 @@ fn build_path(
     path.build()
 }
 
-/// Translate SDK styling to the options used by the pinned GPUI tessellator.
-fn native_path_style(style: PathStyle) -> gpui::PathStyle {
+/// Keep independent cap styles and tolerances in the host's geometry before GPUI rendering.
+fn native_path_style(style: PathStyle) -> GeometryStyle {
     match style {
-        PathStyle::Fill { rule, tolerance } => gpui::PathStyle::Fill(
+        PathStyle::Fill { rule, tolerance } => GeometryStyle::Fill(
             FillOptions::default()
                 .with_fill_rule(match rule {
-                    FillRule::EvenOdd => gpui::FillRule::EvenOdd,
-                    FillRule::NonZero => gpui::FillRule::NonZero,
+                    FillRule::EvenOdd => lyon_path::FillRule::EvenOdd,
+                    FillRule::NonZero => lyon_path::FillRule::NonZero,
                 })
                 .with_tolerance(tolerance.unwrap_or(FillOptions::DEFAULT_TOLERANCE)),
         ),
@@ -349,7 +349,7 @@ fn native_path_style(style: PathStyle) -> gpui::PathStyle {
                 LineCap::Square => lyon_path::LineCap::Square,
                 LineCap::Round => lyon_path::LineCap::Round,
             };
-            gpui::PathStyle::Stroke(
+            GeometryStyle::Stroke(
                 StrokeOptions::default()
                     .with_line_width(width)
                     .with_start_cap(cap(start_cap))
@@ -423,6 +423,20 @@ fn convert_frame(frame: Frame, allocated: &mut usize) -> Result<Frame> {
 mod tests {
     use super::*;
 
+    // Probe the retained triangles directly, independently of the native reference painter.
+    fn contains(path: &Path, [x, y]: Point) -> bool {
+        path.vertices.as_chunks::<3>().0.iter().any(|triangle| {
+            let [a, b, c] = triangle.each_ref().map(|vertex| vertex.xy_position);
+            let cross = |a: gpui::Point<Pixels>, b: gpui::Point<Pixels>| {
+                f32::from(b.x - a.x) * (y - f32::from(a.y))
+                    - f32::from(b.y - a.y) * (x - f32::from(a.x))
+            };
+            let edges = [cross(a, b), cross(b, c), cross(c, a)];
+            edges.iter().any(|v| *v != 0.)
+                && (edges.iter().all(|v| *v >= 0.) || edges.iter().all(|v| *v <= 0.))
+        })
+    }
+
     #[test]
     fn sdk_path_matches_native_caps_joins_and_fill_rule() -> Result<()> {
         let scene: Canvas = serde_json::from_str(
@@ -448,8 +462,8 @@ mod tests {
         };
         prepare_draw(&scene.draw, &mut actual, &mut 0)?;
 
-        let mut stroke = PathBuilder::fill().with_style(gpui::PathStyle::Stroke(
-            gpui::StrokeOptions::default()
+        let mut stroke = PathBuilder::fill().with_style(GeometryStyle::Stroke(
+            StrokeOptions::default()
                 .with_line_width(6.)
                 .with_start_cap(lyon_path::LineCap::Square)
                 .with_end_cap(lyon_path::LineCap::Round)
@@ -460,8 +474,8 @@ mod tests {
         stroke.move_to(p([10., 10.]));
         stroke.line_to(p([30., 10.]));
         stroke.line_to(p([30., 35.]));
-        let mut fill = PathBuilder::fill().with_style(gpui::PathStyle::Fill(
-            gpui::FillOptions::non_zero().with_tolerance(0.2),
+        let mut fill = PathBuilder::fill().with_style(GeometryStyle::Fill(
+            FillOptions::non_zero().with_tolerance(0.2),
         ));
         fill.add_polygon(&[[0., 0.], [40., 0.], [40., 40.], [0., 40.]].map(p), true);
         fill.add_polygon(
@@ -479,6 +493,39 @@ mod tests {
             );
         }
         assert_eq!(actual.paths.len(), 2);
+        // A common cap on both ends would wrongly remove or add one of these corners.
+        let stroke = &actual.paths[0];
+        assert!(contains(stroke, [7.4, 7.4]));
+        assert!(contains(stroke, [30., 37.5]));
+        assert!(!contains(stroke, [32.6, 37.6]));
+        assert!(contains(&actual.paths[1], [21., 20.]));
+        assert_eq!(
+            actual.resource_bytes,
+            actual.paths.iter().map(Path::resource_bytes).sum::<usize>()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_paths_charge_retained_geometry_and_reject_vertex_overflow() -> Result<()> {
+        let mut builder = PathBuilder::fill();
+        builder.add_polygon(&[[0., 0.], [10., 0.], [0., 10.]].map(p), true);
+        let path = builder.build()?;
+        let bytes = path.resource_bytes();
+        assert!(bytes >= std::mem::size_of_val(path.vertices.as_slice()));
+        assert!(!path.vertices.is_empty());
+        let mut scene = PreparedCanvas {
+            paths: Vec::new(),
+            assets: BTreeMap::new(),
+            resource_bytes: 0,
+            reports_underlines: false,
+        };
+        let mut used = MAX_VERTICES - path.vertices.len();
+        push_path(&mut scene, &mut used, path.clone())?;
+        assert_eq!(used, MAX_VERTICES);
+        assert!(push_path(&mut scene, &mut used, path).is_err());
+        assert_eq!(scene.paths.len(), 1);
+        assert_eq!(scene.resource_bytes, bytes);
         Ok(())
     }
 }

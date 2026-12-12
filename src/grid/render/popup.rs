@@ -100,6 +100,6 @@ pub(in crate::grid) fn paint_dashed_outline(
 ) {
     let gaps = title_gap.as_slice();
     if let Some(path) = outline_path(bounds, OutlineStyle::Dashed, 0., gaps, &[]) {
-        window.paint_path(path, rgb(style(cx).foreground(MUTED)));
+        window.paint_path(path.to_gpui(Default::default()), rgb(style(cx).foreground(MUTED)));
     }
 }

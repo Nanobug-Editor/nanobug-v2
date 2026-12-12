@@ -220,11 +220,9 @@ fn a_background_tool_recovers_with_new_unsaved_text_and_closes_with_its_project(
     let worker = initial.workers[&namespace];
     invoke(&editor, &a);
     let blocked = wait(&editor, |view| {
-        view.logs.get(&namespace).is_some_and(|logs| {
-            logs.iter()
-                .any(|line| line.contains("Project execution is blocked"))
-        })
+        view.trust_requests.contains(&first.id)
     });
+    assert_ne!(blocked.project_execution.get(&first.id), Some(&true));
     assert!(blocked.background_tools.is_empty());
     for id in [first.id, second.id] {
         editor.send(Action::SetProjectExecution(id, true)).unwrap();

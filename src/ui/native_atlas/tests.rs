@@ -159,10 +159,10 @@ async fn soak(cycles: usize, keys: usize, sample_delay: Duration, cx: &mut Async
                 shared_visible: false,
             })
         },
-    )?;
+    ).await?;
     let handle = cx.open_window(
         probe_window("Nanobug SVG atlas probe", size(px(440.), px(300.))),
-        |_, cx| {
+        move |_, cx| {
             cx.new(|_| Scene {
                 cycle: 0,
                 keys,
@@ -170,7 +170,7 @@ async fn soak(cycles: usize, keys: usize, sample_delay: Duration, cx: &mut Async
                 shared_visible: true,
             })
         },
-    )?;
+    ).await?;
     let id = AnyWindowHandle::from(handle).window_id();
     let gpu = handle.update(cx, |_, window, _| window.gpu_specs())?;
     #[cfg(not(target_os = "macos"))]
