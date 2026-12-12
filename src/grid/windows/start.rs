@@ -17,13 +17,19 @@ use crate::{
 use gpui::{Bounds, point, px, size};
 use nanobug::i18n;
 
+/// Width-to-height ratio of the wordmark and mascot in the SVG view box.
+const LOGO_ASPECT: f32 = 5.;
 /// Pixel-art wordmark and mascot on the workspace material.
-const LOGO: Icon = Icon::new(include_bytes!("../../../assets/icons/start-logo.svg"), 5.);
-/// Wordmark width in columns and height in start-page rows.
-const LOGO_COLUMNS: usize = 50;
-const LOGO_ROWS: usize = 5;
-/// Space between the wordmark and the first action.
-const MENU_TOP: usize = LOGO_ROWS + 1;
+const LOGO: Icon = Icon::new(
+    include_bytes!("../../../assets/icons/start-logo.svg"),
+    LOGO_ASPECT,
+);
+/// Maximum width of the centered wordmark and mascot, in grid columns.
+const LOGO_COLUMNS: usize = 75;
+/// Maximum height of the artwork in start-page rows.
+const LOGO_ROWS: usize = 8;
+/// Blank row separating the artwork from the first command.
+const MENU_GAP: usize = 1;
 /// Menu width and line pitch, matching the reference's 600-pixel span at 100% scale.
 const MENU_COLUMNS: usize = 60;
 const ROW_HEIGHT: f32 = 20.;
@@ -142,7 +148,12 @@ pub(in crate::grid) struct StartPage {
 #[derive(Clone, Copy)]
 pub(in crate::grid) enum StartLayout {
     /// Centered logo and launcher.
-    Menu(Rect),
+    Menu {
+        /// Complete frame in the workspace grid.
+        area: Rect,
+        /// Menu and status rows relative to the frame, centered below the wider logo.
+        actions: Rect,
+    },
     /// Full-height project list and directory preview.
     Projects(ProjectLayout),
 }
@@ -197,15 +208,15 @@ impl StartPage {
     ) -> (CursorCell, f32) {
         let area = layout.area();
         let (column, row, fraction, width) = match layout {
-            StartLayout::Menu(_) => {
+            StartLayout::Menu { actions, .. } => {
                 let caption = i18n::text(ACTIONS[self.menu_selection].caption);
                 let width = spacing
                     .cells(caption)
                     .next()
                     .map_or(1., |cell| cell.end as f32 / UNITS_PER_COLUMN as f32);
                 (
-                    CAPTION_COLUMN as f32,
-                    MENU_TOP + self.menu_selection * MENU_STEP,
+                    (actions.x + CAPTION_COLUMN) as f32,
+                    actions.y + self.menu_selection * MENU_STEP,
                     0.,
                     width,
                 )
@@ -229,19 +240,40 @@ impl StartPage {
         )
     }
 
-    /// Position the current view in `cols` by `rows`, below the native caption.
-    pub(in crate::grid) fn layout(&self, cols: usize, rows: usize) -> StartLayout {
+    /// Fit the current view to `cols` by `rows` using the start page's cell `metrics`.
+    pub(in crate::grid) fn layout(
+        &self,
+        cols: usize,
+        rows: usize,
+        metrics: Metrics,
+    ) -> StartLayout {
         if let Some(picker) = &self.picker {
             return StartLayout::Projects(picker.layout(cols, rows));
         }
-        let w = cols.min(MENU_COLUMNS);
-        let h = MENU_TOP + ACTIONS.len() * MENU_STEP + 1;
-        StartLayout::Menu(Rect {
-            x: (cols - w) / 2,
-            y: 1 + rows.saturating_sub(h + 2) / 2,
-            w,
-            h,
-        })
+        let w = cols.min(LOGO_COLUMNS);
+        let menu_width = w.min(MENU_COLUMNS);
+        let menu_rows = ACTIONS.len() * MENU_STEP + 1;
+        // Keep the commands visible first, then fit the artwork between the outer margins.
+        let natural_rows = (w as f32 * metrics.cw / (LOGO_ASPECT * metrics.lh)).ceil() as usize;
+        let logo_rows = natural_rows
+            .min(LOGO_ROWS)
+            .min(rows.saturating_sub(menu_rows + MENU_GAP + 2));
+        let actions = Rect {
+            x: (w - menu_width) / 2,
+            y: logo_rows + MENU_GAP,
+            w: menu_width,
+            h: menu_rows,
+        };
+        let h = actions.y + actions.h;
+        StartLayout::Menu {
+            area: Rect {
+                x: (cols - w) / 2,
+                y: 1 + rows.saturating_sub(h + 2) / 2,
+                w,
+                h,
+            },
+            actions,
+        }
     }
 
     /// Draw the page at `layout`, with `preview` for the selected project and optional history feedback.
@@ -253,7 +285,7 @@ impl StartPage {
         spacing: &TextSpacing,
     ) -> Frame {
         match layout {
-            StartLayout::Menu(area) => self.menu_frame(area, metrics, spacing),
+            StartLayout::Menu { area, actions } => self.menu_frame(area, actions, metrics, spacing),
             StartLayout::Projects(area) => {
                 let picker = self
                     .picker
@@ -264,41 +296,50 @@ impl StartPage {
         }
     }
 
-    /// Draw the wordmark and the reference's icon, caption and shortcut columns in `area`.
-    fn menu_frame(&self, area: Rect, metrics: Metrics, spacing: &TextSpacing) -> Frame {
+    /// Draw the logo in `area` and the local `actions` with the page's `metrics` and text `spacing`.
+    fn menu_frame(
+        &self,
+        area: Rect,
+        actions: Rect,
+        metrics: Metrics,
+        spacing: &TextSpacing,
+    ) -> Frame {
         let mut frame = Frame::new(area.w, area.h);
-        let logo_width = area.w.min(LOGO_COLUMNS);
-        frame.image(
-            (area.w - logo_width) / 2,
-            0,
-            LOGO,
-            Bounds::new(
-                point(px(0.), px(-metrics.lh / 2.)),
-                size(
-                    px(logo_width as f32 * metrics.cw),
-                    px(LOGO_ROWS as f32 * metrics.lh),
+        let logo_rows = actions.y - MENU_GAP;
+        if logo_rows > 0 {
+            frame.image(
+                0,
+                0,
+                LOGO,
+                Bounds::new(
+                    point(px(0.), px(-metrics.lh / 2.)),
+                    size(
+                        px(area.w as f32 * metrics.cw),
+                        px(logo_rows as f32 * metrics.lh),
+                    ),
                 ),
-            ),
-        );
+            );
+        }
+        let right = actions.x + actions.w;
         for (index, item) in ACTIONS.iter().enumerate() {
-            let row = MENU_TOP + index * MENU_STEP;
-            frame.icon(0, row, item.icon.clone());
+            let row = actions.y + index * MENU_STEP;
+            frame.icon(actions.x, row, item.icon.clone());
             let caption = format!(
                 "{:width$}{}",
                 "",
                 i18n::text(item.caption),
-                width = CAPTION_COLUMN
+                width = actions.x + CAPTION_COLUMN
             );
             frame.viewport_line(
                 row,
                 spacing.cells(&caption),
-                0..area.w.saturating_sub(2),
+                0..right.saturating_sub(2),
                 0,
                 |_| (TEXT, 0, false),
             );
-            frame.right_label(row, area.w, item.key, GOLD, spacing);
+            frame.right_label(row, right, item.key, GOLD, spacing);
         }
-        frame.label(area.h - 1, 0..area.w, &self.status, GOLD, spacing);
+        frame.label(area.h - 1, actions.x..right, &self.status, GOLD, spacing);
         frame
     }
 }
@@ -307,7 +348,7 @@ impl StartLayout {
     /// Return the menu or bordered pane bounds in start-page cells.
     pub(in crate::grid) fn area(self) -> Rect {
         match self {
-            Self::Menu(area) => area,
+            Self::Menu { area, .. } => area,
             Self::Projects(layout) => layout.area,
         }
     }
@@ -315,7 +356,7 @@ impl StartLayout {
     /// Return the painted bounds including any row below the picker panes.
     pub(in crate::grid) fn frame_area(self) -> Rect {
         match self {
-            Self::Menu(area) => area,
+            Self::Menu { area, .. } => area,
             Self::Projects(layout) => layout.frame_area(),
         }
     }
@@ -339,8 +380,11 @@ impl StartLayout {
                 .as_ref()?
                 .hit(layout, x, visual_y)
                 .map(StartHit::Project),
-            Self::Menu(_) => {
-                let item = (y - area.y).checked_sub(MENU_TOP)?;
+            Self::Menu { actions, .. } => {
+                if !actions.contains(x - area.x, y - area.y) {
+                    return None;
+                }
+                let item = y - area.y - actions.y;
                 if !item.is_multiple_of(MENU_STEP) {
                     return None;
                 }
@@ -356,14 +400,20 @@ impl StartLayout {
 mod tests {
     use super::*;
     use crate::ui::keys::normal_character;
-    use gpui::Keystroke;
+    use gpui::{FontId, Keystroke, NoopTextSystem};
+    use std::sync::Arc;
 
     /// Clickable rows and ASCII shortcuts follow the same launcher order.
     #[test]
     fn menu_rows_follow_their_displayed_shortcuts() {
-        let page = StartPage::default();
-        let layout = page.layout(90, 24);
-        let area = layout.area();
+        let mut page = StartPage::default();
+        let metrics = Metrics {
+            cw: 10.,
+            lh: ROW_HEIGHT,
+            font_size: 16.,
+            origin: point(px(0.), px(0.)),
+        };
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 10.);
         assert_eq!(page.selected_action(), StartAction::Open);
         assert_eq!(StartAction::from_key("f"), None);
         assert_eq!(StartAction::from_key("n"), None);
@@ -388,20 +438,33 @@ mod tests {
             i18n::Locale::SimplifiedChinese => "打开项目 / 文件",
         };
         assert_eq!(i18n::text(ACTIONS[0].caption), caption);
-        for (index, item) in ACTIONS.iter().enumerate() {
+        for item in &ACTIONS {
             assert_eq!(StartAction::from_key(item.key), Some(item.action));
             assert_eq!(
                 StartAction::from_key(&item.key.to_ascii_uppercase()),
                 Some(item.action)
             );
-            assert_eq!(
-                layout.hit(
-                    &page,
-                    area.x + 3,
-                    (area.y + MENU_TOP + index * MENU_STEP) as f32
-                ),
-                Some(StartHit::Menu(item.action))
-            );
+        }
+        // Exercise the full-size logo and both width- and height-constrained launchers.
+        for (cols, rows) in [(160, 48), (90, 24), (120, 18), (48, 20)] {
+            let layout = page.layout(cols, rows, metrics);
+            let area = layout.area();
+            let frame = page.frame(layout, None, metrics, &spacing);
+            assert!(area.x + area.w <= cols && area.y + area.h <= rows);
+            for item in &ACTIONS {
+                page.select_action(item.action);
+                let (caret, _) = page.caret(layout, metrics, &spacing);
+                let (x, y) = metrics.cell(caret.origin);
+                let text = frame.row_text(caret.row);
+                assert!(text[x - area.x..].starts_with(&i18n::text(item.caption)));
+                assert_eq!(
+                    layout.hit(&page, x, y as f32),
+                    Some(StartHit::Menu(item.action))
+                );
+                if cols > MENU_COLUMNS {
+                    assert_eq!(layout.hit(&page, area.x, y as f32), None);
+                }
+            }
         }
     }
 }

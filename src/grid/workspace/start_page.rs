@@ -38,9 +38,15 @@ impl Workspace {
 
     /// Derive the selected start page's placement and hit regions in its own row geometry.
     pub(super) fn start_layout(&self) -> Option<StartLayout> {
+        let page = self.projects.start()?;
         let metrics = StartPage::content_metrics(self.metrics);
         let rows = (self.layout.rows as f32 * self.metrics.lh / metrics.lh) as usize;
-        Some(self.projects.start()?.layout(self.layout.cols, rows))
+        let cols = if page.picker.is_some() {
+            self.layout.cols
+        } else {
+            self.layout.visible_cols
+        };
+        Some(page.layout(cols, rows, metrics))
     }
 
     /// Update the selected start page's retained frame through `cx`.
