@@ -41,14 +41,14 @@ impl EditorWindow {
                         anyhow::anyhow!("A document changed after preview. No changes applied.")
                     })?;
                     anyhow::ensure!(
-                        !self.buffers[index].vim.doc.is_image(),
+                        !self.buffers[index].vim.doc.is_file_surface(),
                         nanobug::i18n::text("editor.read_only_preview")
                     );
                     Some(index)
                 }
                 TextTarget::New(ref document) => {
                     anyhow::ensure!(
-                        !document.is_image(),
+                        !document.is_file_surface(),
                         nanobug::i18n::text("editor.read_only_preview")
                     );
                     None

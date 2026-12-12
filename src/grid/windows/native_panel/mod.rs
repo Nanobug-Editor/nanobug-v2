@@ -4,7 +4,7 @@ use crate::ui::components::grid_view::GridView;
 
 use crate::ui::{
     components::grid_button_row::{BorrowedButtonRow, ButtonAlign},
-    mnemonic::BorrowedMnemonic,
+    components::grid_shortcut::GridShortcut,
     theme::{MUTED, style},
 };
 use crate::{
@@ -75,7 +75,7 @@ struct PaneState {
     document: Option<(String, u64)>,
     bound_handle: Option<u64>,
     snapshot: Option<nanobug_plugin_sdk::panel::ComparisonSnapshot>,
-    image:Option<super::editor::image::ImagePreview>,
+    surface: Option<super::editor::file_surface::FileSurface>,
     layers: Option<EditorLayers<Entity<RenderPanel>>>,
     reveal_revision: Option<u64>,
     reveal_pending: bool,
@@ -107,7 +107,7 @@ impl Default for PaneState {
             document: None,
             bound_handle: None,
             snapshot: None,
-            image:None,
+            surface: None,
             layers: None,
             reveal_revision: None,
             reveal_pending: false,
@@ -451,14 +451,14 @@ impl NativePanel {
                     }
                     let identity = (document.id.clone(), document.revision);
                     let mut rejected = false;
-                    let replacement = (state.editor.is_none() && state.image.is_none()) || state.bound_handle!=document.binding
+                    let replacement = (state.editor.is_none() && state.surface.is_none()) || state.bound_handle!=document.binding
                         || state.snapshot.is_some() && state.snapshot!=document.snapshot
                         || state.document.as_ref().is_none_or(|(id, revision)| {
                             id != &document.id
                                 || document.read_only && *revision != document.revision
                         });
                     if replacement {
-                        state.image=document.image.as_ref().map(|image|super::editor::image::ImagePreview::snapshot(image.bytes.clone(),image.format=="svg"));
+                        state.surface=document.image.as_ref().map(|image|super::editor::file_surface::FileSurface::snapshot(image.bytes.clone(),&image.format));
                         let text = if document.draft {
                             draft
                         } else {

@@ -9,7 +9,8 @@ use crate::plugins::{
     pipe::Worker,
     query::{self, ContextData, Dependency},
 };
-use nanobug_plugin_sdk::{ErrorKind, Permission, Reply, Request};
+use nanobug_plugin_wire::{ErrorKind, Reply, Request};
+use nanobug_plugin_sdk::{Permission};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -60,8 +61,8 @@ struct Entry {
     source: Source,
     grants: BTreeSet<Permission>,
     rule_paths: ApprovedRulePaths,
-    /// Saved project SQL dialect exposed to SQL rules, excluding buffer overrides.
-    project_sql_dialect: Option<String>,
+    /// Saved project profile exposed to module rules, excluding buffer overrides.
+    project_profile: Option<String>,
     /// Explicit type observed by an opted-in rule for its current document.
     document_filetype: Option<String>,
     allowed: Option<bool>,
@@ -111,7 +112,7 @@ struct Evaluation {
     key: Key,
     input: ContextData,
     /// Project preference retained for this evaluation's immutable JS context.
-    project_sql_dialect: Option<String>,
+    project_profile: Option<String>,
     /// Explicit filetype retained with the evaluation that observed it.
     document_filetype: Option<String>,
     deps: Vec<Dependency>,
@@ -127,13 +128,13 @@ impl Evaluation {
     fn new(
         key: Key,
         input: ContextData,
-        project_sql_dialect: Option<String>,
+        project_profile: Option<String>,
         document_filetype: Option<String>,
     ) -> Self {
         Self {
             key,
             input,
-            project_sql_dialect,
+            project_profile,
             document_filetype,
             deps: Vec::new(),
             sent: false,
@@ -209,7 +210,7 @@ impl Rules {
         source: Source,
         grants: &BTreeSet<Permission>,
         rule_paths: &ApprovedRulePaths,
-        project_sql_dialect: Option<&str>,
+        project_profile: Option<&str>,
         document_filetype: Option<&str>,
     ) {
         let document_filetype =
@@ -218,7 +219,7 @@ impl Rules {
             entry.source.same(&source)
                 && &entry.grants == grants
                 && &entry.rule_paths == rule_paths
-                && entry.project_sql_dialect.as_deref() == project_sql_dialect
+                && entry.project_profile.as_deref() == project_profile
                 && entry.document_filetype.as_deref() == document_filetype
         }) {
             return;
@@ -230,7 +231,7 @@ impl Rules {
                 source,
                 grants: grants.clone(),
                 rule_paths: rule_paths.clone(),
-                project_sql_dialect: project_sql_dialect.map(str::to_owned),
+                project_profile: project_profile.map(str::to_owned),
                 document_filetype: document_filetype.map(str::to_owned),
                 allowed: None,
                 start_language_server: false,
@@ -463,7 +464,7 @@ impl Rules {
                         deadline: Instant::now() + DEADLINE,
                         cancelled: Arc::new(AtomicBool::new(false)),
                     },
-                    entry.project_sql_dialect.clone(),
+                    entry.project_profile.clone(),
                     entry.document_filetype.clone(),
                 ),
             );
@@ -573,8 +574,17 @@ impl Rules {
                 };
                 let mut context =
                     json!({ "project": job.input.root, "platform": std::env::consts::OS });
-                if let Some(dialect) = &job.project_sql_dialect {
-                    context["projectSqlDialect"] = json!(dialect);
+                if let Some(profile) = &job.project_profile {
+                    context["projectProfile"] = json!(profile);
+                    if let Some(Source::Package(release, _)) = self.entries.get(&job.key).map(|e| &e.source)
+                        && release.manifest.profiles.is_none()
+                        && crate::plugins::profiles::previous(&release.manifest).is_some()
+                        && let Some(old) = crate::plugins::profiles::PREVIOUS.packages.iter()
+                            .find(|(owner, old)| release.manifest.id == **owner || old.profiles.choices.contains_key(&release.manifest.id))
+                            .map(|(_, old)| old)
+                    {
+                        context[&old.context_key] = json!(profile);
+                    }
                 }
                 if let Some(filetype) = &job.document_filetype {
                     context["documentFiletype"] = json!(filetype);
@@ -1154,7 +1164,7 @@ mod tests {
             source: Source::Inline("return true;".into()),
             grants: BTreeSet::new(),
             rule_paths: ApprovedRulePaths::default(),
-            project_sql_dialect: None,
+            project_profile: None,
             document_filetype: None,
             allowed: Some(true),
             start_language_server: true,

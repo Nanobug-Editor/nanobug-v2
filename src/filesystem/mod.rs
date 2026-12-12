@@ -14,6 +14,12 @@ pub use history::{HistoryOperation, OperationHistory, PreparedHistory};
 use std::path::{Path, PathBuf};
 pub use transfer::{FileTransfers, TransferKind, move_exclusive};
 
+/// Private repository administration files are excluded from both history capture
+/// and explicit plugin document bindings, including repositories with a marker file.
+pub(crate) fn is_repository_metadata(path: &Path) -> bool {
+    path.components().any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+}
+
 /// Shared ceiling for complete editable UTF-8 files and their recoverable disk snapshots.
 /// Readers must reject oversized content rather than silently keeping a truncated prefix.
 pub const MAX_TEXT_FILE_BYTES: usize = 64 * 1024 * 1024;

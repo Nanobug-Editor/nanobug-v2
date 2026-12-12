@@ -24,19 +24,35 @@ fn paint_placeholder(
 }
 
 impl NativePanel {
-    /// Snapshot image decoding completes off-thread and never changes native text or focus.
-    pub(in crate::grid) fn image_scenes(&mut self,metrics:Metrics,now:f64,dpi:f32,cx:&mut App)->Vec<super::super::editor::image::ImageScene>{
-        if self.menu_open(){return vec![];}
-        let areas=self.panes.keys().filter_map(|id|self.content_area(id).map(|area|(id.clone(),area))).collect::<Vec<_>>();
-        let mut scenes=vec![];
-        for (id,area) in areas {
-            if let Some(image)=self.panes.get_mut(&id).and_then(|state|state.image.as_mut()) {
-                scenes.push(image.prepare(area.pixels(metrics),now,dpi,cx));
-                if let Some(error)=image.take_error(){self.error=Some(error);}
+    /// Embedded file surfaces use the enabled provider without opening a filesystem path.
+    pub(in crate::grid) fn snapshot_scenes(
+        &mut self,
+        metrics: Metrics,
+        now: f64,
+        dpi: f32,
+        providers: &nanobug::plugins::session::View,
+        project: u64,
+        cx: &mut App,
+    ) -> Vec<super::super::editor::file_surface::SurfaceScene> {
+        if self.menu_open() {
+            return Vec::new();
+        }
+        let areas = self.panes.keys()
+            .filter_map(|id| self.content_area(id).map(|area| (id.clone(), area)))
+            .collect::<Vec<_>>();
+        let mut scenes = Vec::new();
+        for (id, area) in areas {
+            if let Some(surface) = self.panes.get_mut(&id).and_then(|state| state.surface.as_mut()) {
+                surface.bind_snapshot(providers, project);
+                scenes.push(surface.prepare(area.pixels(metrics), now, dpi, cx));
+                if let Some(error) = surface.take_error() {
+                    self.error = Some(error);
+                }
             }
         }
         scenes
     }
+
     /// Read the retained text layer without rebuilding it, for first-frame input regressions.
     #[cfg(all(test, windows))]
     pub(in crate::grid) fn rendered_text_row(
@@ -520,7 +536,8 @@ impl NativePanel {
                 {
                     content.tint(offset, 0, body.w, tint);
                 }
-                let row = BorrowedButtonRow::new([(index, BorrowedMnemonic::parse(&item.label))]);
+                let row =
+                    BorrowedButtonRow::new([(index, GridShortcut::localized_button(&item.label))]);
                 for slot in row.slots(1..body.w.saturating_sub(1), ButtonAlign::Start, 1, spacing) {
                     content.button(
                         offset,
@@ -567,7 +584,7 @@ pub(super) fn buttons(items: &[MenuItem]) -> BorrowedButtonRow<'_, usize> {
         items
             .iter()
             .enumerate()
-            .map(|(index, item)| (index, BorrowedMnemonic::parse(&item.label))),
+            .map(|(index, item)| (index, GridShortcut::localized_button(&item.label))),
     )
 }
 

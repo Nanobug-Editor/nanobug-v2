@@ -89,7 +89,7 @@ impl Style {
         ];
         let mut entries = base.to_vec();
         let mut parents = Vec::new();
-        for &kind in SyntaxKind::ALL {
+        for &kind in &nanobug::syntax::registry::roles() {
             let mut style = foreground(editor.foreground(syntax_color(kind)));
             if matches!(
                 kind,

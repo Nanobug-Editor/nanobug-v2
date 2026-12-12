@@ -7,7 +7,6 @@ use crate::plugins::{
 use nanobug_plugin_sdk::{
     Output,
     language::Highlight,
-    sql,
     syntax::{SyntaxRequest, SyntaxResponse, SyntaxStatus},
 };
 
@@ -32,7 +31,8 @@ struct ProviderInput {
     module: String,
     wasm: String,
     settings: BTreeMap<String, serde_json::Value>,
-    dialect: Option<String>,
+    profile: Option<String>,
+    fence_profiles: Option<markdown::FenceProfiles>,
     explicit: bool,
 }
 
@@ -157,21 +157,21 @@ impl Engine {
                     let Some(wasm) = &module.wasm else {
                         continue;
                     };
-                    let dialect = (record.release.manifest.id == sql::PACKAGE_ID).then(|| {
-                        request
-                            .document
-                            .path
-                            .as_ref()
-                            .and_then(|p| p.extension())
-                            .and_then(|e| e.to_str())
-                            .and_then(sql::dedicated)
-                            .map(|d| d.id)
-                            .or_else(|| {
-                                project.and_then(|p| self.sql_dialects.project_preference(p))
-                            })
-                            .unwrap_or(sql::GENERIC)
-                            .to_owned()
-                    });
+                    let family = self.profiles.families.get(&record.release.manifest.id);
+                    let profile = family
+                        .and_then(|family| {
+                            family.select(project, request.document.path.as_deref()?, None)
+                        })
+                        .map(|(id, _)| id.to_owned());
+                    let fence_profiles =
+                        family
+                            .filter(|_| markdown::matches(&request))
+                            .map(|family| markdown::FenceProfiles {
+                                definition: family.definition.clone(),
+                                project: project
+                                    .and_then(|id| family.project_preference(id))
+                                    .map(str::to_owned),
+                            });
                     providers.push(ProviderInput {
                         record: Arc::clone(record),
                         module: module.id.clone(),
@@ -181,7 +181,8 @@ impl Engine {
                             namespace,
                             &record.release.manifest,
                         ),
-                        dialect,
+                        profile,
+                        fence_profiles,
                         explicit,
                     });
                 }
@@ -195,7 +196,9 @@ impl Engine {
         // Own the reply in a cell so queue rejection can return Busy without an unbounded relay thread.
         let job = Arc::new(Mutex::new(Some((request, reply))));
         let queued = Arc::clone(&job);
+        let registry = crate::syntax::registry::current();
         if !self.preview_syntax_io.submit(move || {
+            crate::syntax::registry::bind(registry);
             let (request, reply) = queued.lock().unwrap().take().expect("syntax job");
             if reply.is_closed() {
                 return;
@@ -219,6 +222,12 @@ impl Engine {
 }
 
 impl PreviewSyntax {
+    pub(super) fn with_parser(parser: Syntax) -> Self {
+        Self {
+            parser,
+            ..Default::default()
+        }
+    }
     /// Cache theme-independent spans by source and provider configuration, never caller version IDs.
     /// Parent and child `request`s share protocol `id`, captured `providers`, `store`, cancellation
     /// through `reply` and the overall `deadline`; `embedded` allows one level of fenced code.
@@ -234,7 +243,13 @@ impl PreviewSyntax {
     ) -> SyntaxResponse {
         // The compatibility API retains its installed-provider-only contract.
         let include_builtins = !matches!(reply, Answer::Preview(..));
-        let key = cache::key(&request, providers, include_builtins, embedded);
+        let key = cache::key(
+            self.parser.digests(),
+            &request,
+            providers,
+            include_builtins,
+            embedded,
+        );
         if let Some(mut response) = self.cache.get(store.root(), &key) {
             response.opening = request.document.opening;
             response.revision = request.document.revision;
@@ -281,11 +296,15 @@ impl PreviewSyntax {
                 provider.module
             );
             let mut parser = std::mem::take(&mut self.parser);
+            let mut selected = provider.clone();
+            if !embedded && let Some(profiles) = &provider.fence_profiles {
+                selected.profile = profiles.select(document.path.as_deref());
+            }
             let result = self.provider(
                 id,
                 store,
                 &mut parser,
-                provider.clone(),
+                selected,
                 &document,
                 request.filetype.clone(),
                 deadline,
@@ -312,7 +331,13 @@ impl PreviewSyntax {
                 Err(error) => failure = Some(format!("{error:#}")),
             }
         }
-        if include_builtins && response.status != SyntaxStatus::Ready && !reply.is_closed() {
+        let contributed = self
+            .parser
+            .contributed(document.path.as_deref(), request.filetype.as_deref());
+        if (include_builtins || contributed.is_some())
+            && response.status != SyntaxStatus::Ready
+            && !reply.is_closed()
+        {
             if markdown::matches(&request) {
                 response.highlights = crate::syntax::markdown::parse(&document.text).spans;
                 response.provider = Some("builtin:markdown".into());
@@ -330,15 +355,18 @@ impl PreviewSyntax {
                 {
                     failure = Some("Some fenced code could not be highlighted".into());
                 }
-            } else if let Some(grammar) = crate::plugins::session::builtin_syntax_grammar(
-                document.path.as_deref(),
-                request.filetype.as_deref(),
-            ) {
+            } else if let Some(grammar) = contributed.clone().or_else(|| {
+                crate::plugins::session::builtin_syntax_grammar(
+                    document.path.as_deref(),
+                    request.filetype.as_deref(),
+                )
+                .map(str::to_owned)
+            }) {
                 match self
                     .parser
                     .parse(
                         *id,
-                        grammar.into(),
+                        grammar.clone(),
                         document.clone(),
                         Some(nanobug_plugin_sdk::language::HIGHLIGHT_QUERY_PREFIX.into()),
                     )
@@ -356,7 +384,11 @@ impl PreviewSyntax {
                             )
                             .highlights;
                         response.status = SyntaxStatus::Ready;
-                        response.provider = Some(format!("builtin:{grammar}"));
+                        response.provider = Some(if contributed.is_some() {
+                            format!("parser:{grammar}")
+                        } else {
+                            format!("builtin:{grammar}")
+                        });
                     }
                     Err(error) => failure = Some(format!("{error:#}")),
                 }
@@ -413,7 +445,11 @@ impl PreviewSyntax {
             event: PluginEvent::Open,
             document: Some(document.clone()),
             document_filetype: filetype,
-            document_sql_dialect: provider.dialect,
+            legacy_fields: provider
+                .record
+                .release
+                .guest_fields(provider.profile.as_deref()),
+            document_profile: provider.profile,
             settings: provider.settings,
             draft: String::new(),
             viewport: None,

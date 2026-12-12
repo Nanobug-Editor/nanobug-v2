@@ -103,7 +103,15 @@ impl Workspace {
         }
         self.repaint_settings(window, cx);
         let generation = self.settings_generation;
-        let declaration = field.declaration.clone();
+        let mut declaration = field.declaration.clone();
+        if declaration.windows_search.is_none()
+            && let Some(source) = self.plugins.settings_sources.get(&field.page)
+            && let Some(session) = self.plugins.session.as_ref()
+            && let Some(record) = session.view().installed.iter()
+                .find(|r| r.release.manifest.identity().namespace() == source.namespace && r.release.digest == source.digest)
+        {
+            declaration.windows_search = record.release.manifest.executable_search(&declaration.name);
+        }
         let check = cx.background_executor().spawn(async move {
             match candidate {
                 Some(path) => declaration.validate(&path).map(|version| (path, version)),

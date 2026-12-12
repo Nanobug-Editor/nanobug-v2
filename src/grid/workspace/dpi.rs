@@ -146,6 +146,7 @@ impl Workspace {
                 &self.help.search,
                 self.plugin_panel(),
                 &self.plugins.list_panel,
+                &self.plugins.inspector_panel,
             ])
             .chain(
                 self.file_picker

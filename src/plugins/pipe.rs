@@ -1,7 +1,7 @@
 //! Bounded off-thread pipe I/O. Each reply is bound to its owning Child.
 
 use anyhow::{Context, Result, ensure};
-use nanobug_plugin_sdk::{Reply, Request, WIRE, receive_counted, send};
+use nanobug_plugin_wire::{Reply, Request, WIRE, receive_counted, send};
 use std::{
     io::{BufReader, Write},
     path::{Path, PathBuf},

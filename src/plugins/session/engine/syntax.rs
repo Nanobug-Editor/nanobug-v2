@@ -3,14 +3,19 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Syntax {
     pub(super) worker: Option<Worker>,
+    registry: Arc<Parsers>,
+    loaded: BTreeSet<String>,
     pub(super) restart: Backoff,
 }
+
+mod parsers;
+use parsers::Parsers;
 
 impl Syntax {
     /// Only the host can submit private snapshot paths; guests never obtain filesystem access.
     pub(super) fn viewport(&mut self, id: u64, language: String, path: PathBuf,
         opening: u64, revision: u64, ranges: Vec<nanobug_plugin_sdk::language::ByteRange>) -> anyhow::Result<serde_json::Value> {
-        if self.worker.is_none() { self.worker = Some(Worker::start("syntax", None)?); }
+        self.ensure_parser(&language)?;
         let worker = self.worker.as_ref().unwrap();
         let result = worker.post(Request::SyntaxViewport { id, language, path, opening, revision, ranges })
             .and_then(|()| worker.wait(Duration::from_secs(7)));
@@ -28,6 +33,7 @@ impl Syntax {
         query: Option<String>,
     ) -> anyhow::Result<serde_json::Value> {
         anyhow::ensure!(language.len() <= 32, "Invalid grammar name");
+        self.ensure_parser(&language)?;
         self.request(id, document, |document| match query {
             Some(query) => Request::QuerySyntax {
                 id,
@@ -50,6 +56,7 @@ impl Syntax {
         language: &str,
         document: DocumentSnapshot,
     ) -> anyhow::Result<Vec<std::ops::Range<usize>>> {
+        self.ensure_parser(language)?;
         let value = self.request(id, document, |document| Request::SyntaxNodes {
             id,
             language: language.into(),
@@ -71,19 +78,6 @@ impl Syntax {
     ) -> anyhow::Result<serde_json::Value> {
         // Parsing only needs bytes and version identity. Keep paths out of the worker message.
         document.path = None;
-        anyhow::ensure!(
-            self.restart.ready(Instant::now()),
-            "Syntax worker is recovering"
-        );
-        if self.worker.is_none() {
-            match Worker::start("syntax", None) {
-                Ok(worker) => self.worker = Some(worker),
-                Err(error) => {
-                    self.restart.failed(Instant::now());
-                    return Err(error);
-                }
-            }
-        }
         let worker = self.worker.as_ref().expect("syntax worker started");
         let document = Box::new(document);
         let response = worker

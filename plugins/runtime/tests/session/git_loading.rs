@@ -1,6 +1,6 @@
 //! Measure real ZIP/helper continuations while requiring complete large diffs and usable navigation.
 
-use super::git_plugin::{action, configure, git};
+use super::git_plugin::{action, configure, displayed, git};
 use super::*;
 use nanobug_plugin_sdk::panel::{Content, Panel, TextDocument};
 use serde_json::{Value, json};
@@ -68,11 +68,11 @@ fn measured_panel(
                 .get(key)
                 .and_then(|surface| surface.frame.panel.as_ref())
                 .is_some_and(|panel| {
+                    if !predicate(&displayed(view, key, panel)) {return false;}
                     if label == "automatic-history" {
                         assert!(panel.notice.is_none(), "{label}: {:?}", panel.notice);
                     }
-                    predicate(panel)
-                        && !panel.panes.iter().any(|pane| {
+                    !panel.panes.iter().any(|pane| {
                             matches!(&pane.content, Content::Label { text }
                                 if text.contains("正在读取 Git"))
                         })
@@ -170,6 +170,12 @@ fn installed_git_file_invalidation_waits_for_authorized_refresh() {
     let view = wait(&session, |view| view.runtime_status[&key.namespace].pending == 0);
     assert!(view.surfaces[&key].frame.panel.as_ref().unwrap().notice.is_none(),
         "passive invalidation tried to execute a native tool: {:?}", view.surfaces[&key].frame.panel.as_ref().unwrap().notice);
+    // Opening the reference menu issues its own eligibility query. Explicitly refresh
+    // the working tree first, then verify the menu is bound to the refreshed state.
+    action(&session,&key,"local","refresh",Value::Null);
+    measured_panel(&session,&key,"refresh-after-invalidation",Instant::now(),|panel|
+        panel.panes.iter().any(|pane|pane.id=="work-files" && matches!(&pane.content,
+            Content::List {rows,..} if rows.iter().any(|row|row.id=="unstaged:new.txt"))));
     action(&session, &key, "local", "menu", json!({"id":"refs/heads/main"}));
     let view = measured_panel(&session, &key, "menu-after-invalidation", Instant::now(), |panel|
         panel.context_menu.is_some() && panel.panes.iter().any(|pane| pane.id == "work-files"
@@ -258,6 +264,9 @@ fn installed_git_working_flow_automatically_previews_files() {
     action(&session, &key, "commit", "enter-work-files", Value::Null);
     measured_panel(&session, &key, "working-draft-enter", Instant::now(), |panel|
         panel.focus.as_deref() == Some("work-files"));
+    let state=session.view();
+    let frame=state.surfaces[&key].frame.panel.as_ref().unwrap();
+    assert!(frame.validated_action("work-files","stage-file"));
     action(&session, &key, "work-files", "stage-file", json!({"id":"unstaged:b.txt"}));
     measured_panel(&session, &key, "working-stage", Instant::now(), |panel|
         document(panel, "new").is_some_and(|doc| doc.text == "after a\n")
@@ -510,14 +519,14 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
                 && document(panel, "old").is_some_and(|document| document.text == before)
         },
     );
-    let panel = view.surfaces[&key].frame.panel.as_ref().unwrap();
+    let panel = &displayed(&view, &key, view.surfaces[&key].frame.panel.as_ref().unwrap());
     for pane in ["new", "old"] {
         let document = document(panel, pane).unwrap();
         assert_eq!(document.path.as_deref(), Some("large.rs"));
         assert_eq!(document.text.lines().count(), sparse_lines);
         assert!(document.read_only);
         assert_eq!(
-            document.presentation.rows,
+            (0..document.presentation.row_count()).map(|i|document.presentation.row_at(i)).collect::<Vec<_>>(),
             (0..sparse_lines).map(Some).collect::<Vec<_>>()
         );
         assert!(
@@ -581,7 +590,7 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
             && document(panel, "new").is_some_and(|document| document.text == maximum_after)
             && document(panel, "old").is_some_and(|document| document.text == maximum_before)
     });
-    let panel = view.surfaces[&key].frame.panel.as_ref().unwrap();
+    let panel = &displayed(&view, &key, view.surfaces[&key].frame.panel.as_ref().unwrap());
     for pane in ["new", "old"] {
         let document = document(panel, pane).unwrap();
         assert_eq!(document.path.as_deref(), Some("max.rs"));
@@ -589,7 +598,7 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         assert_eq!(document.text.lines().count(), 20_000);
         assert!(document.read_only);
         assert_eq!(
-            document.presentation.rows,
+            (0..document.presentation.row_count()).map(|i|document.presentation.row_at(i)).collect::<Vec<_>>(),
             (0..20_000).map(Some).collect::<Vec<_>>()
         );
         // Check every physical line is marked, regardless of how ranges are coalesced.

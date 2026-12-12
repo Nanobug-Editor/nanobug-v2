@@ -22,7 +22,7 @@ const MIN_COLUMNS: usize = 34;
 const MAX_COLUMNS: usize = 60;
 
 /// Collect loading servers for `project` from the published `view`, independent of editor focus.
-fn loading_rows(view: &View, project: u64) -> Vec<(&'static str, LanguageServerPhase)> {
+fn loading_rows(view: &View, project: u64) -> Vec<(&str, LanguageServerPhase)> {
     view.language_server_loading
         .iter()
         .filter(|(key, status)| {
@@ -32,7 +32,7 @@ fn loading_rows(view: &View, project: u64) -> Vec<(&'static str, LanguageServerP
                     LanguageServerPhase::Starting | LanguageServerPhase::Indexing
                 )
         })
-        .map(|(_, status)| (status.name, status.phase))
+        .map(|(_, status)| (status.name.as_str(), status.phase))
         .collect()
 }
 

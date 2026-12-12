@@ -4,7 +4,7 @@ use super::*;
 use crate::grid::workspace::native_test;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{Context, EntityInputHandler, KeyDownEvent, Keystroke, Window};
-use nanobug::{file_history::HistorySource, plugins::session::Options, vim::Mode};
+use nanobug::{file_history::HistorySource, i18n, plugins::session::Options, vim::Mode};
 
 /// Opening history follows the current pane each time, even when other panes target different files.
 #[test]
@@ -141,31 +141,35 @@ fn press(
     Ok(())
 }
 
-/// Check the localized labels with the same parser used for key dispatch and underlines.
+/// Check the localized labels with the same parser used for key dispatch and painting.
 fn check_buttons(items: &[nanobug_plugin_sdk::panel::MenuItem]) -> Result<()> {
-    use crate::ui::mnemonic::BorrowedMnemonic;
+    use crate::ui::components::grid_shortcut::GridShortcut;
     for letter in b'a'..=b'z' {
         let key = char::from(letter).to_string();
         ensure!(
             items
                 .iter()
-                .filter(|item| BorrowedMnemonic::parse(&item.label).matches(&key))
+                .filter(|item| GridShortcut::localized_button(&item.label).matches(&key))
                 .count()
                 <= 1,
             "duplicate history button mnemonic {key}"
         );
     }
     for item in items {
-        let parsed = BorrowedMnemonic::parse(&item.label);
+        let parsed = GridShortcut::localized_button(&item.label);
+        let expected = match i18n::locale() {
+            i18n::Locale::English => crate::ui::text::LabelStyle::Key,
+            i18n::Locale::SimplifiedChinese => crate::ui::text::LabelStyle::Superscript,
+        };
         ensure!(
             parsed
                 .spans()
                 .iter()
-                .filter(|(text, style)| !text.is_empty()
-                    && matches!(style, crate::ui::text::LabelStyle::Key))
+                .filter(|(text, style)| !text.is_empty() && *style == expected)
                 .count()
                 == 1,
-            "missing history button underline"
+            "missing history access key on {}",
+            item.label
         );
     }
     Ok(())

@@ -81,7 +81,7 @@ impl Fixture {
         window: &mut Window,
         cx: &mut GpuiContext<Workspace>,
     ) {
-        workspace.plugins.update_view();
+        workspace.plugins.update_view(&workspace.input_mappings);
         let mut view = workspace.plugins.view.as_ref().clone();
         view.surfaces.insert(self.key.clone(), self.surface.clone());
         workspace.plugins.view = Arc::new(view);
@@ -382,7 +382,7 @@ fn native_diff_uses_installed_rust_syntax_without_editor_or_language_server_acti
                 .timer(Duration::from_millis(50))
                 .await;
             step(app, handle, |workspace, _, _| {
-                workspace.plugins.update_view();
+                workspace.plugins.update_view(&workspace.input_mappings);
                 ensure!(
                     workspace.plugins.surface.native().is_none(),
                     "late syntax reply reopened the panel"

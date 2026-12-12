@@ -1,10 +1,10 @@
-use crate::ui::{mnemonic::{BorrowedMnemonic, Mnemonic}, text::TextSpacing};
+use crate::ui::{components::grid_shortcut::GridShortcut, text::TextSpacing};
 use std::ops::Range;
 
 /// A row of visible choices. Keyboard matching, drawing and pointer input share their order.
 pub(crate) struct BorrowedButtonRow<'a, A> {
     /// Localized captions paired with the action they activate, in display order.
-    choices: Vec<(A, BorrowedMnemonic<'a>)>,
+    choices: Vec<(A, GridShortcut<'a>)>,
 }
 
 /// An action's painted caption and its half-open local hit target.
@@ -12,7 +12,7 @@ pub(crate) struct BorrowedButtonSlot<'a, A> {
     /// Returned by both pointer and keyboard activation.
     pub(crate) action: A,
     /// Visible label, including the keyboard shortcut.
-    pub(crate) caption: BorrowedMnemonic<'a>,
+    pub(crate) caption: GridShortcut<'a>,
     /// Columns occupied by the visible part of this button.
     pub(crate) columns: Range<usize>,
     /// Vertical position relative to the enclosing frame.
@@ -35,7 +35,7 @@ pub(crate) type ButtonSlot<A> = BorrowedButtonSlot<'static, A>;
 
 impl<'a, A: Copy> BorrowedButtonRow<'a, A> {
     /// Build the active row from `choices`, each pairing an action with a localized caption.
-    pub(crate) fn new(choices: impl IntoIterator<Item = (A, BorrowedMnemonic<'a>)>) -> Self {
+    pub(crate) fn new(choices: impl IntoIterator<Item = (A, GridShortcut<'a>)>) -> Self {
         Self {
             choices: choices.into_iter().collect(),
         }
@@ -59,9 +59,9 @@ impl<'a, A: Copy> BorrowedButtonRow<'a, A> {
         let mut slots: Vec<_> = self
             .choices
             .iter()
-            .map(|&(action, caption)| BorrowedButtonSlot {
-                action,
-                caption,
+            .map(|(action, caption)| BorrowedButtonSlot {
+                action: *action,
+                caption: caption.clone(),
                 columns: 0..caption.columns(spacing),
                 row: 0,
             })
@@ -98,7 +98,7 @@ impl<'a, A: Copy> BorrowedButtonRow<'a, A> {
         let mut available = columns.end;
         let mut y = rows.end - 1;
         let mut slots = Vec::with_capacity(self.choices.len());
-        for &(action, caption) in self.choices.iter().rev() {
+        for (action, caption) in self.choices.iter().rev() {
             let width = caption.columns(spacing);
             if available != columns.end
                 && width > available.saturating_sub(columns.start)
@@ -109,8 +109,8 @@ impl<'a, A: Copy> BorrowedButtonRow<'a, A> {
             }
             let left = available.saturating_sub(width).max(columns.start);
             slots.push(BorrowedButtonSlot {
-                action,
-                caption,
+                action: *action,
+                caption: caption.clone(),
                 columns: left..available.max(left),
                 row: y,
             });
@@ -142,8 +142,8 @@ impl GridButtonRow<bool> {
     /// True accepts and false cancels.
     pub(crate) fn enter_escape() -> Self {
         Self::new([
-            (true, Mnemonic::symbol_key("✓", "Enter", "enter")),
-            (false, Mnemonic::named_key("✕ ", "Esc", "escape")),
+            (true, GridShortcut::physical("✓", " ", "Enter", "enter")),
+            (false, GridShortcut::physical("", "✕ ", "Esc", "escape")),
         ])
     }
 }

@@ -192,6 +192,16 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if event.button == MouseButton::Left
+            && event.click_count == 1
+            && !self.modal_open()
+            && (self.hit_restricted_badge(event.position)
+                || self.hit_restricted_notice(event.position))
+        {
+            self.manage_project_trust(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.settings.is_some() {
             self.click_settings(event.position, window, cx);
             cx.stop_propagation();
@@ -396,7 +406,7 @@ impl Workspace {
                 self.sync(window, cx);
                 return;
             }
-            if self.press_image_preview(event.position, area) {
+            if self.press_file_surface(event.position, area) {
                 self.sync(window, cx);
                 return;
             }
@@ -630,7 +640,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drag_image_preview(event, cx) {
+        if self.drag_file_surface(event, cx) {
             cx.stop_propagation();
             return;
         }
@@ -871,7 +881,7 @@ impl Workspace {
         }
         let (x, y) = self.metrics.cell(event.position);
         let delta = event.delta.pixel_delta(px(self.metrics.cw));
-        if self.wheel_image_preview(event, window, cx) {
+        if self.wheel_file_surface(event, window, cx) {
             cx.stop_propagation();
             return;
         }

@@ -124,7 +124,7 @@ impl Document {
         }) {
             return None;
         }
-        let baseline = (!self.is_image())
+        let baseline = (!self.is_file_surface())
             .then(|| self.path.clone().zip(self.history_baseline.clone()))
             .flatten();
         let pending = baseline.is_some();
@@ -153,7 +153,7 @@ impl Document {
 
     /// Capture the target's current disk bytes before overwriting `path`, including Save As targets.
     pub(super) fn history_before_write(&self, path: &Path) {
-        if self.history_context.is_none() || self.is_image() {
+        if self.history_context.is_none() || self.is_file_surface() {
             return;
         }
         match std::fs::read(path) {
@@ -186,7 +186,7 @@ impl Document {
         let Some(context) = &self.history_context else {
             return;
         };
-        if context.store.is_storage_path(path) || self.is_image() {
+        if context.store.is_storage_path(path) || self.is_file_surface() {
             return;
         }
         context.persist_baseline();
@@ -204,7 +204,7 @@ impl Document {
         let Some(context) = &self.history_context else {
             return;
         };
-        if context.store.is_storage_path(path) || self.is_image() {
+        if context.store.is_storage_path(path) || self.is_file_surface() {
             return;
         }
         context.persist_baseline();

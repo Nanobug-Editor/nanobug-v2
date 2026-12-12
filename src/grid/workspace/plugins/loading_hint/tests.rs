@@ -33,7 +33,7 @@ fn loading_view(project: u64, count: usize) -> View {
                     },
                     LanguageServerStatus {
                         document: None,
-                        name,
+                        name: name.to_owned(),
                         phase: if index % 2 == 0 {
                             LanguageServerPhase::Starting
                         } else {

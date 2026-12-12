@@ -1,39 +1,54 @@
-//! Run built-in formatter adapters against an unsaved editor snapshot.
-
-use super::{command, format_snapshot, rustfmt};
+//! Resolve module-provided stdin formatters after permission and project checks.
+use super::{command, format_snapshot, lsp::servers};
 use crate::plugins::query::resolve_prefix;
 use anyhow::{Context, Result, ensure};
-use nanobug_plugin_sdk::{DocumentSnapshot, document_wire::MAX_DOCUMENT_BYTES};
+use nanobug_plugin_sdk::{DocumentSnapshot, profiles::Formatter};
 use std::{
     env,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
     time::Instant,
 };
+mod project_value;
 
-/// Format `document` at `path` in `project` using the authorized `tool`.
+pub(in crate::plugins) fn validate_formatter(spec: &Formatter) -> Result<()> {
+    let valid = crate::plugins::package::valid_id;
+    ensure!(
+        valid(&spec.executable)
+            && spec.script.as_ref().is_none_or(servers::valid_command)
+            && spec.args.iter().all(|s| !s.contains('\0'))
+            && spec
+                .environment
+                .iter()
+                .all(|(k, v)| servers::valid_variable(k) && !v.contains('\0'))
+            && spec.extension.as_deref().is_none_or(valid)
+            && spec
+                .project_value
+                .as_ref()
+                .is_none_or(|v| Path::new(&v.filename)
+                    .file_name()
+                    .is_some_and(|s| s == v.filename.as_str())
+                    && !v.inherited_path.is_empty()
+                    && !v.argument.contains('\0')),
+        "Invalid formatter declaration"
+    );
+    Ok(())
+}
+
 pub(in crate::plugins) fn format_language(
-    tool: &str,
+    spec: &Formatter,
     project: &Path,
     path: &Path,
     document: &DocumentSnapshot,
     deadline: Instant,
     closed: &AtomicBool,
 ) -> Result<String> {
-    if tool == "sqlformat" {
-        return format_sql(&document.text, deadline, closed);
-    }
-    let process = if tool == "rustfmt" {
-        rustfmt::command(project, path)?
-    } else {
-        formatter(tool, project, path)?
-    };
-    format_snapshot(process, tool, document, deadline, closed)
+    let process = formatter(spec, project, path)?;
+    format_snapshot(process, &spec.executable, document, deadline, closed)
 }
 
-/// Build a stdin-only command from a known formatter and a project-contained file path.
-fn formatter(tool: &str, project: &Path, path: &Path) -> Result<Command> {
+fn formatter(spec: &Formatter, project: &Path, path: &Path) -> Result<Command> {
     let root = project.canonicalize()?;
     let file = resolve_prefix(&root.join(path))?;
     ensure!(
@@ -49,43 +64,45 @@ fn formatter(tool: &str, project: &Path, path: &Path) -> Result<Command> {
         .find(|path| path.is_dir())
         .context("The document has no existing project directory")?;
 
-    let mut formatter = None;
-    if tool == "prettier" {
-        // The npm installation provides a JS entry point and command-shell shims on Windows.
-        // Execute its known entry directly with Node so filenames are never shell arguments.
-        formatter = prettier_script(&root, directory).and_then(|script| {
-            let mut node = command(&executable("node")?, directory);
-            node.arg(script);
-            Some(node)
-        });
+    let script = spec.script.as_ref().and_then(|s| {
+        let mut interpreter = command(&executable(&s.executable)?, directory);
+        for arg in &s.args {
+            if let Some(entry) = arg
+                .strip_prefix("{entry:")
+                .and_then(|a| a.strip_suffix('}'))
+            {
+                let script = directory
+                    .ancestors()
+                    .take_while(|d| d.starts_with(&root))
+                    .map(|d| d.join(entry))
+                    .find(|p| p.is_file())
+                    .or_else(|| npm_entry(entry))?;
+                interpreter.arg(script);
+            } else {
+                interpreter.arg(arg);
+            }
+        }
+        Some(interpreter)
+    });
+    let mut process = script
+        .or_else(|| executable(&spec.executable).map(|path| command(&path, directory)))
+        .with_context(|| format!("{} is unavailable on PATH", spec.executable))?;
+    process.envs(&spec.environment);
+    for arg in &spec.args {
+        if let Some(prefix) = arg.strip_suffix("{filename}") {
+            let mut name = std::ffi::OsString::from(prefix);
+            name.push(file_name);
+            process.arg(name);
+        } else {
+            process.arg(arg);
+        }
     }
-    let formatter = formatter.or_else(|| executable(tool).map(|path| command(&path, directory)));
-    let args: &[&str] = match tool {
-        "prettier" => &["--stdin-filepath"],
-        "ruff" => &["format", "--stdin-filename"],
-        "gofmt" => &[],
-        "google-java-format" => &["-"],
-        "csharpier" => &["format"],
-        "ktlint" => &["--log-level=none", "--format", "--stdin", "--stdin-path"],
-        "rubyfmt" => &[],
-        "phpcbf" => &["-q", "--no-colors"],
-        _ => anyhow::bail!("Unsupported formatter {tool}"),
-    };
-    let mut formatter = formatter.with_context(|| format!("{tool} is unavailable on PATH"))?;
-    formatter.args(args);
-    if matches!(tool, "prettier" | "ruff" | "ktlint") {
-        formatter.arg(file_name);
+    if let Some(field) = &spec.project_value
+        && let Some(value) = project_value::lookup(field, &root, directory)?
+    {
+        process.arg(field.argument.replace("{}", &value));
     }
-    if tool == "phpcbf" {
-        // PHP_CodeSniffer only accepts this option in the equals form.
-        let mut stdin_path = std::ffi::OsString::from("--stdin-path=");
-        stdin_path.push(file_name);
-        formatter.arg(stdin_path);
-    }
-    if matches!(tool, "ruff" | "phpcbf") {
-        formatter.arg("-");
-    }
-    Ok(formatter)
+    Ok(process)
 }
 
 /// Resolve an executable from absolute PATH entries without searching the project implicitly.
@@ -95,114 +112,28 @@ pub(super) fn executable(name: &str) -> Option<PathBuf> {
     env::split_paths(&path)
         .filter(|entry| entry.is_absolute())
         .map(|entry| entry.join(&name))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                candidate
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                candidate.is_file()
+            }
+        })
 }
 
-/// Find project-local Prettier first, then the npm installation adjacent to PATH.
-fn prettier_script(root: &Path, directory: &Path) -> Option<PathBuf> {
-    let entry = "node_modules/prettier/bin/prettier.cjs";
-    directory
-        .ancestors()
-        .take_while(|dir| dir.starts_with(root))
-        .map(|dir| dir.join(entry))
-        .find(|script| script.is_file())
-        .or_else(|| npm_entry(entry))
-}
-
-/// Resolve a known npm entry relative to an absolute PATH directory.
+/// Resolve a script entry relative to an absolute PATH directory.
 pub(super) fn npm_entry(entry: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
     env::split_paths(&path)
         .filter(|entry| entry.is_absolute())
         .map(|dir| dir.join(entry))
         .find(|entry| entry.is_file())
-}
-
-/// Format shared SQL syntax without discarding literal, identifier or comment text.
-fn format_sql(source: &str, deadline: Instant, closed: &AtomicBool) -> Result<String> {
-    ensure!(
-        !closed.load(Ordering::Acquire) && Instant::now() < deadline,
-        "SQL formatting stopped"
-    );
-    ensure!(
-        !source.contains('$')
-            && !source.contains("/*")
-            && !source.contains('\\')
-            && !source.lines().any(|line| {
-                let line = line.trim();
-                line.eq_ignore_ascii_case("go")
-                    || line
-                        .get(..9)
-                        .is_some_and(|head| head.eq_ignore_ascii_case("delimiter"))
-                    || line.starts_with(['.', '#'])
-            }),
-        "This formatter supports ordinary SQL statements without script directives or procedural blocks"
-    );
-    let formatted = sqlformat::format(
-        source,
-        &sqlformat::QueryParams::None,
-        &sqlformat::FormatOptions::default(),
-    );
-    // Verify the formatter only changed safe whitespace. Whitespace inside quoted values and
-    // line comments is part of the token, as is adjacency between operator characters.
-    ensure!(
-        sql_tokens(source) == sql_tokens(&formatted),
-        "This SQL construct cannot be formatted without changing its tokens"
-    );
-    ensure!(
-        formatted.len() <= MAX_DOCUMENT_BYTES,
-        "Formatted SQL exceeds the document size limit"
-    );
-    Ok(formatted)
-}
-
-/// Preserve quoted regions, comment lines and contiguous operators when comparing formatter output.
-fn sql_tokens(source: &str) -> Vec<&str> {
-    let mut tokens = Vec::new();
-    let mut rest = source;
-    while !rest.is_empty() {
-        rest = rest.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
-        if rest.is_empty() {
-            break;
-        }
-        let mut chars = rest.char_indices().peekable();
-        let (_, first) = chars.next().expect("nonempty SQL suffix");
-        let end = if rest.starts_with("--") || rest.starts_with('#') {
-            rest.find(['\r', '\n']).unwrap_or(rest.len())
-        } else if let Some(comment) = rest.strip_prefix("/*") {
-            comment.find("*/").map_or(rest.len(), |index| index + 4)
-        } else if matches!(first, '\'' | '"' | '`' | '[') {
-            let delimiter = if first == '[' { ']' } else { first };
-            let mut end = rest.len();
-            while let Some((index, ch)) = chars.next() {
-                if ch == '\\' {
-                    chars.next();
-                } else if ch == delimiter {
-                    if chars.peek().is_some_and(|(_, next)| *next == delimiter) {
-                        chars.next();
-                    } else {
-                        end = index + ch.len_utf8();
-                        break;
-                    }
-                }
-            }
-            end
-        } else if matches!(first, '(' | ')' | ',' | ';') {
-            first.len_utf8()
-        } else {
-            let word = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$');
-            chars
-                .find(|(_, ch)| {
-                    ch.is_ascii_whitespace()
-                        || matches!(ch, '(' | ')' | ',' | ';' | '\'' | '"' | '`' | '[')
-                        || word(*ch) != word(first)
-                })
-                .map_or(rest.len(), |(index, _)| index)
-        };
-        tokens.push(&rest[..end]);
-        rest = &rest[end..];
-    }
-    tokens
 }
 
 #[cfg(test)]
@@ -218,8 +149,35 @@ mod tests {
             revision: 1,
             text: source.into(),
         };
+        let mut spec = crate::plugins::profiles::PREVIOUS.formatters[tool].clone();
+        if let Some(archives) = std::env::var_os("NANOBUG_TEST_PROVIDER_ZIPS") {
+            let id = match tool {
+                "prettier" => "typescript",
+                "gofmt" => "go",
+                "ruff" => "python",
+                "google-java-format" => "java",
+                "ktlint" => "kotlin",
+                "rustfmt" => "rust",
+                "rubyfmt" => "ruby",
+                "phpcbf" => "php",
+                "csharpier" => "csharp",
+                _ => anyhow::bail!("Unknown formatter fixture"),
+            };
+            let profile = tempfile::tempdir()?;
+            let store = crate::plugins::package::InstallStore::new(profile.path().into());
+            let zip = PathBuf::from(archives).join(format!("nanobug-{id}-plugin.zip"));
+            let package = store.prepare(&zip)?;
+            spec = package
+                .release
+                .manifest
+                .modules
+                .iter()
+                .find_map(|module| module.formatter.clone())
+                .context("Missing contributed formatter")?;
+            assert_eq!(spec.executable, tool);
+        }
         format_language(
-            tool,
+            &spec,
             project,
             path,
             &document,
@@ -228,31 +186,12 @@ mod tests {
         )
     }
 
-    /// Built-in formatting preserves literal text and rejects unsupported script directives.
-    #[test]
-    fn sql_formats_shared_syntax_and_preserves_unsupported_scripts() -> Result<()> {
-        let source = "select '中  文',value from items where value>=1;";
-        let formatted = format("sqlformat", Path::new("."), Path::new("item.sql"), source)?;
-        assert_ne!(formatted, source);
-        assert_eq!(sql_tokens(source), sql_tokens(&formatted));
-        assert!(formatted.contains("'中  文'"));
-
-        for script in [
-            "SELECT 1;\nGO\nSELECT 2;",
-            "DO $$ BEGIN RAISE NOTICE 'hi'; END $$;",
-        ] {
-            let error =
-                format("sqlformat", Path::new("."), Path::new("item.sql"), script).unwrap_err();
-            assert!(error.to_string().contains("script directives"));
-        }
-        Ok(())
-    }
-
     /// Check the actual adapter's stdin/stdout, file isolation and native tool resolution.
     #[test]
     #[ignore = "requires the supported native formatter commands on PATH"]
     fn native_formatter_adapters_keep_disk_files_unchanged() -> Result<()> {
         let fixtures = [
+            ("rustfmt", "main.rs", "fn main(){let x=1;}\n", "let x = 1;"),
             (
                 "prettier",
                 "item.ts",

@@ -1,15 +1,37 @@
 //! One host-owned trust confirmation shared by all plugins in the current project.
 use super::*;
-use crate::{
-    grid::render::{Frame, Rect},
-    ui::{
-        components::grid_confirm::{ButtonAlign, GridConfirm},
-        mnemonic::Mnemonic,
-        theme::{ACCENT, MUTED, TEXT},
-    },
+use crate::grid::{
+    render::Rect,
+    windows::project_trust::{Choice, Layout, Page},
 };
-use gpui::{Modifiers, MouseButton, MouseDownEvent};
+use gpui::{MouseButton, MouseDownEvent};
 use nanobug::plugins::session::{Key, ProjectTrust, TrustChoice};
+
+/// Prompt timing belongs to one tab opening. Only the supervisor decides whether tools can run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::grid::workspace) enum TrustPrompt {
+    /// Check a newly opened directory once its saved and inherited choices are known.
+    OnOpen,
+    /// A standalone file or a previously resolved project can still request native tools.
+    OnRequest,
+    /// Ignore duplicate requests while a saved decision is reaching the workspace.
+    Presented,
+}
+
+impl TrustPrompt {
+    /// A saved decision consumes the opening check. Revoking it later isn't a new opening.
+    fn should_prompt(&mut self, decided: bool, requested: bool) -> bool {
+        match self {
+            Self::OnOpen if decided => {
+                *self = Self::OnRequest;
+                false
+            }
+            Self::OnOpen => true,
+            Self::OnRequest => requested && !decided,
+            Self::Presented => false,
+        }
+    }
+}
 
 /// A fixed project identity and scope remain visible while its local decision is being saved.
 pub(super) struct Dialog {
@@ -17,7 +39,8 @@ pub(super) struct Dialog {
     project: u64,
     /// Physical paths captured from the supervisor, rather than project-provided settings.
     status: ProjectTrust,
-    /// Restore the plugin browser after managing trust from its central entry.
+    page: Page,
+    /// A deferred plugin command may originate in the plugin browser.
     manager_was_open: bool,
     /// Acknowledgement pending; repeated clicks and held keys cannot enqueue another write.
     waiting: bool,
@@ -39,56 +62,22 @@ pub(super) struct DeferredCommand {
     generation: Option<u64>,
 }
 
-/// A localized confirmation answer or a request to leave the existing decision unchanged.
-#[derive(Clone, Copy)]
-enum Choice {
-    Save(TrustChoice),
-    Close,
-}
-
-/// Visible choices and rows for `dialog`; keyboard matching and pointer geometry share these captions.
-fn choices(dialog: &Dialog) -> Vec<(usize, Choice, Mnemonic)> {
-    let mut choices = vec![(
-        7,
-        Choice::Save(TrustChoice::Project),
-        "project_trust.project",
-    )];
-    if dialog.status.parent.is_some() {
-        choices.push((
-            8,
-            Choice::Save(TrustChoice::ParentDirectory),
-            "project_trust.directory",
-        ));
-    }
-    choices.push((
-        9,
-        Choice::Save(TrustChoice::Restricted),
-        "project_trust.restrict",
-    ));
-    if dialog.status.trusted_directory.is_some() {
-        choices.push((
-            10,
-            Choice::Save(TrustChoice::RemoveTrustedDirectory),
-            "project_trust.remove_directory",
-        ));
-    }
-    choices.push((11, Choice::Close, "project_trust.close"));
-    choices
-        .into_iter()
-        .map(|(row, action, key)| (row, action, Mnemonic::parse(i18n::text(key))))
-        .collect()
-}
-
 impl Workspace {
-    /// Display pending first-use requests when the active project has no other modal interaction.
+    /// A missing decision never enables native execution.
+    pub(in crate::grid::workspace) fn project_restricted(&self, scope: u64) -> bool {
+        self.plugins
+            .view
+            .project_trust
+            .get(&scope)
+            .is_some_and(|state| !state.trusted)
+    }
+
+    /// Ask on first activation of a directory, deferring to any modal that already owns input.
     pub(in crate::grid::workspace) fn maybe_prompt_project_trust(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.plugins
-            .trust_presented
-            .retain(|id| self.plugins.view.project_trust.contains_key(id));
         let active = self
             .projects
             .active_project()
@@ -103,7 +92,7 @@ impl Workspace {
         }
         if self.plugins.trust_dialog.as_ref().is_some_and(|dialog| {
             !dialog.waiting
-                && !dialog.status.decided
+                && dialog.page == Page::First
                 && self
                     .plugins
                     .view
@@ -150,23 +139,34 @@ impl Workspace {
                 }
             }
         }
-        let Some(project) = active else {
+        let Some(project) = self.projects.active_project_mut() else {
             return;
         };
-        if !self.modal_open()
-            && self.plugins.view.trust_requests.contains(&project)
-            && !self.plugins.trust_presented.contains(&project)
+        let scope = project.plugin_scope;
+        let Some(status) = self.plugins.view.project_trust.get(&scope) else {
+            return;
+        };
+        if project.trust_prompt.should_prompt(
+            status.decided,
+            self.plugins.view.trust_requests.contains(&scope),
+        ) && !self.modal_open()
         {
-            self.open_project_trust(window, cx);
+            self.open_project_trust(Page::First, window, cx);
         }
     }
 
-    /// Open the current project's shared trust window, preserving the underlying browser and pane.
-    pub(in crate::grid::workspace) fn open_project_trust(
+    pub(in crate::grid::workspace) fn manage_project_trust(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_project_trust(Page::Manage, window, cx);
+        if self.plugins.trust_dialog.is_none() {
+            self.warn_file_change(i18n::text("project_trust.missing").into(), window, cx);
+        }
+    }
+
+    fn open_project_trust(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self
             .projects
             .active_project()
@@ -180,10 +180,11 @@ impl Workspace {
         if self.plugins.trust_dialog.is_some() {
             return;
         }
-        self.plugins.trust_presented.insert(project);
+        self.clear_restricted_notice();
         self.plugins.trust_dialog = Some(Dialog {
             project,
             status,
+            page,
             manager_was_open: self.plugins.open,
             waiting: false,
             command: None,
@@ -235,7 +236,7 @@ impl Workspace {
             return true;
         };
         if status.decided {
-            self.warn_file_change(i18n::text("project_trust.blocked").into(), window, cx);
+            self.warn_restricted(key.instance.project, window, cx);
             return true;
         }
         let command = DeferredCommand {
@@ -250,114 +251,64 @@ impl Workspace {
                 .get(&key.namespace)
                 .map(|status| status.generation),
         };
-        self.open_project_trust(window, cx);
+        self.open_project_trust(Page::First, window, cx);
         if let Some(dialog) = &mut self.plugins.trust_dialog {
             dialog.command = Some(command);
         }
         true
     }
 
-    /// Use the existing independent dialog surface and Gaussian backdrop for project trust.
+    /// The same centered rectangle owns drawing, native hit testing and the backdrop.
     pub(in crate::grid::workspace) fn project_trust_area(&self) -> Option<Rect> {
-        self.plugins
-            .trust_dialog
-            .as_ref()
-            .map(|_| self.corner_dialog(78, 14))
+        let dialog = self.plugins.trust_dialog.as_ref()?;
+        Some(dialog.page.area(Rect {
+            w: self.layout.visible_cols,
+            h: self.layout.visible_rows,
+            ..Rect::default()
+        }))
     }
 
-    /// Render the exact project and optional parent directory, plus the shared mnemonic buttons.
+    fn trust_layout(&self) -> Option<Layout> {
+        let dialog = self.plugins.trust_dialog.as_ref()?;
+        Some(Layout::new(
+            self.project_trust_area()?,
+            dialog.page,
+            &dialog.status,
+            &self.spacing,
+        ))
+    }
+
     pub(in crate::grid::workspace) fn refresh_project_trust(&self, cx: &mut Context<Self>) {
         let Some(dialog) = &self.plugins.trust_dialog else {
             return;
         };
-        let area = self.project_trust_area().unwrap();
-        let spacing = &self.spacing;
-        let slot = 2..area.w.saturating_sub(2);
-        let mut frame = Frame::new(area.w, area.h);
-        frame.border(i18n::text("project_trust.title"), true, false, spacing);
-        frame.label(
-            1,
-            slot.clone(),
-            i18n::text(if dialog.status.trusted {
-                "project_trust.trusted"
-            } else {
-                "project_trust.restricted"
-            }),
-            ACCENT,
-            spacing,
+        let frame = self.trust_layout().unwrap().draw(
+            &dialog.status,
+            self.plugins.view.project_trust.values(),
+            dialog.waiting,
+            &self.spacing,
         );
-        frame.label(
-            2,
-            slot.clone(),
-            i18n::text("project_trust.description"),
-            TEXT,
-            spacing,
-        );
-        frame.label(
-            3,
-            slot.clone(),
-            &spacing.ellipsize(
-                &crate::ui::components::grid_file_row::display_path(&dialog.status.root),
-                slot.len(),
-            ),
-            TEXT,
-            spacing,
-        );
-        frame.label(
-            4,
-            slot.clone(),
-            i18n::text("project_trust.parent"),
-            MUTED,
-            spacing,
-        );
-        if let Some(parent) = &dialog.status.parent {
-            frame.label(
-                5,
-                slot.clone(),
-                &spacing.ellipsize(
-                    &crate::ui::components::grid_file_row::display_path(parent),
-                    slot.len(),
-                ),
-                TEXT,
-                spacing,
-            );
-        }
-        if let Some(directory) = &dialog.status.trusted_directory {
-            let label = i18n::format(
-                "project_trust.directory_source",
-                &[(
-                    "path",
-                    &crate::ui::components::grid_file_row::display_path(directory),
-                )],
-            );
-            frame.label(
-                6,
-                slot.clone(),
-                &spacing.ellipsize(&label, slot.len()),
-                MUTED,
-                spacing,
-            );
-        }
-        for (row, choice, caption) in choices(dialog) {
-            for button in GridConfirm::new([(choice, caption)]).slots(
-                slot.clone(),
-                ButtonAlign::Start,
-                0,
-                spacing,
-            ) {
-                frame.button(
-                    row,
-                    &button,
-                    if dialog.waiting { MUTED } else { ACCENT },
-                    spacing,
-                );
-            }
-        }
         self.popup_panel
             .update(cx, |panel, cx| panel.set(frame, cx));
     }
 
-    /// Consume command-mode `event` before plugin/editor mappings while the trust dialog is open.
+    /// Revoke a pending scope review when another window changes the rule it refers to.
+    pub(super) fn project_trust_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = &mut self.plugins.trust_dialog {
+            if !dialog.waiting
+                && dialog.page != Page::First
+                && let Some(status) = self.plugins.view.project_trust.get(&dialog.project)
+                && status != &dialog.status
+            {
+                dialog.status = status.clone();
+                dialog.page = Page::Manage;
+            }
+            self.refresh_project_trust(cx);
+        }
+        self.refresh_footer(cx);
+        cx.notify();
+    }
+
     pub(in crate::grid::workspace) fn project_trust_key(
         &mut self,
         event: &KeyDownEvent,
@@ -368,33 +319,20 @@ impl Workspace {
             return false;
         };
         let key = &event.keystroke;
-        if dialog.waiting
-            || event.is_held
-            || key.modifiers.control
-            || key.modifiers.alt
-            || key.modifiers.platform
-            || key.modifiers.function
+        if !dialog.waiting
+            && !event.is_held
+            && !key.modifiers.control
+            && !key.modifiers.alt
+            && !key.modifiers.platform
+            && !key.modifiers.function
+            && let Some(choice) = self.trust_layout().unwrap().key(&key.key)
         {
-            return true;
-        }
-        let choice = if key.key == "escape" && key.modifiers == Modifiers::default() {
-            Some(Choice::Close)
-        } else {
-            GridConfirm::new(
-                choices(dialog)
-                    .into_iter()
-                    .map(|(_, choice, caption)| (choice, caption)),
-            )
-            .key(&key.key)
-        };
-        if let Some(choice) = choice {
             self.held_close_key = Some(key.key.clone());
             self.choose_project_trust(choice, window, cx);
         }
         true
     }
 
-    /// Consume pointer input, activating only a visible button on a fresh left press.
     pub(in crate::grid::workspace) fn press_project_trust(
         &mut self,
         event: &MouseDownEvent,
@@ -404,32 +342,11 @@ impl Workspace {
         let Some(dialog) = &self.plugins.trust_dialog else {
             return false;
         };
-        if dialog.waiting || event.button != MouseButton::Left || event.click_count != 1 {
-            return true;
-        }
-        let area = self.project_trust_area().unwrap();
-        let (x, y) = self.metrics.cell(event.position);
-        if !area.contains(x, y) {
-            return true;
-        }
-        let choice = choices(dialog)
-            .into_iter()
-            .find_map(|(row, choice, caption)| {
-                if y != area.y + row {
-                    return None;
-                }
-                GridConfirm::hit(
-                    &GridConfirm::new([(choice, caption)]).slots(
-                        2..area.w.saturating_sub(2),
-                        ButtonAlign::Start,
-                        0,
-                        &self.spacing,
-                    ),
-                    x - area.x,
-                )
-            });
-        if let Some(choice) = choice {
-            self.choose_project_trust(choice, window, cx);
+        if !dialog.waiting && event.button == MouseButton::Left && event.click_count == 1 {
+            let (x, y) = self.metrics.cell(event.position);
+            if let Some(choice) = self.trust_layout().unwrap().hit(x, y) {
+                self.choose_project_trust(choice, window, cx);
+            }
         }
         true
     }
@@ -457,11 +374,25 @@ impl Workspace {
             return;
         }
         let choice = match choice {
-            Choice::Close if dialog.status.decided => {
-                self.finish_project_trust(false, window, cx);
+            Choice::Review(choice) => {
+                dialog.page = Page::Confirm(choice);
+                self.refresh_project_trust(cx);
+                cx.notify();
                 return;
             }
-            Choice::Close => TrustChoice::Restricted,
+            Choice::Close => match dialog.page {
+                Page::First => TrustChoice::Restricted,
+                Page::Manage => {
+                    self.finish_project_trust(false, window, cx);
+                    return;
+                }
+                Page::Confirm(_) => {
+                    dialog.page = Page::Manage;
+                    self.refresh_project_trust(cx);
+                    cx.notify();
+                    return;
+                }
+            },
             Choice::Save(choice) => choice,
         };
         let project = dialog.project;
@@ -472,8 +403,9 @@ impl Workspace {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Plugin session is unavailable"))
             .and_then(|session| {
-                session.send(Action::SetProjectTrust {
+                session.send(Action::ConfirmProjectTrust {
                     project,
+                    expected: Box::new(dialog.status.clone()),
                     choice,
                     reply,
                 })
@@ -500,20 +432,27 @@ impl Workspace {
                         return;
                     }
                     match result {
-                        Ok(()) => {
-                            workspace.plugins.update_view();
-                            workspace.finish_project_trust(
-                                matches!(
-                                    choice,
-                                    TrustChoice::Project | TrustChoice::ParentDirectory
-                                ),
-                                window,
-                                cx,
-                            );
+                        Ok(status) => {
+                            workspace.plugins.update_view(&workspace.input_mappings);
+                            let dialog = workspace.plugins.trust_dialog.as_mut().unwrap();
+                            if dialog.page == Page::First {
+                                workspace.finish_project_trust(status.trusted, window, cx);
+                            } else {
+                                dialog.status = status;
+                                dialog.page = Page::Manage;
+                                dialog.waiting = false;
+                                workspace.refresh_project_trust(cx);
+                                workspace.refresh_footer(cx);
+                                cx.notify();
+                            }
                         }
                         Err(error) => {
-                            workspace.plugins.trust_dialog.as_mut().unwrap().waiting = false;
-                            workspace.refresh_project_trust(cx);
+                            let dialog = workspace.plugins.trust_dialog.as_mut().unwrap();
+                            dialog.waiting = false;
+                            if dialog.page != Page::First {
+                                dialog.page = Page::Manage;
+                            }
+                            workspace.project_trust_changed(cx);
                             workspace.warn_file_change(error, window, cx);
                         }
                     }
@@ -526,11 +465,39 @@ impl Workspace {
     /// Restore the prior manager and native input ownership after a completed decision.
     fn finish_project_trust(&mut self, resume: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(dialog) = self.plugins.trust_dialog.take() {
+            if (dialog.page == Page::First || dialog.status.decided)
+                && let Some(project) = self.projects.project_by_scope_mut(dialog.project)
+            {
+                project.trust_prompt = TrustPrompt::Presented;
+            }
             self.plugins.open = dialog.manager_was_open;
             self.plugins.trust_command = dialog.command.filter(|_| resume);
         }
         self.dialog_backdrop.invalidate();
         self.sync(window, cx);
         self.plugin_refresh(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TrustPrompt;
+
+    #[test]
+    fn project_trust_on_open_does_not_need_a_tool_request() {
+        let mut prompt = TrustPrompt::OnOpen;
+        assert!(prompt.should_prompt(false, false));
+        // A modal can postpone opening without consuming the initial check.
+        assert!(prompt.should_prompt(false, true));
+        assert!(!TrustPrompt::Presented.should_prompt(false, true));
+    }
+
+    #[test]
+    fn project_trust_prior_decision_skips_open_and_stale_requests() {
+        let mut prompt = TrustPrompt::OnOpen;
+        assert!(!prompt.should_prompt(true, true));
+        assert!(!prompt.should_prompt(false, false));
+        assert!(prompt.should_prompt(false, true));
+        assert!(!TrustPrompt::OnRequest.should_prompt(true, true));
     }
 }

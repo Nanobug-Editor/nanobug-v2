@@ -33,8 +33,8 @@ struct Source {
     installed: Arc<Vec<Installed>>,
     /// Applied settings and explicit module choices used by the language provider.
     configurations: Arc<BTreeMap<ConfigScope, ConfigView>>,
-    /// Explicit project SQL preference, independent of whichever normal file is active.
-    sql_dialect: Option<String>,
+    /// Explicit project profile preference, independent of whichever normal file is active.
+    language_profile: Option<String>,
 }
 
 impl Source {
@@ -45,7 +45,7 @@ impl Source {
             && plugins.session.is_some()
             && Arc::ptr_eq(&self.installed, &plugins.view.installed)
             && Arc::ptr_eq(&self.configurations, &plugins.view.configurations)
-            && self.sql_dialect.as_ref() == plugins.sql_dialects.get(&self.owner.project())
+            && self.language_profile.as_ref() == plugins.profile_overrides.get(&self.owner.project())
     }
 }
 
@@ -124,7 +124,7 @@ impl Workspace {
         {
             self.clear_native_preview_syntax();
             self.plugins.native_syntax.source = Some(Source {
-                sql_dialect: self.plugins.sql_dialects.get(&owner.project()).cloned(),
+                language_profile: self.plugins.profile_overrides.get(&owner.project()).cloned(),
                 owner,
                 installed: Arc::clone(&self.plugins.view.installed),
                 configurations: Arc::clone(&self.plugins.view.configurations),

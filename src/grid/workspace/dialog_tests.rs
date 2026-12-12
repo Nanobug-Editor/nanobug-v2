@@ -4,7 +4,6 @@ use super::{Workspace, native_test};
 use crate::grid::windows::editor::EditorWindow;
 use anyhow::{Result, ensure};
 use gpui::{AppContext, AsyncApp, KeyDownEvent, Keystroke, WindowHandle, px, size};
-use nanobug::plugins::session::Options;
 use std::{fs, path::PathBuf, time::Duration};
 
 /// Capture the real renderer after the current layout and cursor animations settle.
@@ -34,23 +33,23 @@ fn edge_energy(image: &image::RgbaImage) -> u64 {
     sum
 }
 
-/// Preparing native placeholder text during Workspace::render must safely survive a dialog cycle.
+/// Presenting a guest texture during Workspace::render must safely survive a dialog cycle.
 #[test]
 #[ignore = "requires the Windows DirectWrite and DirectX renderer"]
-fn native_image_placeholder_survives_language_dialog_backdrop() -> Result<()> {
+fn native_image_texture_survives_language_dialog_backdrop() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let project = directory.path().join("project");
     fs::create_dir(&project)?;
     let image_path = project.join("image.png");
-    image::RgbaImage::from_pixel(32, 16, image::Rgba([40, 80, 160, 255])).save(&image_path)?;
-    let options = Options::take(
-        &mut vec![
-            "--no-plugins".into(),
-            "--plugin-profile".into(),
-            directory.path().join("empty-profile").into_os_string(),
-        ],
-        directory.path(),
-    )?;
+    image::RgbaImage::from_fn(240, 240, |x, _| {
+        if x % 8 < 4 {
+            image::Rgba([250, 220, 180, 255])
+        } else {
+            image::Rgba([10, 30, 50, 255])
+        }
+    })
+    .save(&image_path)?;
+    let options = native_test::preview_profile(directory.path())?;
     let output = std::env::var_os("NANOBUG_DIALOG_CAPTURE").map(PathBuf::from);
     native_test::run_async_visible(
         project,
@@ -70,8 +69,8 @@ fn native_image_placeholder_survives_language_dialog_backdrop() -> Result<()> {
                     .active_mut()
                     .open_editor_file(image_path, 0.)?;
                 workspace.sync(window, cx);
-                ensure!(workspace.projects.active().editor.is_image());
-                let image = EditorWindow::image_area(workspace.active_editor_area())
+                ensure!(workspace.projects.active().editor.is_file_surface());
+                let image = EditorWindow::surface_area(workspace.active_editor_area())
                     .pixels(workspace.metrics);
                 let mut sample = image;
                 sample.origin.x += px(workspace.metrics.cw);
@@ -87,6 +86,22 @@ fn native_image_placeholder_survives_language_dialog_backdrop() -> Result<()> {
                 );
                 Ok((sample, crop))
             })??;
+            for _ in 0..200 {
+                if handle.update(app, |workspace, _, _| {
+                    workspace
+                        .projects
+                        .active()
+                        .editor
+                        .file_surface()
+                        .and_then(|p| p.raster())
+                        .is_some()
+                })? {
+                    break;
+                }
+                app.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
             let before = snapshot(handle, app).await?;
             handle.update(app, |workspace, window, cx| -> Result<()> {
                 workspace.open_language_picker(window, cx);
@@ -130,17 +145,17 @@ fn native_image_placeholder_survives_language_dialog_backdrop() -> Result<()> {
             let background = before[(before.width() - 3, 2)];
             ensure!(
                 blurred.pixels().any(|pixel| *pixel != background),
-                "image placeholder disappeared behind dialog"
+                "guest texture disappeared behind dialog"
             );
             let original_energy = edge_energy(&sharp);
             let blurred_energy = edge_energy(&blurred);
             ensure!(
                 blurred_energy > 0 && blurred_energy * 2 < original_energy,
-                "placeholder must remain visible and blur: {original_energy} -> {blurred_energy}"
+                "guest texture must remain visible and blur: {original_energy} -> {blurred_energy}"
             );
             ensure!(
                 crop(&closed) == sharp,
-                "closing dialog must restore the original placeholder"
+                "closing dialog must restore the original texture"
             );
             Ok(())
         },

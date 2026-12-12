@@ -13,7 +13,8 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             GetCursorPos, GetForegroundWindow, GetSystemMetrics, HTCAPTION, SM_SWAPBUTTON,
             WM_CANCELMODE, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOVE, WM_MOVING,
-            WM_NCDESTROY, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+            WM_NCDESTROY, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCRBUTTONDOWN,
+            WM_NCRBUTTONUP,
         },
     },
 };
@@ -124,6 +125,31 @@ unsafe extern "system" fn caption_message(
 ) -> LRESULT {
     let state = state as *const CaptionTabs;
     match message {
+        WM_NCRBUTTONDOWN | WM_NCRBUTTONUP if hit == HTCAPTION as WPARAM => {
+            // Keep the system menu on the rest of the caption. Avoid Windows' nested
+            // menu loop on a project tab and show the grid menu on release.
+            if let Some(position) = client_position(hwnd, mouse_point(data)) {
+                let state = unsafe { &*state };
+                let workspace = state.workspace.clone();
+                let handled = state
+                    .window
+                    .clone()
+                    .update(|window, cx| {
+                        let position = logical_position(position, window.scale_factor());
+                        let Some(workspace) = workspace.upgrade() else {
+                            return false;
+                        };
+                        if message == WM_NCRBUTTONDOWN {
+                            return workspace.read(cx).context_project_tab(position).is_some();
+                        }
+                        workspace.update(cx, |ws, cx| ws.project_context_menu(position, window, cx))
+                    })
+                    .unwrap_or(false);
+                if handled {
+                    return 0;
+                }
+            }
+        }
         WM_NCLBUTTONDOWN if hit == HTCAPTION as WPARAM => {
             // DefSubclassProc can run a nested loop that destroys the window.
             unsafe { Rc::increment_strong_count(state) };

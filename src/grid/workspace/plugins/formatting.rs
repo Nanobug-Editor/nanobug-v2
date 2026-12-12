@@ -13,7 +13,7 @@ use nanobug::{
         session::{Action, CallResult, ConfigScope, Formatting, Key, State},
     },
 };
-use nanobug_plugin_sdk::{Instance, Permission, PluginEvent, sql};
+use nanobug_plugin_sdk::{Instance, Permission, PluginEvent};
 use std::{
     collections::BTreeMap,
     ops::Range,
@@ -23,12 +23,6 @@ use std::{
 
 const SAVE_WAIT: Duration = Duration::from_secs(1);
 const MANUAL_WAIT: Duration = Duration::from_secs(10);
-
-/// Let an existing SQL preference follow the live provider across migration or rollback.
-fn sql_formatter_alias(a: &str, b: &str) -> bool {
-    a == sql::PACKAGE_ID && sql::dialect(b).is_some()
-        || b == sql::PACKAGE_ID && sql::dialect(a).is_some()
-}
 
 type Result = std::result::Result<CallResult, String>;
 
@@ -151,7 +145,7 @@ impl Workspace {
                 || !installed.grants.contains(&Permission::EditDocument)
                 || options.provider.as_ref().is_some_and(|provider| {
                     *provider != manifest.identity()
-                        && !sql_formatter_alias(&provider.id, &manifest.id)
+                        && !nanobug::plugins::profiles::same_provider(&provider.id, &manifest.id)
                 })
             {
                 continue;
@@ -186,7 +180,7 @@ impl Workspace {
         providers
     }
 
-    /// Match a cached chooser key to `candidate`, following known SQL package migrations.
+    /// Match a cached chooser key to `candidate`, following known package migrations.
     fn same_formatter(&self, selected: &Key, candidate: &Key) -> bool {
         if selected == candidate {
             return true;
@@ -204,7 +198,7 @@ impl Workspace {
         selected.instance.project == candidate.instance.project
             && id(selected)
                 .zip(id(candidate))
-                .is_some_and(|(a, b)| sql_formatter_alias(a, b))
+                .is_some_and(|(a, b)| nanobug::plugins::profiles::same_provider(a, b))
     }
 
     pub(in crate::grid::workspace) fn manual_format(

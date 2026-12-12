@@ -1,9 +1,7 @@
 //! Exercise stateful service continuations through the real bounded WASM worker.
 
-use nanobug_plugin_sdk::{
-    GridSurface, Input, Instance, Output, PluginEvent, Reply, Request, ServiceResult, WIRE,
-    receive, send,
-};
+use nanobug_plugin_wire::{Reply, Request, WIRE, receive, send};
+use nanobug_plugin_sdk::{GridSurface, Input, Instance, Output, PluginEvent, ServiceResult};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -115,7 +113,8 @@ fn input(event: PluginEvent) -> Input {
         event,
         document: None,
         document_filetype: None,
-        document_sql_dialect: None,
+        document_profile: None,
+        legacy_fields: Default::default(),
         settings: BTreeMap::new(),
         draft: String::new(),
         viewport: None,

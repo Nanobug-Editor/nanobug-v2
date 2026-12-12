@@ -32,7 +32,7 @@ impl Engine {
             let relative=std::path::Path::new(&path);
             anyhow::ensure!(relative.is_absolute() || relative.components().all(|part|matches!(part,std::path::Component::Normal(_))),"Document must be project-relative");
             let path=root.join(relative).canonicalize()?;
-            anyhow::ensure!(path.starts_with(&root) && path.is_file() && !path.strip_prefix(&root)?.components().any(|part|part.as_os_str().eq_ignore_ascii_case(".git")),"Document is outside the project or is Git metadata");
+            anyhow::ensure!(path.starts_with(&root) && path.is_file() && !crate::filesystem::is_repository_metadata(path.strip_prefix(&root)?),"Document is outside the project or is repository metadata");
             let existing=self.view.document_bindings.iter().find(|(_,binding)|binding.owner==key&&binding.generation==generation&&binding.path==path).map(|(&id,_)|id);
             let id=if let Some(id)=existing{id}else{
                 anyhow::ensure!(self.view.document_bindings.len()<2048,"Too many shared document grants");

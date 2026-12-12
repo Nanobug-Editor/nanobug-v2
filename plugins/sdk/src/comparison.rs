@@ -1,5 +1,8 @@
 //! Host-owned comparison layouts built from the existing native text-pane contract.
 
+mod capture;
+pub use capture::{CaptureInput, CaptureResult, ChangeRun};
+
 use crate::panel::{
     Axis, ChangeKind, Content, GutterSide, KeyBinding, Layout, LayoutItem, LineMark, MenuItem,
     Pane, Size, TextDocument, TextPresentation,

@@ -22,8 +22,11 @@ use std::{
 };
 
 use gpui::{AnyElement, App, Bounds, Pixels, Point, Window, point, px};
-use nanobug::animation::scroll::ScrollInput;
-
+use nanobug::{
+    animation::scroll::ScrollInput,
+    plugins::session::DocumentSyntax,
+    vim::{HighlightStyle, InputMappings},
+};
 
 use super::EditorWindow;
 use crate::{
@@ -34,7 +37,8 @@ use crate::{
     },
 };
 use sync::ScrollMap;
-pub(super) use {render::PreviewLayout, source::MarkdownSource};
+pub(in crate::grid::windows) use render::PreviewLayout;
+pub(super) use source::MarkdownSource;
 
 pub(super) use nanobug::syntax::markdown::{MARKDOWN_OPTIONS, is_markdown};
 
@@ -167,6 +171,9 @@ struct SnippetLayoutKey {
     style: Style,
     /// Resolved foreground also detects changes from live theme files.
     foreground: u32,
+    /// A new fenced-code result or a theme override changes already shaped runs.
+    syntax_version: Option<(u64, u64)>,
+    syntax_styles: Option<Arc<[Option<HighlightStyle>]>>,
 }
 
 impl MarkdownSnippet {
@@ -215,13 +222,22 @@ impl MarkdownSnippet {
         &self.text
     }
 
+    /// Reuse the parser's normalized fence metadata, including quoted and nested fences.
+    pub(in crate::grid::windows) fn has_language_fences(&self) -> bool {
+        self.parsed
+            .code_blocks
+            .values()
+            .any(|block| block.language.is_some())
+    }
+
     /// Shape at the available body `width` and editor `font_size` for `window` and `cx`.
-    pub(super) fn layout(
+    pub(in crate::grid::windows) fn layout(
         &self,
         width: Pixels,
         font_size: f32,
         window: &Window,
         cx: &App,
+        syntax: Option<(&Arc<DocumentSyntax>, &InputMappings)>,
     ) -> Rc<PreviewLayout> {
         let theme = style(cx).for_component(crate::ui::theme::ThemeComponent::Editor);
         let key = SnippetLayoutKey {
@@ -230,6 +246,8 @@ impl MarkdownSnippet {
             scale: window.scale_factor(),
             style: theme,
             foreground: theme.foreground(crate::ui::theme::TEXT),
+            syntax_version: syntax.map(|(doc, _)| doc.version),
+            syntax_styles: syntax.map(|(_, mappings)| mappings.syntax_styles()),
         };
         let mut cached = self.layout.borrow_mut();
         if let Some((_, layout)) = cached.as_ref().filter(|(old, _)| *old == key) {
@@ -241,6 +259,10 @@ impl MarkdownSnippet {
             font_size,
             theme,
             window,
+            code::CodeSyntax {
+                document: syntax.map(|(doc, _)| doc.clone()),
+                styles: key.syntax_styles.clone().unwrap_or_default(),
+            },
         ));
         *cached = Some((key, layout.clone()));
         layout

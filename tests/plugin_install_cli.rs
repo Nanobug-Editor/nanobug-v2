@@ -12,6 +12,39 @@ use std::{
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+#[test]
+fn pack_plugin_collects_root_markdown_without_overwriting_existing_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("nanobug-plugin.toml"),
+        "name='Fixture'\nid='demo'\nversion='1.0.0'\n[engines]\nnanobug='^0.1.1'\n",
+    )
+    .unwrap();
+    for (name, text) in [
+        ("README", "# English"),
+        ("README_jp", "日本語"),
+        ("README_zh", "中文"),
+        ("README.md", "development"),
+    ] {
+        fs::write(root.join(name), text).unwrap();
+    }
+    let args = [
+        OsStr::new("--pack-plugin"),
+        OsStr::new("."),
+        OsStr::new("三语.zip"),
+    ];
+    assert!(run(root, &args).status.success());
+    let archive = root.join("三语.zip");
+    let original = fs::read(&archive).unwrap();
+    let store = InstallStore::new(root.join("profile"));
+    let package = store.prepare(&archive).unwrap();
+    assert_eq!(package.release.readmes.documents().len(), 3);
+    assert!(!package.release.files.contains_key("README.md"));
+    assert!(!run(root, &args).status.success());
+    assert_eq!(fs::read(archive).unwrap(), original);
+}
+
 /// Write a minimal real package with the supplied identity and version.
 fn package(path: &Path, name: &str, id: &str, version: &str) {
     let mut zip = ZipWriter::new(File::create(path).unwrap());

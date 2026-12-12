@@ -1,4 +1,4 @@
-//! Shared dialog bounds and the three-section plugin list layout.
+//! Shared dialog bounds and the two-column plugin browser.
 
 use super::{ManagerView, ManagerWindow, Page, Prompt};
 use crate::ui::components::grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm};
@@ -6,7 +6,7 @@ use crate::ui::components::grid_dialog::GridDialog;
 use crate::ui::components::grid_tab_bar::TitleTabs;
 use crate::ui::components::{grid_key_hints::GridKeyHints, grid_text_field::FieldLayout};
 use crate::{
-    grid::render::{Frame, OutlineStyle, PromptRow, Rect, SEARCH_ICON},
+    grid::render::{Frame, PromptRow, Rect, SEARCH_ICON},
     ui::{
         text::{TextSpacing, UNITS_PER_COLUMN},
         theme::{ACCENT, GOLD, MUTED, SELECTION, TEXT},
@@ -16,37 +16,28 @@ use nanobug::i18n;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Labels appear in the same order as the numeric page shortcuts.
-const LIST_TABS: [&str; 3] = [
-    "plugin_manager.installed",
-    "plugin_manager.marketplace",
-    "plugin_manager.local_zip",
-];
-/// Maximum outer width shared by the plugin browser and its detail dialogs, in cells.
-const MAX_WIDTH: usize = 112;
-/// Maximum outer height shared by the plugin browser and its detail dialogs, in rows.
-const MAX_HEIGHT: usize = 32;
-/// Room for two description rows and the top and bottom edges of their outline.
-const DESCRIPTION_HEIGHT: usize = 4;
 /// List commands in display order, with the filter and exit keys first for narrow windows.
 const SHORTCUTS: &[(&str, &str)] = &[
     ("plugin_manager.filter", "/"),
-    ("picker.hint_back", "q/Esc"),
     ("picker.hint_move", "j/k"),
-    ("picker.hint_open", "Enter"),
-    ("plugin_manager.hint_tabs", "1/2/3"),
+    ("plugin_manager.switch_pane", "Tab"),
+    ("plugin_manager.hint_tabs", "1-6"),
+    ("plugin_manager.confirm_hint", "Enter"),
+    ("picker.hint_back", "q/Esc"),
     ("picker.hint_help", "?"),
-    ("project_trust.title", "t"),
 ];
 
 /// Insets and text positions relative to the plugin window's outer border.
 pub(in crate::grid) struct ListLayout {
     /// Body with tabs in its top rule and a header for the package columns when space permits.
     pub(in crate::grid) list: Rect,
+    pub(in crate::grid) detail: Rect,
+    pub(in crate::grid) compact: bool,
+    pub(in crate::grid) pinned: bool,
     /// List entries between the header and the bottom rule.
     pub(in crate::grid) entries: Rect,
-    /// Selected entry's summary inside the dashed rule.
-    pub(in crate::grid) description: Rect,
+    /// Fixed package title, actions and description above the right-hand tabs.
+    pub(in crate::grid) summary: Rect,
     /// Bottom row for shortcut hints or the active filter or path prompt.
     pub(in crate::grid) footer: Rect,
     /// Feedback row inside the list, or the header when the window is compact.
@@ -62,23 +53,18 @@ pub(in crate::grid) struct ListLayout {
 }
 
 impl ManagerWindow {
-    /// Center every plugin dialog in the visible `cols` by `rows`, fitting its capped size.
-    pub(in crate::grid) fn area(cols: usize, rows: usize) -> Rect {
-        let horizontal_inset = if cols < 48 { 2 } else { 4 };
-        let w = cols.saturating_sub(horizontal_inset).min(MAX_WIDTH);
-        let reserved_rows = if rows >= 16 { 3 } else { 1 };
-        let h = rows.saturating_sub(reserved_rows).min(MAX_HEIGHT);
-        GridDialog::new(Rect {
-            w: cols,
-            h: rows,
-            ..Rect::default()
-        })
-        .centered(w, h)
+    /// Measure 80% of the whole client in cells before applying grid insets.
+    /// The grid is centered horizontally, but its first row is offset by the shell.
+    pub(in crate::grid) fn area(grid: Rect, cols: f32, rows: f32, grid_top: f32) -> Rect {
+        let w = (cols * 0.8).round() as usize;
+        let h = (rows * 0.8).round() as usize;
+        let y = ((rows - h as f32) * 0.5 - grid_top).round() as usize;
+        GridDialog::new(grid).centered_on_row(y, w, h)
     }
 }
 
 impl ListLayout {
-    /// Partition the outer `area`, giving `has_feedback` a row inside the list when it fits.
+    /// Keep the right-hand tabs stable across packages and detail pages.
     pub(in crate::grid) fn new(area: Rect, has_feedback: bool) -> Self {
         let section = |y, h| Rect {
             x: 2,
@@ -86,34 +72,48 @@ impl ListLayout {
             w: area.w.saturating_sub(4),
             h,
         };
-        let footer = section(area.h.saturating_sub(2), usize::from(area.h >= 3));
+        let inset = if area.w < 30 { 1 } else { 2 };
+        let footer = Rect {
+            x: inset,
+            y: area.h.saturating_sub(2),
+            w: area.w.saturating_sub(2 * inset),
+            h: usize::from(area.h >= 3),
+        };
         let show_columns = area.h >= 7;
         let list_border_rows = 2 + usize::from(show_columns);
-        // Keep space for a selectable row and at least one line of description when it fits.
-        let height = footer.y.saturating_sub(list_border_rows + 2);
-        let description_height = if height >= 3 {
-            height.min(DESCRIPTION_HEIGHT)
-        } else {
-            0
+        let mut list = section(1, footer.y.saturating_sub(1));
+        let compact = list.w < 66;
+        let mut detail = list;
+        if !compact {
+            list.w = (list.w / 3).max(24);
+            detail.x += list.w + 1;
+            detail.w -= list.w + 1;
+        }
+        // Reserve both borders and at least one body row.
+        let available = detail.h.saturating_sub(3);
+        let summary = Rect {
+            h: if available >= 3 { available.min(5) } else { 0 },
+            ..detail
         };
-        let description = section(
-            footer.y.saturating_sub(description_height),
-            description_height,
-        );
-        let list = section(1, description.y.saturating_sub(1));
-        let feedback_rows = usize::from(has_feedback && list.h > list_border_rows + 1);
+        detail.y += summary.h;
+        detail.h -= summary.h;
+        let pinned = list.h >= 7;
+        let feedback_rows =
+            usize::from(has_feedback && list.h > list_border_rows + 1 + 2 * usize::from(pinned));
         let entries = Rect {
             x: list.x + 1,
             y: list.y + list_border_rows - 1,
             w: list.w.saturating_sub(2),
-            h: list.h.saturating_sub(list_border_rows + feedback_rows),
+            h: list
+                .h
+                .saturating_sub(list_border_rows + feedback_rows + 2 * usize::from(pinned)),
         };
         let left = entries.x + 1;
         let width = entries.w.saturating_sub(2);
         let right = left + width;
         let gap = 1 + usize::from(width >= 36);
-        let status_start = right - (entries.w / 10).clamp(10, 14).min(width / 3);
-        let version_start = status_start - (entries.w / 5).clamp(9, 21).min(width / 3);
+        let status_start = right - (width / 4).clamp(8, 11).min(width / 3);
+        let version_start = status_start - (width / 3).clamp(8, 11).min(width / 3);
         let feedback = if feedback_rows > 0 {
             Some(entries.y + entries.h)
         } else {
@@ -121,8 +121,11 @@ impl ListLayout {
         };
         Self {
             list,
+            detail,
+            compact,
+            pinned,
             entries,
-            description,
+            summary,
             footer,
             feedback,
             name: left..version_start.saturating_sub(gap).max(left),
@@ -132,27 +135,14 @@ impl ListLayout {
         }
     }
 
-    /// Measure the visible title in local description columns using grid `spacing`.
-    pub(in crate::grid) fn description_title(&self, spacing: &TextSpacing) -> Range<usize> {
-        let slot = self.description.border_title_columns(None);
-        let width = spacing
-            .fitting_cells(
-                i18n::text("plugin_manager.description"),
-                slot.len() * UNITS_PER_COLUMN,
-            )
-            .last()
-            .map_or(0, |cell| cell.end.div_ceil(UNITS_PER_COLUMN));
-        slot.start..slot.start + width
-    }
-
     /// Lay out `kind`'s bottom input and actions using `spacing`, with room for the search icon.
     pub(in crate::grid) fn prompt(&self, kind: &Prompt, spacing: &TextSpacing) -> PromptRow {
-        let icon_columns = 2 * usize::from(matches!(kind, Prompt::Search { .. }));
-        PromptRow::new(
-            self.footer.x + icon_columns,
-            self.footer.x + self.footer.w,
-            spacing,
-        )
+        let mut row = PromptRow::new(self.footer.x, self.footer.x + self.footer.w, spacing);
+        // Keep at least two input cells when the Enter and Esc buttons fill a narrow footer.
+        if matches!(kind, Prompt::Search { .. }) && row.input.len() >= 4 {
+            row.input.start += 2;
+        }
+        row
     }
 
     /// Measure visible source titles and their adjacent click targets using `spacing`.
@@ -160,50 +150,20 @@ impl ListLayout {
         &self,
         manager: &ManagerWindow,
         spacing: &TextSpacing,
-    ) -> TitleTabs<3> {
+    ) -> TitleTabs<2> {
         let local = self.list.border_title_columns(None);
-        let compact = local.len() < 32;
         let columns = self.list.x + local.start..self.list.x + local.end;
-        let labels = self.tab_labels(manager, spacing, columns.len(), compact);
-        TitleTabs::new(columns, labels, compact, spacing)
-    }
-
-    /// Use short tab captions when the localized full set would not fit the title rule.
-    fn tab_labels(
-        &self,
-        manager: &ManagerWindow,
-        spacing: &TextSpacing,
-        width: usize,
-        compact: bool,
-    ) -> [&'static str; 3] {
-        let separator = if compact { 1 } else { 2 };
-        let installed = i18n::text(LIST_TABS[0]);
-        let visible = |labels: [&'static str; 3]| {
-            std::array::from_fn(|index| {
-                if manager.list_tab_open(Page::ALL[index]) {
-                    labels[index]
-                } else {
-                    ""
-                }
-            })
-        };
-        [
-            LIST_TABS.map(i18n::text),
-            [
-                installed,
-                i18n::text("plugin_manager.marketplace_short"),
-                i18n::text("plugin_manager.local_zip_short"),
-            ],
-            [installed, "[2]", "[3]"],
-        ]
-        .into_iter()
-        .map(visible)
-        .find(|labels| {
-            let displayed = labels.iter().filter(|label| !label.is_empty());
-            let gaps = displayed.clone().count().saturating_sub(1);
-            displayed.map(|label| spacing.columns(label)).sum::<usize>() + gaps * separator <= width
-        })
-        .unwrap_or_else(|| visible(["[1]", "[2]", "[3]"]))
+        let labels = Page::ALL.map(|page| {
+            if !manager.list_tab_open(page) {
+                ""
+            } else {
+                i18n::text(match page {
+                    Page::Installed => "plugin_manager.installed",
+                    Page::Marketplace => "plugin_manager.marketplace",
+                })
+            }
+        });
+        TitleTabs::numbered(columns, labels, local.len() < 21, spacing, 1)
     }
 }
 
@@ -221,13 +181,14 @@ impl ManagerView<'_> {
             .unwrap_or(&self.data.view.message)
     }
 
-    /// Use the three-section layout for the plugin browser's top-level pages.
+    /// Use the split layout for the plugin browser's top-level pages.
     pub(in crate::grid) fn uses_plugin_list_layout(&self) -> bool {
         let manager = &self.manager;
-        manager.detail.is_none()
+        manager.commands.is_none()
+            && (manager.detail.is_none() || manager.detail_page.browser_tab().is_some())
             && !manager.help
             && manager.confirm_remove.is_none()
-            && self.data.view.review.is_none()
+            && (self.data.view.review.is_none() || self.reading_review())
             && self.presentation.rows.is_none()
             && !self.data.view.waiting_for_operations
             && manager.prompt.as_ref().is_none_or(|input| {
@@ -252,37 +213,50 @@ impl ManagerView<'_> {
         let manager = &self.manager;
         let spacing = self.spacing;
         let tabs = layout.tabs(manager, spacing);
-        frame.section_border(layout.list, ACCENT, |frame, columns| {
-            self.draw_tabs(frame, layout.list.y, tabs, manager.page as usize)
-                .unwrap_or(columns.start)
-        });
+        let focused = manager.detail.is_some() || self.reading_review();
+        let show_list = !layout.compact || !focused;
+        if show_list {
+            frame.section_border(
+                layout.list,
+                if focused { MUTED } else { ACCENT },
+                |frame, columns| {
+                    self.draw_tabs(frame, layout.list.y, tabs, manager.page as usize)
+                        .unwrap_or(columns.start)
+                },
+            );
 
-        let header = layout.list.y + 1;
-        let left = layout.name.start;
-        let right = layout.status.end;
-        if let Some(y) = layout.feedback {
-            let slot = if y == header && manager.page != Page::Zip {
-                left + spacing.columns(i18n::text("plugin_manager.column_name")) + 2
-                    ..layout.name.end
-            } else {
-                left..right
-            };
-            let message = spacing.ellipsize(self.plugin_list_feedback(), slot.len());
-            frame.label(y, slot, &message, GOLD, spacing);
-        }
+            let header = layout.list.y + 1;
+            let left = layout.name.start;
+            let right = layout.status.end;
+            if let Some(y) = layout.feedback {
+                let slot = if y == header {
+                    left + spacing.columns(i18n::text("plugin_manager.column_name")) + 2
+                        ..layout.name.end
+                } else {
+                    left..right
+                };
+                let message = spacing.ellipsize(self.plugin_list_feedback(), slot.len());
+                frame.label(y, slot, &message, GOLD, spacing);
+            }
 
-        if manager.page != Page::Zip && layout.show_columns {
-            for (columns, key) in [
-                (layout.name.clone(), "plugin_manager.column_name"),
-                (layout.version.clone(), "plugin_manager.column_version"),
-                (layout.status.clone(), "plugin_manager.column_status"),
-            ] {
-                frame.label(header, columns, i18n::text(key), MUTED, spacing);
+            if layout.show_columns {
+                for (columns, key) in [
+                    (layout.name.clone(), "plugin_manager.column_name"),
+                    (layout.version.clone(), "plugin_manager.column_version"),
+                    (layout.status.clone(), "plugin_manager.column_status"),
+                ] {
+                    frame.label(header, columns, i18n::text(key), MUTED, spacing);
+                }
             }
         }
-
-        let rows = self.rows();
-        let selected = rows.selected(manager.selection);
+        let left = layout.name.start;
+        let right = layout.status.end;
+        let rows = self.source_rows();
+        let selected = rows.selected(manager.source_selection());
+        if show_list && layout.pinned {
+            self.draw_list_actions(frame, layout, &rows);
+        }
+        self.draw_inspector(frame, layout);
         let visible = self.plugin_list(layout.entries.h, rows.len()).range();
         let first = visible.start;
         let mut body = Frame::viewport(layout.entries.w, layout.entries.h + 1, first);
@@ -326,35 +300,6 @@ impl ManagerView<'_> {
             );
         }
 
-        let description = rows
-            .get(selected)
-            .map_or("", |row| row.description.as_str());
-        let top = layout.description.y + 1;
-        let lines = layout.description.h.saturating_sub(2);
-        if lines > 0 {
-            let title = layout.description_title(spacing);
-            let columns = layout.description.x + title.start..layout.description.x + title.end;
-            frame.label(
-                layout.description.y,
-                columns.clone(),
-                i18n::text("plugin_manager.description"),
-                MUTED,
-                spacing,
-            );
-            frame.outline_title(layout.description, MUTED, OutlineStyle::Dashed, columns);
-        }
-        if lines == 1 {
-            let text = spacing.ellipsize(description, right - left);
-            frame.label(top, left..right, &text, TEXT, spacing);
-        } else if lines >= 2 {
-            for (index, line) in wrap_description(description, right - left, spacing)
-                .iter()
-                .enumerate()
-            {
-                frame.label(top + index, left..right, line, TEXT, spacing);
-            }
-        }
-
         self.draw_plugin_footer(frame, layout);
         body
     }
@@ -372,7 +317,9 @@ impl ManagerView<'_> {
             let placeholder = match input.kind {
                 Prompt::Development => "plugin_manager.build_output_path",
                 _ => {
-                    frame.icon(footer.x, footer.y, SEARCH_ICON);
+                    if slots.input.start > footer.x {
+                        frame.icon(footer.x, footer.y, SEARCH_ICON);
+                    }
                     "plugin_manager.filter"
                 }
             };
@@ -391,22 +338,23 @@ impl ManagerView<'_> {
             return;
         }
 
-        let visible_bindings = Page::ALL
-            .into_iter()
-            .zip(["1", "2", "3"])
-            .filter_map(|(page, key)| self.manager.list_tab_open(page).then_some(key))
-            .collect::<Vec<_>>()
-            .join("/");
+        if self.reading_review() {
+            let hints = GridKeyHints::fit(
+                footer.w,
+                [
+                    (i18n::text("picker.hint_move"), "j/k"),
+                    (i18n::text("picker.hint_back"), "q/Esc"),
+                ],
+                spacing,
+            );
+            frame.key_hints(footer.y, footer.x, &hints, (TEXT, TEXT), spacing);
+            return;
+        }
         let hints = GridKeyHints::fit(
             footer.w,
-            SHORTCUTS.iter().map(|&(action, key)| {
-                let key = if action == "plugin_manager.hint_tabs" {
-                    visible_bindings.as_str()
-                } else {
-                    key
-                };
-                (i18n::text(action), key)
-            }),
+            SHORTCUTS
+                .iter()
+                .map(|&(action, key)| (i18n::text(action), key)),
             spacing,
         );
         frame.key_hints(footer.y, footer.x, &hints, (TEXT, TEXT), spacing);

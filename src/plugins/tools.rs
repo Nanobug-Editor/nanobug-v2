@@ -4,8 +4,8 @@ mod archive;
 pub(super) mod background;
 mod language;
 mod receipt;
-pub(super) mod rust_analyzer;
-mod rustfmt;
+pub(super) mod lsp;
+
 
 use super::package::{InstallStore, Installed, ToolDecl};
 use anyhow::{Context, Result, ensure};
@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) use language::format_language;
+pub(super) use language::{format_language,validate_formatter};
 pub(super) use receipt::review;
 pub use receipt::{ToolOperation, ToolOperationState};
 

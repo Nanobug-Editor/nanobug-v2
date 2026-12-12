@@ -134,6 +134,8 @@ impl ShellWindow {
 /// Derived workspace layout, including the vertical alignment of the panes and footer.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Layout {
+    /// Full native client size, before pane margins and whole-cell rounding.
+    pub(super) viewport_size: gpui::Size<Pixels>,
     /// Total grid columns.
     pub(super) cols: usize,
     /// Total grid rows.
@@ -363,6 +365,7 @@ impl Workspace {
             (f32::from(size.height - grid_origin_y) / self.metrics.lh).floor() as usize;
         let cols = visible_cols.max(60);
         let mut layout = Layout {
+            viewport_size: size,
             cols,
             rows,
             visible_cols,

@@ -11,6 +11,7 @@ pub(crate) mod grid_list;
 pub(crate) mod grid_menu;
 pub(crate) mod grid_popover;
 pub(crate) mod grid_popup;
+pub(crate) mod grid_shortcut;
 pub(crate) mod grid_tab_bar;
 pub(crate) mod grid_text_field;
 pub(crate) mod grid_toast;

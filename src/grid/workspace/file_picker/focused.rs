@@ -641,7 +641,7 @@ impl Workspace {
             | Action::BracketDiagnostic { .. }
             | Action::Filter { .. }
             | Action::Format(_)
-            | Action::SqlDialect { .. }
+            | Action::LanguageProfile { .. }
             | Action::CancelFormat
             | Action::UndoPlugin
             | Action::PluginComplete
@@ -655,6 +655,7 @@ impl Workspace {
             | Action::PluginOutline
             | Action::PluginFold
             | Action::PluginCommand(_)
+            | Action::ManageProjectTrust
             | Action::Appearance(_, _) => true,
         };
         if warning {

@@ -67,45 +67,7 @@ impl Geometry {
     }
 }
 
-/// Analytically integrated second-order spring; retargeting preserves both position and velocity.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Spring {
-    /// Current scalar position, in the caller's coordinate units.
-    pub value: f64,
-    /// Current velocity, in coordinate units per second.
-    pub velocity: f64,
-}
-impl Spring {
-    /// Integrate `seconds` toward `target`; `duration` is the approximate settling time and `damping` the damping ratio.
-    pub fn advance(&mut self, target: f64, seconds: f64, duration: f64, damping: f64) {
-        if seconds <= 0. {
-            return;
-        }
-        let omega = 6.64 / duration.max(0.012);
-        let offset = self.value - target;
-        if damping >= 1. {
-            let b = self.velocity + omega * offset;
-            let decay = (-omega * seconds).exp();
-            self.value = target + (offset + b * seconds) * decay;
-            self.velocity = (self.velocity - omega * b * seconds) * decay;
-        } else {
-            let rate = damping * omega;
-            let frequency = omega * (1. - damping * damping).sqrt();
-            let (sin, cos) = (frequency * seconds).sin_cos();
-            let decay = (-rate * seconds).exp();
-            self.value =
-                target + decay * (offset * cos + (self.velocity + rate * offset) / frequency * sin);
-            self.velocity = decay
-                * (self.velocity * cos
-                    - (rate * self.velocity + omega * omega * offset) / frequency * sin);
-        }
-    }
-    /// Snap exactly to `target` and clear residual velocity.
-    pub fn snap(&mut self, target: f64) {
-        self.value = target;
-        self.velocity = 0.;
-    }
-}
+pub use nanobug_plugin_sdk::scroll::Spring;
 
 /// Independently selectable cursor behaviors, without changing editing or input rules.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]

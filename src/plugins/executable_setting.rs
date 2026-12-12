@@ -20,6 +20,9 @@ pub struct ExecutableSetting {
     pub version_args: Vec<String>,
     /// 成功标准输出必须以此非空前缀开始。
     pub version_prefix: String,
+    /// 可选的 Windows 已安装程序相对目录，排在 PATH 之后。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_search: Option<nanobug_plugin_sdk::native_tools::WindowsSearch>,
 }
 
 impl ExecutableSetting {
@@ -40,6 +43,12 @@ impl ExecutableSetting {
                 && !self.version_prefix.contains(['\0', '\n', '\r']),
             "Invalid executable version prefix"
         );
+        if let Some(search) = &self.windows_search {
+            ensure!(search.directories.len() <= 8, "Too many executable search directories");
+            for dir in &search.directories {
+                super::package::portable_path(dir)?;
+            }
+        }
         super::tools::check_args(&self.version_args)
     }
 
@@ -118,12 +127,14 @@ impl ExecutableSetting {
         let mut directories: Vec<_> = std::env::split_paths(&path).take(256).collect();
         #[cfg(windows)]
         {
-            if self.name.eq_ignore_ascii_case("git") {
+            self.check_declaration()?;
+            if let Some(search) = self.windows_search.as_ref() {
                 for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
                     if let Some(root) = std::env::var_os(key) {
                         let root = PathBuf::from(root);
-                        directories.push(root.join("Git/cmd"));
-                        directories.push(root.join("Programs/Git/cmd"));
+                        if root.is_absolute() {
+                            directories.extend(search.directories.iter().map(|dir| root.join(dir)));
+                        }
                     }
                 }
             }

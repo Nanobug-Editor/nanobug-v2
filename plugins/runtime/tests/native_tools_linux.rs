@@ -147,7 +147,7 @@ fn existing_native_tool_requires_permission_and_keeps_a_durable_result() {
     wait(&editor, |view| {
         view.logs[&owner]
             .iter()
-            .any(|line| line.contains("Project execution is blocked"))
+            .any(|line| line.contains("Restricted Mode") && line.contains("Project Trust"))
     });
     assert!(!profile.join("operations").exists());
 

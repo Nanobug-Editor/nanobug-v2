@@ -437,6 +437,51 @@ fn fold_arrow_and_vertical_rule_align_to_the_grid_edge() {
     }
 }
 
+/// Fractional caption widths must not turn into padding before a shortcut or a bracket.
+#[test]
+fn shortcut_spans_follow_the_measured_caption_until_the_whole_label_is_fitted() {
+    use crate::ui::components::grid_shortcut::GridShortcut;
+    let spacing = TextSpacing::new(Arc::new(gpui::NoopTextSystem::new()), FontId(0), 16., 6.4);
+    let mut frame = Frame::new(40, 6);
+    let start = 3;
+    for (row, shortcut) in [
+        GridShortcut::numbered("已安装", 1),
+        GridShortcut::numbered("市场", 2),
+        GridShortcut::numbered("README", 3),
+        GridShortcut::localized("设置项(&S)").button(),
+        GridShortcut::localized("从 &ZIP 安装").button(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let end = start + shortcut.columns(&spacing);
+        assert_eq!(
+            shortcut.draw(&mut frame, row, start..end, TEXT, &spacing),
+            end
+        );
+        let labels = &frame.labels[row];
+        assert!(
+            labels
+                .iter()
+                .any(|label| { matches!(label.style, LabelStyle::Superscript | LabelStyle::Key) })
+        );
+        for pair in labels.windows(2) {
+            assert_eq!(pair[1].x, pair[0].x + pair[0].width(), "row {row}");
+        }
+    }
+    assert_ne!(frame.labels[0][0].width() % UNITS_PER_COLUMN, 0);
+
+    // Two columns of caption space only fit one 1.5-column grapheme.
+    let clipped = GridShortcut::numbered("激活规则", 5);
+    assert_eq!(clipped.draw(&mut frame, 5, 0..3, TEXT, &spacing), 3);
+    let [caption, key] = frame.labels[5].as_slice() else {
+        panic!("expected clipped caption and shortcut");
+    };
+    assert_eq!(caption.width(), 3 * UNITS_PER_COLUMN / 2);
+    assert_eq!(key.x, caption.width());
+    assert!(key.style == LabelStyle::Superscript);
+}
+
 /// A cropped row uses the measured advances for original-size glyphs and selection.
 #[test]
 fn measured_chinese_keeps_glyph_and_selection_positions_when_panned() {

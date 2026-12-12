@@ -100,6 +100,7 @@ fn native_executable_settings_browse_detect_apply_cancel() -> Result<()> {
         name: "git".into(),
         version_args: vec!["--version".into()],
         version_prefix: "git version ".into(),
+        windows_search: None,
     };
     let (git, _) = declaration.detect()?;
     let git = git.canonicalize()?;

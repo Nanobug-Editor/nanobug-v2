@@ -272,6 +272,7 @@ impl Workspace {
     pub(super) fn advance_scrolling(
         &mut self,
         inputs: [ScrollInput; 3],
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.file_picker.is_some() {
@@ -287,7 +288,7 @@ impl Workspace {
             return changed;
         }
         if self.plugins.open {
-            self.advance_plugin_list();
+            self.advance_plugin_list(window, cx);
         }
         if self.projects.start().is_some() {
             self.advance_start_lists();
@@ -895,6 +896,7 @@ impl Workspace {
         // Explorer opens files through this path to preserve its own scroll position.
         self.flush_notifications(window, cx);
         self.sync_plugin_projects();
+        self.sync_readme_syntax(window, cx);
         self.sync_text_input(window, cx);
         self.resize_visible_terminals();
         #[cfg(windows)]
@@ -922,7 +924,7 @@ impl Workspace {
         } else if self.help.is_open() {
             self.advance_help_scrolling(ScrollInput::Advance, cx);
         } else {
-            self.advance_scrolling(inputs, cx);
+            self.advance_scrolling(inputs, window, cx);
         }
         self.refresh_panels(cx);
         self.sync_pane_translations(cx);
@@ -992,7 +994,7 @@ impl Workspace {
             if self.advance_help_scrolling(ScrollInput::Advance, cx) {
                 self.refresh_help_panels(cx);
             }
-        } else if self.advance_scrolling(inputs, cx) || terminal_dirty {
+        } else if self.advance_scrolling(inputs, window, cx) || terminal_dirty {
             self.refresh_panels(cx);
         }
         self.finish_scroll_frame(window, cx);
@@ -1051,7 +1053,7 @@ impl Workspace {
         if self.scroll_scheduled.pending()
             || !(self.terminal_frame_pending || active
                 || self.layout_motion.is_active()
-                || self.image_previews_animating()
+                || self.file_surfaces_animating()
                 || (self.completion_scrolling() && self.completion_menu(window).is_some())
                 || self.definition_hover_scroll_active())
         {

@@ -1,7 +1,10 @@
 //! Local Cargo builds use the selected development profile and immutable install snapshots.
 
 use crate::plugins::{
-    package::{InstallStore, Installed, Prepared, Release, hash_bytes, read_limited, write_bytes},
+    package::{
+        InstallStore, Installed, Prepared, Release, documentation_files, hash_bytes,
+        is_documentation, read_limited, write_bytes,
+    },
     tools::{self, Run},
 };
 use anyhow::{Context, Result, ensure};
@@ -159,6 +162,9 @@ fn build_package(
         .canonicalize()?;
     let source_assets = tempfile::tempdir_in(store.root())?;
     for name in release.files.keys() {
+        if is_documentation(name) {
+            continue;
+        }
         let path = if release
             .manifest
             .modules
@@ -182,6 +188,9 @@ fn build_package(
             store.verified_asset(release, name)?
         };
         let bytes = read_limited(&path, 64 * 1024 * 1024)?;
+        write_bytes(&source_assets.path().join(name), &bytes)?;
+    }
+    for (name, bytes) in documentation_files(source)? {
         write_bytes(&source_assets.path().join(name), &bytes)?;
     }
     let mut prepared = store.prepare_directory(source_assets.path())?;
@@ -234,6 +243,12 @@ fn fingerprint(source: &Path) -> Result<String> {
         "Development source must contain Cargo.toml"
     );
     let mut pending = vec![source.join("Cargo.toml"), source.join("src")];
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(is_documentation) {
+            pending.push(entry.path());
+        }
+    }
     if source.join("build.rs").is_file() {
         pending.push(source.join("build.rs"));
     }

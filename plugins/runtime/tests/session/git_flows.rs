@@ -58,6 +58,53 @@ fn says(panel: &Panel, text: &str) -> bool {
         .any(|pane| matches!(&pane.content, Content::Label { text: value } if value.contains(text)))
 }
 
+/// Exercise the manifest-driven repository contract via the installed guest and helper.
+#[test]
+#[ignore = "requires matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
+fn checkout_waits_for_the_owning_projects_save_result() {
+    use nanobug_plugin_sdk::panel::MenuKind;
+    let temp = tempfile::tempdir().unwrap();
+    let project = project(temp.path(), 1);
+    initialize(&project.root);
+    fs::write(project.root.join("tracked.txt"), "main\n").unwrap();
+    git(&project.root, &["add", "."]);
+    git(&project.root, &["commit", "-m", "base"]);
+    git(&project.root, &["branch", "topic"]);
+    let (session, key) = open(temp.path(), &project);
+    let current = || git(&project.root, &["symbolic-ref", "--short", "HEAD"]);
+    let checkout = || {
+        action(&session, &key, "local", "menu", json!({"id":"refs/heads/topic"}));
+        let view = panel(&session, &key, |p| p.context_menu.is_some());
+        let menu = view.surfaces[&key].frame.panel.as_ref().unwrap().context_menu.as_ref().unwrap();
+        let item = menu.tree.levels["root"].items.iter().find(|item| item.id == "root:checkout").unwrap();
+        let MenuKind::Action { action: command, argument } = &item.kind else { panic!("checkout command") };
+        action(&session, &key, "@menu", command, json!({
+            "menu_instance":menu.id, "menu_target":menu.target,
+            "menu_entry":item.id, "menu_payload":argument
+        }));
+        let view = wait(&session, |v| !v.repository_tools.is_empty());
+        let (&id, request) = view.repository_tools.first_key_value().unwrap();
+        assert_eq!(request.root, project.root.canonicalize().unwrap());
+        assert_eq!(request.project, project.id);
+        assert_eq!(current(), "main");
+        id
+    };
+    let cancelled = checkout();
+    session.send(Action::RepositorySaved(cancelled, Err("fixture conflict".into()))).unwrap();
+    wait(&session, |v| v.repository_tools.is_empty() &&
+        v.logs.get(&key.namespace).is_some_and(|lines| lines.iter().any(|line|
+            line.contains("保存未完成，Git 操作未执行：fixture conflict"))) &&
+        v.runtime_status[&key.namespace].pending == 0);
+    assert_eq!(current(), "main");
+    let saved = checkout();
+    assert_ne!(saved, cancelled);
+    session.send(Action::RepositorySaved(saved, Ok(()))).unwrap();
+    panel(&session, &key, |p| p.panes.iter().any(|pane|
+        matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row|
+            row.id == "refs/heads/topic" && row.current))));
+    assert_eq!(current(), "topic");
+}
+
 /// Activate the exact action and payload of a currently visible enabled menu item.
 fn menu_choice(session: &Session, key: &Key, predicate: impl Fn(&MenuItem) -> bool) {
     let view = panel(session, key, |panel| {
@@ -114,10 +161,16 @@ fn select_lines(session: &Session, key: &Key, path: &str, start: usize, end: usi
             panel.panes.iter().any(|pane| pane.id == "new" && matches!(&pane.content, Content::Text { document } if document.path.as_deref() == Some(path)))
         });
     }
+    // Wait for the verified document binding as well as the initial preview.
+    wait(session,|v|v.runtime_status[&key.namespace].pending==0
+        && v.surfaces[key].frame.panel.as_ref().unwrap().panes.iter().any(|p|p.id=="new" &&
+        matches!(&p.content,Content::Text{document} if document.binding.is_some() && document.path.as_deref()==Some(path))));
     menu(session, key, "new", json!({"lines":[start,end]}));
     menu_choice(session, key, |item| item.action == "add-lines");
     panel(session, key, |panel| {
-        panel.panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == format!("unstaged:{path}") && row.checked == Some(true))))
+        panel.panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. }
+            if rows.iter().enumerate().any(|(index,row)| row.id == format!("unstaged:{path}")
+                && panel.row(&pane.id,index,row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Mixed))))
     });
     // The menu can remain visible while selecting additional ranges.
     let view = session.view();
@@ -243,12 +296,44 @@ fn selected_lines_commit_push_failure_and_retry_are_one_local_commit() {
     );
     menu(&session, &key, "work-files", json!({"id":"unstaged:b.txt"}));
     menu_choice(&session, &key, |item| item.action == "remote-push");
-    panel(&session, &key, |panel| says(panel, "推送完成"));
+    confirm_push(&session,&key,&project.root);
+    panel(&session,&key,|p|says(p, &format!("推送到 {}", &committed[..8])));
     assert_eq!(
         git(&remote, &["rev-parse", "refs/heads/published"]),
         committed
     );
     assert_eq!(git(&project.root, &["rev-list", "--count", "HEAD"]), "2");
+}
+
+/// Complete the public save request for this disposable, entirely on-disk project.
+fn acknowledge_clean(session:&Session,key:&Key,root:&Path) {
+    let view=wait(session,|v|!v.repository_tools.is_empty());
+    let (&id,request)=view.repository_tools.first_key_value().unwrap();
+    assert_eq!(request.project,key.instance.project);
+    assert_eq!(request.root,root.canonicalize().unwrap());
+    session.send(Action::RepositorySaved(id,Ok(()))).unwrap();
+}
+
+/// Reference changes are selected through the public, target-bound context menu.
+fn remote_command(session:&Session,key:&Key,root:&Path,command:&str){
+    use nanobug_plugin_sdk::panel::MenuKind;
+    let row="refs/remotes/origin/topic";
+    action(session,key,"remote","menu",json!({"id":row}));
+    let view=wait(session,|v|v.runtime_status[&key.namespace].pending==0
+        && v.surfaces[key].frame.panel.as_ref().unwrap().context_menu.is_some());
+    let menu=view.surfaces[key].frame.panel.as_ref().unwrap().context_menu.as_ref().unwrap();
+    let entry=menu.tree.levels["root"].items.iter().find(|i| i.id==format!("root:{command}")).unwrap();
+    assert!(entry.selectable(),"{:?}",entry.disabled_reason);
+    let MenuKind::Action {action:op,argument}=&entry.kind else {panic!("action expected")};
+    action(session,key,"@menu",op,json!({"menu_instance":menu.id,"menu_target":menu.target,
+        "menu_entry":entry.id,"menu_payload":argument}));
+    acknowledge_clean(session,key,root);
+}
+
+fn confirm_push(session:&Session,key:&Key,root:&Path){
+    panel(session,key,|p|p.panes.iter().any(|pane|pane.id=="review-actions"));
+    action(session,key,"review-actions","review-confirm",Value::Null);
+    acknowledge_clean(session,key,root);
 }
 
 /// Remote tracking and ff-only refusal lead to explicit three-way merge, then separate push.
@@ -271,7 +356,7 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
     );
     git(&project.root, &["push", "origin", "main:topic"]);
     let (session, key) = open(temp.path(), &project);
-    menu(&session, &key, "local", json!({"id":"refs/heads/main"}));
+    menu(&session, &key, "work-files", json!({}));
     menu_choice(&session, &key, |item| item.action == "remote-fetch");
     menu_choice(&session, &key, |item| {
         item.action == "remote-select" && item.argument["remote"] == "origin"
@@ -287,15 +372,7 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
     panel(&session, &key, |panel| {
         panel.panes.iter().any(|pane| pane.id == "remote" && matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "refs/remotes/origin/topic")))
     });
-    menu(
-        &session,
-        &key,
-        "remote",
-        json!({"id":"refs/remotes/origin/topic"}),
-    );
-    menu_choice(&session, &key, |item| {
-        item.action == "branch-execute" && item.argument["operation"]["kind"] == "checkout_remote"
-    });
+    remote_command(&session, &key, &project.root, "checkout");
     panel(&session, &key, |panel| says(panel, "跟踪 origin/topic"));
     assert_eq!(
         git(&project.root, &["symbolic-ref", "--short", "HEAD"]),
@@ -329,12 +406,7 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
     git(&peer, &["push"]);
     let incoming = git(&peer, &["rev-parse", "HEAD"]);
     refresh(&session, &key, "remote");
-    menu(
-        &session,
-        &key,
-        "remote",
-        json!({"id":"refs/remotes/origin/topic"}),
-    );
+    menu(&session, &key, "work-files", json!({}));
     menu_choice(&session, &key, |item| item.action == "remote-pull");
     panel(&session, &key, |panel| {
         says(panel, "fast-forward") || says(panel, "快进")
@@ -342,15 +414,7 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
     assert_eq!(git(&project.root, &["rev-parse", "HEAD"]), current);
     assert!(!project.root.join(".git/MERGE_HEAD").exists());
     refresh(&session, &key, "remote");
-    menu(
-        &session,
-        &key,
-        "remote",
-        json!({"id":"refs/remotes/origin/topic"}),
-    );
-    menu_choice(&session, &key, |item| {
-        item.action == "branch-execute" && item.argument["operation"]["kind"] == "start_merge"
-    });
+    remote_command(&session, &key, &project.root, "merge");
     panel(&session, &key, |panel| {
         panel.panes.iter().any(|pane| {
             pane.id == "conflicts"
@@ -425,6 +489,7 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
         panel.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "merge-finish" && !item.disabled)))
     });
     action(&session, &key, "merge-actions", "merge-finish", Value::Null);
+    acknowledge_clean(&session,&key,&project.root);
     panel(&session, &key, |panel| says(panel, "合并已完成"));
     let merged = git(&project.root, &["rev-parse", "HEAD"]);
     assert_eq!(
@@ -438,13 +503,9 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
         incoming,
         "merge completion must not push"
     );
-    menu(
-        &session,
-        &key,
-        "remote",
-        json!({"id":"refs/remotes/origin/topic"}),
-    );
+    menu(&session, &key, "work-files", json!({}));
     menu_choice(&session, &key, |item| item.action == "remote-push");
-    panel(&session, &key, |panel| says(panel, "推送完成"));
+    confirm_push(&session,&key,&project.root);
+    panel(&session,&key,|p|says(p, &format!("推送到 {}", &merged[..8])));
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/topic"]), merged);
 }

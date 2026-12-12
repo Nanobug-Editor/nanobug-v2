@@ -170,7 +170,7 @@ Session 接收引用时先根据同一实例代、面板和文档版本还原完
 
 插入模式的 `Ctrl+Shift+V` 与搜索/命令模式的 `Ctrl+V` 复用系统剪贴板及 Vim 粘贴语义；普通插入模式的 `Ctrl+V` 仍可输入字面按键。搜索与 Ex 输入临时使用底部提示栏显示命令和预编辑，光标及输入法候选锚点同步移到底栏，退出后恢复快捷键提示。
 
-`Content::Buttons` 与 `Panel.menu` 都使用 `MenuItem`，文案的 `&` 标记助记字母。宿主按同一布局完成绘制和点击匹配，只给字母加下划线，禁用项不发送动作。菜单的 Escape 先关闭菜单；Vim 插入、搜索、命令或可视模式的 Escape 先交给原生编辑器；剩余 Escape 发送 `Panel.on_escape`。只读窗格返回事件保留焦点、文档 ID/版本和选择范围，省略源 `text`，防止大文件超出普通 UI 事件预算；可编辑窗格及内容操作仍按原契约携带文本。
+`Content::Buttons` 与 `Panel.menu` 都使用 `MenuItem`，文案的 `&` 标记助记字母。[GridShortcut](grid_shortcut.md) 将 `提交(&C)` 中的 C 显示为金色上标，将 `&Commit` 中的 C 显示为金色下划线。宿主按同一布局完成绘制和点击匹配，禁用项不发送动作。菜单的 Escape 先关闭菜单，Vim 插入、搜索、命令或可视模式的 Escape 先交给原生编辑器，剩余 Escape 发送 `Panel.on_escape`。只读窗格返回事件保留焦点、文档 ID/版本和选择范围，省略源 `text`，防止大文件超出普通 UI 事件预算。可编辑窗格及内容操作仍按原契约携带文本。
 
 每个动作都携带拥有者、宿主 surface revision、panel id/revision 和 pane id，Session 只接受当前声明的动作。参数包含 `focus`、列表 `id`/`selected`、文本 `document_id`/`document_revision`；存在可视选区时，`lines` 为物理行的零基半开区间。插件负责将临时选区转换成业务中的持久勾选，不应把光标或视觉高亮当作提交授权。
 

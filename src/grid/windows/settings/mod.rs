@@ -15,7 +15,10 @@ use crate::ui::components::{
 };
 use crate::{
     grid::render::{Metrics, Panel},
-    ui::{components::grid_tree::GridTree, ime::Composition, mnemonic::Mnemonic},
+    ui::{
+        components::{grid_shortcut::GridShortcut, grid_tree::GridTree},
+        ime::Composition,
+    },
 };
 use gpui::{App, AppContext, Entity};
 use nanobug::i18n;
@@ -105,11 +108,11 @@ fn executable_buttons() -> GridButtonRow<Action> {
     GridButtonRow::new([
         (
             Action::BrowseExecutable,
-            Mnemonic::parse(i18n::text("settings.executable_browse")),
+            GridShortcut::localized_button(i18n::text("settings.executable_browse")),
         ),
         (
             Action::DetectExecutable,
-            Mnemonic::parse(i18n::text("settings.executable_detect")),
+            GridShortcut::localized_button(i18n::text("settings.executable_detect")),
         ),
     ])
 }
@@ -229,7 +232,7 @@ fn buttons() -> GridButtonRow<Button> {
     GridButtonRow::new(
         BUTTONS
             .into_iter()
-            .map(|(button, key)| (button, Mnemonic::parse(i18n::text(key)))),
+            .map(|(button, key)| (button, GridShortcut::localized_button(i18n::text(key)))),
     )
 }
 

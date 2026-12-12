@@ -30,7 +30,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
 /// Retained native shapes, positions and hit regions for a single preview width.
-pub(in crate::grid::windows::editor) struct PreviewLayout {
+pub(in crate::grid::windows) struct PreviewLayout {
     /// Large documents retain measured text, not a native glyph array for every line.
     deferred: Vec<viewport::TextPlan>,
     /// Paint-only rules, code backgrounds and table bands in document order.
@@ -54,7 +54,7 @@ pub(in crate::grid::windows::editor) struct PreviewLayout {
 impl PreviewLayout {
     /// Inspect the actual shaped run containing `needle` in native rendering acceptance tests.
     #[cfg(test)]
-    pub(super) fn foreground_of(&self, needle: &str) -> Option<Hsla> {
+    pub(in crate::grid::windows) fn foreground_of(&self, needle: &str) -> Option<Hsla> {
         self.text.iter().find_map(|line| text_foreground(&line.line.text, &line.styles, needle))
             .or_else(|| self.deferred.iter().find_map(|line| line.foreground_of(needle)))
     }
@@ -134,6 +134,7 @@ impl PreviewLayout {
         font_size: f32,
         theme: Style,
         window: &Window,
+        syntax: CodeSyntax,
     ) -> Self {
         Self::shape(
             markdown,
@@ -146,7 +147,7 @@ impl PreviewLayout {
             theme,
             window.text_system(),
             None,
-            CodeSyntax::default(),
+            syntax,
         )
     }
 
@@ -225,7 +226,7 @@ impl PreviewLayout {
     }
 
     /// Return the full height in logical pixels for clamping vertical scroll.
-    pub(in crate::grid::windows::editor) fn height(&self) -> Pixels {
+    pub(in crate::grid::windows) fn height(&self) -> Pixels {
         self.height
     }
 
@@ -276,7 +277,7 @@ impl PreviewLayout {
     }
 
     /// Paint a documentation viewport at `offset`, with its background supplied by the popup.
-    pub(in crate::grid::windows::editor) fn snippet_element(
+    pub(in crate::grid::windows) fn snippet_element(
         self: &Rc<Self>,
         viewport: Bounds<Pixels>,
         offset: Pixels,

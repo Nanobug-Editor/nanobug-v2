@@ -1,7 +1,7 @@
 //! Windows renderer and real workspace input coverage for the unified settings dialog.
 
 use super::super::{Workspace, native_test};
-use crate::{grid::windows::settings::Action, ui::mnemonic::Mnemonic};
+use crate::{grid::windows::settings::Action, ui::components::grid_shortcut::GridShortcut};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AppContext, AsyncApp, Context, EntityInputHandler, KeyDownEvent, Keystroke, MouseButton,
@@ -124,11 +124,7 @@ fn button_event(ws: &Workspace, target: &str) -> Result<MouseDownEvent> {
         "settings.reset",
         "settings.cancel",
     ] {
-        let width = Mnemonic::parse(i18n::text(key))
-            .spans()
-            .iter()
-            .map(|(text, _)| ws.spacing.columns(text))
-            .sum::<usize>();
+        let width = GridShortcut::localized_button(i18n::text(key)).columns(&ws.spacing);
         if key == target {
             let position = ws.metrics.at(
                 (right - width) as f32 + 0.5,
@@ -1132,8 +1128,13 @@ fn native_settings_plugin_rules_edit_validate_and_roll_back() -> Result<()> {
                 + "return true;";
             let last_scroll = long_source.lines().count().saturating_sub(code_body.h);
             handle.update(app, |ws, win, cx| -> Result<()> {
+                // Paste above the return line so there is room to animate the
+                // caret margin. At EOF the sole visible top row is last_scroll.
+                let (prefix, last) = long_source.rsplit_once('\n').unwrap();
                 keys(ws, &["ctrl-a"], win, cx)?;
-                ws.replace_text_in_range(None, &long_source, win, cx);
+                ws.replace_text_in_range(None, &format!("\n{last}"), win, cx);
+                keys(ws, &["up"], win, cx)?;
+                ws.replace_text_in_range(None, prefix, win, cx);
                 let settings = ws.settings.as_ref().unwrap();
                 let (_, code) = settings.code_window(ws.settings_area()).unwrap();
                 ensure!(
@@ -1152,8 +1153,13 @@ fn native_settings_plugin_rules_edit_validate_and_roll_back() -> Result<()> {
                 Ok(())
             })??;
             wait_for_code_scroll(handle, app).await?;
-            handle.update(app, |ws, _, _| -> Result<()> {
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                // A complete replacement still has to reveal the final line.
+                keys(ws, &["ctrl-a"], win, cx)?;
+                ws.replace_text_in_range(None, &long_source, win, cx);
                 let settings = ws.settings.as_ref().unwrap();
+                let viewport = settings.cursor_viewport(ws.settings_area());
+                ensure!(viewport.scroll.y().target() == last_scroll);
                 let (_, y) = settings
                     .caret(ws.settings_area(), &ws.spacing)
                     .context("last code line caret after scrolling")?;

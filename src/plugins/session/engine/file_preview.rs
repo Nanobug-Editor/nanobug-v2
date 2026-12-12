@@ -5,7 +5,8 @@ use crate::plugins::{
     package::Provider,
     session::{CallResult, FilePreviewPresentation, State},
 };
-use nanobug_plugin_sdk::{DocumentSnapshot, Output, Permission, PluginEvent, Reply, Request};
+use nanobug_plugin_wire::{Reply, Request};
+use nanobug_plugin_sdk::{DocumentSnapshot, Output, Permission, PluginEvent};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -73,6 +74,7 @@ impl Engine {
     pub(super) fn sync_file_previews(&mut self) {
         let mut previous = std::mem::take(&mut self.file_previews.checks);
         let mut published = BTreeMap::new();
+        let mut providers = BTreeMap::new();
         let mut ready = Vec::new();
         for (key, module) in &self.lifecycle.wanted {
             if !module.provides.contains(&Provider::Preview)
@@ -98,6 +100,24 @@ impl Engine {
                 continue;
             };
             let generation = runtime.generation;
+            let Some(release) = self.releases.get(&key.namespace) else {
+                continue;
+            };
+            let provider = self
+                .view
+                .preview_providers
+                .get(key)
+                .filter(|old| old.generation == generation && old.release.digest == release.digest)
+                .cloned()
+                .unwrap_or_else(|| {
+                    Arc::new(crate::plugins::preview::SurfaceProvider {
+                        module: key.instance.module.clone(),
+                        generation,
+                        store: self.store.clone(),
+                        release: Arc::clone(release),
+                    })
+                });
+            providers.insert(key.clone(), provider);
             let settings = self.config.settings_revision(project.id);
             for document in project.document.iter().chain(&project.open_documents) {
                 let Some(path) = document.path.as_ref() else {
@@ -134,6 +154,14 @@ impl Engine {
                     .get(id)
                     .is_none_or(|old| !Arc::ptr_eq(old, policy))
             });
+        self.changed |= providers.len() != self.view.preview_providers.len()
+            || providers.iter().any(|(id, p)| {
+                self.view
+                    .preview_providers
+                    .get(id)
+                    .is_none_or(|old| !Arc::ptr_eq(old, p))
+            });
+        self.view.preview_providers = providers;
         self.view.file_previews = published;
         for (key, document, generation, settings) in ready {
             let (reply, response) = async_channel::bounded(1);
@@ -198,7 +226,7 @@ impl Engine {
             Call {
                 instance: key.instance,
                 version: Some((document.opening, document.revision)),
-                sql_generation: None,
+                profile_generation: None,
                 documents: Vec::new(),
                 format_path: None,
                 deadline: Instant::now() + Duration::from_secs(5),

@@ -10,7 +10,7 @@ use super::{
     editor_close::CloseTarget,
     editor_splits::{EditorSplits, PaneId, SplitAxis},
     layout::{Focus, Layout, split_panes},
-    plugins::PluginWindowsSnapshot,
+    plugins::{PluginWindowsSnapshot, TrustPrompt},
 };
 use crate::grid::render::Rect;
 use crate::grid::windows::{
@@ -107,6 +107,8 @@ struct EditorPage {
 pub(super) struct Project {
     /// Unique opening used to bind plugin state to this tab's lifetime.
     pub(super) plugin_scope: u64,
+    /// First activation is local to this opening and is never restored from a project Session.
+    pub(super) trust_prompt: TrustPrompt,
     /// Project root or standalone file's parent, used to resolve relative paths.
     pub(super) root: PathBuf,
     /// Last focused pane in this project.
@@ -188,6 +190,11 @@ impl Project {
         editor.set_file_marks(file_marks.clone());
         Self {
             plugin_scope: NEXT_SCOPE.fetch_add(1, Ordering::Relaxed),
+            trust_prompt: if manager.is_some() {
+                TrustPrompt::OnOpen
+            } else {
+                TrustPrompt::OnRequest
+            },
             manager,
             plugin_windows: PluginWindowsSnapshot::default(),
             root,
@@ -919,7 +926,11 @@ impl WorkspaceTabs {
             sessions: session::ProjectSessions::for_profile(enabled),
         };
         for (root, file) in paths.into_iter().map(project_path) {
-            let (index, _) = tabs.add(root, file.clone());
+            let (index, added) = tabs.add(root, file.clone());
+            // A file argument creates an Explorer without explicitly opening its parent.
+            if added && (file.is_some() || !tabs.project(index).root.is_dir()) {
+                tabs.project_mut(index).trust_prompt = TrustPrompt::OnRequest;
+            }
             if let Some(file) = file {
                 tabs.project_mut(index).arguments.push_startup_file(file);
             }
@@ -1103,7 +1114,7 @@ impl WorkspaceTabs {
     /// Reuse the tab at `root` or append it with its optional initial `file`.
     /// Return the tab index and whether a new project was loaded.
     pub(super) fn add(&mut self, root: PathBuf, file: Option<PathBuf>) -> (usize, bool) {
-        if let Some(index) = self.project_index(&root) {
+        if let Some(index) = self.reuse_project(&root, file.is_none()) {
             return (index, false);
         }
         let project = self.sessions.open(root, file);
@@ -1116,6 +1127,16 @@ impl WorkspaceTabs {
         self.indexed()
             .find(|(_, project)| project.manager.is_some() && project.root == root)
             .map(|(index, _)| index)
+    }
+
+    /// An explicit directory open can reuse a tab created earlier for a file argument.
+    fn reuse_project(&mut self, root: &Path, directory: bool) -> Option<usize> {
+        let index = self.project_index(root)?;
+        let project = self.project_mut(index);
+        if directory && project.trust_prompt == TrustPrompt::OnRequest {
+            project.trust_prompt = TrustPrompt::OnOpen;
+        }
+        Some(index)
     }
 
     /// Find an editor-only tab retaining `path` in any of its panes.
@@ -1161,7 +1182,7 @@ impl WorkspaceTabs {
     fn replace_start_with_project(&mut self, root: PathBuf) {
         debug_assert!(self.start().is_some());
         let mut target = self.selected;
-        let content = if let Some(index) = self.project_index(&root) {
+        let content = if let Some(index) = self.reuse_project(&root, true) {
             target -= usize::from(index < target);
             self.tabs.remove(index).content
         } else {

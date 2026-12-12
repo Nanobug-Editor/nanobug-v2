@@ -227,6 +227,102 @@ fn native_last_editor_title_stays_closed_after_reopening_the_editor() -> anyhow:
     )
 }
 
+/// The visible Cancel key and its mouse target must preserve both dirty files.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires the Windows DirectWrite and DirectX renderer"]
+fn native_close_shortcuts_preserve_drafts() -> anyhow::Result<()> {
+    use super::super::native_test;
+    use anyhow::{Context as _, Result, ensure};
+    use gpui::{AppContext, MouseButton};
+    use nanobug::plugins::session::Options;
+
+    let temp = tempfile::tempdir()?;
+    let first = temp.path().join("first.txt");
+    let second = temp.path().join("second.txt");
+    fs::write(&first, "original")?;
+    fs::write(&second, "other")?;
+    let options = Options::take(&mut vec!["--no-plugins".into()], temp.path())?;
+    native_test::run_async_visible(
+        first.clone(),
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _keep_temp = temp;
+            handle.update(app, |ws, window, cx| -> Result<()> {
+                edit_active(&mut ws.projects);
+                ws.projects.active_mut().editor.open(second.clone(), 0.)?;
+                edit_active(&mut ws.projects);
+                ensure!(ws.begin_close(CloseTarget::Editor));
+                ws.sync(window, cx);
+                Ok(())
+            })??;
+            app.background_executor()
+                .timer(std::time::Duration::from_millis(180))
+                .await;
+            app.update_window(handle.into(), |_, window, cx| -> Result<()> {
+                window.draw(cx).clear(cx);
+                if let Some(dir) = std::env::var_os("NANOBUG_SHORTCUT_CAPTURE") {
+                    fs::create_dir_all(&dir)?;
+                    let path =
+                        PathBuf::from(dir).join(format!("close-{}.png", i18n::locale().tag()));
+                    window.render_to_image()?.save(path)?;
+                }
+                Ok(())
+            })??;
+            handle.update(app, |ws, window, cx| -> Result<()> {
+                let area = ws.editor_close_area().context("missing confirmation")?;
+                let slots = button_slots(&ws.spacing, true, area.w);
+                ensure!(slots.len() == 5);
+                let cancel = slots.iter().find(|s| s.action == Choice::Cancel).unwrap();
+                ws.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: ws.metrics.at(
+                            (area.x + cancel.columns.end) as f32 - 1.5,
+                            (area.y + area.h) as f32 - 1.5,
+                        ),
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                ensure!(
+                    ws.editor_close.is_none(),
+                    "click on Cancel failed at {area:?}, {:?}",
+                    cancel.columns
+                );
+                ensure!(ws.begin_close(CloseTarget::Editor));
+                ws.sync(window, cx);
+                ws.key_down(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse("c")?,
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+                ensure!(ws.editor_close.is_none(), "Cancel shortcut failed");
+                ensure!(
+                    ws.projects
+                        .active()
+                        .editor
+                        .buffers()
+                        .iter()
+                        .filter(|buffer| buffer.vim.doc.modified())
+                        .count()
+                        == 2
+                );
+                ensure!(fs::read_to_string(first)? == "original");
+                ensure!(fs::read_to_string(second)? == "other");
+                Ok(())
+            })?
+        },
+    )
+}
+
 /// Match `key` against the current locale's captions, accounting for repeats and `multiple` files.
 fn press(key: &str, is_held: bool, multiple: bool) -> Option<Choice> {
     key_choice(
@@ -239,29 +335,27 @@ fn press(key: &str, is_held: bool, multiple: bool) -> Option<Choice> {
     )
 }
 
-/// Exactly the marked letter is underlined and usable as a shortcut in either shipped locale.
+/// Only the access letter is decorated, using the locale's caption convention.
 #[test]
-fn localized_captions_supply_both_the_underline_and_the_key() {
+fn localized_captions_supply_both_the_decoration_and_the_key() {
     let captions = match i18n::locale() {
         Locale::English => ["[Yes]", "[No]", "[Save All]", "[Discard All]", "[Cancel]"],
-        Locale::SimplifiedChinese => [
-            "[是(Y)]",
-            "[否(N)]",
-            "[全部保存(A)]",
-            "[全部放弃(D)]",
-            "[取消(C)]",
-        ],
+        Locale::SimplifiedChinese => ["[是Y]", "[否N]", "[全部保存A]", "[全部放弃D]", "[取消C]"],
     };
     let keys = ["y", "n", "a", "d", "c"];
     assert_eq!(buttons(true).count(), captions.len());
     for ((choice, label), (caption, key)) in buttons(true).zip(captions.into_iter().zip(keys)) {
         let spans = label.spans();
         assert_eq!(spans.map(|(text, _)| text).concat(), caption);
-        let underlined: Vec<_> = spans
+        let expected = match i18n::locale() {
+            Locale::English => LabelStyle::Key,
+            Locale::SimplifiedChinese => LabelStyle::Superscript,
+        };
+        let marked: Vec<_> = spans
             .into_iter()
-            .filter_map(|(text, style)| (style == LabelStyle::Key).then_some(text))
+            .filter_map(|(text, style)| (style == expected).then_some(text))
             .collect();
-        assert_eq!(underlined, [key.to_ascii_uppercase()]);
+        assert_eq!(marked, [key.to_ascii_uppercase()]);
         assert_eq!(press(key, false, true), Some(choice));
         assert_eq!(press(&format!("shift-{key}"), false, true), Some(choice));
         assert_eq!(press(&format!("alt-{key}"), false, true), Some(choice));
@@ -302,7 +396,7 @@ fn repeated_mouse_presses_do_not_confirm_a_second_file() {
             let key = label
                 .spans()
                 .into_iter()
-                .find(|(_, style)| *style == crate::ui::text::LabelStyle::Key)
+                .find(|(_, style)| matches!(style, LabelStyle::Key | LabelStyle::Superscript))
                 .unwrap()
                 .0
                 .to_ascii_lowercase();

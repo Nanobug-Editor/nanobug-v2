@@ -592,10 +592,16 @@ pub struct ListColumn {
     pub weight: usize,
 }
 
-/// An immutable image snapshot; it cannot name a path or trigger filesystem reads.
+/// A bounded, immutable plugin preview. Its type is matched against document_filetypes.
 #[derive(Clone,Debug,Deserialize,Serialize,PartialEq,Eq,Hash)]
 #[serde(deny_unknown_fields)]
-pub struct ImageDocument { pub bytes:Vec<u8>, pub format:String }
+pub struct PreviewDocument {
+    pub bytes: Vec<u8>,
+    pub format: String,
+}
+
+/// Retain source compatibility for existing snapshot producers.
+pub type ImageDocument = PreviewDocument;
 
 /// Host-owned native text and its optional view-only presentation.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
@@ -604,9 +610,9 @@ pub struct TextDocument {
     /// Generation-scoped host comparison snapshot; never grants writes or filesystem access.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<ComparisonSnapshot>,
-    /// Bounded immutable image bytes; decoded by the host, never treated as editable text.
+    /// Immutable snapshot bytes for a preview provider, never treated as editable text.
     #[serde(skip_serializing_if="Option::is_none")]
-    pub image:Option<ImageDocument>,
+    pub image: Option<PreviewDocument>,
     /// Opaque host grant for a shared project document; a syntax path alone grants no access.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub binding: Option<u64>,
@@ -1113,8 +1119,8 @@ impl Panel {
                         if labels.len()>50_000||labels.iter().any(|label|label.len()>256||label.contains(['\n','\r','\0'])){return Err("Native row annotations exceed bounds".into());}
                         bytes+=labels.iter().map(String::len).sum::<usize>();
                     }
-                    if document.image.as_ref().is_some_and(|image|image.bytes.len()>1024*1024 || !matches!(image.format.as_str(),"raster"|"svg") || !document.read_only || document.binding.is_some() || document.draft || !document.text.is_empty()) {
-                        return Err("Invalid immutable image document".into());
+                    if document.image.as_ref().is_some_and(|image|image.bytes.len()>1024*1024 || image.format.is_empty() || image.format.len()>64 || !image.format.bytes().all(|b|b.is_ascii_lowercase() || b.is_ascii_digit() || b==b'_') || !document.read_only || document.binding.is_some() || document.draft || !document.text.is_empty()) {
+                        return Err("Invalid immutable preview document".into());
                     }
                     if document.snapshot.is_some_and(|snapshot|snapshot.side>1 || snapshot.handle==0)
                         || document.snapshot.is_some() && (!document.text.is_empty() || document.draft || document.on_change.is_some() || document.expected_revision.is_some() || !document.read_only && document.binding.is_none()) {

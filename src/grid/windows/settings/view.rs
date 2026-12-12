@@ -857,7 +857,7 @@ fn paint_preview(
         a.italic = contains("italic");
         a.strikethrough = contains("strikethrough");
         a.overline = contains("overline");
-        let Some(kind) = SyntaxKind::ALL
+        let Some(kind) = nanobug::syntax::registry::roles()
             .iter()
             .copied()
             .find(|k| form.page.id.strip_prefix("core.highlight.") == Some(k.group()))

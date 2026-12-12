@@ -3,10 +3,16 @@
 use super::pipe::{Worker, check_scripts};
 mod keymaps;
 mod localization;
+mod pack;
+pub use pack::pack_plugin;
+pub(crate) use pack::{documentation_files, is_documentation};
+mod readme;
+pub use readme::{Readme, Readmes};
 mod rule_paths;
 use anyhow::{Context, Result, bail, ensure};
 pub use keymaps::{KeymapBinding, KeymapGroup, Keymaps, parse_leader_keys};
-use nanobug_plugin_sdk::{API, Permission, Reply, Request};
+use nanobug_plugin_sdk::{API, Permission};
+use nanobug_plugin_wire::{Reply, Request};
 pub use rule_paths::ApprovedRulePaths;
 #[cfg(windows)]
 pub(crate) use rule_paths::windows_component as windows_rule_component;
@@ -102,12 +108,15 @@ pub struct Module {
     /// Notify this module when a saved secret changes in its own installation.
     #[serde(default)]
     pub credential_events: bool,
-    /// Use the host's persistent rust-analyzer for Rust language queries and live diagnostics.
+    /// Boolean selector retained solely for previously published modules.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub rust_analyzer: bool,
+    pub legacy_server: bool,
+    /// Explicit stdin formatter owned by the format provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formatter: Option<nanobug_plugin_sdk::profiles::Formatter>,
     /// Use a host-supported language server for this module's document extensions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language_server: Option<crate::plugins::tools::rust_analyzer::Server>,
+    pub language_server: Option<crate::plugins::tools::lsp::Server>,
     #[serde(default)]
     pub provides: BTreeSet<Provider>,
     /// Document features apply to these extensions. An empty set matches any document.
@@ -231,6 +240,9 @@ impl SettingDecl {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolDecl {
+    /// Marker and failure messages for a save-before-run request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<nanobug_plugin_sdk::native_tools::Repository>,
     pub executable: Option<String>,
     pub path_setting: Option<String>,
     /// HTTPS archives keyed by the host platform, for example windows-x86_64.
@@ -319,8 +331,13 @@ pub struct Manifest {
     pub rule_paths: BTreeSet<String>,
     #[serde(default)]
     pub experiments: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, with = "super::profiles::archive::modules")]
     pub modules: Vec<Module>,
+    /// Optional language module selection, command and status declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<nanobug_plugin_sdk::profiles::Profiles>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<nanobug_plugin_sdk::language::registration::Language>,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingDecl>,
     #[serde(default)]
@@ -349,9 +366,34 @@ impl Manifest {
         }
     }
 
+    /// Package-specific fallback for a frozen release.
+    pub fn executable_search(
+        &self,
+        name: &str,
+    ) -> Option<nanobug_plugin_sdk::native_tools::WindowsSearch> {
+        let entry = super::profiles::previous(self)?;
+        (entry.search.as_deref()? == name)
+            .then(|| super::profiles::PREVIOUS.windows_search.get(name).cloned())
+            .flatten()
+    }
+
     /// Validate cross-references without running any package code.
     fn validate(&self, entries: &BTreeMap<String, String>) -> Result<()> {
         Identity::new(self.name.clone(), self.id.clone())?;
+        ensure!(self.languages.len() <= 64, "Too many language declarations");
+        let mut grammars = BTreeSet::new();
+        for language in &self.languages {
+            ensure!(language.valid(), "Invalid language declaration");
+            if let Some(parser) = &language.parser {
+                portable_path(&parser.wasm)?;
+                ensure!(
+                    entries.contains_key(&parser.wasm)
+                        && self.permissions.contains(&Permission::ReadDocument)
+                        && grammars.insert(language.grammar.as_deref()),
+                    "Missing, duplicate or unauthorized syntax parser"
+                );
+            }
+        }
         if let Some(path) = &self.keymaps {
             portable_path(path)?;
             ensure!(
@@ -363,8 +405,47 @@ impl Manifest {
             &self.rule_paths,
             self.permissions.contains(&Permission::ReadRulePaths),
         )?;
+        if let Some(definition) = &self.profiles {
+            let module = |id: &str| {
+                self.modules
+                    .iter()
+                    .any(|m| m.id == id && m.document_extensions.contains(&definition.extension))
+            };
+            let mut extensions = BTreeSet::from([&definition.extension]);
+            ensure!(
+                self.permissions.contains(&Permission::ReadDocument)
+                    && valid_id(&definition.command)
+                    && definition.command.bytes().all(|c| c.is_ascii_lowercase())
+                    && valid_id(&definition.reset)
+                    && !definition.choices.contains_key(&definition.reset)
+                    && !definition.directory_key.is_empty()
+                    && definition.messages.contains_key("en")
+                    && module(&definition.default)
+                    && !definition.choices.contains_key(&definition.default)
+                    && definition
+                        .shared
+                        .iter()
+                        .all(|id| module(id) && !definition.choices.contains_key(id))
+                    && !definition.choices.is_empty()
+                    && definition.choices.iter().all(|(id, choice)| {
+                        module(id)
+                            && !choice.name.is_empty()
+                            && choice.extensions.iter().all(|ext| {
+                                extensions.insert(ext)
+                                    && self
+                                        .modules
+                                        .iter()
+                                        .any(|m| &m.id == id && m.document_extensions.contains(ext))
+                            })
+                    }),
+                "Invalid language profile or module reference"
+            );
+        }
         let mut modules = BTreeSet::new();
         for module in &self.modules {
+            if let Some(server) = &module.language_server {
+                server.validate(&module.document_extensions)?;
+            }
             ensure!(
                 module.document_extensions.iter().all(|extension| {
                     !extension.is_empty()
@@ -404,26 +485,39 @@ impl Manifest {
                         && self.permissions.contains(&Permission::ReadDocument),
                 "File preview requires a WASM module, document extensions and document access"
             );
+            if let Some(formatter) = &module.formatter {
+                crate::plugins::tools::validate_formatter(formatter)?;
+                ensure!(
+                    module.provides.contains(&Provider::Format)
+                        && self.permissions.contains(&Permission::RunTool),
+                    "A native formatter requires a format module and tool permission"
+                );
+            }
+            let alias = match &module.language_server {
+                Some(crate::plugins::tools::lsp::Server::Named(alias)) => Some(*alias),
+                _ if module.legacy_server => Some(super::profiles::PREVIOUS.legacy_server.as_str()),
+                _ => None,
+            };
+            if let Some(alias) = alias {
+                ensure!(
+                    super::profiles::previous(self)
+                        .is_some_and(|entry| entry.servers.iter().any(|s| s == alias)),
+                    "Language server aliases are limited to their original releases"
+                );
+            }
+            if module.legacy_server {
+                ensure!(
+                    module.language_server.is_none()
+                        && module.document_extensions
+                            == crate::plugins::profiles::PREVIOUS.servers
+                                [&crate::plugins::profiles::PREVIOUS.legacy_server]
+                                .extensions,
+                    "Invalid legacy server declaration"
+                );
+            }
             ensure!(
-                !module.rust_analyzer
+                module.language_server.is_none() && !module.legacy_server
                     || module.wasm.is_some()
-                        && module.document_extensions == BTreeSet::from(["rs".into()])
-                        && self.permissions.contains(&Permission::ReadDocument)
-                        && self.permissions.contains(&Permission::RunTool)
-                        && [
-                            Provider::Complete,
-                            Provider::Diagnose,
-                            Provider::Definition,
-                            Provider::Hover,
-                        ]
-                        .iter()
-                        .any(|provider| module.provides.contains(provider)),
-                "rust-analyzer requires a Rust language module with document and native tool access"
-            );
-            ensure!(
-                module.language_server.is_none()
-                    || !module.rust_analyzer
-                        && module.wasm.is_some()
                         && !module.document_extensions.is_empty()
                         && self.permissions.contains(&Permission::ReadDocument)
                         && self.permissions.contains(&Permission::RunTool)
@@ -439,7 +533,7 @@ impl Manifest {
             );
             ensure!(
                 !module.provides.contains(&Provider::Hover)
-                    || module.rust_analyzer
+                    || module.legacy_server
                     || module.language_server.is_some(),
                 "Hover details require a native language server"
             );
@@ -500,6 +594,18 @@ impl Manifest {
                         || !tool.downloads.is_empty()),
                 "Invalid native tool declaration"
             );
+            if let Some(repo) = &tool.repository {
+                portable_path(&repo.marker)?;
+                ensure!(
+                    !repo.marker.contains('/')
+                        && [&repo.missing_marker, &repo.save_failure]
+                            .iter()
+                            .all(|text| !text.is_empty()
+                                && text.len() <= 512
+                                && !text.contains(['\0', '\n', '\r'])),
+                    "Invalid repository marker or failure message"
+                );
+            }
             if let Some(path) = &tool.executable {
                 ensure!(
                     entries.contains_key(path),
@@ -546,9 +652,13 @@ impl Manifest {
             ensure!(valid_id(key), "Invalid setting ID: {key}");
             if let Some(executable) = &setting.executable {
                 ensure!(
-                    !setting.secret && setting.default.is_string()
+                    !setting.secret
+                        && setting.default.is_string()
                         && self.permissions.contains(&Permission::RunTool)
-                        && self.tools.values().any(|tool| tool.path_setting.as_ref() == Some(key)),
+                        && self
+                            .tools
+                            .values()
+                            .any(|tool| tool.path_setting.as_ref() == Some(key)),
                     "Executable settings require a declared native tool and run_tool permission"
                 );
                 executable.check_declaration()?;
@@ -585,11 +695,22 @@ impl HostCompatibility {
             version: Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version"),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             experiments: {
-                let mut contracts = BTreeMap::from([("native_panel".into(), nanobug_plugin_sdk::panel::CONTRACT.into())]);
-                contracts.insert("ui_state".into(), nanobug_plugin_sdk::ui_state::CONTRACT.into());
+                let mut contracts = BTreeMap::from([(
+                    "native_panel".into(),
+                    nanobug_plugin_sdk::panel::CONTRACT.into(),
+                )]);
+                contracts.insert(
+                    "ui_state".into(),
+                    nanobug_plugin_sdk::ui_state::CONTRACT.into(),
+                );
                 contracts.insert("ui_update".into(), nanobug_plugin_sdk::ui::CONTRACT.into());
-                contracts.insert("file_changes".into(), nanobug_plugin_sdk::files::CONTRACT.into());
-                if development { contracts.insert("ui".into(), UI_CONTRACT.into()); }
+                contracts.insert(
+                    "file_changes".into(),
+                    nanobug_plugin_sdk::files::CONTRACT.into(),
+                );
+                if development {
+                    contracts.insert("ui".into(), UI_CONTRACT.into());
+                }
                 contracts
             },
         }
@@ -680,6 +801,9 @@ impl HostCompatibility {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Release {
     pub manifest: Manifest,
+    /// Optional documentation is reloaded from verified package assets, never the index.
+    #[serde(skip)]
+    pub readmes: Readmes,
     /// Validated static mappings retained for dispatch and hints without per-key file reads.
     #[serde(default)]
     pub keymaps: Keymaps,
@@ -853,6 +977,13 @@ impl InstallStore {
             lease.lock_shared()?;
             record.release._lease = Some(Arc::new(lease));
         }
+        drop(_index);
+        for record in &mut installed {
+            let release = &record.release;
+            record.release.readmes = Readmes::load(release.files.keys(), |path, limit| {
+                self.verified_asset_bytes(release, path, limit).ok()
+            });
+        }
         Ok(installed)
     }
 
@@ -997,6 +1128,7 @@ impl InstallStore {
         let keymaps = Keymaps::load(staging.path(), &manifest)?;
         let release = Release {
             manifest,
+            readmes: Readmes::staged(&files, staging.path()),
             keymaps,
             digest,
             files,
@@ -1076,6 +1208,7 @@ impl InstallStore {
         let package = Prepared {
             release: Release {
                 manifest,
+                readmes: Readmes::staged(&files, staging.path()),
                 keymaps,
                 digest,
                 files,
@@ -1752,9 +1885,13 @@ mod tests {
     fn native_panel_contract_upgrade_is_only_backward_compatible() -> Result<()> {
         let current = HostCompatibility::current(false);
         let mut previous = current.clone();
-        previous.experiments.insert("native_panel".into(), "native-panel-2026-12-01-2".into());
+        previous
+            .experiments
+            .insert("native_panel".into(), "native-panel-2026-12-01-2".into());
         let mut legacy = current.clone();
-        legacy.experiments.insert("native_panel".into(), "native-panel-2026-12-01-1".into());
+        legacy
+            .experiments
+            .insert("native_panel".into(), "native-panel-2026-12-01-1".into());
         for (contract, current_accepts, previous_accepts, legacy_accepts) in [
             ("native-panel-2026-12-01-1", true, true, true),
             ("native-panel-2026-12-01-2", true, true, false),
@@ -1766,9 +1903,21 @@ mod tests {
             let manifest: Manifest = toml::from_str(&format!(
                 "name='Fixture'\nid='fixture'\nversion='1.0.0'\n[engines]\nnanobug='*'\n[experiments]\nnative_panel={contract:?}\n[[modules]]\nid='panel'\ninteractive=true\n"
             ))?;
-            assert_eq!(current.check(&manifest).is_ok(), current_accepts, "current host: {contract}");
-            assert_eq!(previous.check(&manifest).is_ok(), previous_accepts, "previous host: {contract}");
-            assert_eq!(legacy.check(&manifest).is_ok(), legacy_accepts, "legacy host: {contract}");
+            assert_eq!(
+                current.check(&manifest).is_ok(),
+                current_accepts,
+                "current host: {contract}"
+            );
+            assert_eq!(
+                previous.check(&manifest).is_ok(),
+                previous_accepts,
+                "previous host: {contract}"
+            );
+            assert_eq!(
+                legacy.check(&manifest).is_ok(),
+                legacy_accepts,
+                "legacy host: {contract}"
+            );
         }
         Ok(())
     }
@@ -1843,11 +1992,15 @@ mod tests {
     fn original_git_archive_rollback_preserves_drafts_sessions_and_cache() -> Result<()> {
         let old = std::env::var_os("NANOBUG_GIT_OLD_ZIP").context("old Git ZIP")?;
         let new = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("new Git ZIP")?;
-        let seed = PathBuf::from(std::env::var_os("NANOBUG_ROLLBACK_DATA").context("seeded app data")?);
+        let seed =
+            PathBuf::from(std::env::var_os("NANOBUG_ROLLBACK_DATA").context("seeded app data")?);
         let folder = tempfile::tempdir()?;
         let data = folder.path().join("data");
-        let store = InstallStore::with_compatibility(folder.path().join("plugins"), HostCompatibility::current(true))
-            .with_state_root(data.join("plugins"));
+        let store = InstallStore::with_compatibility(
+            folder.path().join("plugins"),
+            HostCompatibility::current(true),
+        )
+        .with_state_root(data.join("plugins"));
         let install = |archive: &std::ffi::OsStr| -> Result<Installed> {
             let package = store.prepare(Path::new(archive))?;
             let grants = package.release.manifest.permissions.clone();
@@ -1856,17 +2009,27 @@ mod tests {
         let previous = install(&old)?;
         let namespace = previous.release.manifest.identity().namespace();
         // Clone actual persisted JSON at its original relative paths, leaving the seed untouched.
-        let mut pending = vec![PathBuf::from("plugins/drafts.json"), PathBuf::from("plugins/ui-state"), PathBuf::from("project-sessions")];
+        let mut pending = vec![
+            PathBuf::from("plugins/drafts.json"),
+            PathBuf::from("plugins/ui-state"),
+            PathBuf::from("project-sessions"),
+        ];
         let mut retained = BTreeMap::new();
         while let Some(relative) = pending.pop() {
             let path = seed.join(&relative);
             let metadata = fs::symlink_metadata(&path)?;
-            ensure!(!metadata.file_type().is_symlink(), "state fixture must not follow links");
+            ensure!(
+                !metadata.file_type().is_symlink(),
+                "state fixture must not follow links"
+            );
             if metadata.is_dir() {
                 for entry in fs::read_dir(path)? {
                     pending.push(relative.join(entry?.file_name()));
                 }
-            } else if path.extension().is_some_and(|extension| extension == "json") {
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
                 let bytes = fs::read(path)?;
                 let _: serde_json::Value = serde_json::from_slice(&bytes)?;
                 let destination = data.join(&relative);
@@ -1875,8 +2038,18 @@ mod tests {
                 retained.insert(relative, hash_bytes(&bytes));
             }
         }
-        ensure!(retained.keys().any(|path| path.starts_with("plugins/ui-state")), "missing real UI cache");
-        ensure!(retained.keys().any(|path| path.starts_with("project-sessions")), "missing real project session");
+        ensure!(
+            retained
+                .keys()
+                .any(|path| path.starts_with("plugins/ui-state")),
+            "missing real UI cache"
+        );
+        ensure!(
+            retained
+                .keys()
+                .any(|path| path.starts_with("project-sessions")),
+            "missing real project session"
+        );
         let current = install(&new)?;
         assert_ne!(current.release.digest, previous.release.digest);
         assert_eq!(current.release.manifest.identity().namespace(), namespace);
@@ -1888,7 +2061,10 @@ mod tests {
         for (path, digest) in &retained {
             assert_eq!(hash_bytes(&fs::read(data.join(path))?), *digest);
         }
-        eprintln!("old/new/rollback/new preserved {} real state JSON files byte-for-byte", retained.len());
+        eprintln!(
+            "old/new/rollback/new preserved {} real state JSON files byte-for-byte",
+            retained.len()
+        );
         Ok(())
     }
 }

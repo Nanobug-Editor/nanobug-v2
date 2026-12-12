@@ -426,7 +426,8 @@ mod tests {
             bindings(&view, Some(1), Some(CommandContext::EditorNormal))
                 .iter()
                 .any(|binding| binding.key.namespace == new
-                    && binding.issue == Some("Key conflicts with another command"))
+                    && binding.issue
+                        == Some(nanobug::i18n::text("plugin_feedback.shortcut_conflict")))
         );
 
         let normal = declaration(&view, &new, "choose").unwrap();
@@ -548,7 +549,12 @@ mod tests {
                                 ..Rect::default()
                             };
                             let mut expected = Frame::new(area.w, area.h);
-                            expected.border("Plugin shortcuts", true, false, &workspace.spacing);
+                            expected.border(
+                                nanobug::i18n::text("plugin_manager.shortcuts"),
+                                true,
+                                false,
+                                &workspace.spacing,
+                            );
                             for (index, line) in rows::HELP.iter().enumerate() {
                                 expected.label(
                                     index + 1,

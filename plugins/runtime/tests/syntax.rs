@@ -1,6 +1,7 @@
 //! Verify a real parser child reuses only the exact document revision.
 
-use nanobug_plugin_sdk::{DocumentSnapshot, Reply, Request, receive, send};
+use nanobug_plugin_wire::{Reply, Request, receive, send};
+use nanobug_plugin_sdk::{DocumentSnapshot};
 use serde_json::Value;
 use std::{
     io::BufReader,

@@ -1,5 +1,11 @@
 # GridTabBar
 
+## 带数字上标的边框标题
+
+用 `TitleTabs::numbered(columns, captions, compact, spacing, first)` 为每个非空标题保留一列数字上标。`first` 是起始数字，隐藏标题不改变后续编号。调用方遍历 `visible()`，通过 `shortcut(index)` 取得 [GridShortcut](grid_shortcut.md) 并绘制到对应列。用 `tab_at(column)` 处理点击，首尾空白可点，分隔符保持无操作。普通标题仍用 `TitleTabs::new`。
+
+## 连续标签栏
+
 编辑区文件标签、工作区项目标签和编号 Tabpage 共用 `GridTabBar`。给它标签数量、每项占用的列数、当前索引和可用列范围，它会返回连续可见的标签、分隔符、两端的溢出计数以及点击范围。
 
 ```rust

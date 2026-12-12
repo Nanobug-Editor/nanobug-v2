@@ -419,8 +419,8 @@ impl Workspace {
             } => self.run_ex_batch(scope, &range, &commands, window, cx),
             Action::UndoBatch => self.undo_ex_batch(window, cx),
             Action::Format(selection) => self.manual_format(selection, window, cx),
-            Action::SqlDialect { buffer_only, name } => {
-                self.set_sql_dialect(buffer_only, name, window, cx);
+            Action::LanguageProfile { command, buffer_only, name } => {
+                self.set_language_profile(command, buffer_only, name, window, cx);
             }
             Action::CancelFormat => self.cancel_format(window, cx),
             Action::UndoPlugin => self.undo_plugin_edits(window, cx),
@@ -459,6 +459,7 @@ impl Workspace {
             Action::PluginOutline => self.plugin_outline(window, cx),
             Action::PluginFold => self.plugin_fold(window, cx),
             Action::PluginCommand(id) => self.plugin_command_by_id(&id, window, cx),
+            Action::ManageProjectTrust => self.manage_project_trust(window, cx),
             Action::Appearance(option, value) => {
                 if let Some(change) = AppearanceChange::from_command(&option, &value) {
                     self.change_appearance(change, window, cx);

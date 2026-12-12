@@ -1,10 +1,9 @@
 //! Exercise built release ZIPs through package installation and the native workers.
 
 use nanobug::plugins::package::{InstallStore, Provider};
-use nanobug_plugin_sdk::{
-    DocumentSnapshot, Input, Instance, Output, PluginEvent, Query, Reply, Request, Service,
-    ServiceResult, WIRE, receive, send,
-};
+use nanobug_plugin_wire::{Query, Reply, Request, WIRE, receive, send};
+use nanobug_plugin_sdk::{DocumentSnapshot, Input, Instance, Output, PluginEvent, Service,
+    ServiceResult};
 use serde_json::{Value, json};
 use std::{
     io::BufReader,
@@ -399,7 +398,8 @@ fn exercise(
         syntax_highlighting: false,
         document: Some(document.clone()),
         document_filetype: None,
-        document_sql_dialect: None,
+        document_profile: None,
+        legacy_fields: installed.release.guest_fields(None),
         event: PluginEvent::Open,
         settings: Default::default(),
         draft: Default::default(),
@@ -468,11 +468,11 @@ fn exercise(
     let (token, role) = match id {
         "html" | "angular" | "vue" | "jsx-tsx" => ("<p>", Tag),
         "svelte" | "astro" => ("<Item>", Component),
-        "css" => ("font-family", CssProperty),
+        "css" => ("font-family", nanobug_plugin_sdk::language::SyntaxKind::extension("css.property").unwrap()),
         "csharp" | "java" | "php" | "kotlin" => ("Item", Class),
         "go" | "javascript" | "typescript" | "python" => ("return", Return),
         "ruby" => ("title", Method),
-        _ => ("title", SqlColumn),
+        _ => ("title", nanobug_plugin_sdk::language::SyntaxKind::extension("sql.column").unwrap()),
     };
     let offset = fixture.text.find(token).unwrap() + usize::from(token.starts_with('<'));
     let actual = features
@@ -622,7 +622,8 @@ fn release_python_explicit_filetype_with_no_extension() {
         syntax_highlighting: false,
         document: Some(doc.clone()),
         document_filetype: Some("python".into()),
-        document_sql_dialect: None,
+        document_profile: None,
+        legacy_fields: Default::default(),
         event: PluginEvent::Open,
         settings: Default::default(),
         draft: String::new(),

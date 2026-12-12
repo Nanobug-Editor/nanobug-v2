@@ -87,6 +87,7 @@ impl Workspace {
             self.plugins.send(Action::CancelInstall);
         } else if self.plugins.manager.confirm_remove.take().is_none() {
             if let Some(page) = page.filter(|_| !self.plugins.view.installing) {
+                self.plugins.manager.focus_source();
                 match self.plugins.manager.close_list_tab(page) {
                     ListTabClose::Window => self.plugin_back(),
                     ListTabClose::Page(Some(action)) => {
@@ -172,7 +173,7 @@ impl Workspace {
                 }),
             );
         }
-        self.advance_plugin_list();
+        self.advance_plugin_list(window, cx);
         self.publish_plugin_ui(window, cx);
     }
 
@@ -350,9 +351,24 @@ impl Workspace {
             if matches!(raw, "escape" | "q") || printable == "?" {
                 self.plugins.manager.help = false;
             }
+        } else if !key.modifiers.control
+            && !key.modifiers.alt
+            && !key.modifiers.platform
+            && self.browser_input(raw, printable, event.is_held, window, cx)
+        {
+            // The merged browser consumed this command.
         } else if self.plugins.view.review.is_some()
             || self.plugins.manager.confirm_remove.is_some()
         {
+            if let Some(review) = &self.plugins.view.review
+                && !review.readmes.documents().is_empty()
+                && printable == "3"
+                && !event.is_held
+            {
+                self.plugins.manager.inspector.review = Some(review.token);
+                self.plugin_refresh(window, cx);
+                return true;
+            }
             let choice = GridConfirm::enter_escape()
                 .key(raw)
                 .or_else(|| (raw == "q").then_some(false));
@@ -371,10 +387,6 @@ impl Workspace {
                 .plugin_manager_view()
                 .plugin_row_count(self.plugin_manager_area());
             match (completion_key, printable) {
-                (_, "t") if !event.is_held && self.plugins.language.is_none() && self.plugins.outline.is_none() => {
-                    self.open_project_trust(window, cx);
-                    return true;
-                }
                 ("escape", _) if !event.is_held => self.plugin_back(),
                 (_, "q") => self.plugin_back(),
                 (_, "?") => self.plugins.manager.help = true,
@@ -400,7 +412,8 @@ impl Workspace {
                 ("end", _) => self.plugins.manager.selection = count.saturating_sub(1),
                 ("enter", _) if !event.is_held => self.plugin_activate(window, cx),
                 (_, "1" | "2" | "3" | "4")
-                    if self.plugins.outline.is_none() && self.plugins.language.is_none() =>
+                    if self.plugins.outline.is_none() && self.plugins.language.is_none()
+                        && !self.plugins.manager.showing_commands() =>
                 {
                     self.plugin_tab(printable.as_bytes()[0] - b'1')
                 }
@@ -569,7 +582,25 @@ impl Workspace {
         if self.plugins.manager.help {
             return;
         }
+        if self.plugin_manager_view().uses_plugin_list_layout()
+            && self.plugins.manager.prompt.is_none()
+        {
+            if let Some(hit) = self
+                .plugin_manager_view()
+                .browser_hit(area, x, row, visual_y)
+            {
+                self.dispatch_browser(hit, event.click_count > 1, window, cx);
+            }
+            return;
+        }
         if self.plugins.view.review.is_some() || self.plugins.manager.confirm_remove.is_some() {
+            if row == 2
+                && let Some(review) = &self.plugins.view.review
+                && !review.readmes.documents().is_empty()
+            {
+                self.plugins.manager.inspector.review = Some(review.token);
+                return;
+            }
             if row == area.h.saturating_sub(2)
                 && let Some(cancel) =
                     prompt_button_at(area.w.saturating_sub(SEARCH_BUTTONS + 2), x, &self.spacing)
@@ -621,7 +652,7 @@ impl Workspace {
             self.plugin_tab(tab as u8);
             return;
         }
-        let entries = layout.map_or_else(|| secondary_list_entries(area), |layout| layout.entries);
+        let entries = view.entries_area(area);
         if entries.contains(x, row) {
             let list = view.plugin_list(entries.h, view.plugin_row_count(area));
             if let Some(index) = list.hit(visual_y - entries.y as f32) {
@@ -668,6 +699,9 @@ impl Workspace {
             return;
         }
         let manager = &mut self.plugins.manager;
+        if manager.close_commands() {
+            return;
+        }
         if self.plugins.view.installing {
             self.plugins.send(Action::CancelInstall);
             return;
@@ -703,6 +737,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.plugins.manager.showing_commands() && !self.plugins.has_operation_rows() {
+            let selected = self.plugins.manager.selected_command(&self.plugins.view, self.plugins.active);
+            if let Some((key, id)) = selected {
+                self.plugins.manager.close_commands();
+                self.plugin_command(key, id, window, cx);
+            }
+            return;
+        }
         // A result publication can arrive between paint and Enter. Reconcile the stable selection
         // before rebuilding the owned action, rather than activating a different positional row.
         let _=self.plugin_manager_view().rows();
@@ -710,7 +752,7 @@ impl Workspace {
         if self.plugin_manager_view().comparison_preview().is_some() {
             return;
         }
-        let rows = self.plugins.rows();
+        let rows = self.plugin_manager_view().into_action_rows();
         let selected = self
             .plugins
             .manager
@@ -720,17 +762,14 @@ impl Workspace {
             return;
         };
         match row.target {
-            Target::ProjectTrust => self.open_project_trust(window, cx),
             Target::None => {}
-            Target::Details(namespace) => {
-                self.plugins.manager.detail = Some(namespace);
-                self.plugins.manager.list_selection = selected;
-                self.plugins.manager.selection = 0;
-                self.plugins.manager.offset = 0;
+            Target::ToggleModules => self.plugins.manager.toggle_modules(),
+            Target::RetryModule(action) => {
+                self.plugins.send(action);
             }
-            Target::Zip => self.choose_plugin_zip(window, cx),
-            Target::Development => {
-                self.plugins.manager.prompt = Some(Input::new(Prompt::Development, String::new()));
+            Target::Details(namespace) => {
+                let page = self.plugins.manager.detail_page;
+                self.plugins.manager.focus_detail(namespace, page);
             }
             Target::Action(action) => {
                 if let Action::ResolveConfig(scope, revision, _) = action {
@@ -753,7 +792,6 @@ impl Workspace {
                     self.plugins.send(action);
                 }
             }
-            Target::Uninstall(key) => self.plugins.manager.confirm_remove = Some(key),
             Target::Surface(key) => {
                 let Some(surface) = self.plugins.view.surfaces.get(&key) else {
                     return;

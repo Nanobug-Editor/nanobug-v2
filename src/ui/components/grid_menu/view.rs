@@ -2,6 +2,7 @@ use super::state::GridMenu;
 use crate::{
     grid::render::{Frame, GridLayer, Metrics, Rect},
     ui::{
+        components::grid_shortcut::GridShortcut,
         text::{LabelStyle, TextSpacing},
         theme::{ACCENT, CURRENT, MUTED, TEXT, ThemeComponent},
     },
@@ -113,31 +114,14 @@ impl GridMenu {
                 } else {
                     1
                 };
-                let label = &entry.label;
-                if let Some((index, ch)) = entry.mnemonic.and_then(|key| {
-                    label
-                        .char_indices()
-                        .find(|(_, ch)| ch.eq_ignore_ascii_case(&key))
-                }) {
-                    let before = rows.label(y, start..end, &label[..index], color, spacing);
-                    let after = rows.styled_label(
-                        y,
-                        before..end,
-                        &label[index..index + ch.len_utf8()],
-                        color,
-                        spacing,
-                        LabelStyle::Key,
-                    );
-                    rows.label(
-                        y,
-                        after..end,
-                        &label[index + ch.len_utf8()..],
-                        color,
-                        spacing,
-                    );
-                } else {
-                    rows.label(y, start..end, label, color, spacing);
-                }
+                GridShortcut::menu(&entry.label, entry.mnemonic).draw_enabled(
+                    &mut rows,
+                    y,
+                    start..end,
+                    color,
+                    spacing,
+                    entry.enabled,
+                );
             }
             for (panel, frame) in level.panels.as_ref().unwrap().iter().zip([chrome, rows]) {
                 panel.update(cx, |panel, cx| panel.set(frame, cx));

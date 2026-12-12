@@ -13,7 +13,8 @@ pub(super) struct Cache {
 }
 
 /// Provider configuration/digest changes invalidate both successful and built-in fallback results.
-pub(super) fn key(
+pub(super) fn key<'a>(
+    parsers: impl Iterator<Item=&'a str>,
     request: &SyntaxRequest,
     providers: &[ProviderInput],
     include_builtins: bool,
@@ -30,10 +31,13 @@ pub(super) fn key(
         h.update(include_bytes!(
             "../../../../../plugins/runtime/src/syntax/highlight.rs"
         ));
+        h.update(include_bytes!("../../../../../plugins/bundled/languages/src/colors.rs"));
+        h.update(include_bytes!("../../../../../plugins/bundled/languages/filetypes.json"));
         h.update(include_bytes!("../../../../../Cargo.lock"));
         h.finalize().into()
     });
     hash.update(*RULES);
+    for digest in parsers { hash.update(digest); }
     hash.update([u8::from(include_builtins)]);
     hash.update([u8::from(embedded)]);
     hash.update(serde_json::to_vec(&(&request.document.path, &request.filetype)).unwrap());
@@ -44,7 +48,11 @@ pub(super) fn key(
                 &provider.record.release.digest,
                 &provider.module,
                 &provider.settings,
-                &provider.dialect,
+                &provider.profile,
+                provider
+                    .fence_profiles
+                    .as_ref()
+                    .and_then(|p| p.project.as_deref()),
             ))
             .unwrap(),
         );

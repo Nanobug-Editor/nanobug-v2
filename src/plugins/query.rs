@@ -4,7 +4,8 @@ use super::package::{ApprovedRuleFile, ApprovedRulePaths, DirectoryId, hash_byte
 use super::safe_path::PinnedPath;
 use crate::filesystem::normalized_path;
 use anyhow::{Context, Result, ensure};
-use nanobug_plugin_sdk::{DocumentSnapshot, Permission, Query, document_wire::MAX_DOCUMENT_BYTES};
+use nanobug_plugin_wire::{Query};
+use nanobug_plugin_sdk::{DocumentSnapshot, Permission, document_wire::MAX_DOCUMENT_BYTES};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,

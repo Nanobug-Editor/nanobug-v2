@@ -6,7 +6,11 @@ use nanobug_plugin_sdk::language::SyntaxKind;
 macro_rules! examples {
     ($( $kind:ident => $sample:literal, )+) => {
         pub(crate) fn syntax_example(kind: SyntaxKind) -> (&'static str, &'static str) {
-            match kind { $( $kind => (concat!("settings_core.", stringify!($kind)), $sample), )+ }
+            match kind {
+                $( $kind => (concat!("settings_core.", stringify!($kind)), $sample), )+
+                Extension(_) => nanobug::syntax::registry::example(kind)
+                    .map(|info|(info.key, info.sample)).unwrap_or((kind.group(),kind.capture_group())),
+            }
         }
     }
 }
@@ -61,13 +65,7 @@ examples! {
     Component => "UserCard",
     TagAttribute => "disabled",
     TemplateDirective => "v-if",
-    CssSelector => ".card",
-    CssProperty => "color",
     ConfigKey => "port",
-    SqlTable => "users",
-    SqlColumn => "user_id",
-    SqlAlias => "u",
-    SqlParameter => "$1",
     MarkupHeading => "# Heading",
     MarkupEmphasis => "*text*",
     MarkupStrong => "**text**",
@@ -88,10 +86,10 @@ examples! {
 /// Optional sections for syntax that occurs only in specific document formats.
 pub(crate) fn syntax_section(kind: SyntaxKind) -> Option<&'static str> {
     Some(match kind {
-        Tag | Component | TagAttribute | TemplateDirective | CssSelector | CssProperty => {
+        Tag | Component | TagAttribute | TemplateDirective => {
             "settings_core.web_syntax"
         }
-        SqlTable | SqlColumn | SqlAlias | SqlParameter => "settings_core.sql_syntax",
+        Extension(_) => nanobug::syntax::registry::example(kind)?.section,
         MarkupHeading | MarkupEmphasis | MarkupStrong | MarkupStrike | MarkupLink | MarkupUrl
         | MarkupCode | MarkupCodeBlock | MarkupQuote | MarkupList | MarkupTable | MarkupMarker => {
             "settings_core.markup_syntax"

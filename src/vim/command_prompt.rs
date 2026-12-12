@@ -536,6 +536,7 @@ impl Vim {
             )
         } else {
             let mut candidates = ExCommand::candidates(trimmed);
+            candidates.extend(register.input_maps.profile_commands(trimmed));
             candidates.extend(self.user_ex_candidates(trimmed, register));
             candidates.extend(super::mappings::ex_candidates(trimmed).map(str::to_owned));
             candidates.extend(super::menu::ex_candidates(trimmed));

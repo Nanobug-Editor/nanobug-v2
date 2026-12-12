@@ -1,11 +1,29 @@
 //! Pre-open capability checks independent of project activation and worker readiness.
 
+mod surface;
+pub use surface::{SurfaceClient, SurfaceProvider};
+
 use super::{
     package::{HostCompatibility, Installed, Provider},
     session::{Options, View},
 };
 use nanobug_plugin_sdk::Permission;
 use std::path::Path;
+
+/// Associate declared extensions with read-only buffers, including disabled providers.
+/// Authorization is checked separately before changing layout and before sending bytes.
+pub fn bind_extensions(installed: &[Installed]) {
+    crate::syntax::registry::bind(crate::syntax::registry::Registry::build(installed.iter()
+        .filter(|record| record.enabled)
+        .flat_map(|record| &record.release.manifest.languages)));
+    crate::document::set_preview_extensions(
+        installed
+            .iter()
+            .flat_map(|package| &package.release.manifest.modules)
+            .filter(|module| module.provides.contains(&Provider::Preview))
+            .flat_map(|module| module.document_extensions.iter().cloned()),
+    );
+}
 
 /// Match `path` against enabled `installed` declarations compatible with `host`.
 /// This static capability check requires document permission and a preview WASM module;

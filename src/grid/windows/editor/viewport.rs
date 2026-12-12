@@ -13,7 +13,7 @@ impl EditorWindow {
     /// Return the current source viewport position when it participates in scroll binding.
     pub(in crate::grid) fn scrollbind_target(&self) -> Option<usize> {
         (self.window_options().scrollbind
-            && !self.is_image()
+            && !self.is_file_surface()
             && self.terminal().is_none()
             && self.markdown_view_mode() != Some(MarkdownViewMode::Preview))
         .then(|| self.buffer().scroll.y().target())
@@ -79,8 +79,7 @@ impl EditorWindow {
         }
         let text = self.text_area(area);
         let buffer = &mut self.buffers[self.active];
-        if let Some(image) = &mut buffer.image {
-            image.advance(now);
+        if buffer.file_surface.is_some() {
             return (false, 0., 0.);
         }
         if let Some(terminal) = &mut buffer.terminal {
@@ -389,7 +388,7 @@ impl EditorWindow {
         area: Rect,
         spacing: &TextSpacing,
     ) -> (f32, f32, f32, bool, bool) {
-        if self.is_image() {
+        if self.is_file_surface() {
             return (0., 0., 1., false, false);
         }
         let buffer = &self.buffers[self.active];

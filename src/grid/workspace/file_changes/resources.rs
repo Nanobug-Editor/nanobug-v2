@@ -35,7 +35,7 @@ impl Workspace {
         }
     }
 
-    /// Demand open images and selected picker previews; removed owners release their cached versions.
+    /// Demand open file surfaces and selected picker previews; removed owners release their cached versions.
     pub(super) fn file_change_resources(&mut self, cx: &mut Context<Self>) -> Vec<PathBuf> {
         let mut paths = self.picker_file_interests();
         let documents: Vec<_> = self
@@ -59,7 +59,7 @@ impl Workspace {
             project
                 .session_buffer_entries()
                 .into_values()
-                .filter(|buffer| buffer.vim.doc.is_image())
+                .filter(|buffer| buffer.vim.doc.is_file_surface())
                 .filter_map(|buffer| buffer.vim.doc.path.clone())
                 .collect::<Vec<_>>()
         }));

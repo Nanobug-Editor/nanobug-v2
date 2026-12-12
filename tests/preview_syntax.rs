@@ -23,7 +23,7 @@ fn install_provider(profile: &Path, zip: &Path) {
 
 /// Share a real installed guest fixture across capability-boundary cases.
 fn install_guest(profile: &Path, zip: &Path, first: &str, second: &str) {
-    let manifest = "name='Preview Syntax'\nid='preview-syntax'\nversion='1.0.0'\npermissions=['read_document','read_project','run_tool']\n[engines]\nnanobug='*'\n[[modules]]\nid='document'\nwasm='main.wasm'\nrule='detect.js'\nprovides=['document']\ndocument_extensions=['rs']\n[[modules]]\nid='complete'\nwasm='main.wasm'\nrule='detect.js'\nprovides=['complete']\ndocument_extensions=['rs']\nrust_analyzer=true\n";
+    let manifest = "name='Preview Syntax'\nid='preview-syntax'\nversion='1.0.0'\npermissions=['read_document','read_project','run_tool']\n[engines]\nnanobug='*'\n[[modules]]\nid='document'\nwasm='main.wasm'\nrule='detect.js'\nprovides=['document']\ndocument_extensions=['rs']\n[[modules]]\nid='complete'\nwasm='main.wasm'\nrule='detect.js'\nprovides=['complete']\ndocument_extensions=['rs']\n[modules.language_server]\nexecutable='rust-analyzer'\nlanguage='rust'\nextensions=['rs']\nargs=[]\n";
     let bytes = |text: &str| {
         text.bytes()
             .map(|byte| format!("\\{byte:02x}"))
@@ -329,11 +329,14 @@ fn actual_sql_package_colors_preview_without_ordinary_sql_activation() {
             path: Some(root.join(name)),
             opening: 100 + index as u64,
             revision: 2,
-            text: "SELECT id, 'name' FROM users WHERE id = 1;\n".into(),
+            text: "SELECT id AS title, 'name', 3.14 FROM users WHERE id = $1;\n".into(),
         };
         let result = highlight(&session, document)
             .unwrap()
             .expect("SQL plugin syntax");
+        for role in [nanobug_plugin_sdk::language::SyntaxKind::extension("sql.table").unwrap(), nanobug_plugin_sdk::language::SyntaxKind::extension("sql.column").unwrap(), nanobug_plugin_sdk::language::SyntaxKind::extension("sql.alias").unwrap(), nanobug_plugin_sdk::language::SyntaxKind::extension("sql.parameter").unwrap(), SyntaxKind::Float] {
+            assert!(result.highlights.iter().any(|span| span.kind == role), "{name}: missing {role:?}");
+        }
         assert!(
             result
                 .highlights
@@ -355,7 +358,7 @@ fn actual_sql_package_colors_preview_without_ordinary_sql_activation() {
     );
     assert!(view.language_servers.is_empty() && view.document_presentations.is_empty());
     assert!(
-        view.sql_dialects.is_empty(),
+        view.active_profiles.is_empty(),
         "preview SQL dialect must not replace the editor's active routing"
     );
 }
@@ -401,4 +404,46 @@ fn actual_rust_package_colors_preview_without_ordinary_rust_activation() {
             .all(|state| *state == State::Unmatched)
     );
     assert!(view.language_servers.is_empty() && view.document_presentations.is_empty());
+}
+
+#[test]
+#[ignore = "set NANOBUG_TEST_GRAMMAR to a tree-sitter-json.wasm dependency fixture"]
+fn installed_wasm_grammar_is_used_by_preview_and_selection_until_uninstalled() {
+    let bytes = fs::read(std::env::var_os("NANOBUG_TEST_GRAMMAR").unwrap()).unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let profile = root.join("profile");
+    let zip = root.join("parser.zip");
+    let mut archive = ZipWriter::new(File::create(&zip).unwrap());
+    archive.start_file("nanobug-plugin.toml",SimpleFileOptions::default()).unwrap();
+    archive.write_all(br#"name = "Example grammar"
+id = "example-grammar"
+version = "1.0.0"
+permissions = ["read_document"]
+[engines]
+nanobug = "*"
+[[languages]]
+filetype = "custom"
+extensions = ["custom"]
+grammar = "custom"
+parser = { wasm = "parser.wasm", symbol = "json", highlights = "(number) @number" }
+"#).unwrap();
+    archive.start_file("parser.wasm",SimpleFileOptions::default()).unwrap();
+    archive.write_all(&bytes).unwrap();
+    archive.finish().unwrap();
+    let store = InstallStore::new(profile.clone());
+    let installed=store.install(store.prepare(&zip).unwrap(),&[Permission::ReadDocument].into()).unwrap();
+    let options = Options::take(&mut vec!["--plugin-profile".into(),profile.into_os_string()],root).unwrap();
+    let (session,_) = Session::start(options);
+    session.projects(Some(1),vec![Project{id:1,root:root.to_owned(),document:None,open_documents:Vec::new()}]);
+    wait(|| (session.view().installed.len()==1).then_some(()));
+    let doc=DocumentSnapshot{path:Some(root.join("a.custom")),opening:5,revision:1,text:"[17]".into()};
+    let nodes = session.syntax_nodes("custom",doc.clone()).unwrap();
+    assert!(wait(||nodes.try_recv().ok()).unwrap().contains(&(1..3)));
+    let syntax=highlight(&session,doc.clone()).unwrap().expect("custom parser");
+    assert!(syntax.highlights.iter().any(|s|s.kind==SyntaxKind::Number && s.range.start==1));
+    session.send(Action::Uninstall(installed.release.manifest.identity().namespace())).unwrap();
+    wait(||session.view().installed.is_empty().then_some(()));
+    let nodes = session.syntax_nodes("custom",doc).unwrap();
+    assert!(wait(||nodes.try_recv().ok()).is_err());
 }

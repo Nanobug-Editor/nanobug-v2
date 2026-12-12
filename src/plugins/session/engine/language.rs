@@ -37,8 +37,8 @@ pub(super) struct Pending {
     key: Key,
     generation: u64,
     version: Version,
-    /// SQL routing at original invocation, checked across asynchronous host services.
-    sql_generation: Option<u64>,
+    /// Profile routing at original invocation, checked across asynchronous host services.
+    profile_generation: Option<u64>,
     deadline: Instant,
     reply: Option<Answer>,
     kind: CallKind,
@@ -63,7 +63,7 @@ impl Pending {
             key,
             generation,
             version: call.version,
-            sql_generation: call.sql_generation,
+            profile_generation: call.profile_generation,
             deadline: call.deadline,
             reply: call.reply,
             kind: call.kind,
@@ -162,14 +162,16 @@ impl Engine {
                     ));
                 })
             }
-            Service::Rustfmt | Service::FormatLanguage { .. } => {
-                let tool = match operation {
-                    Service::FormatLanguage { tool } => tool,
-                    _ => "rustfmt".to_owned(),
-                };
-                let native = tool != "sqlformat";
+            Service::FormatLanguage { tool } => {
+                let spec = match self.lifecycle.wanted.get(key).and_then(|module|module.formatter.as_ref()) {
+                    Some(spec) => (spec.executable==tool).then_some(spec),
+                    None => crate::plugins::profiles::previous(&self.records[&key.namespace].release.manifest)
+                        .filter(|entry| entry.formatter.as_deref() == Some(&tool))
+                        .and_then(|_| crate::plugins::profiles::PREVIOUS.formatters.get(&tool)),
+                }.cloned();
+                let Some(spec)=spec else { pending.fail("Unknown formatter for this module");return true; };
                 let (root, path, document) =
-                    match self.format_source(&pending, document, &tool, native) {
+                    match self.format_source(&pending, document, spec.extension.as_deref()) {
                         Ok(source) => source,
                         Err(error) => {
                             pending.fail(&error.to_string());
@@ -180,7 +182,7 @@ impl Engine {
                     Arc::clone(self.project_flags.entry(key.instance.project).or_default());
                 self.tool_io.submit(move || {
                     let result =
-                        tools::format_language(&tool, &root, &path, &document, deadline, &closed);
+                        tools::format_language(&spec, &root, &path, &document, deadline, &closed);
                     let _ = finish.send(ResultEvent::LanguageService(
                         pending,
                         result
@@ -207,8 +209,7 @@ impl Engine {
         &mut self,
         pending: &Pending,
         document: Option<Arc<DocumentSnapshot>>,
-        tool: &str,
-        native: bool,
+        extension: Option<&str>,
     ) -> anyhow::Result<(PathBuf, PathBuf, Arc<DocumentSnapshot>)> {
         let key = &pending.key;
         let document = document.context("Open a file to format it")?;
@@ -222,8 +223,7 @@ impl Engine {
             pending.kind == CallKind::Format
                 && pending.reply.is_some()
                 && pending.version == Some((document.opening, document.revision))
-                && (tool != "rustfmt"
-                    || Path::extension(path).is_some_and(|ext| ext.eq_ignore_ascii_case("rs")))
+                && extension.is_none_or(|expected|Path::extension(path).is_some_and(|ext| ext.eq_ignore_ascii_case(expected)))
                 && self.lifecycle.wanted.get(key).is_some_and(|module| {
                     module.provides.contains(&Provider::Format)
                         && module.accepts_filetype(Some(path), filetype)
@@ -238,16 +238,16 @@ impl Engine {
             record.enabled
                 && record.grants.contains(&Permission::ReadDocument)
                 && record.grants.contains(&Permission::EditDocument)
-                && (!native || record.grants.contains(&Permission::RunTool)),
+                && record.grants.contains(&Permission::RunTool),
             "The formatter is missing required permissions"
         );
         let project = self
             .projects
             .get(&key.instance.project)
             .context("Project was closed")?.clone();
-        if native { self.request_project_trust(project.id); }
+        self.request_project_trust(project.id);
         ensure!(
-            !native || self.trust.decision(&project.root) == Some(true),
+            self.trust.decision(&project.root) == Some(true),
             "Project is in Restricted Mode. Open Project Trust to enable native formatters."
         );
         Ok((project.root.clone(), path.to_owned(), document))
@@ -269,7 +269,7 @@ impl Engine {
             || self.installation.busy(&key.namespace)
             || !self.lifecycle.wanted.contains_key(key)
             || settings_changed
-            || pending.sql_generation != self.sql_generation(key)
+            || pending.profile_generation != self.profile_generation(key)
             || !self
                 .lifecycle
                 .runtimes
@@ -329,7 +329,7 @@ impl Engine {
         version: Version,
         mut features: DocumentFeatures,
     ) {
-        if !self.sql_dispatch_allowed(key) {
+        if !self.profile_dispatch_allowed(key) {
             return;
         }
         let Some((doc, version)) = self.active_document(key).zip(version) else {
@@ -385,9 +385,8 @@ impl Engine {
                     .is_some_and(|module| module.provides.contains(&Provider::Document))
                     && self.records.get(&key.namespace).is_some_and(|record| {
                         record.grants.contains(&Permission::ReadDocument)
-                            && (record.release.manifest.id != nanobug_plugin_sdk::sql::PACKAGE_ID
-                                || self.lifecycle.sql_owners.get(&key.instance.project)
-                                    == Some(&key.namespace))
+                            && (!self.profiles.families.contains_key(&record.release.manifest.id)
+                                || self.lifecycle.profile_owners.contains(&(key.instance.project, key.namespace.clone())))
                     })
                     && self
                         .lifecycle

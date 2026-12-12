@@ -3,6 +3,15 @@
 use super::{Detail, Input, ManagerWindow, Page, Prompt};
 use serde::{Deserialize, Serialize};
 
+#[test]
+fn old_modules_tab_reopens_on_info() {
+    let mut snapshot = serde_json::to_value(ManagerSnapshot::default()).unwrap();
+    snapshot["detail_page"] = "Modules".into();
+    let restored: ManagerSnapshot = serde_json::from_value(snapshot).unwrap();
+    assert!(restored.detail_page == Detail::Info);
+    assert_eq!(serde_json::to_value(restored).unwrap()["detail_page"], "Info");
+}
+
 /// The selected manager pages, committed filter and list position.
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(in crate::grid) struct ManagerSnapshot {
@@ -35,7 +44,12 @@ impl ManagerWindow {
                     },
                 ..
             }) => (original, *selection, *offset),
-            _ => (&self.search, self.selection, self.offset),
+            _ => {
+                let (selection, offset) = self.commands.as_ref().map_or(
+                    (self.selection, self.offset), |menu| menu.previous,
+                );
+                (&self.search, selection, offset)
+            }
         };
         let (detail_page, selection, offset) = match self.detail_page {
             Detail::Compare => self
@@ -58,7 +72,9 @@ impl ManagerWindow {
 
     /// Apply the browsable pages and list positions from `snapshot`.
     pub(in crate::grid) fn restore_project_snapshot(&mut self, snapshot: ManagerSnapshot) {
+        self.close_commands();
         self.reset_list_tabs();
+        self.inspector = Default::default();
         self.page = snapshot.page;
         self.detail = snapshot.detail;
         self.detail_page = snapshot.detail_page;

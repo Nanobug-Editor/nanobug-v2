@@ -954,7 +954,7 @@ impl Workspace {
             && let Some((Source::Editor, editor)) = self.active_vim_input()
             && self.prefix.is_none()
             && editor.markdown_view_mode() != Some(MarkdownViewMode::Preview)
-            && (!editor.is_image() || editor.vim().mode != nanobug::vim::Mode::Normal)
+            && (!editor.is_file_surface() || editor.vim().mode != nanobug::vim::Mode::Normal)
             && !(event.is_held && self.held_close_key.as_deref() == Some(raw))
         {
             let modifiers = event.keystroke.modifiers;
@@ -1331,7 +1331,7 @@ impl Workspace {
             return;
         }
         let save = raw == "s" && (modifiers.control || modifiers.platform);
-        if self.image_key_down(event, window, cx) {
+        if self.surface_key_down(event, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -1495,7 +1495,7 @@ impl Workspace {
         ];
         if self.help.keyboard_visible() {
             // The help repaint owns its own scroll. Apply the editor's viewport intent now.
-            self.advance_scrolling(inputs, cx);
+            self.advance_scrolling(inputs, window, cx);
         }
         if explicit {
             self.repaint(inputs, window, cx);

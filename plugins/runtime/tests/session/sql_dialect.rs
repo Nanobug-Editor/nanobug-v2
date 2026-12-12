@@ -6,11 +6,17 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 /// Build a SQL plugin fixture with a distinctive completion and formatting result.
 fn sql_bundle(root: &Path, dialect: &str, extension: &str, keyword: &str) -> PathBuf {
+    // Model published independent releases. New names or versions must declare profiles.
+    let name = match dialect {
+        "postgresql" => "PostgreSQL",
+        "tsql" => "T-SQL",
+        _ => panic!("missing archived fixture {dialect}"),
+    };
     let archive = root.join(format!("{dialect}.zip"));
     let manifest = format!(
-        r#"name = "{dialect}"
+        r#"name = "{name}"
 id = "{dialect}"
-version = "1.0.0"
+version = "0.2.4"
 permissions = ["read_document", "edit_document"]
 [engines]
 nanobug = "^0.1.0"
@@ -44,6 +50,9 @@ document_extensions = ["sql", "{extension}"]
 fn ex(command: &str) -> VimAction {
     let mut vim = Vim::new(nanobug::document::Document::new(""));
     let mut register = Register::default();
+    register
+        .input_mappings()
+        .set_profile_commands(["sqldialect".into()]);
     for character in command.chars() {
         vim.key(&character.to_string(), &mut register);
     }
@@ -53,7 +62,10 @@ fn ex(command: &str) -> VimAction {
 /// Resolve the name and scope the workspace receives from a dialect Ex command.
 fn dialect_command(command: &str) -> (bool, String) {
     let action = ex(command);
-    let VimAction::SqlDialect { buffer_only, name } = action else {
+    let VimAction::LanguageProfile {
+        buffer_only, name, ..
+    } = action
+    else {
         panic!("Unexpected Ex action {action:?}");
     };
     (buffer_only, name)
@@ -86,7 +98,7 @@ fn install_unified(editor: &Session) -> Key {
     let namespace = install(
         editor,
         release_archives().join("nanobug-sql-plugin.zip"),
-        "0.1.1",
+        "0.2.1",
     );
     Key {
         namespace,
@@ -118,10 +130,10 @@ fn sql_completion(
     } else {
         BTreeMap::new()
     };
-    editor.projects_with_sql_dialects(Some(project.id), vec![project.clone()], overrides);
+    editor.projects_with_profiles(Some(project.id), vec![project.clone()], overrides);
     let provider = feature_module(owner, dialect);
     wait(editor, |view| {
-        view.sql_dialects
+        view.active_profiles
             .get(&project.id)
             .is_some_and(|selection| selection.opening == opening && selection.id == dialect)
             && view.modules.get(&provider) == Some(&State::Ready)
@@ -325,9 +337,10 @@ fn unified_sql_completes_near_the_document_size_limit() {
 fn save_dialect(editor: &Session, dialect: Option<&str>) -> Result<(), String> {
     let (reply, result) = async_channel::bounded(1);
     editor
-        .send(Action::SetProjectSqlDialect {
+        .send(Action::SetProjectProfile {
+            owner: "sql".into(),
             project: 1,
-            dialect: dialect.map(str::to_owned),
+            profile: dialect.map(str::to_owned),
             reply,
         })
         .unwrap();
@@ -350,11 +363,11 @@ fn unified_sql_uses_all_dialects_and_restores_project_defaults() {
         text: "SHOW".into(),
     }));
     editor.projects(Some(1), vec![project.clone()]);
-    wait(&editor, |view| view.sql_dialects.contains_key(&1));
+    wait(&editor, |view| view.active_profiles.contains_key(&1));
     save_dialect(&editor, Some("mysql")).unwrap();
     let default = |editor: &Session| {
         wait(editor, |view| {
-            view.sql_dialects
+            view.active_profiles
                 .get(&1)
                 .is_some_and(|selection| selection.id == "mysql" && selection.opening == 1)
                 && view.modules.get(&feature_module(&owner, "mysql")) == Some(&State::Ready)
@@ -388,14 +401,14 @@ fn unified_sql_uses_all_dialects_and_restores_project_defaults() {
             path: Some(project.root.join("override.sql")),
             text: prefix.into(),
         }));
-        editor.projects_with_sql_dialects(
+        editor.projects_with_profiles(
             Some(1),
             vec![project.clone()],
             BTreeMap::from([(1, id.to_owned())]),
         );
         let complete = feature_module(&owner, id);
         wait(&editor, |view| {
-            view.sql_dialects
+            view.active_profiles
                 .get(&1)
                 .is_some_and(|selection| selection.id == id && selection.opening == 2)
                 && view.modules.get(&complete) == Some(&State::Ready)
@@ -426,7 +439,7 @@ fn unified_sql_uses_all_dialects_and_restores_project_defaults() {
     default(&reopened);
     save_dialect(&reopened, None).unwrap();
     wait(&reopened, |view| {
-        view.sql_dialects
+        view.active_profiles
             .get(&1)
             .is_some_and(|selection| selection.id == "generic")
     });
@@ -462,7 +475,7 @@ fn unified_sql_routes_mixed_directories_and_renames() {
             path: Some(full.clone()),
             text: "SELECT 1;".into(),
         }));
-        editor.projects_with_sql_dialects(
+        editor.projects_with_profiles(
             Some(1),
             vec![project.clone()],
             override_id
@@ -471,12 +484,12 @@ fn unified_sql_routes_mixed_directories_and_renames() {
                 .collect(),
         );
         let view = wait(&editor, |view| {
-            view.sql_dialects
+            view.active_profiles
                 .get(&1)
                 .is_some_and(|selection| selection.path == full)
         });
-        assert_eq!(view.sql_dialects[&1].id, expected, "{path}");
-        assert!(view.sql_dialects[&1].directory_warning.is_some());
+        assert_eq!(view.active_profiles[&1].id, expected, "{path}");
+        assert!(view.active_profiles[&1].directory_warning.is_some());
     };
     check(
         &mut project,
@@ -519,12 +532,12 @@ fn unified_sql_routes_mixed_directories_and_renames() {
     Arc::make_mut(project.document.as_mut().unwrap()).path = Some(file.clone());
     editor.projects(Some(1), vec![project]);
     let view = wait(&editor, |view| {
-        view.sql_dialects
+        view.active_profiles
             .get(&1)
             .is_some_and(|selection| selection.path == file)
     });
-    assert_eq!(view.sql_dialects[&1].id, "generic");
-    assert!(view.sql_dialects[&1].directory_warning.is_none());
+    assert_eq!(view.active_profiles[&1].id, "generic");
+    assert!(view.active_profiles[&1].directory_warning.is_none());
 }
 
 /// Verify authorized prelaunch and diagnostic isolation in the real unified package.
@@ -563,14 +576,14 @@ fn unified_sql_reports_diagnostics_for_the_current_dialect() {
         text: "SELECT [x] from [dbo].[test];\n".into(),
     }));
     for (id, parse_error) in [("postgresql", true), ("tsql", false), ("postgresql", true)] {
-        editor.projects_with_sql_dialects(
+        editor.projects_with_profiles(
             Some(1),
             vec![project.clone()],
             BTreeMap::from([(1, id.into())]),
         );
         let provider = feature_module(&owner, id);
         let view = wait(&editor, |view| {
-            view.sql_dialects
+            view.active_profiles
                 .get(&1)
                 .is_some_and(|selection| selection.id == id)
                 && view
@@ -598,7 +611,7 @@ fn unified_sql_reports_diagnostics_for_the_current_dialect() {
         path: Some(project.root.join("sqlite.sql")),
         text: "SELECT id from account;\n".into(),
     }));
-    editor.projects_with_sql_dialects(
+    editor.projects_with_profiles(
         Some(1),
         vec![project.clone()],
         BTreeMap::from([(1, "sqlite".into())]),
@@ -659,14 +672,14 @@ fn unified_sql_keeps_the_legacy_provider_after_load_failure() {
     let legacy = install(
         &editor,
         sql_bundle(temp.path(), "postgresql", "pgsql", "ILIKE"),
-        "1.0.0",
+        "0.2.4",
     );
     let archive = temp.path().join("sql.zip");
     bundle_guest(
         &archive,
         r#"name = "SQL"
 id = "sql"
-version = "1.0.0"
+version = "0.1.1"
 permissions = ["read_document"]
 [engines]
 nanobug = "^0.1.0"
@@ -680,7 +693,7 @@ document_extensions = ["sql"]
         "{}",
         true,
     );
-    let unified = install(&editor, archive, "1.0.0");
+    let unified = install(&editor, archive, "0.1.1");
     let mut project = project(temp.path(), 1);
     project.document = Some(Arc::new(DocumentSnapshot {
         opening: 1,
@@ -725,7 +738,7 @@ fn unified_sql_takes_over_and_disabling_restores_legacy() {
     let namespace = install(
         &editor,
         sql_bundle(temp.path(), "postgresql", "pgsql", "ILIKE"),
-        "1.0.0",
+        "0.2.4",
     );
     let legacy = Key {
         namespace,
@@ -817,6 +830,71 @@ fn unified_sql_takes_over_and_disabling_restores_legacy() {
     );
 }
 
+/// The last pre-profile release keeps its wire contract until the new guest takes over.
+#[test]
+#[ignore = "requires SQL 0.1.1 and the current release ZIP"]
+fn unified_sql_profile_upgrade_keeps_the_open_document() {
+    use nanobug_plugin_sdk::language::SyntaxKind;
+
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let archive = std::env::var_os("NANOBUG_SQL_PRE_PROFILE_ARCHIVE").expect("SQL 0.1.1 ZIP");
+    let owner = Key {
+        namespace: install(&editor, archive.into(), "0.1.1"),
+        instance: Instance {
+            project: 1,
+            module: "document".into(),
+        },
+    };
+    let mut project = project(temp.path(), 1);
+    let source = "SELECT  title FROM account WHERE id = 1;";
+    project.document = Some(Arc::new(DocumentSnapshot {
+        opening: 1,
+        revision: 0,
+        path: Some(project.root.join("upgrade.sql")),
+        text: source.into(),
+    }));
+    editor.projects(Some(1), vec![project]);
+    wait(&editor, |view| view.active_profiles.contains_key(&1));
+    save_dialect(&editor, Some("postgresql")).unwrap();
+    let format = feature_module(&owner, "format");
+    let check = || {
+        let view = wait(&editor, |view| {
+            view.installed.len() == 1
+                && !view.installed[0].pending_takeover
+                && view
+                    .active_profiles
+                    .get(&1)
+                    .is_some_and(|p| p.id == "postgresql")
+                && view.modules.get(&format) == Some(&State::Ready)
+                && view.modules.get(&feature_module(&owner, "postgresql")) == Some(&State::Ready)
+                && view.document_presentations.contains_key(&owner)
+        });
+        let features = &view.document_presentations[&owner].features;
+        assert!(features.highlights.iter().any(|item| {
+            item.kind == SyntaxKind::extension("sql.column").unwrap()
+                && &source[item.range.start..item.range.end] == "title"
+        }));
+        let output = request(
+            &editor,
+            &format,
+            PluginEvent::Format {
+                selection: None,
+                path: None,
+            },
+        )
+        .unwrap()
+        .output;
+        assert_eq!(output.format_error, None);
+        assert_eq!(output.edits.len(), 1);
+        assert!(output.edits[0].text.contains('\n'));
+        output.edits[0].text.clone()
+    };
+    let previous = check();
+    assert_eq!(install_unified(&editor), owner);
+    assert_eq!(check(), previous);
+}
+
 /// Check highlighter, outline, folding, offline completion and formatter with one real package.
 #[test]
 #[ignore = "requires the built unified SQL release ZIP"]
@@ -862,7 +940,7 @@ fn unified_sql_archive_presents_and_formats_ordinary_sql() {
         });
         let presentation = &view.document_presentations[&owner].features;
         assert_eq!(view.installed.len(), 1);
-        assert_eq!(view.sql_dialects[&1].id, module);
+        assert_eq!(view.active_profiles[&1].id, module);
         assert!(!presentation.highlights.is_empty() && !presentation.folds.is_empty());
         assert!(
             presentation
@@ -924,6 +1002,48 @@ fn unified_sql_archive_presents_and_formats_ordinary_sql() {
     assert_eq!(fs::read_to_string(path).unwrap(), originally);
 }
 
+/// The WASM formatter must handle a large ordinary buffer without tool authorization.
+#[test]
+#[ignore = "requires the built unified SQL release ZIP"]
+fn unified_sql_formats_large_ordinary_buffer_offline() {
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let owner = install_unified(&editor);
+    let mut project = project(temp.path(), 1);
+    let source = format!(
+        "select '{}' as title;\n{}",
+        "x".repeat(70000),
+        "select id,name from t;\n".repeat(1250)
+    );
+    assert!((95000..120 * 1024).contains(&source.len()));
+    project.document = Some(Arc::new(DocumentSnapshot {
+        opening: 11,
+        revision: 0,
+        path: Some(project.root.join("bulk.sql")),
+        text: source.clone(),
+    }));
+    editor.projects(Some(1), vec![project]);
+    let key = feature_module(&owner, "format");
+    wait(&editor, |view| {
+        view.modules.get(&key) == Some(&State::Ready)
+    });
+    let output = request(
+        &editor,
+        &key,
+        PluginEvent::Format {
+            selection: None,
+            path: None,
+        },
+    )
+    .unwrap()
+    .output;
+    assert_eq!(output.format_error, None);
+    assert_eq!(output.edits.len(), 1);
+    let formatted = &output.edits[0].text;
+    assert!(formatted.contains(&"x".repeat(70000)));
+    assert_eq!(formatted.matches("name").count(), 1250);
+}
+
 /// Exercise real legacy archives, then hand their live provider over and back.
 #[test]
 #[ignore = "requires legacy and unified SQL ZIPs plus sqlfluff-lsp and sqlfluff on PATH"]
@@ -968,7 +1088,7 @@ fn sql_dialect_release_packages_route_presented_features() {
         } else {
             let (buffer_only, name) = dialect_command(":sqldialect! tsql");
             assert!(buffer_only);
-            editor.projects_with_sql_dialects(
+            editor.projects_with_profiles(
                 Some(1),
                 vec![project.clone()],
                 BTreeMap::from([(1, name)]),
@@ -1002,7 +1122,7 @@ fn sql_dialect_release_packages_route_presented_features() {
         path: Some(path.clone()),
         text: original.into(),
     }));
-    editor.projects_with_sql_dialects(
+    editor.projects_with_profiles(
         Some(1),
         vec![project.clone()],
         BTreeMap::from([(1, "tsql".into())]),
@@ -1039,7 +1159,7 @@ fn sql_dialect_release_packages_route_presented_features() {
             path: Some(path.clone()),
             text: sql.into(),
         }));
-        editor.projects_with_sql_dialects(
+        editor.projects_with_profiles(
             Some(1),
             vec![project.clone()],
             override_id
@@ -1148,9 +1268,10 @@ fn sql_project_prelaunch_uses_the_authorized_saved_dialect() {
     let set_dialect = |editor: &Session, dialect| {
         let (reply, response) = async_channel::bounded(1);
         editor
-            .send(Action::SetProjectSqlDialect {
+            .send(Action::SetProjectProfile {
+                owner: "sql".into(),
                 project: 1,
-                dialect,
+                profile: dialect,
                 reply,
             })
             .unwrap();
@@ -1190,7 +1311,7 @@ fn sql_project_prelaunch_uses_the_authorized_saved_dialect() {
         path: Some(path.clone()),
         text: "SELECT [x] FROM [dbo].[test];\n".into(),
     }));
-    reopened.projects_with_sql_dialects(
+    reopened.projects_with_profiles(
         Some(1),
         vec![project.clone()],
         BTreeMap::from([(1, "postgresql".into())]),
@@ -1253,7 +1374,7 @@ fn unified_sql_selects_dedicated_suffixes_and_a_generic_fallback() {
     let editor = session(&temp.path().join("profile"), false);
     let archive = temp.path().join("sql.zip");
     let mut manifest = String::from(
-        "name = 'SQL'\nid = 'sql'\nversion = '1.0.0'\npermissions = ['read_document']\n[engines]\nnanobug = '^0.1.0'\n",
+        "name = 'SQL'\nid = 'sql'\nversion = '0.1.1'\npermissions = ['read_document']\n[engines]\nnanobug = '^0.1.0'\n",
     );
     for id in [
         "generic",
@@ -1268,7 +1389,7 @@ fn unified_sql_selects_dedicated_suffixes_and_a_generic_fallback() {
         ));
     }
     bundle_guest(&archive, &manifest, "return true;", "{}", false);
-    let namespace = install(&editor, archive, "1.0.0");
+    let namespace = install(&editor, archive, "0.1.1");
     let owner = |module: &str| Key {
         namespace: namespace.clone(),
         instance: Instance {
@@ -1319,12 +1440,12 @@ fn sql_dialect_selects_one_provider_across_commands_and_reopen() {
     let postgres = install(
         &editor,
         sql_bundle(temp.path(), "postgresql", "pgsql", "ILIKE"),
-        "1.0.0",
+        "0.2.4",
     );
     let tsql = install(
         &editor,
         sql_bundle(temp.path(), "tsql", "tsql", "TOP"),
-        "1.0.0",
+        "0.2.4",
     );
     let mut project = project(temp.path(), 1);
     let sql_file = project.root.join("query.SQL");
@@ -1373,9 +1494,10 @@ fn sql_dialect_selects_one_provider_across_commands_and_reopen() {
     assert!(!buffer_only);
     let (reply, result) = async_channel::bounded(1);
     editor
-        .send(Action::SetProjectSqlDialect {
+        .send(Action::SetProjectProfile {
+            owner: "sql".into(),
             project: 1,
-            dialect: Some(dialect),
+            profile: Some(dialect),
             reply,
         })
         .unwrap();
@@ -1384,7 +1506,7 @@ fn sql_dialect_selects_one_provider_across_commands_and_reopen() {
 
     let (buffer_only, dialect) = dialect_command(":sqldialect! POSTGRESQL");
     assert!(buffer_only);
-    editor.projects_with_sql_dialects(
+    editor.projects_with_profiles(
         Some(1),
         vec![project.clone()],
         BTreeMap::from([(1, dialect)]),

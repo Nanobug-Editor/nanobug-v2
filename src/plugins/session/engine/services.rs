@@ -145,7 +145,6 @@ impl Engine {
             | Service::DeleteCredential { key } => key,
             Service::QuerySyntax { .. }
             | Service::ReadProjectAncestors { .. }
-            | Service::Rustfmt
             | Service::FormatLanguage { .. } => {
                 *self.requests.service_pending.entry(key.namespace.clone()).or_default()+=1;
                 self.event(ResultEvent::Service(key,generation,ServiceResult{token,value:Err("This service requires an awaited invocation".into())}));

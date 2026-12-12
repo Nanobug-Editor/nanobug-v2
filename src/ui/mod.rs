@@ -8,7 +8,6 @@ pub(crate) mod grid_geometry;
 pub(crate) mod icons;
 pub(crate) mod ime;
 pub(crate) mod keys;
-pub(crate) mod mnemonic;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) mod native_atlas;
 pub(crate) mod text;

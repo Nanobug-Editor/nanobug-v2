@@ -138,55 +138,13 @@ impl Vim {
 }
 
 /// Infer a common Vim filetype from the real buffer name, then a supported shebang.
-pub(super) fn infer(path: Option<&Path>, text: &str) -> Option<&'static str> {
-    let name = path
-        .and_then(Path::file_name)
-        .and_then(|value| value.to_str())
-        .unwrap_or_default();
-    let ext = path
-        .and_then(Path::extension)
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    Some(match (name, ext.as_str()) {
-        ("Makefile" | "makefile" | "GNUmakefile", _) | (_, "mk") => "make",
-        ("Dockerfile" | "Containerfile", _) => "dockerfile",
-        ("Gemfile" | "Rakefile", _) | (_, "rb" | "rake" | "gemspec" | "ru") => "ruby",
-        (_, "py" | "pyi" | "pyw") => "python",
-        (_, "rs") => "rust",
-        (_, "c" | "h") => "c",
-        (_, "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx") => "cpp",
-        (_, "cs" | "csx") => "cs",
-        (_, "go") => "go",
-        (_, "java") => "java",
-        (_, "kt" | "kts") => "kotlin",
-        (_, "php" | "phtml") => "php",
-        (_, "lua") => "lua",
-        (_, "js" | "mjs" | "cjs") => "javascript",
-        (_, "jsx") => "javascriptreact",
-        (_, "ts" | "mts" | "cts") => "typescript",
-        (_, "tsx") => "typescriptreact",
-        (_, "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "mdwn") => "markdown",
-        (_, "html" | "htm") => "html",
-        (_, "css") => "css",
-        (_, "vue") => "vue",
-        (_, "svelte") => "svelte",
-        (_, "astro") => "astro",
-        (_, "sh" | "bash") => "sh",
-        (_, "zsh") => "zsh",
-        (_, "json" | "jsonl") => "json",
-        (_, "toml") => "toml",
-        (_, "yaml" | "yml") => "yaml",
-        (_, "xml") => "xml",
-        (_, "sql") => "sql",
-        (_, "vim") => "vim",
-        (_, "txt") => "text",
-        _ => return shebang(text),
-    })
+pub(super) fn infer(path: Option<&Path>, text: &str) -> Option<String> {
+    let interpreter = interpreter(text);
+    crate::syntax::registry::infer(path, interpreter.as_deref())
 }
 
-/// Recognize interpreters in direct and `/usr/bin/env` shebangs without running them.
-fn shebang(text: &str) -> Option<&'static str> {
+/// Extract an interpreter name without running the command.
+fn interpreter(text: &str) -> Option<String> {
     let mut words = text.lines().next()?.strip_prefix("#!")?.split_whitespace();
     let base = |word: &str| word.rsplit('/').next().unwrap_or(word).to_owned();
     let command = base(words.next()?);
@@ -195,18 +153,7 @@ fn shebang(text: &str) -> Option<&'static str> {
     } else {
         command
     };
-    Some(
-        match command.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '.') {
-            "python" => "python",
-            "ruby" => "ruby",
-            "node" => "javascript",
-            "sh" | "bash" => "sh",
-            "zsh" => "zsh",
-            "php" => "php",
-            "lua" => "lua",
-            _ => return None,
-        },
-    )
+    Some(command.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '.').to_owned())
 }
 
 #[cfg(test)]

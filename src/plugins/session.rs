@@ -8,7 +8,7 @@ mod trace;
 mod trust;
 pub use trust::{ProjectTrust, TrustChoice};
 pub use super::pipe::PROCESS_MEMORY_LABEL;
-pub use super::tools::rust_analyzer::ScanOverride;
+pub use super::tools::lsp::ScanOverride;
 pub use super::tools::{
     ToolOperation, ToolOperationState,
     background::{BackgroundToolPhase, BackgroundToolStatus},
@@ -17,12 +17,12 @@ pub use engine::config::{
     Config, ConfigEdit, ConfigScope, ConfigView, Formatting, PluginValues, Rule,
 };
 pub use engine::developer::DeveloperSettings;
-pub use engine::sql_dialect::{ActiveSqlDialect, SqlDialectSource, is_generic_sql, is_sql_dialect};
+pub use engine::profiles::ActiveProfile;
 pub use trace::Trace;
 
 use super::{
     package::{Identity, Installed, Manifest, Module, Release},
-    tools::rust_analyzer::Server,
+    tools::lsp::Server,
 };
 use nanobug_plugin_sdk::{
     DocumentSnapshot, GridSurface, Instance, Output, Permission, PluginEvent,
@@ -83,6 +83,7 @@ impl State {
 /// Permission review is bound to the prepared bytes by its session token.
 #[derive(Clone, Debug)]
 pub struct InstallReview {
+    pub readmes: super::package::Readmes,
     pub token: u64,
     pub manifest: Manifest,
     pub additional: BTreeSet<Permission>,
@@ -150,7 +151,7 @@ pub struct RuntimeStatus {
     pub peak_request_bytes: usize,
     pub peak_reply_wire_bytes: usize,
     pub last_write_wait_us: usize,
-    pub last_worker_timing: Option<nanobug_plugin_sdk::WorkerTiming>,
+    pub last_worker_timing: Option<nanobug_plugin_wire::WorkerTiming>,
     pub last_canvas_prepare_us: Option<u64>,
 }
 
@@ -201,6 +202,7 @@ pub struct RepositoryTool {
     pub(super) tool: String,
     pub(super) args: Vec<String>,
     pub(super) stdin: String,
+    pub(super) save_failure: String,
 }
 
 /// One host-owned chooser or project-opening request; acknowledgments consume the captured owner.
@@ -233,7 +235,7 @@ pub struct FilePreviewPresentation {
     pub path: PathBuf,
     /// Worker generation that produced the validated policy.
     pub generation: u64,
-    /// Native view policy; its input and decoded resources remain host-owned.
+    /// Approved guest surface contract for this exact document.
     pub preview: nanobug_plugin_sdk::FilePreview,
 }
 
@@ -243,16 +245,7 @@ pub fn builtin_syntax_grammar(
     filetype: Option<&str>,
 ) -> Option<&'static str> {
     let extension = filetype.or_else(|| path?.extension()?.to_str())?;
-    Some(match extension.to_ascii_lowercase().as_str() {
-        "json" | "jsonc" => "json",
-        "yaml" | "yml" => "yaml",
-        "toml" => "toml",
-        "c" | "h" => "c",
-        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
-        "lua" => "lua",
-        "rs" | "rust" => "rust",
-        _ => return None,
-    })
+    crate::syntax::registry::early(extension)
 }
 
 /// Additional highlighting tied to the exact file and revision that was analyzed.
@@ -315,7 +308,7 @@ pub struct LanguageServerStatus {
     /// Opening identity and path of the selected file. A project startup has no document.
     pub document: Option<(u64, PathBuf)>,
     /// Display name of the server that owns the status.
-    pub name: &'static str,
+    pub name: String,
     /// Latest lifecycle phase reported by that server session.
     pub phase: LanguageServerPhase,
 }
@@ -362,11 +355,11 @@ impl LanguageServerConfig<'_> {
     }
 }
 
-/// Use the configured language server or the original manifest flag for older Rust packages.
+/// Read the current declaration or the archived boolean selector.
 fn declared_server(module: &Module) -> Option<Server> {
     module
-        .language_server
-        .or(module.rust_analyzer.then_some(Server::RustAnalyzer))
+        .language_server.clone()
+        .or_else(||module.legacy_server.then(Server::original))
 }
 
 /// Enumerate the native language server declarations available in `project`.
@@ -455,6 +448,8 @@ pub struct View {
     pub document_presentations: BTreeMap<Key, Arc<DocumentPresentation>>,
     /// Read-only row labels owned by one live plugin generation and an exact open document.
     pub document_annotations: BTreeMap<(Key,u64), (u64,Arc<nanobug_plugin_sdk::panel::DocumentAnnotations>)>,
+    /// Read-only surface capabilities, scoped to a live module and project generation.
+    pub preview_providers:BTreeMap<Key,Arc<super::preview::SurfaceProvider>>,
     /// Preview policies for all open files, indexed by provider and document opening.
     pub file_previews: BTreeMap<(Key, u64), Arc<FilePreviewPresentation>>,
     /// Lexical results for visible documents, indexed by project scope and opening.
@@ -470,8 +465,10 @@ pub struct View {
     /// Every native server still starting or indexing, keyed by its project/module instance.
     /// Ready, failed and retired servers are absent; consumers select their project scope.
     pub language_server_loading: BTreeMap<Key, LanguageServerStatus>,
-    /// Effective dialect of each active unified SQL document, indexed by project opening.
-    pub sql_dialects: BTreeMap<u64, ActiveSqlDialect>,
+    /// Effective profile of each active profiled document, indexed by project opening.
+    pub active_profiles: BTreeMap<u64, ActiveProfile>,
+    /// Registered profile contributions keyed by package ID.
+    pub profile_definitions: BTreeMap<String, Arc<nanobug_plugin_sdk::profiles::Profiles>>,
     /// Latest language-server startup or transport failure for each interested module.
     pub analyzer_errors: BTreeMap<Key, String>,
     pub workers: BTreeMap<String, u32>,
@@ -582,7 +579,7 @@ pub enum Action {
     },
     /// Read the named node ranges of an editor-owned document through the shared syntax worker.
     SyntaxNodes {
-        language: &'static str,
+        language: String,
         document: DocumentSnapshot,
         reply: async_channel::Sender<Result<Vec<Range<usize>>, String>>,
     },
@@ -625,12 +622,20 @@ pub enum Action {
         choice: TrustChoice,
         reply: async_channel::Sender<Result<(), String>>,
     },
-    /// Save or clear the preferred SQL language plugin for one project root.
-    SetProjectSqlDialect {
+    /// A user decision bound to the exact root and authority displayed by the trust window.
+    ConfirmProjectTrust {
+        project: u64,
+        expected: Box<ProjectTrust>,
+        choice: TrustChoice,
+        reply: async_channel::Sender<Result<ProjectTrust, String>>,
+    },
+    /// Save or clear the preferred language profile for one project root.
+    SetProjectProfile {
+        owner: String,
         /// Open project scope to resolve to a profile-local preference file.
         project: u64,
         /// Manifest ID, or no value for automatic selection.
-        dialect: Option<String>,
+        profile: Option<String>,
         /// Reports whether the preference reached disk.
         reply: async_channel::Sender<Result<(), String>>,
     },
@@ -903,12 +908,12 @@ impl Session {
     /// Ask the shared Tree-sitter worker for the named ranges in `document`'s `language`.
     pub fn syntax_nodes(
         &self,
-        language: &'static str,
+        language: impl Into<String>,
         document: DocumentSnapshot,
     ) -> anyhow::Result<async_channel::Receiver<Result<Vec<Range<usize>>, String>>> {
         let (reply, result) = async_channel::bounded(1);
         self.send(Action::SyntaxNodes {
-            language,
+            language: language.into(),
             document,
             reply,
         })?;
@@ -962,28 +967,28 @@ impl Session {
 
     /// Replace the latest project state. Transient typing updates never build up in a queue.
     pub fn projects(&self, active: Option<u64>, projects: Vec<Project>) {
-        self.projects_with_sql_dialects(active, projects, BTreeMap::new());
+        self.projects_with_profiles(active, projects, BTreeMap::new());
     }
 
-    /// Publish project snapshots and the active buffer's SQL override for each project.
-    pub fn projects_with_sql_dialects(
+    /// Publish project snapshots and the active buffer's profile override for each project.
+    pub fn projects_with_profiles(
         &self,
         active: Option<u64>,
         projects: Vec<Project>,
-        dialects: BTreeMap<u64, String>,
+        profiles: BTreeMap<u64, String>,
     ) {
-        self.projects_with_languages(active, projects, dialects, DocumentFiletypes::new());
+        self.projects_with_languages(active, projects, profiles, DocumentFiletypes::new());
     }
 
-    /// Publish `projects` with SQL `dialects` and per-opening explicit `filetypes`.
+    /// Publish `projects` with language `profiles` and per-opening explicit `filetypes`.
     pub fn projects_with_languages(
         &self,
         active: Option<u64>,
         projects: Vec<Project>,
-        dialects: BTreeMap<u64, String>,
+        profiles: BTreeMap<u64, String>,
         filetypes: DocumentFiletypes,
     ) {
-        self.projects_with_visible_syntax(active, projects, dialects, filetypes, Vec::new());
+        self.projects_with_visible_syntax(active, projects, profiles, filetypes, Vec::new());
     }
 
     /// Publish the open projects and the active tabpage's additional lexical-only snapshots.
@@ -991,14 +996,14 @@ impl Session {
         &self,
         active: Option<u64>,
         projects: Vec<Project>,
-        dialects: BTreeMap<u64, String>,
+        profiles: BTreeMap<u64, String>,
         filetypes: DocumentFiletypes,
         visible_syntax: Vec<Arc<DocumentSnapshot>>,
     ) {
         self.sync_documents(
             active,
             projects,
-            dialects,
+            profiles,
             filetypes,
             visible_syntax,
             DocumentSaves::new(),
@@ -1010,13 +1015,13 @@ impl Session {
         &self,
         active: Option<u64>,
         projects: Vec<Project>,
-        dialects: BTreeMap<u64, String>,
+        profiles: BTreeMap<u64, String>,
         filetypes: DocumentFiletypes,
         visible_syntax: Vec<Arc<DocumentSnapshot>>,
         saves: DocumentSaves,
     ) {
         *self.projects.lock().unwrap() =
-            Arc::new((active, projects, dialects, filetypes, visible_syntax, saves));
+            Arc::new((active, projects, profiles, filetypes, visible_syntax, saves));
         self.wake.unpark();
     }
 

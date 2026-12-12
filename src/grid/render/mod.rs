@@ -708,13 +708,45 @@ impl Frame {
         spacing: &TextSpacing,
         style: LabelStyle,
     ) -> usize {
+        let start = slot.start * UNITS_PER_COLUMN + inset;
+        let end = self.styled_label_units(
+            y,
+            start..slot.end * UNITS_PER_COLUMN,
+            text,
+            color,
+            spacing,
+            style,
+            false,
+        );
+        if end == start {
+            slot.start
+        } else {
+            end.div_ceil(UNITS_PER_COLUMN)
+        }
+    }
+
+    /// Chain styled spans at their measured advances. Both bounds and the returned
+    /// edge are in fixed-point spacing units, so a style change adds no padding.
+    pub(crate) fn styled_label_units(
+        &mut self,
+        y: usize,
+        slot: Range<usize>,
+        text: &str,
+        color: u32,
+        spacing: &TextSpacing,
+        style: LabelStyle,
+        dimmed: bool,
+    ) -> usize {
         let Some(row) = self.rows.get(y) else { return slot.start; };
-        let width = slot.end.min(row.cells.len()).saturating_sub(slot.start) * UNITS_PER_COLUMN;
-        let Some(mut label) = Label::new(text, color, width.saturating_sub(inset), spacing, style) else {
+        let right = slot.end.min(row.cells.len() * UNITS_PER_COLUMN);
+        let width = right.saturating_sub(slot.start);
+        let Some(mut label) = Label::with_paint(text, width, spacing, style, |_| {
+            CellPaint::new(color, 0, dimmed)
+        }) else {
             return slot.start;
         };
-        label.x = slot.start * UNITS_PER_COLUMN + inset;
-        let end = (label.x + label.width()).div_ceil(UNITS_PER_COLUMN);
+        label.x = slot.start;
+        let end = label.x + label.width();
         self.labels[y].push(label);
         end
     }

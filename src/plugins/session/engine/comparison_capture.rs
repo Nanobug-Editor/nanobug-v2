@@ -41,6 +41,9 @@ impl Engine {
                 return;
             }
         };
+        let layout =
+            crate::plugins::profiles::previous(&self.records[&key.namespace].release.manifest)
+                .and_then(|entry| entry.capture.as_ref());
         let handle = self.next();
         let cancel = Cancellation::default();
         if let Some((_, previous)) = self
@@ -76,7 +79,12 @@ impl Engine {
                 let mut body: serde_json::Value =
                     serde_json::from_str(stdout.as_str().context("Missing comparison output")?)?;
                 drop(stdout);
-                captured = capture_pair(&mut body, &pair_pointer, handle, &cancel)?;
+                captured = match layout {
+                    Some(layout) => layout.capture(&mut body, &pair_pointer, |input| {
+                        prepare(input, handle, &cancel)
+                    })?,
+                    None => capture_pair(&mut body, &pair_pointer, handle, &cancel)?,
+                };
                 let stdout = serde_json::to_string(&body)?;
                 anyhow::ensure!(
                     stdout.len() <= 8 * 1024 * 1024,
@@ -125,23 +133,50 @@ fn capture_pair(
     let Some(pair) = body.pointer_mut(pointer).filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    if !pair["new"]["binary"].is_null() || !pair["old"]["binary"].is_null() {
-        return Ok(None);
-    }
-    let text = |pair: &mut serde_json::Value, side: &str| -> anyhow::Result<String> {
-        let value = pair[side]["text"].take();
-        let serde_json::Value::String(text) = value else {
-            anyhow::bail!("Missing complete source text")
-        };
-        pair[side]["text"] = "".into();
-        Ok(text)
-    };
-    let data = comparison_service::capture([text(pair, "new")?, text(pair, "old")?], cancel)
-        .map_err(anyhow::Error::msg)?;
-    pair["comparison"] = handle.into();
-    pair["rows"] = serde_json::json!([]);
-    pair["changes"] = serde_json::json!([]);
-    pair["change_runs"]=serde_json::to_value(data.prepared.alignment.spans().iter().filter_map(|span|span.change.map(|first|
-        serde_json::json!({"first":first,"old_start":span.old.start,"old_end":span.old.end,"new_start":span.new.start,"new_end":span.new.end,"kind":span.kind}))).collect::<Vec<_>>())?;
+    let input = serde_json::from_value(pair.take())?;
+    let (result, data) = prepare(input, handle, cancel)?;
+    *pair = serde_json::to_value(result)?;
     Ok(Some(data))
+}
+
+use nanobug_plugin_sdk::comparison::{CaptureInput, CaptureResult, ChangeRun};
+
+fn prepare(
+    input: CaptureInput,
+    handle: u64,
+    cancel: &Cancellation,
+) -> anyhow::Result<(CaptureResult, Arc<Captured>)> {
+    let data = comparison_service::capture([input.left, input.right], cancel)
+        .map_err(anyhow::Error::msg)?;
+    let runs = data
+        .prepared
+        .alignment
+        .spans()
+        .iter()
+        .filter_map(|span| {
+            Some(ChangeRun {
+                first: span.change?,
+                old_start: span.old.start,
+                old_end: span.old.end,
+                new_start: span.new.start,
+                new_end: span.new.end,
+                kind: span.kind,
+            })
+        })
+        .collect();
+    Ok((CaptureResult { handle, runs }, data))
+}
+
+#[test]
+fn tool_comparison_keeps_opaque_metadata_and_releases_sources() {
+    let mut body = serde_json::json!({"sources":{"left":"one","right":"two"},
+        "rows":[17],"changes":"caller","other":{"new":{"text":"untouched"}}});
+    let captured = capture_pair(&mut body, "/sources", 31, &Cancellation::default()).unwrap();
+    assert!(captured.is_some());
+    assert_eq!(body["sources"]["handle"], 31);
+    assert_eq!(body["sources"]["runs"][0]["new_end"], 1);
+    assert_eq!(body["rows"][0], 17);
+    assert_eq!(body["changes"], "caller");
+    assert_eq!(body["other"]["new"]["text"], "untouched");
+    assert!(body["sources"].get("left").is_none());
 }

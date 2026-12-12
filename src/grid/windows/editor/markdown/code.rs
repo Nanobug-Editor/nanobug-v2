@@ -16,7 +16,7 @@ pub(super) struct CodeSyntax {
 impl CodeSyntax {
     /// Resolve `span` and its modifiers against the captured styles and fallback `theme`.
     pub(super) fn style(&self, span: Highlight, theme: Style) -> HighlightStyle {
-        let configured = self.styles.get(span.kind as usize).copied().flatten();
+        let configured = self.styles.get(span.kind.index()).copied().flatten();
         let mut result = configured.unwrap_or_default();
         // Explicitly cleared syntax groups retain ordinary text ink, just as in the source editor.
         let fallback = if configured.is_some() {
@@ -33,7 +33,7 @@ impl CodeSyntax {
             }
             let modifier = self
                 .styles
-                .get(kind as usize)
+                .get(kind.index())
                 .copied()
                 .flatten()
                 .unwrap_or_else(|| {

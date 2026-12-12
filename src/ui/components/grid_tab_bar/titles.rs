@@ -1,3 +1,4 @@
+use crate::ui::components::grid_shortcut::GridShortcut;
 use crate::ui::components::grid_window::title_hit_columns;
 use crate::ui::text::{TextSpacing, UNITS_PER_COLUMN};
 use std::ops::Range;
@@ -10,6 +11,7 @@ pub(crate) struct TitleTabs<const N: usize> {
     slots: [Range<usize>; N],
     /// Width of the centered pipe's noninteractive slot between visible captions.
     separator_columns: usize,
+    first_key: Option<usize>,
 }
 
 impl<const N: usize> TitleTabs<N> {
@@ -21,16 +23,46 @@ impl<const N: usize> TitleTabs<N> {
         compact: bool,
         spacing: &TextSpacing,
     ) -> Self {
+        Self::measure(columns, captions, compact, spacing, None)
+    }
+
+    /// Reserve a superscript digit per visible title without renumbering hidden titles.
+    pub(crate) fn numbered(
+        columns: Range<usize>,
+        captions: [&'static str; N],
+        compact: bool,
+        spacing: &TextSpacing,
+        first: usize,
+    ) -> Self {
+        Self::measure(columns, captions, compact, spacing, Some(first))
+    }
+
+    pub(crate) fn shortcut(&self, index: usize) -> Option<GridShortcut<'static>> {
+        Some(GridShortcut::numbered(
+            self.captions[index],
+            self.first_key? + index,
+        ))
+    }
+
+    fn measure(
+        columns: Range<usize>,
+        captions: [&'static str; N],
+        compact: bool,
+        spacing: &TextSpacing,
+        first_key: Option<usize>,
+    ) -> Self {
         let separator_columns = if compact { 1 } else { 2 };
         let mut start = columns.start;
         let slots = captions.map(|caption| {
-            let available = columns.end.saturating_sub(start) * UNITS_PER_COLUMN;
+            let key =
+                usize::from(first_key.is_some() && !caption.is_empty() && start < columns.end);
+            let available = columns.end.saturating_sub(start + key) * UNITS_PER_COLUMN;
             let width = spacing
                 .fitting_cells(caption, available)
                 .last()
                 .map_or(0, |cell| cell.end.div_ceil(UNITS_PER_COLUMN));
-            let slot = start..start + width;
-            if width > 0 {
+            let slot = start..start + width + key;
+            if !slot.is_empty() {
                 start = (slot.end + separator_columns).min(columns.end);
             }
             slot
@@ -39,6 +71,7 @@ impl<const N: usize> TitleTabs<N> {
             captions,
             slots,
             separator_columns,
+            first_key,
         }
     }
 

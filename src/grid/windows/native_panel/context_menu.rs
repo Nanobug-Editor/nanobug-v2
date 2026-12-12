@@ -25,25 +25,66 @@ use std::time::Instant;
 impl NativePanel {
     /// Keep a dismissed instance retired until the publisher explicitly opens another one.
     pub(super) fn sync_context_menu(&mut self, next: &Panel) {
-        let definition = next.context_menu.clone().or_else(|| next.menu.as_ref().map(|menu| {
-            if !self.context_legacy || self.frame.menu.as_ref() != Some(menu) || self.context_definition.is_none() {
-                self.context_sequence = self.context_sequence.wrapping_add(1).max(1);
-            }
-            let source = next.focus.as_ref().filter(|id| next.panes.iter().any(|pane| &pane.id==*id))
-                .cloned().unwrap_or_else(|| self.focus.clone());
-            let row=self.panes.get(&source).and_then(|state|state.selected.clone()).unwrap_or_default();
-            let items=menu.items.iter().enumerate().map(|(index,item)| {
-                let spans=crate::ui::mnemonic::BorrowedMnemonic::parse(&item.label).spans();
-                ContextMenuEntry{id:format!("legacy:{index}:{}",item.action),
-                    label:spans[1..5].iter().map(|(text,_)|*text).collect(),
-                    kind:MenuKind::Action{action:item.action.clone(),argument:item.argument.clone()},
-                    enabled:!item.disabled,disabled_reason:None,icon:None,shortcut:None,
-                    mnemonic:spans[3].0.chars().next(),tooltip:None}
-            }).collect();
-            ContextMenu{id:self.context_sequence,source,target:Value::Null,anchor:MenuAnchor::Selection{row},
-                tree:MenuTree{root:"legacy".into(),levels:BTreeMap::from([("legacy".into(),MenuLevel{title:menu.title.clone(),items})])},
-                on_close:menu.on_close.clone()}
-        }));
+        let definition = next.context_menu.clone().or_else(|| {
+            next.menu.as_ref().map(|menu| {
+                if !self.context_legacy
+                    || self.frame.menu.as_ref() != Some(menu)
+                    || self.context_definition.is_none()
+                {
+                    self.context_sequence = self.context_sequence.wrapping_add(1).max(1);
+                }
+                let source = next
+                    .focus
+                    .as_ref()
+                    .filter(|id| next.panes.iter().any(|pane| &pane.id == *id))
+                    .cloned()
+                    .unwrap_or_else(|| self.focus.clone());
+                let row = self
+                    .panes
+                    .get(&source)
+                    .and_then(|state| state.selected.clone())
+                    .unwrap_or_default();
+                let items = menu
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| {
+                        let (label, mnemonic) = GridShortcut::menu_parts(&item.label);
+                        ContextMenuEntry {
+                            id: format!("legacy:{index}:{}", item.action),
+                            label,
+                            kind: MenuKind::Action {
+                                action: item.action.clone(),
+                                argument: item.argument.clone(),
+                            },
+                            enabled: !item.disabled,
+                            disabled_reason: None,
+                            icon: None,
+                            shortcut: None,
+                            mnemonic,
+                            tooltip: None,
+                        }
+                    })
+                    .collect();
+                ContextMenu {
+                    id: self.context_sequence,
+                    source,
+                    target: Value::Null,
+                    anchor: MenuAnchor::Selection { row },
+                    tree: MenuTree {
+                        root: "legacy".into(),
+                        levels: BTreeMap::from([(
+                            "legacy".into(),
+                            MenuLevel {
+                                title: menu.title.clone(),
+                                items,
+                            },
+                        )]),
+                    },
+                    on_close: menu.on_close.clone(),
+                }
+            })
+        });
         let Some(menu) = definition.as_ref().filter(|_| !next.closed) else {
             self.context_menu = None;
             self.context_definition = None;
@@ -151,6 +192,13 @@ impl NativePanel {
     pub(super) fn context_key(&mut self, token: &str, spacing: &TextSpacing, now: f64) -> Vec<Effect> {
         let viewport = self.context_viewport();
         let menu = self.context_menu.as_mut().unwrap();
+        // An explicitly advertised action (e.g. history's K) owns its letter.
+        // Arrow keys and unbound h/j/k/l still navigate the menu.
+        if let [letter] = token.as_bytes()
+            && menu.select_mnemonic(char::from(*letter))
+        {
+            return self.activate_context_menu();
+        }
         let page = menu.area(viewport, spacing).map_or(1, |area| area.h.saturating_sub(2)) as isize;
         match token {
             "j" | "Down" => menu.move_selection(1),
@@ -161,9 +209,7 @@ impl NativePanel {
             "h" | "Left" => { menu.back(); }
             "Escape" => { if !menu.back() { return self.dismiss_context_menu(); } }
             "Enter" => return self.activate_context_menu(),
-            _ => if token.len() == 1 && menu.select_mnemonic(token.chars().next().unwrap()) {
-                return self.activate_context_menu();
-            },
+            _ => {}
         }
         self.context_menu.as_mut().unwrap().advance(ScrollInput::Reveal, viewport, spacing, now);
         Vec::new()

@@ -6,7 +6,7 @@ use crate::grid::windows::editor::EditorWindow;
 use gpui::{ClipboardItem, Window};
 use nanobug::animation::scroll::ScrollInput;
 use nanobug_plugin_sdk::DocumentSnapshot;
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 /// Match the syntax worker's existing text budget before cloning a source document.
 const MAX_SYNTAX_BYTES: usize = 120 * 1024;
@@ -30,7 +30,7 @@ impl Workspace {
         let version = (doc.opening, doc.revision);
         let path = doc.path.clone();
         let receiver = self.plugins.session.as_ref().and_then(|session| {
-            let language = syntax_grammar(path.as_deref()?)?;
+            let language = nanobug::syntax::registry::selection_grammar(path.as_deref()?)?;
             if doc.text.len() > MAX_SYNTAX_BYTES {
                 return None;
             }
@@ -135,39 +135,6 @@ impl Workspace {
             self.sync(window, cx);
         }
     }
-}
-
-/// Resolve a source `path` to a grammar bundled with the syntax worker.
-fn syntax_grammar(path: &Path) -> Option<&'static str> {
-    Some(
-        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-            "rs" => "rust",
-            "c" | "h" => "c",
-            "cpp" | "cxx" | "cc" | "hpp" | "hxx" => "cpp",
-            "cs" => "csharp",
-            "go" => "go",
-            "java" => "java",
-            "kt" | "kts" => "kotlin",
-            "lua" => "lua",
-            "md" | "markdown" => "markdown",
-            "php" => "php",
-            "py" | "pyi" => "python",
-            "rb" => "ruby",
-            "js" | "mjs" | "cjs" | "jsx" => "javascript",
-            "ts" | "mts" | "cts" => "typescript",
-            "tsx" => "tsx",
-            "html" | "htm" => "html",
-            "css" => "css",
-            "vue" => "vue",
-            "svelte" => "svelte",
-            "astro" => "astro",
-            "json" => "json",
-            "sql" => "sql",
-            "toml" => "toml",
-            "yaml" | "yml" => "yaml",
-            _ => return None,
-        },
-    )
 }
 
 #[cfg(all(test, windows))]

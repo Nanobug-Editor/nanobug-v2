@@ -12,7 +12,7 @@ use super::{Shortcut, ShortcutKeys::Fixed};
 use crate::ui::components::grid_file_row::{display_path, file_name};
 use crate::ui::components::grid_text_field::GridTextField;
 use crate::ui::components::grid_view::GridView;
-use crate::ui::{ime::Composition, mnemonic::Mnemonic};
+use crate::ui::{components::grid_shortcut::GridShortcut, ime::Composition};
 use anyhow::{Context, Result, ensure};
 use nanobug::animation::scroll::ScrollInput;
 use nanobug::i18n;
@@ -332,10 +332,16 @@ pub(in crate::grid) struct Delete {
 }
 
 /// Draw and match the same localized Yes and No access keys.
-pub(in crate::grid) fn delete_buttons() -> [(bool, Mnemonic); 2] {
+pub(in crate::grid) fn delete_buttons() -> [(bool, GridShortcut<'static>); 2] {
     [
-        (true, Mnemonic::parse(i18n::text("picker.yes"))),
-        (false, Mnemonic::parse(i18n::text("picker.no"))),
+        (
+            true,
+            GridShortcut::localized_button(i18n::text("picker.yes")),
+        ),
+        (
+            false,
+            GridShortcut::localized_button(i18n::text("picker.no")),
+        ),
     ]
 }
 
@@ -874,25 +880,25 @@ mod tests {
         assert_eq!(prompt.value, ".txt");
     }
 
-    /// Verify the access key is the sole underlined span in the active catalog.
+    /// Verify the access key uses the active catalog's style.
     #[test]
     fn delete_captions_share_keyboard_and_click_actions() {
-        let captions = match i18n::locale() {
-            Locale::English => ["[Yes]", "[No]"],
-            Locale::SimplifiedChinese => ["[是(Y)]", "[否(N)]"],
+        let (captions, expected) = match i18n::locale() {
+            Locale::English => (["[Yes]", "[No]"], LabelStyle::Key),
+            Locale::SimplifiedChinese => (["[是Y]", "[否N]"], LabelStyle::Superscript),
         };
         for ((confirm, label), (caption, key)) in delete_buttons()
             .into_iter()
             .zip(captions.into_iter().zip(["y", "n"]))
         {
             assert_eq!(label.spans().map(|(text, _)| text).concat(), caption);
-            let underlined: Vec<_> = label
+            let marked: Vec<_> = label
                 .spans()
                 .into_iter()
-                .filter(|(_, style)| *style == LabelStyle::Key)
+                .filter(|(_, style)| *style == expected)
                 .collect();
-            assert_eq!(underlined.len(), 1);
-            assert!(underlined[0].0.eq_ignore_ascii_case(key));
+            assert_eq!(marked.len(), 1);
+            assert!(marked[0].0.eq_ignore_ascii_case(key));
             assert!(label.matches(key));
             assert_eq!(confirm, key == "y");
         }

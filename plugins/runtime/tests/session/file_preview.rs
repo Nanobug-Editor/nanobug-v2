@@ -27,7 +27,7 @@ fn preview_policies_cover_inactive_files_and_retire_on_close_rename_and_disable(
     let archive = temp.path().join("image.zip");
     preview_bundle(
         &archive,
-        r#"{"file_preview":{"kind":"image","minimum_short_edge":240}}"#,
+        r#"{"file_preview":{"kind":"surface","version":1}}"#,
     );
     let editor = session(&temp.path().join("profile"), false);
     let namespace = install(&editor, archive, "1.0.0");
@@ -74,7 +74,7 @@ fn preview_rejects_invalid_policy_and_discards_other_output() {
     let archive = temp.path().join("image.zip");
     preview_bundle(
         &archive,
-        r#"{"file_preview":{"kind":"image","minimum_short_edge":-1},"edits":[{"start":0,"end":0,"text":"bad"}],"surface":{"title":"unexpected"}}"#,
+        r#"{"file_preview":{"kind":"surface","version":999},"edits":[{"start":0,"end":0,"text":"bad"}],"surface":{"title":"unexpected"}}"#,
     );
     let editor = session(&temp.path().join("profile"), false);
     let namespace = install(&editor, archive, "1.0.0");
@@ -100,7 +100,7 @@ fn same_image_path_in_two_openings_keeps_independent_policies() {
     let archive = temp.path().join("image.zip");
     preview_bundle(
         &archive,
-        r#"{"file_preview":{"kind":"image","minimum_short_edge":240}}"#,
+        r#"{"file_preview":{"kind":"surface","version":1}}"#,
     );
     let editor = session(&temp.path().join("profile"), false);
     let namespace = install(&editor, archive, "1.0.0");
@@ -141,7 +141,7 @@ fn release_image_plugin_publishes_policy_through_normal_installation() {
         PathBuf::from(std::env::var_os("NANOBUG_IMAGE_PLUGIN_ZIP").expect("built Image ZIP"));
     let temp = tempfile::tempdir().unwrap();
     let editor = session(&temp.path().join("profile"), false);
-    let namespace = install(&editor, archive, "0.1.0");
+    let namespace = install(&editor, archive, "0.2.0");
     let owner = Key {
         namespace,
         instance: Instance {
@@ -161,10 +161,78 @@ fn release_image_plugin_publishes_policy_through_normal_installation() {
     for opening in 1..=4 {
         assert_eq!(
             view.file_previews[&(owner.clone(), opening)].preview,
-            nanobug_plugin_sdk::FilePreview::Image {
-                minimum_short_edge: 240.0
-            }
+            nanobug_plugin_sdk::FilePreview::Surface { version: 1 }
         );
     }
     assert!(!view.development);
+    // This exercises the shipped guest, binary transport, per-pane state and retained texture path.
+    use nanobug_plugin_sdk::preview::{Event, Update};
+    let provider = &view.preview_providers[&owner];
+    assert!(provider.accepts_snapshot(std::path::Path::new("snapshot.raster")));
+    assert!(provider.accepts_snapshot(std::path::Path::new("snapshot.svg")));
+    assert!(!provider.accepts_snapshot(std::path::Path::new("snapshot.txt")));
+    let mut client = provider.connect().unwrap();
+    let svg = include_bytes!("../../../../assets/icons/pane-close.svg");
+    let mut update = Update {
+        viewport: [800., 600.],
+        dpi: 1.,
+        now: 0.,
+        locale: "zh-CN".into(),
+        extension: "svg".into(),
+        embedded: false,
+        events: vec![],
+        state: String::new(),
+        retained: None,
+        source_len: None,
+    };
+    let (first, pixels) = client.update(update.clone(), Some(svg)).unwrap();
+    assert_eq!(first.rect, [280., 180., 240., 240.]);
+    assert_eq!(first.texture.size, [256, 256]);
+    assert_eq!(pixels.len(), 1);
+    assert!(pixels[0].chunks_exact(4).any(|p| p[3] == 255));
+    assert!(first.hint.contains("WASD"));
+    update.state = first.state.clone();
+    update.retained = Some(first.texture);
+    update.events = vec![
+        Event::Press([3., 5.]),
+        Event::Drag([83., 45.]),
+        Event::Release,
+    ];
+    let (moved, pixels) = client.update(update.clone(), None).unwrap();
+    assert!(pixels.is_empty());
+    assert_eq!(moved.rect, [360., 220., 240., 240.]);
+    update.state = moved.state;
+    update.events = vec![Event::Wheel([0., 240. * 2_f32.ln()])];
+    update.dpi = 2.;
+    let (zoom, pixels) = client.update(update.clone(), None).unwrap();
+    assert!(zoom.next_frame && zoom.texture.size[0] >= 960 && !pixels.is_empty());
+    update.now = 2.;
+    update.state = zoom.state;
+    update.retained = Some(zoom.texture);
+    update.events.clear();
+    let (settled, pixels) = client.update(update.clone(), None).unwrap();
+    assert_eq!(settled.rect, [240., 100., 480., 480.]);
+    assert!(pixels.is_empty() && !settled.next_frame);
+    update.state = first.state;
+    update.dpi = 1.;
+    update.retained = Some(first.texture);
+    let (split, pixels) = client.update(update.clone(), None).unwrap();
+    assert_eq!(split.rect, first.rect);
+    assert!(pixels.is_empty());
+
+    let mut snapshot = provider.connect().unwrap();
+    update.embedded = true;
+    update.extension = "raster".into();
+    update.retained = None;
+    update.state.clear();
+    let png = include_bytes!("../../../../assets/nanobug-logo.png");
+    let (frame, pixels) = snapshot.update(update.clone(), Some(png)).unwrap();
+    assert!(frame.hint.is_empty() && frame.valid() && !pixels.is_empty());
+
+    let mut invalid = provider.connect().unwrap();
+    assert!(
+        invalid
+            .update(update, Some(b"invalid raster data"))
+            .is_err()
+    );
 }

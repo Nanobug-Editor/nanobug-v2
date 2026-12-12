@@ -2,6 +2,37 @@
 
 use super::*;
 
+#[test]
+fn project_trust_only_checks_directories_on_startup() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().to_path_buf();
+    let file = root.join("notes.txt");
+    fs::write(&file, "notes").unwrap();
+    let mut tabs = WorkspaceTabs::new(vec![file.clone()]);
+    assert_eq!(tabs.active().trust_prompt, TrustPrompt::OnRequest);
+    let start = tabs.add_start();
+    tabs.select(start);
+    tabs.replace_start_with_project(root.canonicalize().unwrap());
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs.active().trust_prompt, TrustPrompt::OnOpen);
+    for paths in [
+        vec![root.clone()],
+        vec![file.clone(), root.clone()],
+        vec![root, file.clone()],
+    ] {
+        let tabs = WorkspaceTabs::new(paths);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs.active().trust_prompt, TrustPrompt::OnOpen);
+    }
+    let mut tabs = WorkspaceTabs::new(Vec::new());
+    assert!(tabs.active_project().is_none());
+    let index = tabs.add_file(&file.canonicalize().unwrap()).unwrap();
+    assert_eq!(tabs.project(index).trust_prompt, TrustPrompt::OnRequest);
+    let snapshot = tabs.project(index).ex_session_snapshot().unwrap();
+    tabs.restore_ex_session(&snapshot).unwrap();
+    assert_eq!(tabs.active().trust_prompt, TrustPrompt::OnRequest);
+}
+
 /// Open three distinct projects rooted under the test `directory`.
 fn projects_in(directory: &Path) -> WorkspaceTabs {
     let paths = ["first", "second", "third"]
@@ -456,7 +487,7 @@ document_extensions = ["png"]
         let options = empty_profile(temporary.path())?;
         install_preview(&options, temporary.path())?;
         let (tabs, command, blocked) = prepare(vec![image], None, false, &options);
-        assert!(tabs.active().editor.is_image());
+        assert!(tabs.active().editor.is_file_surface());
         assert_eq!(tabs.len(), 1);
         assert!(command.is_none());
         assert!(blocked.is_empty());

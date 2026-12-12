@@ -137,10 +137,8 @@ impl OperationHistory {
     /// Traverse a single `path` into `files` without following Windows reparse points or symbolic links.
     fn collect(&self, path: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>, remaining: &mut u64,
         count: usize, excluded: &mut usize) -> Result<()> {
-        if self.store.is_storage_path(path) || path.components().any(|part| {
-            let name = part.as_os_str().to_string_lossy();
-            name.eq_ignore_ascii_case(".git") || name.starts_with(super::transfer::STASH_PREFIX)
-        }) { return Ok(()); }
+        if self.store.is_storage_path(path) || super::is_repository_metadata(path)
+            || path.components().any(|part| part.as_os_str().to_string_lossy().starts_with(super::transfer::STASH_PREFIX)) { return Ok(()); }
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),

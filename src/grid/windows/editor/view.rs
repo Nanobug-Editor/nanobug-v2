@@ -103,8 +103,8 @@ impl EditorWindow {
 
     /// Return the text viewport within `area`, accounting for the gutter, divider gap and view height.
     pub(in crate::grid) fn text_area(&self, area: Rect) -> Rect {
-        if self.is_image() {
-            return Self::image_area(area);
+        if self.is_file_surface() {
+            return Self::surface_area(area);
         }
         if self.terminal().is_some() {
             return Self::terminal_viewport(area).cells;
@@ -183,11 +183,11 @@ impl EditorWindow {
                     .paint(frame, context.spacing)
             },
         );
-        if self.is_image() && context.area.h > 2 && context.area.w > 2 {
+        if self.is_file_surface() && context.area.h > 2 && context.area.w > 2 {
             edit.styled_label(
                 context.area.h - 2,
                 1..context.area.w - 1,
-                nanobug::i18n::text("image_preview.hint"),
+                self.file_surface().map_or("", |surface| surface.hint()),
                 TEXT,
                 context.spacing,
                 LabelStyle::Dimmed,
@@ -204,7 +204,7 @@ impl EditorWindow {
             }
         }
         let (mut numbers, mut text) = self.content_frames_with_mappings(context, |_| None, mappings);
-        if !self.is_image() && self.terminal().is_none() {
+        if !self.is_file_surface() && self.terminal().is_none() {
             self.bind_document_frame(&mut numbers);
             self.bind_document_frame(&mut text);
         }
@@ -246,7 +246,7 @@ impl EditorWindow {
     ) -> (Frame, Frame) {
         let buffer = &self.buffers[self.active];
         if buffer.list_owner().is_some() {self.result_rows.frame(buffer.vim.doc.location(buffer.vim.doc.cursor).0);}
-        if buffer.image.is_some() {
+        if buffer.file_surface.is_some() {
             return (Frame::new(0, 0), Frame::new(0, 0));
         }
         if let Some(terminal) = &buffer.terminal {
@@ -360,14 +360,14 @@ impl EditorWindow {
             };
             if let Some(span) = kind {
                 let kind = span.kind;
-                if let Some(style) = syntax[kind as usize] {
+                if let Some(style) = syntax.get(kind.index()).copied().flatten() {
                     paint = paint.with_highlight(style);
                 } else {
                     paint.foreground = syntax_color(kind);
                 }
                 for (bit, modifier) in nanobug_plugin_sdk::language::SyntaxModifiers::FLAGS {
                     if span.modifiers.0 & bit != 0 {
-                        let style = syntax[modifier as usize].unwrap_or_else(|| {
+                        let style = syntax[modifier.index()].unwrap_or_else(|| {
                             let mut s = nanobug::vim::HighlightStyle::default();
                             s.attributes.strikethrough = modifier == SyntaxKind::Deprecated;
                             s

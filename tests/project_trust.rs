@@ -128,6 +128,92 @@ fn directory_trust_covers_siblings_but_keeps_explicit_restrictions_and_can_be_re
 }
 
 #[test]
+fn parent_grant_preserves_overrides_and_restoring_inheritance_is_explicit() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let first = temp.path().join("dev/first");
+    let second = temp.path().join("dev/second");
+    std::fs::create_dir_all(&first)?;
+    std::fs::create_dir_all(&second)?;
+    let session = start(&temp.path().join("profile"))?;
+    session.projects(Some(1), vec![project(1, &first), project(2, &second)]);
+    choose(&session, 1, TrustChoice::Restricted)?;
+    choose(&session, 1, TrustChoice::ParentDirectory)?;
+    let view = wait(&session, |v| v.project_execution.get(&2) == Some(&true))?;
+    assert!(view.project_trust[&1].explicit);
+    assert!(!view.project_trust[&1].trusted);
+    assert!(!view.project_trust[&2].explicit);
+    let old = view.project_trust[&1].clone();
+    choose(&session, 1, TrustChoice::InheritDirectory)?;
+    let view = wait(&session, |v| v.project_execution.get(&1) == Some(&true))?;
+    assert!(!view.project_trust[&1].explicit);
+    // A stale confirmation must never revoke an updated directory rule.
+    let (reply, result) = async_channel::bounded(1);
+    session.send(Action::ConfirmProjectTrust {
+        project: 1,
+        expected: Box::new(old),
+        choice: TrustChoice::RemoveTrustedDirectory,
+        reply,
+    })?;
+    assert!(result.recv_blocking()?.is_err());
+    choose(&session, 2, TrustChoice::Project)?;
+    choose(&session, 1, TrustChoice::RemoveTrustedDirectory)?;
+    let view = wait(&session, |v| !v.project_trust[&1].decided)?;
+    assert!(view.project_trust[&2].trusted && view.project_trust[&2].explicit);
+    assert!(choose(&session, 1, TrustChoice::InheritDirectory).is_err());
+    Ok(())
+}
+
+#[test]
+fn deleted_rules_cannot_return_when_a_different_project_saves() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    std::fs::create_dir_all(&first)?;
+    std::fs::create_dir_all(&second)?;
+    let profile = temp.path().join("profile");
+    let session = start(&profile)?;
+    session.projects(Some(1), vec![project(1, &first), project(2, &second)]);
+    choose(&session, 1, TrustChoice::Project)?;
+    wait(&session, |v| v.project_execution.get(&1) == Some(&true))?;
+    std::fs::remove_file(profile.join("project-trust.json"))?;
+    choose(&session, 2, TrustChoice::Restricted)?;
+    let view = wait(&session, |v| v.project_execution.get(&2) == Some(&false))?;
+    assert!(!view.project_trust[&1].decided);
+    Ok(())
+}
+
+#[test]
+fn revoking_nested_directory_falls_back_to_the_displayed_outer_rule() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let outer = temp.path().join("dev");
+    let first = outer.join("root");
+    let second = outer.join("nested/project");
+    std::fs::create_dir_all(&first)?;
+    std::fs::create_dir_all(&second)?;
+    let session = start(&temp.path().join("profile"))?;
+    session.projects(Some(1), vec![project(1, &first), project(2, &second)]);
+    choose(&session, 2, TrustChoice::ParentDirectory)?;
+    choose(&session, 1, TrustChoice::ParentDirectory)?;
+    let view = wait(&session, |v| {
+        v.project_trust
+            .get(&2)
+            .is_some_and(|p| p.outer_directory.is_some())
+    })?;
+    assert_eq!(
+        view.project_trust[&2].outer_directory,
+        Some(outer.canonicalize()?)
+    );
+    choose(&session, 2, TrustChoice::RemoveTrustedDirectory)?;
+    let view = wait(&session, |v| v.project_trust[&2].outer_directory.is_none())?;
+    assert!(view.project_trust[&2].trusted);
+    assert_eq!(
+        view.project_trust[&2].trusted_directory,
+        Some(outer.canonicalize()?)
+    );
+    Ok(())
+}
+
+#[test]
 fn first_execution_requests_one_project_decision_and_remembers_restricted_mode() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().join("project");
@@ -228,8 +314,9 @@ fn damaged_local_trust_is_not_overwritten_or_granted_by_project_files() -> Resul
     let view = wait(&session, |view| {
         view.project_execution.get(&1) == Some(&false)
     })?;
+    let prefix = nanobug::i18n::format("plugin_feedback.read_trust", &[("error", &"")]);
     assert!(
-        view.message.contains("saved project trust"),
+        view.message.starts_with(&prefix) && view.message.len() > prefix.len(),
         "Trust load failures must reach host notifications: {}",
         view.message
     );

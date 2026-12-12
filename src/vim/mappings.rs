@@ -197,6 +197,7 @@ fn keymap_error(name: &str, error: super::keymap::Error) -> String {
 /// Workspace defaults and global input tables.
 #[derive(Default)]
 struct Definitions {
+    profile_commands: Vec<String>,
     /// Script definitions and variables shared by the workspace's Ex interpreters.
     scripts: Arc<RwLock<super::script::Shared>>,
     /// Menu definitions shared across panes with keyboard mappings.
@@ -251,6 +252,21 @@ struct MappingTables {
 }
 
 impl InputMappings {
+    /// Replace language profile commands in this workspace on plugin publication.
+    pub fn set_profile_commands(&self, commands: impl IntoIterator<Item = String>) {
+        self.0.write().unwrap().profile_commands = commands.into_iter().collect();
+    }
+
+    pub(super) fn profile_commands(&self, prefix: &str) -> Vec<String> {
+        let (prefix, suffix) = prefix.strip_suffix('!').map_or((prefix, ""), |p| (p, "!"));
+        self.0.read().unwrap().profile_commands.iter().filter(|name| name.starts_with(prefix))
+            .map(|name| format!("{name}{suffix}")).collect()
+    }
+
+    pub(super) fn profile_command(&self, command: &str) -> bool {
+        self.0.read().unwrap().profile_commands.iter().any(|name| name == command)
+    }
+
     /// Define or update a workspace sign type using the supplied fields.
     pub fn define_sign(
         &self,

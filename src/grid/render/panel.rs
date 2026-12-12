@@ -935,7 +935,7 @@ impl PanelData {
                     let shift = (px(self.metrics.lh) - ink.start - ink.end) / 2.;
                     for run in &mut prepared.label_runs {
                         if run.x >= left && run.x < right {
-                            run.baseline_shift = shift;
+                            run.baseline_shift += shift;
                         }
                     }
                 }
@@ -1132,13 +1132,10 @@ impl PanelData {
                 ..run.clone()
             };
             let advance = metrics.spacing_px(units);
-            let shadow = text_system.shape_line(
-                shared.clone(),
-                px(metrics.font_size),
-                &[shadow_run],
-                Some(advance),
-            );
-            let line = text_system.shape_line(shared, px(metrics.font_size), &[run], Some(advance));
+            let raised = label == LabelStyle::Superscript;
+            let size = px(metrics.font_size * if raised { 0.78 } else { 1. });
+            let shadow = text_system.shape_line(shared.clone(), size, &[shadow_run], Some(advance));
+            let line = text_system.shape_line(shared, size, &[run], Some(advance));
             let mut run = Run {
                 column: start,
                 x: metrics.spacing_px(origin + row.x(start)),
@@ -1150,7 +1147,7 @@ impl PanelData {
                 color,
                 opacity,
                 decoration,
-                baseline_shift: px(0.),
+                baseline_shift: px(if raised { -metrics.lh * 0.19 } else { 0. }),
                 clip: None,
             };
             if units != (width * UNITS_PER_COLUMN) as isize {
@@ -1364,6 +1361,7 @@ impl PanelData {
                             );
                             return;
                         }
+                        let origin = origin + point(px(0.), run.baseline_shift);
                         let _ = run.shadow.paint(
                             origin + point(px(0.), px(1.)),
                             px(self.metrics.lh),

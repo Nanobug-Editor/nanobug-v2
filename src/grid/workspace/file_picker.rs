@@ -1065,7 +1065,7 @@ impl Workspace {
             return;
         }
         if !entry.directory
-            && !nanobug::document::is_image_path(&entry.path)
+            && !nanobug::document::is_preview_path(&entry.path)
             && (matches!(state.preview, Preview::Unavailable)
                 || Preview::requires_system_open(&entry.path))
         {

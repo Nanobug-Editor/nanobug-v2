@@ -144,11 +144,18 @@ impl Workspace {
             .then(|| self.plugin_manager_area())
     }
 
-    /// Use the same capped bounds for the plugin list, details and secondary dialogs.
+    /// Use the same centered bounds for the plugin list, details and secondary dialogs.
     pub(in crate::grid::workspace) fn plugin_manager_area(&self) -> Rect {
+        let size = self.layout.viewport_size;
         ManagerWindow::area(
-            self.layout.visible_cols,
-            self.layout.visible_rows.min(self.layout.rows),
+            Rect {
+                w: self.layout.visible_cols,
+                h: self.layout.visible_rows,
+                ..Rect::default()
+            },
+            f32::from(size.width) / self.metrics.cw,
+            f32::from(size.height) / self.metrics.lh,
+            f32::from(self.metrics.origin.y) / self.metrics.lh,
         )
     }
 
@@ -331,7 +338,28 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (frame, body) = self.plugin_manager_view().manager_frame(area);
+        let view = self.plugin_manager_view();
+        let overview = view.layout_overview(area, self.metrics, window, cx);
+        let (frame, body) = view.manager_frame(area);
+        let inspector = view.inspector_layer(area).and_then(|(entries, body)| {
+            let panel = &self.plugins.inspector_panel;
+            panel.update(cx, |panel, cx| panel.set(body, cx));
+            let viewport = Rect {
+                x: area.x + entries.x,
+                y: area.y + entries.y,
+                ..entries
+            };
+            layer_element(
+                GridLayer::scrolled(
+                    panel,
+                    viewport,
+                    self.plugins.manager.inspector.scroll.y().fraction(),
+                    self.metrics,
+                ),
+                window,
+                cx,
+            )
+        });
         let body = body.and_then(|(entries, body)| {
             let panel = &self.plugins.list_panel;
             panel.update(cx, |panel, cx| panel.set(body, cx));
@@ -355,7 +383,7 @@ impl Workspace {
         panel.update(cx, |panel, cx| panel.set(frame, cx));
         let bounds = area.pixels(self.metrics);
         let manager = &self.plugins.manager;
-        let description = if self.plugin_manager_view().uses_plugin_list_layout() {
+        let description = if self.plugin_manager_view().uses_plugin_list_layout() || manager.showing_commands() {
             None
         } else if !manager.help
             && manager.confirm_remove.is_none()
@@ -397,16 +425,25 @@ impl Workspace {
                     .child(panel),
             )
             .children(body)
+            .children(inspector)
+            .children(overview.map(|layer| layer.element()))
             .into_any_element()
     }
 
     /// Restore the page's stored offset, then follow selection in the shared animation clock.
-    pub(in crate::grid::workspace) fn advance_plugin_list(&mut self) {
+    pub(in crate::grid::workspace) fn advance_plugin_list(&mut self, window: &Window, cx: &gpui::App) {
         if !self.plugins.open {
             return;
         }
         let area = self.plugin_manager_area();
         let view = self.plugin_manager_view();
+        if view.uses_plugin_list_layout() {
+            view.layout_overview(area, self.metrics, window, cx);
+            let state = view.browser_state(area);
+            let now = self.scroll_epoch.elapsed().as_secs_f64();
+            self.plugins.manager.advance_browser(state, now);
+            return;
+        }
         let height = view.entries_area(area).h;
         let count = view.plugin_row_count(area);
         let now = self.scroll_epoch.elapsed().as_secs_f64();
@@ -430,7 +467,10 @@ impl Workspace {
         manager.offset = manager.list_scroll.y().target();
     }
     pub(in crate::grid::workspace) fn plugin_list_scrolling(&self) -> bool {
-        self.plugins.open && self.plugins.manager.list_scroll.is_active()
+        self.plugins.open
+            && (self.plugins.manager.list_scroll.is_active()
+                || (self.plugins.manager.inspector.scroll.is_active()
+                    && self.plugin_manager_view().uses_plugin_list_layout()))
     }
 
     /// Consume the plugin dialog's wheel, revealing the selected entry within its own viewport.
@@ -448,6 +488,36 @@ impl Workspace {
         let entries = view.entries_area(area);
         let (x, y) = self.metrics.cell(event.position);
         let manager = &self.plugins.manager;
+        if view.uses_plugin_list_layout() {
+            if !area.contains(x, y)
+                || manager.prompt.is_some()
+                || self.plugins.file_busy
+                || self.plugins.credential_waiting
+            {
+                return true;
+            }
+            let layout = view.plugin_list_layout(area);
+            let (x, y) = (x - area.x, y - area.y);
+            let right = layout.detail.contains(x, y)
+                && (!layout.compact || manager.detail.is_some() || view.reading_review());
+            let left = !right && entries.contains(x, y) && !view.reading_review();
+            if !left && !right {
+                return true;
+            }
+            let delta = self.take_wheel_rows(event).saturating_neg();
+            if delta != 0 {
+                if right {
+                    self.move_inspector(delta);
+                } else {
+                    let count = self.plugin_manager_view().source_rows().len();
+                    self.plugins.manager.focus_source();
+                    let manager = &mut self.plugins.manager;
+                    manager.selection = GridList::moved(manager.selection, delta, count);
+                }
+                self.plugin_refresh(window, cx);
+            }
+            return true;
+        }
         if area.contains(x, y)
             && entries.contains(x - area.x, y - area.y)
             && !manager.help
@@ -516,8 +586,11 @@ impl Workspace {
             Vec::new()
         };
         ManagerView {
+            browser: Default::default(),
             manager: &ui.manager,
             data: ui.row_context(),
+            readme_syntax: ui.readme_syntax.colors(),
+            mappings: &self.input_mappings,
             composition: &ui.composition,
             spacing: &self.spacing,
             presentation: Presentation {
@@ -531,5 +604,6 @@ impl Workspace {
                 bindings,
             },
         }
+        .with_info_layout(self.plugin_manager_area())
     }
 }

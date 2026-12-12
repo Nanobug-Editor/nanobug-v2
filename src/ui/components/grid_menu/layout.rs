@@ -1,7 +1,10 @@
 use super::state::GridMenu;
 use crate::{
     grid::render::Rect,
-    ui::{components::grid_popup::GridPopup, text::TextSpacing},
+    ui::{
+        components::{grid_popup::GridPopup, grid_shortcut::GridShortcut},
+        text::TextSpacing,
+    },
 };
 use gpui::{Bounds, Pixels, Point};
 
@@ -24,7 +27,7 @@ impl GridMenu {
             let width = items
                 .iter()
                 .map(|entry| {
-                    (spacing.columns(&entry.label)
+                    (GridShortcut::menu(&entry.label, entry.mnemonic).columns(spacing)
                         + 5
                         + usize::from(entry.icon.is_some()) * 2
                         + entry

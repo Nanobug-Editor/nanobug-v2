@@ -1,4 +1,5 @@
 //! Character rows and their corresponding keyboard or pointer actions.
+pub(super) mod modules;
 
 use super::{Detail, Input, ManagerWindow, Page, Prompt, comparison::Source};
 use nanobug::{
@@ -16,6 +17,8 @@ use nanobug_plugin_sdk::{Instance, Permission};
 
 /// Immutable published state needed to describe packages; never owns a runtime or editor.
 pub(in crate::grid) struct RowContext<'a> {
+    /// Text metrics and available width for retry reasons in the Info pane.
+    pub module_text: Option<(&'a crate::ui::text::TextSpacing, usize)>,
     /// Window-local selection, filters and detail tab.
     pub manager: &'a ManagerWindow,
     /// Last immutable snapshot published by the plugin session.
@@ -35,6 +38,11 @@ pub(in crate::grid) struct RowContext<'a> {
 
 pub(in crate::grid) const HELP: &[&str] = &[
     "plugin_manager.help_tabs",
+    "plugin_manager.help_panes",
+    "plugin_manager.help_commands",
+    "plugin_manager.help_actions",
+    "plugin_manager.help_zip",
+    "plugin_manager.help_market",
     "plugin_manager.help_search",
     "plugin_manager.help_jk",
     "plugin_manager.help_arrows",
@@ -45,19 +53,16 @@ pub(in crate::grid) const HELP: &[&str] = &[
 ];
 
 pub(in crate::grid) enum Target {
-    /// Open the shared host project-trust window, independently of the selected plugin.
-    ProjectTrust,
     None,
     Details(String),
     Detail(Detail),
     Compare(Source),
     Action(Action),
-    Uninstall(String),
-    Zip,
-    Development,
     Scope,
     Prompt(Input),
     Surface(Key),
+    ToggleModules,
+    RetryModule(Action),
     Retained,
     CleanCredentials,
     CleanLocal,
@@ -147,31 +152,53 @@ pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
         )];
     }
     if let Some(namespace) = &ui.manager.detail {
-        if ui.manager.detail_page == Detail::Operations {
-            return operations(ui, namespace);
-        }
-        let Some(record) = installed(ui) else {
-            return retained(ui, namespace);
-        };
-        return match ui.manager.detail_page {
-            Detail::Overview => overview(ui, namespace, record),
-            Detail::Modules => modules(ui, namespace, record),
-            Detail::Rules => config(ui, namespace, &record.release, true),
-            Detail::Settings => config(ui, namespace, &record.release, false),
-            Detail::Logs => ui
-                .view
-                .logs
-                .get(namespace)
-                .into_iter()
-                .flatten()
-                .rev()
-                .map(|line| row(line, line, Target::None))
-                .collect(),
-            Detail::Operations => unreachable!("handled before installed lookup"),
-            Detail::Compare => compare(ui),
-            Detail::Cleanup => Vec::new(),
-        };
+        return details(ui, namespace, ui.manager.detail_page);
     }
+    source(ui)
+}
+
+pub(super) fn details(ui: &RowContext<'_>, namespace: &str, page: Detail) -> Vec<Row> {
+    if page == Detail::Operations {
+        return operations(ui, namespace);
+    }
+    let Some(record) = ui
+        .view
+        .installed
+        .iter()
+        .find(|record| record.release.manifest.identity().namespace() == namespace)
+    else {
+        return retained(ui, namespace);
+    };
+    match page {
+        Detail::Info => {
+            let mut items = modules::section(ui, namespace, record);
+            items.extend(runtime_information(ui, namespace, record));
+            for permission in &record.release.manifest.permissions {
+                let description = permission_description(*permission);
+                items.push(row(description, description, Target::None));
+            }
+            items
+        }
+        // The overview renders the package README, with no hidden selectable actions.
+        Detail::Overview => Vec::new(),
+        Detail::Rules => config(ui, namespace, &record.release, true),
+        Detail::Settings => config(ui, namespace, &record.release, false),
+        Detail::Logs => ui
+            .view
+            .logs
+            .get(namespace)
+            .into_iter()
+            .flatten()
+            .rev()
+            .map(|line| row(line, line, Target::None))
+            .collect(),
+        Detail::Operations => unreachable!("handled before installed lookup"),
+        Detail::Compare => compare(ui),
+        Detail::Cleanup => Vec::new(),
+    }
+}
+
+pub(super) fn source(ui: &RowContext<'_>) -> Vec<Row> {
     let query = ui.manager.search.to_lowercase();
     let matches = |name: &str, id: &str| {
         query.is_empty() || name.to_lowercase().contains(&query) || id.contains(&query)
@@ -246,13 +273,6 @@ pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
                     }));
                 }
             }
-            if ui.active.is_some() {
-                rows.push(row(
-                    i18n::text("project_trust.title"),
-                    i18n::text("project_trust.manager_description"),
-                    Target::ProjectTrust,
-                ));
-            }
             rows
         }
         Page::Marketplace => ui
@@ -297,21 +317,6 @@ pub(in crate::grid) fn build(ui: &RowContext<'_>) -> Vec<Row> {
                 Some(item)
             })
             .collect(),
-        Page::Zip => {
-            let mut rows = vec![row(
-                i18n::text("plugin_manager.choose_zip"),
-                i18n::text("plugin_manager.choose_zip_description"),
-                Target::Zip,
-            )];
-            if ui.view.development {
-                rows.push(row(
-                    i18n::text("plugin_manager.load_build"),
-                    i18n::text("plugin_manager.load_build_description"),
-                    Target::Development,
-                ));
-            }
-            rows
-        }
     }
 }
 
@@ -493,7 +498,7 @@ fn display(manifest: &Manifest) -> (&str, &str) {
     manifest.display(language)
 }
 
-fn overview(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row> {
+fn runtime_information(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row> {
     let manifest = &record.release.manifest;
     let mut rows = vec![
         row(
@@ -527,25 +532,6 @@ fn overview(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row
                 &[("count", &(manifest.modules.len()))],
             ),
             Target::None,
-        ),
-        row(
-            i18n::text("plugin_manager.settings"),
-            i18n::text("plugin_manager.settings_description"),
-            Target::Detail(Detail::Settings),
-        ),
-        row(
-            if record.enabled {
-                i18n::text("plugin_manager.disable")
-            } else {
-                i18n::text("plugin_manager.enable")
-            },
-            "",
-            Target::Action(Action::SetEnabled(namespace.into(), !record.enabled)),
-        ),
-        row(
-            i18n::text("plugin_manager.retry"),
-            i18n::text("plugin_manager.retry_description"),
-            Target::Action(Action::Retry(namespace.into())),
         ),
     ];
     if let Some(stats) = ui.view.runtime_status.get(namespace) {
@@ -700,11 +686,6 @@ fn overview(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row
             Target::Action(Action::InspectCatalog(entry.clone())),
         ));
     }
-    rows.push(row(
-        i18n::text("plugin_manager.remove"),
-        i18n::text("plugin_manager.remove_description"),
-        Target::Uninstall(namespace.into()),
-    ));
     if !manifest.tools.is_empty() || manifest.permissions.contains(&Permission::ChangeFiles) {
         rows.push(review_operations());
     }
@@ -724,125 +705,9 @@ fn module_labels<'a>(state: Option<&'a State>, rule: Option<&'a str>) -> (&'a st
         Some(state) => (state.label(), rule.unwrap_or_else(|| state.label())),
         None => (
             i18n::text("plugin_manager.preparing"),
-            i18n::text("plugin_manager.preparing"),
+            rule.unwrap_or_else(|| i18n::text("plugin_manager.preparing")),
         ),
     }
-}
-
-fn modules(ui: &RowContext<'_>, namespace: &str, record: &Installed) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for module in &record.release.manifest.modules {
-        if ui.projects.is_empty() {
-            rows.push(row(
-                &module.id,
-                i18n::text("plugin_manager.modules_open_project"),
-                Target::None,
-            ));
-        }
-        for project in ui.projects {
-            let key = Key {
-                namespace: namespace.into(),
-                instance: Instance {
-                    project: project.id,
-                    module: module.id.clone(),
-                },
-            };
-            let (state, description) = module_labels(
-                ui.view.modules.get(&key),
-                ui.view.rule_warnings.get(&key).map(String::as_str),
-            );
-            let title = project
-                .root
-                .file_name()
-                .unwrap_or(project.root.as_os_str())
-                .to_string_lossy();
-            let target = if ui.active == Some(project.id) && ui.view.surfaces.contains_key(&key) {
-                Target::Surface(key.clone())
-            } else {
-                Target::None
-            };
-            rows.push(row(
-                format!("{}  ·  {title}  ·  {state}", module.id),
-                description,
-                target,
-            ));
-            if let Some(error) = ui.view.analyzer_errors.get(&key) {
-                rows.push(row(
-                    i18n::text("editor.language_server_retry"),
-                    error,
-                    Target::Action(Action::Retry(namespace.into())),
-                ));
-            }
-            if let Some(tools) = ui.view.background_tools.get(&key) {
-                for (name, status) in tools {
-                    let phase = match status.phase {
-                        BackgroundToolPhase::Starting => i18n::text("plugin_manager.tool_starting"),
-                        BackgroundToolPhase::Synchronizing => {
-                            i18n::text("plugin_manager.tool_sync")
-                        }
-                        BackgroundToolPhase::Ready => i18n::text("plugin_manager.tool_ready"),
-                        BackgroundToolPhase::Recovering => {
-                            i18n::text("plugin_manager.tool_recovering")
-                        }
-                        BackgroundToolPhase::Suspended => {
-                            i18n::text("plugin_manager.tool_suspended")
-                        }
-                        BackgroundToolPhase::Paused => i18n::text("plugin_manager.tool_paused"),
-                    };
-                    let retry = status.phase == BackgroundToolPhase::Paused;
-                    let description = if status.memory_paused {
-                        i18n::text("plugin_manager.tool_memory_paused").into()
-                    } else if retry {
-                        i18n::text("plugin_manager.tool_retry").into()
-                    } else {
-                        status.private_bytes.map_or_else(
-                            || phase.to_owned(),
-                            |bytes| {
-                                i18n::format(
-                                    "plugin_manager.tool_memory",
-                                    &[
-                                        ("phase", &(phase)),
-                                        ("mib", &(format!("{:.1}", bytes as f64 / 1_048_576.))),
-                                        ("memory", &(memory_label())),
-                                    ],
-                                )
-                            },
-                        )
-                    };
-                    rows.push(row(
-                        format!("  {name}  ·  {phase}"),
-                        description,
-                        if retry {
-                            Target::Action(Action::RetryBackgroundTool(key.clone(), name.clone()))
-                        } else {
-                            Target::None
-                        },
-                    ));
-                }
-            }
-            if ui.active == Some(project.id)
-                && matches!(ui.view.modules.get(&key), Some(State::Ready))
-            {
-                for command in record
-                    .release
-                    .manifest
-                    .commands
-                    .iter()
-                    .filter(|command| command.module == module.id)
-                {
-                    rows.push(row(
-                        format!(
-                            "  {}",
-                            record.release.command_title(command, i18n::locale().tag())
-                        ),
-                        &module.id,
-                        Target::Command(key.clone(), command.id.clone()),
-                    ));
-                }
-            }
-        }
-    }
-    rows
 }
 
 fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) -> Vec<Row> {
@@ -1312,25 +1177,34 @@ mod tests {
 
     #[test]
     fn module_rows_report_rule_and_runtime_state_separately() {
-        assert_eq!(module_labels(None, None), ("Preparing", "Preparing"));
-        assert_eq!(module_labels(Some(&State::Ready), None), ("Ready", "Ready"));
+        let preparing = i18n::text("plugin_manager.preparing");
+        let ready = i18n::text("plugin_manager.state_ready");
+        let unmatched = i18n::text("plugin_manager.state_unmatched");
+        assert_eq!(module_labels(None, None), (preparing, preparing));
+        assert_eq!(module_labels(Some(&State::Ready), None), (ready, ready));
         assert_eq!(
             module_labels(Some(&State::Unmatched), None),
-            ("Condition not met", "Condition not met")
+            (unmatched, unmatched)
         );
         let failed = State::Failed("wasm stopped".into());
         assert_eq!(
             module_labels(Some(&failed), None),
-            ("Failed", "wasm stopped")
+            (
+                i18n::text("plugin_manager.operation_failed"),
+                "wasm stopped"
+            )
         );
         let failed = State::Failed("test rule returned an error".into());
         assert_eq!(
             module_labels(Some(&failed), Some("test rule returned an error")),
-            ("Rule error", "test rule returned an error")
+            (
+                i18n::text("plugin_manager.rule_error"),
+                "test rule returned an error"
+            )
         );
         assert_eq!(
             module_labels(Some(&State::Ready), Some("Rule worker recovering")),
-            ("Ready", "Rule worker recovering")
+            (ready, "Rule worker recovering")
         );
     }
 }

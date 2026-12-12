@@ -317,8 +317,9 @@ pub enum Action {
     SaveClose,
     /// Format the current document through its selected plugin provider.
     Format(Option<Range<usize>>),
-    /// Select the project SQL dialect or override it for the current buffer.
-    SqlDialect {
+    /// Select a plugin language profile at project or buffer scope.
+    LanguageProfile {
+        command: String,
         /// An Ex bang limits the selection to the open buffer.
         buffer_only: bool,
         /// Manifest ID, `auto` to reset, or empty for the command usage.
@@ -350,6 +351,8 @@ pub enum Action {
     PluginFold,
     /// Invoke a declared plugin command by ID.
     PluginCommand(String),
+    /// Open project trust management. Ex input alone never grants trust.
+    ManageProjectTrust,
     /// Update an editor-wide appearance preference through the native shell.
     Appearance(String, String),
     /// Run the shell command with the given document range as standard input.
@@ -421,7 +424,6 @@ pub(super) enum ExCommand {
     WriteQuit,
     Exit,
     Format,
-    SqlDialect,
     CancelFormat,
     UndoPlugin,
     Complete,
@@ -430,6 +432,7 @@ pub(super) enum ExCommand {
     Outline,
     Fold,
     Plugin,
+    Trust,
     Theme,
     Font,
     FontSize,
@@ -527,7 +530,6 @@ const EX_NAMES: &[ExName] = {
         ExName::new(WriteQuit, "wq", None),
         ExName::new(Exit, "exit", Some("x")),
         ExName::new(Format, "format", None),
-        ExName::new(SqlDialect, "sqldialect", None),
         ExName::new(CancelFormat, "formatcancel", None),
         ExName::new(UndoPlugin, "undo-plugin", None),
         ExName::new(Complete, "complete", None),
@@ -536,6 +538,7 @@ const EX_NAMES: &[ExName] = {
         ExName::new(Outline, "outline", None),
         ExName::new(Fold, "fold", None),
         ExName::new(Plugin, "plugin", None),
+        ExName::new(Trust, "trust", None),
         ExName::new(Theme, "theme", None),
         ExName::new(Font, "font", None),
         ExName::new(FontSize, "fontsize", None),
@@ -709,7 +712,6 @@ impl ExCommand {
                 | Self::Close
                 | Self::CloseWindow
                 | Self::QuitAll
-                | Self::SqlDialect
                 | Self::Terminal
                 | Self::BatchBang
                 | Self::RunBatch(BatchScope::Arguments | BatchScope::Buffers)
@@ -1297,8 +1299,9 @@ impl Vim {
                 selection
                     .or_else(|| address.map(|range| self.line_span(range.start, range.end - 1))),
             ),
-            Some((SqlDialect, bang)) => Action::SqlDialect {
-                buffer_only: bang,
+            None if address.is_none() && register.input_maps.profile_command(name.strip_suffix('!').unwrap_or(name)) => Action::LanguageProfile {
+                command: name.trim_end_matches('!').to_owned(),
+                buffer_only: name.ends_with('!'),
                 name: args.to_ascii_lowercase(),
             },
             Some((CancelFormat, _)) => Action::CancelFormat,
@@ -1309,6 +1312,9 @@ impl Vim {
             Some((Outline, _)) => Action::PluginOutline,
             Some((Fold, _)) => Action::PluginFold,
             Some((Plugin, _)) if !args.is_empty() => Action::PluginCommand(args.into()),
+            Some((Trust, false)) if args.is_empty() && address.is_none() => {
+                Action::ManageProjectTrust
+            }
             Some((Theme | Font | FontSize | Zoom, _)) => {
                 Action::Appearance(name.into(), args.into())
             }

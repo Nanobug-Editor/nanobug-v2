@@ -153,7 +153,7 @@ impl EditorWindow {
         let body_width = px(content_columns as f32 * metrics.cw);
         let layout = details
             .markdown
-            .layout(body_width, metrics.font_size, window, cx);
+            .layout(body_width, metrics.font_size, window, cx, None);
         if layout.height() <= px(0.) {
             return None;
         }

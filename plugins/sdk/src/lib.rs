@@ -7,27 +7,27 @@ pub mod comparison;
 pub mod document_wire;
 /// Data supplied by document language providers.
 pub mod language;
+pub mod native_tools;
 /// Native composed windows negotiated by the native_panel experimental contract.
 pub mod panel;
 pub mod preview;
+pub mod scroll;
 pub use preview::FilePreview;
-pub mod sql;
+pub mod profiles;
 pub mod syntax;
 pub mod ui_state;
 pub mod ui;
 pub mod files;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    io::{self, BufRead, Write},
+    io::{self, Write},
     path::PathBuf,
 };
 
 /// Public API label. The wire protocol and experimental contracts version independently.
 pub const API: &str = "1.0";
-/// Private host-to-worker handshake revision.
-pub const WIRE: u32 = 3;
 /// Maximum pipe envelope, including escaped bounded native tool results and panel documents.
 pub const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 /// Ordinary plugin calls retain their original input and output allowances.
@@ -62,11 +62,36 @@ macro_rules! export_plugin {
     };
 }
 
+/// Export a stateless JSON transformation alongside a normal WASM module.
+/// The host only accepts the response fields needed by the current operation.
+#[macro_export]
+macro_rules! export_language_adapter {
+    ($handler:path) => {
+        #[cfg(target_arch="wasm32")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn nb_adapt(pointer: u32, length: u32) -> u64 {
+            unsafe { $crate::guest::adapt(pointer, length, $handler) }
+        }
+    };
+}
+
 /// Implementation details of the exported ABI.
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub mod guest {
     use super::{Input, MAX_MESSAGE, Output};
+
+    /// # Safety
+    /// The caller supplies a live input allocation and releases both buffers once.
+    pub unsafe fn adapt(pointer: u32, length: u32, handler: fn(serde_json::Value) -> serde_json::Value) -> u64 {
+        if pointer == 0 || length as usize > MAX_MESSAGE {return 0;}
+        let input = unsafe { std::slice::from_raw_parts(pointer as *const u8, length as usize) };
+        let Ok(value)=serde_json::from_slice(input) else {return 0;};
+        let Ok(output)=serde_json::to_vec(&handler(value)) else {return 0;};
+        if output.len()>MAX_MESSAGE{return 0;}
+        let size=output.len() as u64;
+        ((Box::into_raw(output.into_boxed_slice()) as *mut u8 as u64)<<32)|size
+    }
 
     pub fn allocate(length: u32) -> u32 {
         if length as usize > MAX_MESSAGE {
@@ -290,9 +315,13 @@ pub struct Input {
     /// Explicit filetype for the active buffer when this module supports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_filetype: Option<String>,
-    /// Canonical dialect ID selected for SQL input, including `generic` for unconfigured SQL.
+    /// Profile selected for this module and the supplied readable document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub document_sql_dialect: Option<String>,
+    pub document_profile: Option<String>,
+    /// Wire aliases for older package versions, provided only by the host's compatibility catalog.
+    #[doc(hidden)]
+    #[serde(default, flatten)]
+    pub legacy_fields: BTreeMap<String, Value>,
     pub settings: BTreeMap<String, Value>,
     pub draft: String,
     #[serde(default)]
@@ -521,7 +550,8 @@ pub enum WorkspaceRequest { ChooseDirectory { initial:Option<String> }, OpenProj
 #[serde(tag = "service", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Service {
     /// Capture complete native-tool source text in the host and return an opaque comparison grant.
-    /// `pair_pointer` addresses an object with `new.text`/`old.text`; other metadata is returned unchanged.
+    /// `pair_pointer` selects a `comparison::CaptureInput` or null. Only that value is replaced
+    /// with `comparison::CaptureResult`. Other fields belong exclusively to the provider.
     CaptureComparison { tool: String, args: Vec<String>, stdin: String, pair_pointer: String },
     /// Request native workspace UI. The host owns navigation, chooser lifetime and result routing.
     Workspace { request: WorkspaceRequest },
@@ -557,9 +587,6 @@ pub enum Service {
     ReadProjectAncestors {
         names: Vec<String>,
     },
-    /// Format the active Rust snapshot with the project's native rustfmt, returning a UTF-8 string.
-    /// Available during an awaited Format invocation with native execution granted for this project.
-    Rustfmt,
     /// Format the active snapshot using a host-supported tool and return UTF-8 text.
     /// Accepted only during an awaited Format invocation.
     FormatLanguage {
@@ -624,7 +651,6 @@ impl std::fmt::Debug for Service {
             Self::QuerySyntax { .. } => "QuerySyntax",
             Self::ReadProjectText { .. } => "ReadProjectText",
             Self::ReadProjectAncestors { .. } => "ReadProjectAncestors",
-            Self::Rustfmt => "Rustfmt",
             Self::FormatLanguage { .. } => "FormatLanguage",
             Self::MeasureText { .. } => "MeasureText",
             Self::StageSettings { .. } => "StageSettings",
@@ -726,229 +752,6 @@ pub struct GridSurface {
     /// Opt-in native window composition, mutually exclusive with legacy surface content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panel: Option<panel::Panel>,
-}
-
-/// Host requests accepted by the private worker protocol.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(tag = "request", rename_all = "snake_case")]
-pub enum Request {
-    Inspect {
-        id: u64,
-        modules: Vec<PathBuf>,
-    },
-    Open {
-        id: u64,
-        instance: Instance,
-        wasm: PathBuf,
-        input: Box<Input>,
-        interactive: bool,
-    },
-    Call {
-        id: u64,
-        instance: Instance,
-        input: Box<Input>,
-        interactive: bool,
-    },
-    RefreshDocument {
-        id: u64,
-        instance: Instance,
-        input: Box<Input>,
-        interactive: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        delta: Option<document_wire::DocumentDelta>,
-    },
-    Close {
-        id: u64,
-        project: u64,
-    },
-    TrimCache,
-    Evaluate {
-        id: u64,
-        source: String,
-        /// Module ID selected from a shared rule file's default export.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        module: Option<String>,
-        context: Value,
-        remaining_ms: u64,
-    },
-    CancelRule {
-        id: u64,
-    },
-    CheckRule {
-        id: u64,
-        source: String,
-    },
-    Parse {
-        id: u64,
-        language: String,
-        document: Box<DocumentSnapshot>,
-    },
-    /// Query a grammar in the same worker and tree cache as Parse.
-    QuerySyntax {
-        id: u64,
-        language: String,
-        query: String,
-        document: Box<DocumentSnapshot>,
-    },
-    /// Project named Tree-sitter ranges for native syntax selection.
-    SyntaxNodes {
-        id: u64,
-        language: String,
-        document: Box<DocumentSnapshot>,
-    },
-    /// Host-private immutable spool, read only by the isolated syntax worker. Never a guest service.
-    SyntaxViewport {
-        id: u64,
-        language: String,
-        path: PathBuf,
-        opening: u64,
-        revision: u64,
-        ranges: Vec<language::ByteRange>,
-    },
-    Data {
-        id: u64,
-        query: u32,
-        result: Result<Value, String>,
-    },
-}
-
-/// The host associates a response with the child pipe and its outstanding request.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(tag = "reply", rename_all = "snake_case")]
-pub enum Reply {
-    Hello {
-        wire: u32,
-    },
-    Inspected {
-        id: u64,
-    },
-    Result {
-        id: u64,
-        output: Box<Output>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        timing: Option<WorkerTiming>,
-    },
-    DocumentResync {
-        id: u64,
-    },
-    Closed {
-        id: u64,
-        project: u64,
-    },
-    Rule {
-        id: u64,
-        matches: bool,
-        /// An activated rule requested native language-server startup for its project.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        start_language_server: bool,
-        /// Workspace-relative scan exclusions proposed by the matching language rule.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        exclude_dirs: Vec<String>,
-    },
-    RuleChecked {
-        id: u64,
-    },
-    Parsed {
-        id: u64,
-        value: Value,
-    },
-    Query {
-        id: u64,
-        query: u32,
-        kind: Query,
-        args: Value,
-    },
-    Error {
-        id: u64,
-        kind: ErrorKind,
-        message: String,
-    },
-}
-
-/// Sidecar timing separates execution from the host and worker queues.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub struct WorkerTiming {
-    pub queue_us: u64,
-    pub compute_us: u64,
-    pub compile_us: u64,
-    pub initialize_us: u64,
-}
-
-/// Rule data queries. These have no network or execution operation.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Query {
-    Exists,
-    ReadFile,
-    ReadBytes,
-    ScanText,
-    Document,
-    /// Active document path, tracked independently from its text revision.
-    DocumentPath,
-    /// Active document extension, tracked independently from its name and text.
-    DocumentExtension,
-    List,
-}
-
-/// Distinguishes failures that affect scheduling and recovery.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorKind {
-    Invalid,
-    Busy,
-    Cancelled,
-    Computation,
-    Deadline,
-    Failed,
-}
-
-/// Send a bounded JSON line without interleaving it with other messages.
-pub fn send(out: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    if bytes.len() > MAX_MESSAGE {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "plugin message too large",
-        ));
-    }
-    out.write_all(&bytes)?;
-    out.write_all(b"\n")?;
-    out.flush()
-}
-
-/// Read a single bounded JSON line. A partial message at EOF is invalid.
-pub fn receive<T: DeserializeOwned>(input: &mut impl BufRead) -> io::Result<Option<T>> {
-    receive_counted(input).map(|message| message.map(|(value, _)| value))
-}
-
-/// Read the message and its wire size without serializing decoded data again.
-pub fn receive_counted<T: DeserializeOwned>(
-    input: &mut impl BufRead,
-) -> io::Result<Option<(T, usize)>> {
-    let mut data = Vec::new();
-    loop {
-        let buf = input.fill_buf()?;
-        if buf.is_empty() {
-            return if data.is_empty() {
-                Ok(None)
-            } else {
-                Err(io::ErrorKind::UnexpectedEof.into())
-            };
-        }
-        let delimiter = buf.iter().position(|byte| *byte == b'\n');
-        let count = delimiter.unwrap_or(buf.len());
-        if data.len() + count > MAX_MESSAGE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "plugin message too large",
-            ));
-        }
-        data.extend_from_slice(&buf[..count]);
-        input.consume(count + usize::from(delimiter.is_some()));
-        if delimiter.is_some() {
-            return Ok(Some((serde_json::from_slice(&data)?, data.len() + 1)));
-        }
-    }
 }
 
 #[cfg(test)]

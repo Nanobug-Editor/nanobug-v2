@@ -41,7 +41,7 @@ mod diagnostics;
 mod drafts;
 mod language;
 mod resource;
-pub(super) mod sql_dialect;
+pub(super) mod profiles;
 mod startup;
 mod tool_control;
 mod ui_state;
@@ -71,7 +71,8 @@ use nanobug_plugin_sdk::{
     canvas::{EventKind, MeasureText, Viewport},
     document_wire::{DocumentDelta, MAX_DOCUMENT_BYTES},
 };
-use nanobug_plugin_sdk::{ErrorKind, Input, Instance, Permission, PluginEvent, Reply, Request};
+use nanobug_plugin_wire::{ErrorKind, Reply, Request};
+use nanobug_plugin_sdk::{Input, Instance, Permission, PluginEvent};
 use nanobug_plugin_sdk::{Service, ServiceRequest, ServiceResult};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -118,7 +119,7 @@ struct Engine {
     releases: BTreeMap<String, Arc<Release>>,
     projects: BTreeMap<u64, Project>,
     /// Project preferences and overrides supplied by the editor's active buffers.
-    sql_dialects: sql_dialect::Dialects,
+    profiles: profiles::Store,
     /// Explicit file types of editor-supplied openings, outside the guest document wire.
     document_filetypes: super::DocumentFiletypes,
     document_saves: super::DocumentSaves,
@@ -149,6 +150,7 @@ struct Engine {
     credential_events: credential_control::CredentialEvents,
     resource_sample_due: Instant,
     last_canvas_prepare_us: BTreeMap<String, u64>,
+    has_parsers: bool,
     syntax: Arc<Mutex<Syntax>>,
     syntax_io: Pool,
     /// Isolated lexical guests never join ordinary runtime membership or project documents.
@@ -260,6 +262,7 @@ impl Engine {
             credential_events: credential_control::CredentialEvents::default(),
             resource_sample_due: Instant::now(),
             last_canvas_prepare_us: BTreeMap::new(),
+            has_parsers: false,
             syntax: Arc::new(Mutex::new(Syntax::default())),
             syntax_io: Pool::new(1, 8),
             preview_syntax: Arc::new(Mutex::new(preview_syntax::PreviewSyntax::default())),
@@ -286,7 +289,7 @@ impl Engine {
             records: BTreeMap::new(),
             releases: BTreeMap::new(),
             projects: BTreeMap::new(),
-            sql_dialects: sql_dialect::Dialects::new(&state),
+            profiles: profiles::Store::new(&state),
             document_filetypes: Default::default(),
             document_saves: Default::default(),
             active: None,
@@ -395,6 +398,10 @@ impl Engine {
                         .insert(key.clone(), Arc::new(record.release.clone()));
                     self.records.insert(key, Arc::new(record.clone()));
                 }
+                self.sync_parsers();
+                crate::syntax::registry::bind(crate::syntax::registry::Registry::build(
+                    list.iter().filter(|record| self.enabled && record.enabled)
+                        .flat_map(|record| &record.release.manifest.languages)));
                 self.view.installed = Arc::new(list);
                 self.view.installations_loaded = true;
                 self.changed = true;
@@ -412,13 +419,13 @@ impl Engine {
 
     fn projects(
         &mut self,
-        (active, projects, dialects, filetypes, visible_syntax, saves): Projects,
+        (active, projects, profiles, filetypes, visible_syntax, saves): Projects,
     ) {
         let types_changed = self.document_filetypes != filetypes;
-        let sql_document_changed = self
+        let profile_document_changed = self
             .records
             .values()
-            .any(|record| record.release.manifest.id == nanobug_plugin_sdk::sql::PACKAGE_ID)
+            .any(|record| self.profiles.family(&record.release.manifest.id).is_some())
             && (self.projects.len() != projects.len()
                 || projects.iter().any(|project| {
                     let old = self
@@ -448,12 +455,12 @@ impl Engine {
         });
         self.publish_project_trust();
         self.config.projects(self.projects.values());
-        if self.sql_dialects.update(&self.projects, dialects)
+        if self.profiles.update(&self.projects, profiles)
             || types_changed
-            || sql_document_changed
+            || profile_document_changed
         {
             self.reconcile();
-            if sql_document_changed {
+            if profile_document_changed {
                 self.sync_analyzers();
             }
         }
@@ -545,7 +552,7 @@ impl Engine {
         }
         let _ = self.flush_drafts(false, None);
         self.config.refresh();
-        self.sql_dialects.refresh();
+        self.profiles.refresh();
         self.advance_config_applies();
         if let Some(configurations) = self.config.take_view() {
             self.view.configurations = Arc::new(configurations);

@@ -1,5 +1,8 @@
 //! Version-bound language results exchanged with the editor.
 
+pub mod registration;
+pub mod adapter;
+
 use crate::{Diagnostic, Edit};
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +19,8 @@ pub struct ByteRange {
 /// A legacy runtime treats the prefix as an ordinary Tree-sitter query comment.
 pub const HIGHLIGHT_QUERY_PREFIX: &str = "; nanobug:highlights\n";
 mod highlight;
+pub mod extension;
+pub mod policy;
 pub use highlight::{SyntaxKind, SyntaxModifiers};
 
 /// One non-overlapping syntax span in the document.

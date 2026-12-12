@@ -132,8 +132,8 @@ pub(in crate::grid) struct Buffer {
     pub(in crate::grid) vim: Vim,
     /// Terminal screen and process when this buffer is backed by a PTY.
     pub(super) terminal: Option<Terminal>,
-    /// Lazy image resource and this pane's independent preview transform.
-    pub(super) image: Option<super::image::ImagePreview>,
+    /// Plugin-owned preview with this pane's opaque state.
+    pub(super) file_surface: Option<super::file_surface::FileSurface>,
     /// List shown by this read-only buffer and the pane used for jumps.
     pub(super) results: Option<(super::ResultList, usize)>,
     /// Shared two-axis viewport with independent whole-row and whole-column targets.
@@ -170,8 +170,8 @@ pub(in crate::grid) struct Buffer {
     diagnostic_buffer: Option<u64>,
     /// Changes whenever a provider replaces the diagnostics, including within one text revision.
     diagnostic_epoch: u64,
-    /// Ephemeral SQL dialect override shared by the views of this open buffer.
-    sql_dialect: Arc<Mutex<Option<&'static str>>>,
+    /// Ephemeral language profile override shared by the views of this open buffer.
+    language_profile: Arc<Mutex<Option<String>>>,
 }
 
 impl Buffer {
@@ -220,26 +220,26 @@ impl Buffer {
         self.terminal.is_none() && !self.vim.is_read_only()
     }
 
-    /// Whether this text or image buffer can retain independent file views across panes.
+    /// Whether this text or preview buffer can retain independent file views across panes.
     pub(in crate::grid) fn supports_file_view(&self) -> bool {
-        self.supports_shared_view() || self.vim.doc.is_image()
+        self.supports_shared_view() || self.vim.doc.is_file_surface()
     }
 
     /// Open a fresh caret and viewport onto this buffer's shared document.
     pub(in crate::grid) fn shared_view(&self) -> Self {
         let mut view = Self::new(self.vim.doc.shared_view());
         view.share_buffer_options(self);
-        view.image = self
-            .image
+        view.file_surface = self
+            .file_surface
             .as_ref()
-            .map(super::image::ImagePreview::shared_view);
+            .map(super::file_surface::FileSurface::shared_view);
         view
     }
 
     /// Point this view at `source`'s live options after both share the same document.
     pub(super) fn share_buffer_options(&mut self, source: &Self) {
         self.vim.share_buffer_options(&source.vim);
-        self.sql_dialect = Arc::clone(&source.sql_dialect);
+        self.language_profile = Arc::clone(&source.language_profile);
     }
 
     /// Create an independent preview while preserving editability and any PTY backing.
@@ -254,17 +254,17 @@ impl Buffer {
             Vim::read_only(doc)
         });
         view.terminal = self.terminal.as_ref().map(Terminal::shared_view);
-        view.image = self
-            .image
+        view.file_surface = self
+            .file_surface
             .as_ref()
-            .map(super::image::ImagePreview::shared_view);
-        if view.terminal.is_some() || view.image.is_some() {
+            .map(super::file_surface::FileSurface::shared_view);
+        if view.terminal.is_some() || view.file_surface.is_some() {
             view.share_buffer_options(self);
         }
         view
     }
 
-    /// Share text, image pixels or a PTY in a new pane with its own local input state.
+    /// Share text, preview data or a PTY in a new pane with its own local input state.
     pub(in crate::grid) fn split_view(&self) -> Option<Self> {
         (self.supports_file_view() || self.terminal.is_some()).then(|| self.preview_view())
     }
@@ -275,40 +275,40 @@ impl Buffer {
         if self.vim.refresh_shared_document() {
             self.set_presentation(None);
         }
-        if self.vim.doc.is_image() && (self.vim.doc.path != prior_path || self.image.is_none()) {
-            self.reset_image();
+        if self.vim.doc.is_file_surface() && (self.vim.doc.path != prior_path || self.file_surface.is_none()) {
+            self.reset_file_surface();
         }
         self.refresh_markdown_folds();
     }
 
-    /// Materialize a listed file while preserving its stable document number and image safety.
+    /// Materialize a listed file while preserving its stable document number and read-only status.
     pub(in crate::grid) fn load_file_contents(&mut self) -> anyhow::Result<()> {
         self.vim.doc.load_file_contents()?;
-        if self.vim.doc.is_image() {
-            self.reset_image();
+        if self.vim.doc.is_file_surface() {
+            self.reset_file_surface();
         }
         Ok(())
     }
 
-    /// Release retained file contents and image resources while preserving the buffer number.
+    /// Release retained file contents and preview resources while preserving the buffer number.
     pub(in crate::grid) fn unload_file_contents(&mut self) {
         self.vim.doc.unload_file_contents();
-        self.image = None;
+        self.file_surface = None;
     }
 
-    /// Recreate a lazy image view after its backing filename changes or is reloaded.
-    pub(super) fn reset_image(&mut self) {
-        if self.vim.doc.is_image() && !self.vim.is_read_only() {
+    /// Recreate a lazy file preview after its backing filename changes or is reloaded.
+    pub(super) fn reset_file_surface(&mut self) {
+        if self.vim.doc.is_file_surface() && !self.vim.is_read_only() {
             let document = std::mem::replace(&mut self.vim.doc, Document::new(""));
             self.vim = Vim::read_only(document);
         }
-        self.image = self
+        self.file_surface = self
             .vim
             .doc
             .path
             .clone()
-            .filter(|_| self.vim.doc.is_image())
-            .map(super::image::ImagePreview::new);
+            .filter(|_| self.vim.doc.is_file_surface())
+            .map(super::file_surface::FileSurface::new);
     }
 
     /// Start editing `doc` with a fresh Vim state and viewport.
@@ -318,22 +318,22 @@ impl Buffer {
 
     /// Put `vim` in a fresh viewport with a unique buffer identity.
     pub(super) fn with_vim(vim: Vim) -> Self {
-        let vim = if vim.doc.is_image() && !vim.is_read_only() {
+        let vim = if vim.doc.is_file_surface() && !vim.is_read_only() {
             Vim::read_only(vim.doc)
         } else {
             vim
         };
-        let image = vim
+        let file_surface = vim
             .doc
             .path
             .clone()
-            .filter(|_| vim.doc.is_image())
-            .map(super::image::ImagePreview::new);
+            .filter(|_| vim.doc.is_file_surface())
+            .map(super::file_surface::FileSurface::new);
         let mut buffer = Self {
             id: NEXT_BUFFER_ID.fetch_add(1, Ordering::Relaxed),
             vim,
             terminal: None,
-            image,
+            file_surface,
             results: None,
             scroll: GridView::default()
                 .scroll_x(crate::ui::components::grid_view::ScrollMode::Auto),
@@ -353,21 +353,21 @@ impl Buffer {
             diagnostics: Vec::new(),
             diagnostic_buffer: None,
             diagnostic_epoch: 0,
-            sql_dialect: Arc::default(),
+            language_profile: Arc::default(),
         };
         buffer.refresh_markdown_folds();
         buffer
     }
 
-    /// Return the explicit SQL dialect for this buffer, if one was chosen.
-    pub(in crate::grid) fn sql_dialect(&self) -> Option<&'static str> {
-        *self.sql_dialect.lock().unwrap()
+    /// Return the explicit language profile for this buffer, if one was chosen.
+    pub(in crate::grid) fn language_profile(&self) -> Option<String> {
+        self.language_profile.lock().unwrap().clone()
     }
 
-    /// Replace the buffer's temporary SQL dialect and discard the prior provider's presentation.
-    pub(super) fn set_sql_dialect(&mut self, dialect: Option<&'static str>) {
-        let old = std::mem::replace(&mut *self.sql_dialect.lock().unwrap(), dialect);
-        if old != dialect {
+    /// Replace the buffer's temporary language profile and discard the prior provider's presentation.
+    pub(super) fn set_language_profile(&mut self, profile: Option<String>) {
+        let old = std::mem::replace(&mut *self.language_profile.lock().unwrap(), profile.clone());
+        if old != profile {
             self.set_presentation(None);
         }
     }

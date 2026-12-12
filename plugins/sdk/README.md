@@ -2,7 +2,7 @@
 
 当前原生面板契约为 `native-panel-2026-12-08-1`：新增宿主完整大文件快照和紧凑行区间，保留共享本地文档、保存后仓库工具、目录选择／打开项目及有界服务续发。菜单使用 `Panel.context_menu` 固定目标；宿主和插件复用公共 `GridMenu`。旧契约继续兼容，详见[原生面板](../../docs/ui_components/native_panel.md)。
 
-大文件使用 `Service::CaptureComparison { tool, args, stdin, pair_pointer }`，由已授权原生工具输出 JSON 中指定的比较对象（含 `new.text`、`old.text` 和可选二进制标记）。宿主取走完整原文、计算全局差异，将正文替换为空并返回 `comparison` 授权句柄、`change_runs` 紧凑变化元数据。工具及项目执行权限与普通调用一致。使用 `TextDocument.snapshot` 引用左右来源，或为宿主内已有文本调用 `comparison::two_way_async`；生命周期、限制和后台更新约定见 [Comparison](../../docs/ui_components/comparison.md)。
+大文件使用 `Service::CaptureComparison { tool, args, stdin, pair_pointer }`。在工具输出的 JSON 中，`pair_pointer` 指向独立的 `CaptureInput { left, right }` 值。宿主取走两份原文并计算全局差异，用 `CaptureResult { handle, runs }` 替换该值。其他元数据由插件解释。工具及项目执行权限与普通调用一致。使用 `TextDocument.snapshot` 引用左右来源。已有文本可以调用 `comparison::two_way_async`。见 [Comparison](../../docs/ui_components/comparison.md)。
 
 原生面板 `native-panel-2026-12-05-4` 的 `Panel.metadata_actions` 声明仅需导航上下文的动作。宿主保留焦点、文档身份／版本、选中行范围，省略完整正文；键盘、按钮、菜单使用同一规则，文本变更通知不受影响。关闭等动作应声明此策略，避免每次按键重传大文件。详见 [原生面板](../../docs/ui_components/native_panel.md)。
 
@@ -55,7 +55,7 @@
 
 原生面板的 `TextDocument.path` 可提供语言识别文件名。宿主会用已安装且启用的 `Provider::Document` 语言插件为各文本窗独立请求语法颜色，包含可编辑合并结果；不授予真实文件读写权限，不启动语言服务器，不应用插件返回的折叠、诊断或编辑操作。未安装对应插件或文本超过插件通道的 120 KiB 上限时保持普通文本。
 
-插件以 ZIP 交付，根目录使用 `nanobug-plugin.toml`。清单的规范名称和 ID 共同标识插件。业务模块使用 WASM，激活条件可以使用单独的 JS 文件。当前公开 API 标记为 `1.0`。UI SDK 通过单独的实验契约启用。
+插件以 ZIP 交付，根目录使用 `nanobug-plugin.toml`。清单的规范名称和 ID 共同标识插件。业务模块使用 WASM，激活条件可以使用单独的 JS 文件。当前公开 API 标记为 `1.0`。宿主与运行时内部通信使用独立的 `plugins/wire`，协议版本 4，需要配套更新这两个程序。UI SDK 通过单独的实验契约启用。
 
 ## 在 Windows 测试示例
 
@@ -95,8 +95,9 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - Rust 插件用 `export_plugin!(handler)` 导出入口。回调接收 `Input`，返回 `Output`。宿主核对模块导出和导入。安装流程在发布安装记录前检查 WASM 并准备编译缓存。
 - 规则是一个异步 JS 函数体，可以返回布尔值，或返回 `{ active: true, startLanguageServer: true }`，激活模块并请求为已打开的项目提前启动该模块声明的语言服务器。布尔值沿用按文档启动的行为。宿主在执行前仍检查模块权限和项目工具执行授权。跨版本插件可用 `host.supportsLanguageServerStartup` 判断运行时是否支持对象结果。
 - 激活规则也可以通过对象中的 `excludeDirs` 提供语言服务器的自动排除目录，例如 `excludeDirs: ["coverage"]`。填写从项目根目录出发的具体目录路径。支持排除选项的服务器适配器会把它与项目手动名单一起应用。
-- SQL 方言规则可读取 `host.context.projectSqlDialect` 中显式保存的项目方言 ID。自动模式下该属性缺省，缓冲区覆盖仅用于当前 SQL 文件的路由。
-- 统一 SQL 包的 `Input.document_sql_dialect` 是宿主解析的当前文档方言 ID。未配置的普通 SQL 使用 `generic`。未附带可读 SQL 文档的事件可以省略这个字段。
+- 通过 `[[languages]]` 声明文件类型、注释、代码块别名、语法和高亮角色。插件可携带 Tree-sitter WASM 文法。字段和边界见[语言插件接口](../../docs/plugin_language_profiles.md)。
+- 插件可通过 `[profiles]` 声明配置选项、专用后缀、切换命令、目录规则和本地化文案。匹配已保存项目选项的模块可读取 `host.context.projectProfile`，用于规则判断和预启动。缓冲区临时选择仅作用于当前文档。
+- 当前文档所选的模块 ID 通过 `Input.document_profile` 交给具有读取权限的插件。未匹配配置或没有可读文档时可省略该字段。选择顺序和完整示例见[语言插件配置](../../docs/plugin_language_profiles.md)。
 - 多个模块可以把 `rule` 指向同一个 JS 文件。该文件用扁平的 `export default { document: async host => …, complete: async host => … }` 导出规则，键与清单的 `[[modules]].id` 一一对应。宿主每次只调用当前模块的函数，同步和异步函数均可使用。原有直接写 `return` 的异步函数体也继续支持。
 - `host.documentExtension()` 返回不含点号且 ASCII 字母转为小写的当前文档扩展名，无扩展名时返回 `null`。该查询只追踪扩展名变化，所以改名或切换到同类型文件时可继续沿用原判断。
 - 声明 `document_filetypes = ["python"]` 的模块可以用 `host.documentFiletype()` 读取当前缓冲区显式指定的文件类型，未指定时得到 `null`。规则随显式类型变更重新评估。类型匹配且具备 `read_document` 权限时，WASM 回调通过 `Input.document_filetype` 得到该值。模块仍可用 `document_extensions` 处理自动匹配，并使用 `DocumentSnapshot.path` 处理真实路径。
@@ -125,22 +126,27 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - 每条诊断的 `start` 和 `end` 是左闭右开的 UTF-8 字节偏移，两者相等表示插入位置。`severity` 支持 `"warning"`（橙黄色波浪线）、`"error"`（红色波浪线）、`"information"` 和 `"hint"`。旧插件省略该字段时按错误处理。
 - `definition` 由项目授权的原生语言服务处理。宿主用 `Output.definitions` 传递目标文件及从零开始的行号和 UTF-16 列号。
 - `hover` 由项目授权的原生语言服务处理。`PluginEvent::Hover.offset` 指定当前文档中的 UTF-8 字节位置，宿主将语言服务器返回的签名、类型和文档转为有长度上限的 Markdown，放入 `Output.hover`。服务端标为纯文本的内容按字面显示。
-- Rust 模块可以声明 `rust_analyzer = true` 和 `document_extensions = ["rs"]`，将已声明的补全、诊断、定义跳转和符号详情交给宿主管理的 rust-analyzer。项目授权执行后，宿主同步已打开的 Rust 缓冲区，并仅显示与当前文档修订匹配的实时诊断。普通 WASM 事件仍可提供语法和基础补全。
-- 通用语言模块可声明宿主支持的 `language_server`。补全、诊断、定义跳转和符号详情继续由 `provides` 声明。宿主在项目授权后启动对应语言服务器，并把未保存的文档通过 LSP 同步。提供者可用普通 WASM 回调实现基础补全和语法诊断。
+- 在 `[modules.language_server.client]` 中声明启动候选、选项、诊断与协同服务。需要定制协议时，在同一模块中用 `export_language_adapter!` 导出隔离回调。已归档旧包的开关由宿主兼容层处理。
+- 新语言模块在 `[modules.language_server]` 中通过 [`LanguageServer`](src/profiles.rs) 声明可执行文件、参数、文档类型和诊断坐标等。补全、诊断、定义跳转和符号详情继续由 `provides` 声明。宿主在项目授权后启动对应语言服务器，并把未保存的文档通过 LSP 同步。提供者可用普通 WASM 回调实现基础补全和语法诊断。
 - 语言插件可在用于展示的查询前加 `language::HIGHLIGHT_QUERY_PREFIX`，让运行时合并内置语法捕获，并用 `DocumentFeatures::from_captures(&snapshot.text, captures)` 保留高亮、折叠和大纲。例子包括 `@function.method`、`@variable.parameter` 和 `@string.escape`。精确的子范围可嵌在字符串或注释内。直接构造结果时使用 `Highlight::new(range, kind)`，并可通过 `modifiers` 叠加只读、静态或已弃用标记。
 - `QuerySyntax` 在公共解析进程中对当前正文执行 Tree-sitter 查询，返回捕获范围和语法错误。查询和旧的 `ParseDocument` 共用文档语法树。使用 `await_service = true` 及一条服务请求，`ServiceResult` 的输出将完成原调用，受原调用的截止时间和文档版本约束。
 - `ReadProjectAncestors` 使用相同的等待方式，从当前文档目录向上读取指定文件，边界为打开的项目根，要求 `read_project`。返回按距离排序的项目相对路径和 UTF-8 正文。
 - `format` 提供者收到 `Format` 后，可以用 `Output.edits` 返回文本修改，或用 `Output.format_error` 报告失败。保存到新路径时，事件的可选 `path` 字段会提供目标，但编辑范围仍以当前缓冲区为准。
-- Rust 格式化提供者可以在等待式 `Format` 调用中请求 `Service::Rustfmt`。宿主要求读取和编辑文档、运行本机工具及当前项目执行权限，把当前正文通过标准输入传递给 rustfmt，并以字符串返回标准输出。
-- 其他格式化提供者可在等待式 `Format` 调用中使用 `Service::FormatLanguage { tool }`。宿主选择格式化命令，将文档正文通过标准输入发送。内置 SQL 格式化器使用文档权限。原生工具另需工具权限和项目授权。
+- 通过 `[modules.formatter]` 和 `Service::FormatLanguage` 调用标准输入格式化工具。需要文档读写、本机工具权限和项目执行许可。已归档安装包的旧请求由运行时转换。完整字段和查询策略见[语言插件接口](../../docs/plugin_language_profiles.md)。
+- 纯 WASM 格式化器只需读取和编辑文档权限，可直接在 `Format` 事件中返回结果。
 
 ## 编辑区文件预览
 
 普通插件可声明 `provides = ["preview"]`、非空 `document_extensions`、WASM 入口与 `read_document` 权限。宿主对每个匹配的已打开文件发送 `PluginEvent::Preview`，包括未聚焦的分屏；此能力在普通配置环境可用，不需要 `interactive` 或 Canvas 实验契约。
 
-回调用 `Output.file_preview = Some(FilePreview::Image { minimum_short_edge: 240.0 })` 请求原生图像视图。`minimum_short_edge` 使用逻辑像素，接受 1–4096 的有限值；初始大小保留原尺寸，小图按短边下限放大，超出视口则等比缩小以完整显示。宿主提供缩放、平移、居中、重置与原始大小操作。
+回调用 `Output.file_preview = Some(FilePreview::Surface { version: preview::VERSION })` 申请只读文件视口。在同一 WASM 模块中使用 `nanobug_plugin_sdk::export_plugin!(handle)` 和 `nanobug_plugin_sdk::export_preview!(render)` 导出两个入口。后者签名为 `fn render(update: preview::Update, source: Option<&[u8]>) -> Result<preview::Drawing, String>`。
 
-`Input.document` 是本次请求的唯一文件身份，图像的正文为空占位，不包含二进制内容。宿主绑定 opening、revision、路径与插件运行代次，校验结果并独立保存各文件的预览。插件不能提交另一文件的路径。文件关闭或改名、权限撤销、插件禁用或运行进程失效后，旧预览策略会被移除。`Preview` 回调只采纳 `file_preview`；编辑、服务调用、文件操作与面板输出均被丢弃。
+- 每个文件源有独立的无导入 WASM 实例。首帧收到 `Some(bytes)`，后续收到 `None`。分屏可共用该实例。视口全部隐藏后实例可被回收，再次创建会重新交付源数据。单个文件最大 128 MiB。
+- `Update` 提供逻辑像素视口、屏幕倍率、语言、单调秒数、扩展名、按顺序排列的键盘和指针事件，以及上次的 `state` 和 `retained`。事件坐标相对视口左上角。每个窗格独立回传插件状态，最长 16 KiB。动画可使用 `scroll::GridScroll` 和 `scroll::ScrollViewport`。
+- 插件在 `Frame` 中选择纹理、图层、逻辑像素目标矩形 `[x, y, width, height]`、单行提示、状态和是否请求下一帧。宿主裁剪并合成画面。纹理由自定编号、像素宽高和层数标识，像素内容变化时必须改变标识。与 `retained` 相同时返回空 `pixels`，否则依次提供所有非预乘 BGRA8 图层。单边不超过 16384 像素，最多 512 层，合计不超过 256 MiB。控制消息最大 128 KiB，一批最多 256 个事件。
+- 在 `document_filetypes` 中明确声明可绘制的内嵌快照类型。面板持有者用 `panel::PreviewDocument { bytes, format }` 提交只读快照，沿用 `TextDocument.image` 字段以兼容现有面板，快照上限为 1 MiB。快照使用 `embedded = true` 和匹配的类型标识，只接收面板已提供的字节，无法指定磁盘路径。
+
+`Input.document` 是本次请求的唯一文件身份，预览文件的正文为空占位，不包含二进制内容。宿主绑定 opening、revision、路径与插件运行代次，校验结果并独立保存各文件的预览。插件不能提交另一文件的路径。文件关闭或改名、权限撤销、插件禁用或运行进程失效后，旧预览策略会被移除。`Preview` 回调只采纳 `file_preview`；编辑、服务调用、文件操作与面板输出均被丢弃。
 
 Rust 实例参见主仓库旁的 `nanobug-image-plugin`，通过正常 ZIP 安装流程交付。
 
@@ -218,7 +224,19 @@ executable = "bin/helper.exe"
 Negotiated Canvas publishers can register `ui::canvas_content(&canvas)` under a `ResourceKind::Canvas` reference and bind it to `NodeKind::Canvas` / `ResourceSlot::Content`. One complete Canvas owns the native region; package assets and hit targets are prepared asynchronously and accepted atomically. Rebinding unchanged references reuses prepared assets. Observe `Presented` only for actual paint; `Accepted` does not mean pixels have been drawn. See `examples/ui-canvas.rs` for resource replacement and property-only reuse. Encoded scenes are limited to 8 MiB; failed preparation retains the prior scene. Use current viewport and guard versions so delayed work cannot replace a resized view.
 
 `ui-update-1` 的显式打开文件行为使用 `Output.open_file: Option<String>`，传入来源项目内路径。它独立于 `Output.ui`；即使 PanelPublisher 正等待 Accepted 或 Busy/Ready，也应在最初用户调用中返回该业务字段。控制回执、后台刷新和维护回调没有文件导航权限。不要将新协议的导航放进可合并的 `Panel.open_file`，该旧字段只供旧协议兼容。
-# Repository save barrier
+## 程序检测与保存后执行
+
+[原生工具契约](src/native_tools.rs)允许在可执行文件设置中声明 `windows_search = { directories = ["Example/bin"] }`。用户主动检测时，在 PATH 后查找系统和用户安装位置中的相对目录。路径不得包含绝对路径或上级目录。
+
+```toml
+[tools.helper.repository]
+marker = ".example"
+missing_marker = "缺少工作区标记"
+save_failure = "文档保存失败，已取消操作。"
+```
+
+`marker` 必须是单个文件或目录名。宿主校验根目录归属和标记，确认全部相关文档保存成功后才启动工具。插件接收声明的失败信息，负责业务处理。
+
 
 `Service::RunRepositoryTool { root, tool, args, stdin, operation_id_field }` saves dirty documents in the calling project's repository before starting the declared tool. It requires `ChangeFiles`, normal `RunTool` permission and project execution authorization. The host rejects a repository outside the owning project ancestry, unnamed dirty documents, external save conflicts, retired owners and duplicate acknowledgements. Other projects are not saved.
 

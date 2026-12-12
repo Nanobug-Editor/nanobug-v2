@@ -48,12 +48,10 @@ tempfile = "3.27.0"
 time = { version = "0.3", features = ["local-offset"] }
 toml = "0.8.23"
 toml_edit = { version = "0.22.27", features = ["serde"] }
-tree-sitter = "0.26.13"
-tree-sitter-rust = "0.24.2"
 trash = "5.3.0"
 regex = "1"
-sqlformat = "0.5.0"
 nanobug-plugin-sdk = { path = "plugins/sdk" }
+nanobug-plugin-wire = { path = "plugins/wire" }
 nanobug-comparison = { path = "crates/comparison" }
 nanobug-change-store = { path = "crates/change_store" }
 nanobug-ui-model = { path = "crates/ui_model" }
@@ -88,6 +86,8 @@ windows-sys = { version = "0.61.2", features = [
 gpui_windows = { package = "gpui-pre-windows", version = "=0.3.10", default-features = false, features = ["test-support"] }
 
 [dev-dependencies]
+proc-macro2 = "1"
+syn = { version = "2", features = ["full", "visit"] }
 wat = "1"
 
 [build-dependencies]
@@ -134,7 +134,7 @@ debug = 0
 strip = true
 
 [workspace]
-members = ["experiments/plugin-probe", "experiments/plugin-probe/wire", "plugins/runtime", "plugins/sdk", "crates/comparison", "crates/ui_model", "crates/change_store"]
+members = ["experiments/plugin-probe", "experiments/plugin-probe/wire", "plugins/runtime", "plugins/sdk", "plugins/wire", "plugins/bundled/languages", "crates/comparison", "crates/ui_model", "crates/change_store"]
 default-members = ["."]
 exclude = ["vendor/gpui-pre-apple", "vendor/gpui-pre-linux", "vendor/gpui-pre-windows"]
 

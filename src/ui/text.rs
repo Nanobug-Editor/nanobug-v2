@@ -14,6 +14,8 @@ pub(crate) enum LabelStyle {
     Dimmed,
     /// Underlined keyboard key name.
     Key,
+    /// A smaller access key raised above the normal baseline in one grid cell.
+    Superscript,
     /// Text glyph from the symbol face.
     Symbol,
 }

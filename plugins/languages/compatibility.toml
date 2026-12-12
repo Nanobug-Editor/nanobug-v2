@@ -1,0 +1,519 @@
+legacy_server = "rust-analyzer"
+legacy_server_key = "rust_analyzer"
+
+[scan_settings]
+rust = ".nb/rust-analyzer.json"
+
+[adapters]
+rust-analyzer = "rust"
+typescript = "vue"
+vue = "vue"
+
+# Frozen profile and server declarations for packages published before the profile API.
+# No executable code. New packages supply these fields in their own manifests.
+[packages.sql]
+preferences = "sql-dialects"
+fallback = "postgresql"
+context_key = "projectSqlDialect"
+input_key = "document_sql_dialect"
+
+[packages.sql.profiles]
+command = "sqldialect"
+reset = "auto"
+extension = "sql"
+directory_key = "dialectByDirectory"
+default = "generic"
+shared = ["document", "format"]
+
+[packages.sql.profiles.choices]
+access-sql = { name = "Access SQL" }
+clickhouse = { name = "ClickHouse" }
+databricks-sql = { name = "Databricks SQL" }
+db2 = { name = "IBM Db2", extensions = ["db2"] }
+duckdb = { name = "DuckDB" }
+googlesql = { name = "GoogleSQL", extensions = ["bqsql"] }
+h2 = { name = "H2" }
+mariadb = { name = "MariaDB" }
+mysql = { name = "MySQL" }
+oracle-sql = { name = "Oracle SQL", extensions = ["pls", "plsql", "pks", "pkb"] }
+postgresql = { name = "PostgreSQL", extensions = ["pgsql", "psql"] }
+snowflake = { name = "Snowflake" }
+sqlite = { name = "SQLite" }
+tsql = { name = "T-SQL", extensions = ["tsql"] }
+
+[packages.sql.profiles.messages.en]
+usage = "Use :sqldialect[!] <dialect-id|auto>"
+file = "Open a .sql file to set a buffer dialect"
+buffer_set = "Buffer SQL dialect set to {name}"
+project_set = "Project SQL dialect set to {name}"
+save_error = "Could not save the SQL dialect. {error}"
+status_default = "SQL · Generic"
+status_choice = "SQL · {name} ({source})"
+source_extension = "suffix"
+source_buffer = "buffer override"
+source_project = "project default"
+source_directory = "directory rule"
+
+[packages.sql.profiles.messages.zh-CN]
+usage = "用法为 :sqldialect[!] <方言 ID|auto>"
+file = "请打开 .sql 文件再设置缓冲区方言"
+buffer_set = "缓冲区 SQL 方言已设为 {name}"
+project_set = "项目 SQL 方言已设为 {name}"
+save_error = "无法保存 SQL 方言设置。{error}"
+status_default = "SQL · 通用"
+status_choice = "SQL · {name}（{source}）"
+source_extension = "文件后缀"
+source_buffer = "缓冲区覆盖"
+source_project = "项目默认"
+source_directory = "目录规则"
+
+[servers]
+sql-clickhouse = { language = "sql", extensions = ["sql"], active_only = true, settings_id = "clickhouse", executable = "sqlfluff-lsp", args = ["serve", "--dialect=clickhouse", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-databricks = { language = "sql", extensions = ["sql"], active_only = true, settings_id = "databricks-sql", executable = "sqlfluff-lsp", args = ["serve", "--dialect=databricks", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-db2 = { language = "sql", extensions = ["sql", "db2"], active_only = true, settings_id = "db2", executable = "sqlfluff-lsp", args = ["serve", "--dialect=db2", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-duckdb = { language = "sql", extensions = ["sql"], active_only = true, settings_id = "duckdb", executable = "sqlfluff-lsp", args = ["serve", "--dialect=duckdb", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-bigquery = { language = "sql", extensions = ["sql", "bqsql"], active_only = true, settings_id = "googlesql", executable = "sqlfluff-lsp", args = ["serve", "--dialect=bigquery", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-h2 = { language = "sql", extensions = ["sql"], active_only = true, settings_id = "h2", executable = "sqls", args = ["--config", "{project:.nb/sqls-h2.yml}"] }
+sql-mariadb = { language = "sql", extensions = ["sql"], active_only = true, settings_id = "mariadb", executable = "sqlfluff-lsp", args = ["serve", "--dialect=mariadb", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-mysql = { language = "sql", extensions = ["sql"], active_only = true, settings_id = "mysql", executable = "sqlfluff-lsp", args = ["serve", "--dialect=mysql", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-oracle = { language = "sql", extensions = ["sql", "pls", "plsql", "pks", "pkb"], active_only = true, settings_id = "oracle-sql", executable = "sqlfluff-lsp", args = ["serve", "--dialect=oracle", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-postgres = { language = "sql", extensions = ["sql", "pgsql", "psql"], active_only = true, settings_id = "postgresql", executable = "sqlfluff-lsp", args = ["serve", "--dialect=postgres", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-snowflake = { language = "sql", extensions = ["sql"], active_only = true, settings_id = "snowflake", executable = "sqlfluff-lsp", args = ["serve", "--dialect=snowflake", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-sqlite = { language = "sql", extensions = ["sql"], active_only = true, settings_id = "sqlite", executable = "sqlfluff-lsp", args = ["serve", "--dialect=sqlite", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+sql-tsql = { language = "sql", extensions = ["sql", "tsql"], active_only = true, settings_id = "tsql", executable = "sqlfluff-lsp", args = ["serve", "--dialect=tsql", "--templater=raw", "--sqlfluff-path={tool:sqlfluff}"], environment = { PYTHONIOENCODING = "utf-8" }, guest_completion = true, snapshot_extension = "sql", scalar_positions = true }
+
+[servers.rust-analyzer]
+executable = "rust-analyzer"
+language = "rust"
+extensions = ["rs"]
+args = []
+environment = { RUSTUP_AUTO_INSTALL = "0" }
+
+[servers.rust-analyzer.client]
+initialization = { checkOnSave = true, diagnostics = { enable = true }, completion = { autoimport = { enable = false }, postfix = { enable = false } } }
+exclusions = [{ initialization = ["files.excludeDirs"], configuration = [], patterns = ["{}"] }]
+windows = { variables = ["CARGO_HOME", "RUSTUP_HOME"], directories = { CARGO_HOME = "bin" }, home_fallback = ".cargo/bin" }
+indexed_navigation = true
+full_sync = true
+declaration_field = "name"
+status_method = "experimental/serverStatus"
+experimental = { serverStatusNotification = true }
+diagnostic_refresh = true
+ready_pointer = "/quiescent"
+saved_sources = ["rustc", "clippy"]
+progress_prefix = "rust-analyzer/flycheck/"
+extra_types = ["unresolvedReference"]
+extra_modifiers = ["documentation", "injected", "attribute", "macro", "procMacro"]
+suppress_overlap = ["inactive-code"]
+hooks = ["diagnostic", "semantic"]
+methods = ["experimental/parentModule", "experimental/runnables"]
+
+[servers.vue]
+executable = "typescript-language-server"
+language = "vue"
+extensions = ["vue"]
+args = ["--stdio"]
+
+[servers.vue.client]
+alternatives = [{ executable = "node", args = ["{entry:node_modules/typescript-language-server/lib/cli.mjs}", "--stdio"] }]
+hooks = ["pull", "result"]
+methods = ["workspace/executeCommand"]
+exclusions = [{ initialization = ["preferences.autoImportFileExcludePatterns"], configuration = [], patterns = ["./{}/**"], skip_wildcards = true }]
+label = "vue-language-server"
+languages = { js = "javascript", cjs = "javascript", mjs = "javascript", ts = "typescript", cts = "typescript", mts = "typescript", jsx = "javascriptreact", tsx = "typescriptreact" }
+overlays = ["js", "cjs", "mjs", "ts", "cts", "mts", "jsx", "tsx"]
+companion = { package_levels = 1, executable = "node", entry = "node_modules/@vue/language-server/bin/vue-language-server.js", args = ["--stdio"], request = "tsserver/request", response = "tsserver/response", primary_method = "workspace/executeCommand", language = "vue", completion_fallback = true }
+initialization = { disableAutomaticTypingAcquisition = true, plugins = [{ name = "@vue/typescript-plugin", location = "{companion_package}", languages = ["vue"] }] }
+
+[servers.typescript]
+executable = "typescript-language-server"
+language = "typescript"
+extensions = ["js", "cjs", "mjs", "ts", "cts", "mts", "jsx", "tsx"]
+args = ["--stdio"]
+
+[servers.typescript.client]
+alternatives = [{ executable = "node", args = ["{entry:node_modules/typescript-language-server/lib/cli.mjs}", "--stdio"] }]
+hooks = ["pull", "result"]
+methods = ["workspace/executeCommand"]
+exclusions = [{ initialization = ["preferences.autoImportFileExcludePatterns"], configuration = [], patterns = ["./{}/**"], skip_wildcards = true }]
+languages = { js = "javascript", cjs = "javascript", mjs = "javascript", ts = "typescript", cts = "typescript", mts = "typescript", jsx = "javascriptreact", tsx = "typescriptreact" }
+
+[servers.angular]
+executable = "ngserver"
+language = "html"
+extensions = ["html", "htm"]
+args = ["--stdio", "--tsProbeLocations", "{root}", "--ngProbeLocations", "{root}"]
+
+[servers.angular.client]
+alternatives = [{ executable = "node", args = ["{entry:node_modules/@angular/language-server/bin/ngserver}", "--stdio", "--tsProbeLocations", "{root}", "--ngProbeLocations", "{root}"] }]
+
+[servers.astro]
+executable = "astro-language-server"
+language = "astro"
+extensions = ["astro"]
+args = ["--stdio"]
+
+[servers.astro.client]
+alternatives = [{ executable = "node", args = ["{entry:node_modules/@astrojs/language-server/bin/nodeServer.js}", "--stdio"] }]
+initialization = { typescript = { tsdk = "{package_dir:node_modules/typescript/lib/typescript.js}" } }
+exclusions = [{ initialization = [], configuration = ["javascript.preferences.autoImportFileExcludePatterns", "typescript.preferences.autoImportFileExcludePatterns"], patterns = ["./{}/**"], skip_wildcards = true }]
+
+[servers.svelte]
+executable = "svelte-language-server"
+language = "svelte"
+extensions = ["svelte"]
+args = ["--stdio"]
+
+[servers.svelte.client]
+alternatives = [{ executable = "node", args = ["{entry:node_modules/svelte-language-server/bin/server.js}", "--stdio"] }]
+exclusions = [{ initialization = ["configuration.javascript.preferences.autoImportFileExcludePatterns", "configuration.typescript.preferences.autoImportFileExcludePatterns"], configuration = ["javascript.preferences.autoImportFileExcludePatterns", "typescript.preferences.autoImportFileExcludePatterns"], patterns = ["./{}/**"], skip_wildcards = true }]
+
+[servers.php]
+executable = "phpactor"
+language = "php"
+extensions = ["php", "phtml", "inc", "php3", "php4", "php5", "phps"]
+args = ["language-server"]
+
+[servers.php.client]
+alternatives = [{ executable = "intelephense", args = ["--stdio"] }, { executable = "node", args = ["{entry:node_modules/intelephense/lib/intelephense.js}", "--stdio"] }]
+exclusions = [{ initialization = [], configuration = ["intelephense.files.exclude"], patterns = ["{}/**"], literal_globs = true, unless_arg = "language-server", defaults = ["**/.git/**", "**/.svn/**", "**/.hg/**", "**/CVS/**", "**/.DS_Store/**", "**/node_modules/**", "**/bower_components/**", "**/vendor/**/{Tests,tests}/**", "**/.history/**", "**/vendor/**/vendor/**"] }]
+
+[servers.java]
+executable = "jdtls"
+language = "java"
+extensions = ["java"]
+args = []
+
+[servers.java.client]
+alternatives = [{ executable = "java", homes = ["JDTLS_JAVA_HOME", "JAVA_HOME"], distribution = "jdtls.py", cache = "jdtls", args = ["-Declipse.application=org.eclipse.jdt.ls.core.id1", "-Dosgi.bundles.defaultStartLevel=4", "-Declipse.product=org.eclipse.jdt.ls.core.product", "-Dosgi.checkConfiguration=true", "-Dosgi.sharedConfiguration.area.readOnly=true", "-Dosgi.configuration.cascaded=true", "--add-modules=ALL-SYSTEM", "--add-opens=java.base/java.util=ALL-UNNAMED", "--add-opens=java.base/java.lang=ALL-UNNAMED", "-Dosgi.sharedConfiguration.area={distribution}/config_{os}", "-jar", "{latest:plugins/org.eclipse.equinox.launcher.jar}", "-data", "{cache}/workspace", "-configuration", "{cache}/config"] }]
+exclusions = [{ initialization = ["settings.java.import.exclusions"], configuration = ["java.import.exclusions"], patterns = ["{}/**", "{}"], literal_globs = true, absolute = true, defaults = ["**/node_modules/**", "**/.metadata/**", "**/archetype-resources/**", "**/META-INF/maven/**"] }]
+
+[servers.kotlin]
+executable = "kotlin-language-server"
+language = "kotlin"
+extensions = ["kt", "kts"]
+args = []
+
+[servers.kotlin.client]
+alternatives = [{ executable = "java", homes = ["KOTLIN_JAVA_HOME", "JAVA_HOME"], distribution = "kotlin-language-server.bat", args = ["-classpath", "{distribution}/lib/*", "org.javacs.kt.MainKt"] }]
+
+[servers.python]
+executable = "pyright-langserver"
+language = "python"
+extensions = ["py", "pyi", "pyw"]
+args = ["--stdio"]
+
+[servers.python.client]
+alternatives = [{ executable = "node", args = ["{entry:node_modules/pyright/langserver.index.js}", "--stdio"] }]
+exclusions = [{ initialization = [], configuration = ["python.analysis.exclude"], patterns = ["{}"], skip_wildcards = true, defaults = ["**/node_modules", "**/__pycache__", "**/.*"] }]
+
+[servers.ruby]
+executable = "solargraph"
+language = "ruby"
+extensions = ["rb", "rake", "gemspec", "ru"]
+args = ["stdio"]
+
+[servers.ruby.client]
+alternatives = [{ executable = "ruby", args = ["{path:solargraph}", "stdio"] }]
+
+[servers.go]
+executable = "gopls"
+language = "go"
+extensions = ["go"]
+args = ["serve"]
+
+[servers.go.client]
+exclusions = [{ initialization = ["directoryFilters"], configuration = ["gopls.directoryFilters"], patterns = ["-{}"], skip_wildcards = true, defaults = ["-**/node_modules"] }]
+
+[servers.html]
+executable = "vscode-html-language-server"
+language = "html"
+extensions = ["html", "htm"]
+args = ["--stdio"]
+
+[servers.html.client]
+alternatives = [{ executable = "node", args = ["{entry:node_modules/vscode-langservers-extracted/bin/vscode-html-language-server}", "--stdio"] }]
+plain_completion = true
+
+[servers.css]
+executable = "vscode-css-language-server"
+language = "css"
+extensions = ["css"]
+args = ["--stdio"]
+
+[servers.css.client]
+alternatives = [{ executable = "node", args = ["{entry:node_modules/vscode-langservers-extracted/bin/vscode-css-language-server}", "--stdio"] }]
+plain_completion = true
+fallback_configuration = {  }
+
+[servers.csharp]
+executable = "csharp-ls"
+language = "csharp"
+extensions = ["cs", "csx"]
+args = []
+
+[servers.csharp.client]
+aliases = { cs = "csharp" }
+
+[formatters.rustfmt]
+executable = "rustfmt"
+args = ["--emit", "stdout", "--color", "never"]
+extension = "rs"
+environment = { RUSTUP_AUTO_INSTALL = "0" }
+project_value = { filename = "Cargo.toml", section = "package", key = "edition", default = "2015", inherit = "workspace", inherited_path = ["workspace", "package", "edition"], argument = "--edition={}" }
+
+[formatters.prettier]
+executable = "prettier"
+args = ["--stdin-filepath", "{filename}"]
+script = { executable = "node", args = ["{entry:node_modules/prettier/bin/prettier.cjs}"] }
+
+[formatters.ruff]
+executable = "ruff"
+args = ["format", "--stdin-filename", "{filename}", "-"]
+
+[formatters.gofmt]
+executable = "gofmt"
+args = []
+
+[formatters.google-java-format]
+executable = "google-java-format"
+args = ["-"]
+
+[formatters.csharpier]
+executable = "csharpier"
+args = ["format"]
+
+[formatters.ktlint]
+executable = "ktlint"
+args = ["--log-level=none", "--format", "--stdin", "--stdin-path", "{filename}"]
+
+[formatters.rubyfmt]
+executable = "rubyfmt"
+args = []
+
+[formatters.phpcbf]
+executable = "phpcbf"
+args = ["-q", "--no-colors", "--stdin-path={filename}", "-"]
+
+# Defaults for executable settings and save-before-run calls from older bundles.
+[windows_search]
+git = { directories = ["Git/cmd", "Programs/Git/cmd"] }
+
+[repository]
+marker = ".git"
+missing_marker = "Repository root has no Git metadata"
+save_failure = "保存未完成，Git 操作未执行："
+
+# Exact historical identities only. New declarations never inherit these defaults.
+[archive.rust]
+name = "Rust"
+versions = "<=0.3.6"
+formatter = "rustfmt"
+servers = ["rust-analyzer"]
+
+[archive.vue]
+name = "Vue"
+versions = "<=0.2.5"
+formatter = "prettier"
+servers = ["vue"]
+
+[archive.typescript]
+name = "TypeScript"
+versions = "<0.1.5"
+formatter = "prettier"
+servers = ["typescript"]
+
+[archive.javascript]
+name = "JavaScript"
+versions = "<0.1.5"
+formatter = "prettier"
+servers = ["typescript"]
+
+[archive.jsx-tsx]
+name = "JSX / TSX"
+versions = "<0.1.5"
+formatter = "prettier"
+servers = ["typescript"]
+
+[archive.angular]
+name = "Angular Templates"
+versions = "<0.1.5"
+formatter = "prettier"
+servers = ["angular"]
+
+[archive.astro]
+name = "Astro"
+versions = "<0.1.5"
+formatter = "prettier"
+servers = ["astro"]
+
+[archive.svelte]
+name = "Svelte"
+versions = "<0.1.5"
+formatter = "prettier"
+servers = ["svelte"]
+
+[archive.php]
+name = "PHP"
+versions = "<0.1.5"
+formatter = "phpcbf"
+servers = ["php"]
+
+[archive.java]
+name = "Java"
+versions = "<0.1.5"
+formatter = "google-java-format"
+servers = ["java"]
+
+[archive.kotlin]
+name = "Kotlin"
+versions = "<0.1.5"
+formatter = "ktlint"
+servers = ["kotlin"]
+
+[archive.python]
+name = "Python"
+versions = "<0.1.6"
+formatter = "ruff"
+servers = ["python"]
+
+[archive.ruby]
+name = "Ruby"
+versions = "<0.1.5"
+formatter = "rubyfmt"
+servers = ["ruby"]
+
+[archive.go]
+name = "Go"
+versions = "<0.1.5"
+formatter = "gofmt"
+servers = ["go"]
+
+[archive.html]
+name = "HTML"
+versions = "<0.1.5"
+formatter = "prettier"
+servers = ["html"]
+
+[archive.css]
+name = "CSS"
+versions = "<0.1.5"
+formatter = "prettier"
+servers = ["css"]
+
+[archive.csharp]
+name = "C#"
+versions = "<0.1.5"
+formatter = "csharpier"
+servers = ["csharp"]
+
+[archive.git]
+name = "Git"
+versions = "<=0.1.48"
+tool = "git-helper"
+search = "git"
+capture = { inputs = ["/new/text","/old/text"], skip = ["/new/binary","/old/binary"], handle = "comparison", runs = "change_runs" }
+
+[archive.sql]
+name = "SQL"
+versions = "<0.2.0"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-clickhouse","sql-databricks","sql-db2","sql-duckdb","sql-bigquery","sql-h2","sql-mariadb","sql-mysql","sql-oracle","sql-postgres","sql-snowflake","sql-sqlite","sql-tsql"]
+
+[archive.access-sql]
+name = "Access SQL"
+versions = "<=0.1.2"
+offline = "sqlformat"
+query = "sql"
+
+[archive.clickhouse]
+name = "ClickHouse SQL"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-clickhouse"]
+
+[archive.databricks-sql]
+name = "Databricks SQL"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-databricks"]
+
+[archive.db2]
+name = "Db2 SQL"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-db2"]
+
+[archive.duckdb]
+name = "DuckDB"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-duckdb"]
+
+[archive.googlesql]
+name = "GoogleSQL"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-bigquery"]
+
+[archive.h2]
+name = "H2"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-h2"]
+
+[archive.mariadb]
+name = "MariaDB"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-mariadb"]
+
+[archive.mysql]
+name = "MySQL"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-mysql"]
+
+[archive.oracle-sql]
+name = "Oracle SQL"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-oracle"]
+
+[archive.postgresql]
+name = "PostgreSQL"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-postgres"]
+
+[archive.snowflake]
+name = "Snowflake SQL"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-snowflake"]
+
+[archive.sqlite]
+name = "SQLite"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-sqlite"]
+
+[archive.tsql]
+name = "T-SQL"
+versions = "<=0.2.4"
+offline = "sqlformat"
+query = "sql"
+servers = ["sql-tsql"]

@@ -2,11 +2,11 @@
 
 use super::*;
 use crate::grid::workspace::layout::Focus;
-use nanobug::plugins::session::{ActiveSqlDialect, LanguageServerPhase};
+use nanobug::plugins::session::{ActiveProfile, LanguageServerPhase};
 
 /// Deduplicate text overlays by shared buffer, but retain each image pane's opening identity.
 fn snapshot_identity(document: &nanobug::document::Document) -> (bool, u64) {
-    if document.is_image() {
+    if document.is_file_surface() {
         (true, document.opening)
     } else {
         (false, document.buffer_number())
@@ -21,14 +21,14 @@ impl Workspace {
     pub(in crate::grid::workspace) fn plugin_file_subscriptions(&self) -> std::collections::BTreeMap<nanobug::plugins::session::Key, nanobug::plugins::session::FileSubscriptions> {
         self.plugins.view.file_subscriptions.clone()
     }
-    /// Resolve the SQL selection only while it belongs to the visible editor buffer.
-    pub(in crate::grid::workspace) fn active_sql_dialect(&self) -> Option<&ActiveSqlDialect> {
+    /// Resolve the profile selection only while it belongs to the visible editor buffer.
+    pub(in crate::grid::workspace) fn active_language_profile(&self) -> Option<&ActiveProfile> {
         let project = self.projects.active_project()?;
         if project.hidden_pane == Some(Focus::Editor) || project.focus != Focus::Editor {
             return None;
         }
         let document = &project.editor.vim().doc;
-        let selection = self.plugins.view.sql_dialects.get(&project.plugin_scope)?;
+        let selection = self.plugins.view.active_profiles.get(&project.plugin_scope)?;
         selection
             .matches(document.opening, document.path.as_deref())
             .then_some(selection)
@@ -37,7 +37,7 @@ impl Workspace {
     /// Return the server phase for the visible document or its open project.
     pub(in crate::grid::workspace) fn active_language_server_status(
         &self,
-    ) -> Option<(&'static str, LanguageServerPhase)> {
+    ) -> Option<(&str, LanguageServerPhase)> {
         let project = self.projects.active_project()?;
         if project.hidden_pane == Some(Focus::Editor) {
             return None;
@@ -56,7 +56,7 @@ impl Workspace {
                     && document.opening == *opening
                     && document.path.as_ref() == Some(path)
             })
-            .then_some((status.name, status.phase))
+            .then_some((status.name.as_str(), status.phase))
     }
 
     /// Drop retired atlas entries only after this frame replaces the one that could use them.
@@ -118,12 +118,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(options) = self.plugins.options.take() else {
+        if self.plugins.options.is_none() {
             return;
-        };
+        }
         let view = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = view.update(cx, |workspace, cx| {
+                // File admission still needs the profile until a live Session replaces it.
+                let Some(options) = workspace.plugins.options.take() else {
+                    return;
+                };
                 if let Some(trace) = &workspace.plugins.trace {
                     trace.mark("core_ready", serde_json::json!({ "editable": workspace.projects.active_project().is_some() }));
                 }
@@ -143,20 +147,28 @@ impl Workspace {
                                 view.update(cx, |workspace, cx| {
                                     let previous_view = Arc::clone(&workspace.plugins.view);
                                     let previous_native_panel = workspace.plugins.surface.native().is_some();
-                                    let previous_dialect = workspace.active_sql_dialect().cloned();
-                                    workspace.plugins.update_view();
+                                    let previous_profile = workspace.active_language_profile().cloned();
+                                    workspace.plugins.update_view(&workspace.input_mappings);
+                                    if previous_view.project_trust != workspace.plugins.view.project_trust {
+                                        workspace.project_trust_changed(cx);
+                                    }
                                     workspace.maybe_prompt_project_trust(window, cx);
                                     workspace.prepare_repository_tools(&previous_view);
                                     workspace.process_plugin_workspace_requests(&previous_view,window,cx);
                                     workspace.publish_plugin_ui(window, cx);
                                     let restored_surface = workspace.reattach_project_surface();
-                                    let dialect_changed = previous_dialect.as_ref() != workspace.active_sql_dialect();
+                                    let profile_changed = previous_profile.as_ref() != workspace.active_language_profile();
                                     let loading_changed = previous_view.language_server_loading != workspace.plugins.view.language_server_loading;
-                                    let previews_changed = previous_view.file_previews.len() != workspace.plugins.view.file_previews.len()
+                                    let previews_changed = previous_view.preview_providers.len()!=workspace.plugins.view.preview_providers.len()
+                                        || workspace.plugins.view.preview_providers.iter().any(|(key,p)|previous_view.preview_providers.get(key).is_none_or(|q|!Arc::ptr_eq(p,q)))
+                                        || previous_view.file_previews.len() != workspace.plugins.view.file_previews.len()
                                         || workspace.plugins.view.file_previews.iter().any(|(id, preview)| {
                                             previous_view.file_previews.get(id).is_none_or(|old| !Arc::ptr_eq(old, preview))
                                         });
-                                    if dialect_changed {
+                                    if profile_changed {
+                                        if let Some(message) = workspace.active_language_profile().and_then(|s| s.directory_warning.clone()) {
+                                            workspace.warn_file_change(message.to_string(), window, cx);
+                                        }
                                         workspace.dismiss_completion(cx);
                                         if workspace.plugins.language.as_ref().is_some_and(|results| results.is_completion()) {
                                             workspace.plugins.language = None;
@@ -191,7 +203,7 @@ impl Workspace {
                                         workspace.repaint([nanobug::animation::scroll::ScrollInput::Advance; 3], window, cx);
                                     } else {
                                         workspace.sync_plugin_projects();
-                                        if dialect_changed {
+                                        if profile_changed {
                                             workspace.refresh_footer(cx);
                                             cx.notify();
                                         }
@@ -388,12 +400,12 @@ impl Workspace {
                             .any(|snapshot| snapshot.opening == *opening)
                 })
         });
-        let dialects = self
+        let overrides = self
             .projects
             .ordered()
             .filter_map(|project| {
-                let dialect = project.editor.buffer().sql_dialect()?;
-                Some((project.plugin_scope, dialect.to_owned()))
+                let profile = project.editor.buffer().language_profile()?;
+                Some((project.plugin_scope, profile))
             })
             .collect();
         let filetypes = self
@@ -411,7 +423,7 @@ impl Workspace {
             .collect();
         if self.plugins.active != active
             || self.plugins.projects != projects
-            || self.plugins.sql_dialects != dialects
+            || self.plugins.profile_overrides != overrides
             || self.plugins.document_filetypes != filetypes
             || self.plugins.document_saves != saves
             || self.plugins.visible_syntax != visible_syntax
@@ -428,7 +440,7 @@ impl Workspace {
             }
             self.plugins.active = active;
             self.plugins.projects = projects;
-            self.plugins.sql_dialects = dialects;
+            self.plugins.profile_overrides = overrides;
             self.plugins.document_filetypes = filetypes;
             self.plugins.document_saves = saves;
             self.plugins.visible_syntax = visible_syntax;
@@ -439,7 +451,7 @@ impl Workspace {
                 .sync_documents(
                     active,
                     self.plugins.projects.clone(),
-                    self.plugins.sql_dialects.clone(),
+                    self.plugins.profile_overrides.clone(),
                     self.plugins.document_filetypes.clone(),
                     self.plugins.visible_syntax.clone(),
                     self.plugins.document_saves.clone(),

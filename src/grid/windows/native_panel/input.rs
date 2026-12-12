@@ -104,11 +104,9 @@ impl NativePanel {
         if self.context_open() { return self.context_key(&token, spacing, now); }
         if self.menu_open() {
             let menu = self.frame.menu.as_ref().unwrap();
-            if let Some(item) = menu
-                .items
-                .iter()
-                .find(|item| !item.disabled && BorrowedMnemonic::parse(&item.label).matches(&token))
-            {
+            if let Some(item) = menu.items.iter().find(|item| {
+                !item.disabled && GridShortcut::localized_button(&item.label).matches(&token)
+            }) {
                 let effect = Effect::Action {
                     pane: "@menu".into(),
                     action: item.action.clone(),

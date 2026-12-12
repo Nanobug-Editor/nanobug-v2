@@ -19,6 +19,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.flush_plugin_open_files(window, cx);
+        self.prepare_market_preview(window, cx);
+        self.sync_readme_syntax(window, cx);
         self.flush_file_history_actions(window, cx);
         self.flush_file_conflict_actions(window, cx);
         self.sync_native_plugin_panel();

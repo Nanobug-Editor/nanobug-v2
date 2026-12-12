@@ -231,7 +231,7 @@ impl Highlights {
     pub(super) fn syntax_styles(&self) -> Arc<[Option<HighlightStyle>]> {
         self.syntax
             .get_or_init(|| {
-                SyntaxKind::ALL
+                crate::syntax::registry::indexed_roles()
                     .iter()
                     .map(|kind| {
                         let modifier = matches!(
@@ -1012,7 +1012,11 @@ mod tests {
             run(&mut vim, &mut register, "hi default link Task Relative");
         }
         run(&mut vim, &mut register, "verbose highlight Relative");
-        assert!(vim.message.contains("theme.vim line 12"), "{}", vim.message);
+        let origin = crate::i18n::format(
+            "vim_verbose.last_set",
+            &[("file", &"theme.vim"), ("line", &12)],
+        );
+        assert!(vim.message.contains(&origin), "{}", vim.message);
         let initial = mappings.highlight_style("Task").unwrap();
         assert!(initial.attributes.undercurl);
         assert_eq!(initial.special, Some(0xff91a4));

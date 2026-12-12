@@ -6,7 +6,6 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde_json::{Value, json};
 
 use crate::ui::theme::{syntax_example, syntax_section};
-use nanobug_plugin_sdk::language::SyntaxKind;
 const UNDERLINES: &[(&str, &str)] = &[
     ("none", "settings_core.none"),
     ("underline", "settings_core.single"),
@@ -24,7 +23,7 @@ const DECORATIONS: &[(&str, &str)] = &[
 
 impl Workspace {
     pub(in crate::grid::workspace::settings) fn highlight_settings_pages(&self) -> Vec<Page> {
-        SyntaxKind::ALL
+        nanobug::syntax::registry::roles()
             .iter()
             .map(|&kind| {
                 let group = kind.group();
@@ -98,7 +97,7 @@ impl Workspace {
         changes: &[(String, Value)],
     ) -> Result<()> {
         ensure!(
-            SyntaxKind::ALL.iter().any(|k| k.group() == group),
+            nanobug::syntax::registry::roles().iter().any(|k| k.group() == group),
             "Unknown syntax group {group}"
         );
         let mut a = self

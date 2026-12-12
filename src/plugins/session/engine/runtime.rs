@@ -44,8 +44,8 @@ pub(super) type Signature = (
 pub(super) struct Call {
     pub(super) instance: Instance,
     pub(super) version: Version,
-    /// Unified SQL route at dispatch, even when its text version remains unchanged.
-    pub(super) sql_generation: Option<u64>,
+    /// Profile route at dispatch, even when its text version remains unchanged.
+    pub(super) profile_generation: Option<u64>,
     pub(super) documents: Vec<(u64, u64)>,
     /// Save destination for a format event, captured before entering the guest.
     pub(super) format_path: Option<PathBuf>,
@@ -175,7 +175,7 @@ pub(super) struct Runtime {
     pub(super) service_requests: u64,
     pub(super) errors: u64,
     pub(super) last_ms: u64,
-    pub(super) last_worker_timing: Option<nanobug_plugin_sdk::WorkerTiming>,
+    pub(super) last_worker_timing: Option<nanobug_plugin_wire::WorkerTiming>,
     pub(super) memory: MemoryProtection,
 }
 
@@ -194,8 +194,8 @@ pub(super) struct Runtimes {
     pub(super) runtimes: BTreeMap<String, Runtime>,
     /// Modules selected by the current projects, permissions and activation rules.
     pub(super) wanted: BTreeMap<Key, Module>,
-    /// Unified SQL installations allowed to publish features after any legacy handoff.
-    pub(super) sql_owners: BTreeMap<u64, String>,
+    /// Profile installations allowed to publish features after any legacy handoff.
+    pub(super) profile_owners: BTreeSet<(u64, String)>,
 }
 
 impl Engine {
@@ -205,26 +205,33 @@ impl Engine {
         let mut wanted = BTreeMap::new();
         let mut states = BTreeMap::new();
         let mut rule_warnings = BTreeMap::new();
-        let mut unified_sql: BTreeMap<_, _> = self
-            .projects
-            .values()
-            .filter_map(|project| self.unified_sql(project).map(|route| (project.id, route)))
-            .collect();
-        let sql_providers: BTreeMap<_, _> = self
-            .projects
-            .values()
-            .filter_map(|project| {
-                let path = project.document.as_ref()?.path.as_deref()?;
-                sql_dialect::is_generic_sql(path)
-                    .then(|| (project.id, self.sql_provider(project.id).map(str::to_owned)))
-            })
-            .collect();
+        if self.profiles.sync(&self.records, &self.projects) {
+            self.view.profile_definitions = self.profiles.families.iter()
+                .map(|(id, f)| (id.clone(), f.definition.clone())).collect();
+            self.changed = true;
+        }
+        let mut routes = BTreeMap::new();
+        let mut providers = BTreeMap::new();
+        for project in self.projects.values() {
+            for (owner, family) in &self.profiles.families {
+                let key = (project.id, owner.clone());
+                if project.document.as_ref().and_then(|d| d.path.as_deref())
+                    .is_some_and(|p| family.definition.shared_path(p)) {
+                    providers.insert(key.clone(), self.previous_provider(project.id, family).map(str::to_owned));
+                }
+                if let Some(route) = self.profile_route(project, family) {
+                    routes.insert(key, route);
+                }
+            }
+        }
         for (namespace, record) in &self.records {
             let manifest = &record.release.manifest;
             let compatible = self.store.compatibility().check(manifest);
             for project in self.projects.values() {
-                let unified = unified_sql.get(&project.id);
-                let project_dialect = self.sql_dialects.project_preference(project.id);
+                let family = self.profiles.family(&manifest.id);
+                let family_key = family.map(|f| (project.id, f.owner.clone()));
+                let unified = family_key.as_ref().and_then(|k| routes.get(k));
+                let project_profile = family.and_then(|f| f.project_preference(project.id));
                 let active_filetype = project.document.as_ref().and_then(|doc| {
                     self.document_filetypes
                         .get(&(project.id, doc.opening))
@@ -235,12 +242,12 @@ impl Engine {
                     .as_ref()
                     .and_then(|doc| doc.path.as_deref());
                 for module in &manifest.modules {
-                    let dialect_module = sql_dialect::is_dialect_module(&manifest.id, module);
-                    let unified_module = manifest.id == nanobug_plugin_sdk::sql::PACKAGE_ID;
-                    // Evaluate only the explicitly selected SQL server before an SQL file is opened.
-                    let project_sql_server = dialect_module
+                    let previous_module = family.is_some_and(|f| f.previous_module(manifest, module));
+                    let unified_module = family.is_some_and(|f| f.owner == manifest.id);
+                    // Only prelaunch the server associated with an explicit project preference.
+                    let prelaunch = previous_module
                         && module.language_server.is_some()
-                        && project_dialect == Some(manifest.id.as_str());
+                        && project_profile == Some(manifest.id.as_str());
                     let key = Key {
                         namespace: namespace.clone(),
                         instance: Instance {
@@ -258,11 +265,10 @@ impl Engine {
                         })
                     {
                         (false, State::Unmatched)
-                    } else if dialect_module
+                    } else if previous_module
                         && ((!module.accepts_filetype(path, active_filetype)
-                            && !project_sql_server)
-                            || sql_providers
-                                .get(&project.id)
+                            && !prelaunch)
+                            || family_key.as_ref().and_then(|k| providers.get(k))
                                 .is_some_and(|selected| selected.as_ref() != Some(namespace)))
                     {
                         (false, State::Unmatched)
@@ -287,10 +293,10 @@ impl Engine {
                                 source,
                                 &record.grants,
                                 &record.rule_paths,
-                                if dialect_module
-                                    || unified_module && project_dialect == Some(module.id.as_str())
+                                if previous_module
+                                    || unified_module && project_profile == Some(module.id.as_str())
                                 {
-                                    project_dialect
+                                    project_profile
                                 } else {
                                     None
                                 },
@@ -319,17 +325,15 @@ impl Engine {
             }
         }
         self.rules.retain(&rules);
-        self.activate_unified_sql(&mut unified_sql, &wanted);
+        self.activate_profile_route(&mut routes, &wanted);
         for (key, state) in &mut states {
             if *state != State::Disabled
-                && unified_sql
-                    .get(&key.instance.project)
-                    .is_some_and(|route| route.active)
                 && self.records.get(&key.namespace).is_some_and(|record| {
                     let manifest = &record.release.manifest;
                     manifest.modules.iter().any(|module| {
                         module.id == key.instance.module
-                            && sql_dialect::is_dialect_module(&manifest.id, module)
+                            && self.profiles.family(&manifest.id).is_some_and(|f| f.previous_module(manifest, module)
+                                && routes.get(&(key.instance.project, f.owner.clone())).is_some_and(|r| r.active))
                     })
                 })
             {
@@ -338,7 +342,7 @@ impl Engine {
                 *state = State::Unmatched;
             }
         }
-        self.publish_sql_selections(unified_sql);
+        self.publish_profiles(routes);
         for key in self
             .lifecycle
             .wanted
@@ -462,7 +466,7 @@ impl Engine {
             } else {
                 State::Starting
             };
-            let state = if state == State::Ready && !self.sql_dispatch_allowed(key) {
+            let state = if state == State::Ready && !self.profile_dispatch_allowed(key) {
                 State::Starting
             } else {
                 state
@@ -610,24 +614,24 @@ impl Engine {
         }
         let record = self.records.get(namespace);
         let disabled = !self.enabled || record.is_none_or(|record| !record.enabled);
-        // Dedicated dialect packages release idle workers rather than keeping one per SQL choice.
-        let sql_only = record.is_some_and(|record| {
+        // Release idle workers of packages superseded by profile modules.
+        let previous_only = record.is_some_and(|record| {
             let manifest = &record.release.manifest;
             !manifest.modules.is_empty()
                 && manifest
                     .modules
                     .iter()
-                    .all(|module| sql_dialect::is_dialect_module(&manifest.id, module))
+                    .all(|module| self.profiles.family(&manifest.id).is_some_and(|f| f.previous_module(manifest, module)))
         });
         let closing = runtime
             .instances
             .keys()
             .filter_map(|instance| {
-                let inactive_dialect = sql_only
+                let inactive_profile = previous_only
                     && !self.lifecycle.wanted.keys().any(|key| {
                         key.namespace == namespace && key.instance.project == instance.project
                     });
-                (disabled || inactive_dialect || !self.projects.contains_key(&instance.project))
+                (disabled || inactive_profile || !self.projects.contains_key(&instance.project))
                     .then_some(instance.project)
             })
             .collect::<BTreeSet<_>>();
@@ -658,7 +662,7 @@ impl Engine {
                             module: String::new(),
                         },
                         version: None,
-                        sql_generation: None,
+                        profile_generation: None,
                         documents: Vec::new(),
                         format_path: None,
                         deadline: now + PREPARE_TIMEOUT,
@@ -770,7 +774,7 @@ impl Engine {
             let mut current =
                 signature(&input, self.config.settings_revision(key.instance.project));
             let version = document.map(|doc| (doc.opening, doc.revision));
-            let sql_generation = self.sql_generation(&key);
+            let profile_generation = self.profile_generation(&key);
             current.0 = version;
             let observed = refresh_observed(live.last.as_ref(), current, &input.event);
             let pending_document = if refreshed_document {
@@ -818,7 +822,7 @@ impl Engine {
                     Call {
                         instance: key.instance,
                         version,
-                        sql_generation,
+                        profile_generation,
                         documents: Vec::new(),
                         format_path: None,
                         deadline: now + PREPARE_TIMEOUT,

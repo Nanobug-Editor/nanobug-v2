@@ -1,11 +1,8 @@
 //! Exercise accumulated Git topology rows with the real guest and unchanged runtime fuel budgets.
 
 use anyhow::{Context, Result, bail, ensure};
-use nanobug_plugin_sdk::{
-    Input, Instance, Output, PluginEvent, Reply, Request, Service, ServiceResult, WIRE,
-    panel::{Content, ListSnapshotCache, Panel},
-    receive, send,
-};
+use nanobug_plugin_wire::{Reply, Request, WIRE, receive, send};
+use nanobug_plugin_sdk::{Input, Instance, Output, PluginEvent, Service, ServiceResult, panel::{Content, ListSnapshotCache, Panel}};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -302,7 +299,8 @@ fn input(event: PluginEvent) -> Input {
         event,
         document: None,
         document_filetype: None,
-        document_sql_dialect: None,
+        document_profile: None,
+        legacy_fields: Default::default(),
         ui_state_enabled: false,
         ui_state: None,
         file_changes_contract: None,

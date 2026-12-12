@@ -239,8 +239,10 @@ pub(crate) struct Workspace {
     inactive_editor_panels: Vec<frames::EditorPanePanels>,
     /// UI-thread text and image layout for the last rendered Markdown document.
     markdown_cache: MarkdownCache,
-    /// Image rasters referenced by the last frame, retired after its native atlas users finish.
-    image_rasters: Vec<std::sync::Arc<gpui::RenderImage>>,
+    /// Visible guest workers. Dropping the final lease retires the process off-thread.
+    surface_leases:Vec<super::windows::editor::file_surface::Lease>,
+    /// Textures referenced by the last frame, retired after native atlas users finish.
+    surface_rasters: Vec<std::sync::Arc<gpui::RenderImage>>,
     /// Hover and click state for the preview links painted in this window.
     markdown_pointer: pointer::MarkdownPointer,
     /// One label painted above both panes when the selected name overflows Explorer.
@@ -473,7 +475,8 @@ impl Workspace {
             footer_panel: cx.new(|_| Panel::new(metrics)),
             inactive_editor_panels: Vec::new(),
             markdown_cache: MarkdownCache::default(),
-            image_rasters: Vec::new(),
+            surface_leases:Vec::new(),
+            surface_rasters: Vec::new(),
             markdown_pointer: pointer::MarkdownPointer::default(),
             tree_name_preview: cx.new(|_| Panel::new(metrics)),
             tree_name_preview_rect: None,

@@ -9,6 +9,7 @@ pub mod file_operations;
 pub mod package;
 mod pipe;
 pub mod preview;
+pub mod profiles;
 mod project_settings;
 mod query;
 mod safe_path;

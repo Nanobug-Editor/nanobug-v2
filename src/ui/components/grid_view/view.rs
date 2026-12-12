@@ -56,11 +56,6 @@ impl GridView {
         self.viewport.y_mut()
     }
 
-    /// Update both independent axes in horizontal/vertical order.
-    pub(crate) fn axes_mut(&mut self) -> [&mut GridScroll; 2] {
-        self.viewport.axes_mut()
-    }
-
     /// Whether this view requires another workspace animation frame.
     pub(crate) fn is_active(&self) -> bool {
         self.viewport.is_active()

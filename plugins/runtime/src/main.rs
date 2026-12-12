@@ -4,7 +4,7 @@ mod rules;
 mod syntax;
 mod wasm;
 
-use nanobug_plugin_sdk::{ErrorKind, Reply, WIRE, send};
+use nanobug_plugin_wire::{ErrorKind, Reply, WIRE, send};
 use std::{
     io::{self, BufReader},
     sync::{Arc, Mutex},
@@ -38,6 +38,16 @@ fn main() -> anyhow::Result<()> {
     let input = BufReader::new(io::stdin().lock());
     let output = Output::default();
     match role.as_deref().and_then(|value| value.to_str()) {
+        Some("preview") => {
+            let wasm = std::path::PathBuf::from(args.next().ok_or_else(||anyhow::anyhow!("missing preview module"))?);
+            let engine = wasm::engine(args.next().map(std::path::PathBuf::from).as_deref())?;
+            wasm::preview::serve(&engine, &wasm, input, io::stdout().lock())
+        }
+        Some("language-adapter") => {
+            let engine = wasm::engine(args.next().map(std::path::PathBuf::from).as_deref())?;
+            output.send(Reply::Hello { wire: WIRE })?;
+            wasm::adapt::serve(input, output, engine)
+        }
         Some("wasm") => {
             let engine = wasm::engine(args.next().map(std::path::PathBuf::from).as_deref())?;
             output.send(Reply::Hello { wire: WIRE })?;

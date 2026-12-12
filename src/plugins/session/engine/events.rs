@@ -42,7 +42,7 @@ pub(super) enum ResultEvent {
     Syntax(Key, u64, Version, ServiceResult),
     BuiltinSyntax(builtin_syntax::Stamp, Option<super::super::DocumentSyntax>),
     LanguageService(language::Pending, Result<serde_json::Value, String>),
-    Analyzer(Key, u64, tools::rust_analyzer::Event),
+    Analyzer(Key, u64, tools::lsp::Event),
     Tool(Key, u64, ServiceResult),
     Comparison(Key, u64, u64, ServiceResult, Option<Arc<crate::comparison_service::Captured>>),
     BackgroundToolStarted(

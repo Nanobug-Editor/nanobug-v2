@@ -1,6 +1,6 @@
 //! Open an offscreen native Workspace for tests using Windows DirectWrite and DirectX.
 
-use super::Workspace;
+use super::{Workspace, plugins::TrustPrompt, projects::WorkspaceTabs};
 use crate::ui::icons::IconCache;
 use anyhow::{Context as _, Result};
 use gpui::{
@@ -9,6 +9,35 @@ use gpui::{
 use nanobug::plugins::session::Options;
 use std::{borrow::Cow, cell::RefCell, path::PathBuf, rc::Rc};
 
+/// Install the actual externally built guest into this test's isolated ordinary profile.
+pub(super) fn preview_profile(root: &std::path::Path) -> Result<Options> {
+    let options = Options::take(
+        &mut vec![
+            "--plugin-profile".into(),
+            root.join("profile").into_os_string(),
+        ],
+        root,
+    )?;
+    let store = options.clone().store()?;
+    let archive = std::env::var_os("NANOBUG_IMAGE_PLUGIN_ZIP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../nanobug-image-plugin/dist/nanobug-image-plugin.zip")
+        });
+    let package = store.prepare(&archive)?;
+    let grants = package.release.manifest.permissions.clone();
+    store.install(package, &grants)?;
+    Ok(options)
+}
+
+/// Most fixtures start in an existing tab. Keep native tool requests and permissions intact.
+fn existing_project(project: PathBuf) -> WorkspaceTabs {
+    let mut tabs = WorkspaceTabs::new(vec![project]);
+    tabs.active_mut().trust_prompt = TrustPrompt::OnRequest;
+    tabs
+}
+
 /// Let real workspace callbacks run while a native assertion waits on the UI thread.
 pub(super) fn run_async(
     project: PathBuf,
@@ -16,7 +45,7 @@ pub(super) fn run_async(
     initialize: impl FnOnce(&mut Workspace) + 'static,
     test: impl AsyncFnOnce(WindowHandle<Workspace>, &mut AsyncApp) -> Result<()> + 'static,
 ) -> Result<()> {
-    run_async_with_visibility(project, options, initialize, test, false)
+    run_async_with_tabs(existing_project(project), options, false, initialize, test)
 }
 
 /// Let Windows deliver real client geometry for tests that assert painted positions.
@@ -26,16 +55,16 @@ pub(super) fn run_async_visible(
     initialize: impl FnOnce(&mut Workspace) + 'static,
     test: impl AsyncFnOnce(WindowHandle<Workspace>, &mut AsyncApp) -> Result<()> + 'static,
 ) -> Result<()> {
-    run_async_with_visibility(project, options, initialize, test, true)
+    run_async_with_tabs(existing_project(project), options, true, initialize, test)
 }
 
-/// Build the same native workspace with an optionally visible, unfocused window.
-fn run_async_with_visibility(
-    project: PathBuf,
+/// Exercise the actual startup path for a start page, fresh directory, or multiple tabs.
+pub(super) fn run_async_with_tabs(
+    tabs: WorkspaceTabs,
     options: Options,
+    show: bool,
     initialize: impl FnOnce(&mut Workspace) + 'static,
     test: impl AsyncFnOnce(WindowHandle<Workspace>, &mut AsyncApp) -> Result<()> + 'static,
-    show: bool,
 ) -> Result<()> {
     use gpui::Platform;
 
@@ -74,7 +103,7 @@ fn run_async_with_visibility(
             move |window, cx| {
                 cx.new(|cx| {
                     let mut workspace = Workspace::new(
-                        super::projects::WorkspaceTabs::new(vec![project]),
+                        tabs,
                         glyphs,
                         Default::default(),
                         window,

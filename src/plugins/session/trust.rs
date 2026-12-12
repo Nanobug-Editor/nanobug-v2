@@ -6,8 +6,10 @@ use std::path::PathBuf;
 pub enum TrustChoice {
     /// Trust only the current project's physical root.
     Project,
-    /// Trust its physical parent and descendants; clear this project's explicit restriction.
+    /// Trust the physical parent and descendants, preserving every explicit project choice.
     ParentDirectory,
+    /// Clear this project's override and use its trusted containing directory.
+    InheritDirectory,
     /// Restrict this project even if a containing directory is trusted.
     Restricted,
     /// Remove the nearest containing trusted directory, leaving other explicit choices intact.
@@ -23,6 +25,10 @@ pub struct ProjectTrust {
     pub parent: Option<PathBuf>,
     /// Nearest trusted containing directory, also available when an exact restriction overrides it.
     pub trusted_directory: Option<PathBuf>,
+    /// An outer grant that would still apply after removing the nearest directory.
+    pub outer_directory: Option<PathBuf>,
+    /// An exact project choice takes precedence over all directory grants.
+    pub explicit: bool,
     /// Whether native tools and language servers may run for this project.
     pub trusted: bool,
     /// Whether a saved choice or directory rule already resolves the initial prompt.

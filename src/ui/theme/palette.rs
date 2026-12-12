@@ -111,7 +111,7 @@ impl ThemeComponent {
 }
 
 /// Optional color values indexed by retained role.
-const COLOR_COUNT: usize = FIELDS.len() + SyntaxKind::ALL.len();
+const COLOR_COUNT: usize = FIELDS.len() + SyntaxKind::ALL.len() + nanobug_plugin_sdk::language::extension::LIMIT;
 type Colors = [Option<u32>; COLOR_COUNT];
 
 /// The global colors and sparse component overrides for one theme.
@@ -142,7 +142,7 @@ pub(crate) fn syntax_color(kind: SyntaxKind) -> u32 {
         Constant => SYNTAX_CONSTANT,
         Comment => SYNTAX_COMMENT,
         Attribute => SYNTAX_ATTRIBUTE,
-        _ => ROLE_START + (((FIELDS.len() + kind as usize) as u32) << 8),
+        _ => ROLE_START + (((FIELDS.len() + kind.index()) as u32) << 8),
     }
 }
 
@@ -153,12 +153,13 @@ fn fallback_color(kind: SyntaxKind) -> u32 {
         return syntax_color(parent);
     }
     match kind {
-        Module | Tag | SqlTable | MarkupTable => SYNTAX_TYPE,
+        Extension(_) => nanobug::syntax::registry::fallback(kind).map(syntax_color).unwrap_or(TEXT),
+        Module | Tag | MarkupTable => SYNTAX_TYPE,
         MarkupHeading | Operator => SYNTAX_KEYWORD,
         MarkupLink | MarkupUrl => SYNTAX_FUNCTION,
         MarkupCode | MarkupCodeBlock => SYNTAX_STRING,
-        MarkupEmphasis | MarkupStrong | MarkupStrike | TagAttribute | CssSelector | CssProperty
-        | ConfigKey | SqlParameter | Lifetime | Label => SYNTAX_ATTRIBUTE,
+        MarkupEmphasis | MarkupStrong | MarkupStrike | TagAttribute
+        | ConfigKey | Lifetime | Label => SYNTAX_ATTRIBUTE,
         MarkupQuote => SYNTAX_COMMENT,
         MarkupMarker | MarkupList => SYNTAX_CONSTANT,
         _ => TEXT,
@@ -175,7 +176,7 @@ impl Palette {
             {
                 return value;
             }
-            let kind = SyntaxKind::ALL[index - FIELDS.len()];
+            let Some(kind) = SyntaxKind::at(index - FIELDS.len()) else {return self.global[Role::TEXT as usize].unwrap_or_default();};
             index = role_index(fallback_color(kind)).expect("built-in fallback color");
         }
     }
@@ -400,7 +401,7 @@ fn read_color(key: &str, value: &str) -> Result<(usize, u32)> {
         FIELDS.iter().enumerate().find(|(_, field)| field.0 == key)
     {
         (index, *digits)
-    } else if let Some(kind) = SyntaxKind::ALL.iter().find(|kind| kind.theme_key() == key) {
+    } else if let Some(kind) = nanobug::syntax::registry::indexed_roles().iter().find(|kind| kind.theme_key() == key) {
         (
             role_index(syntax_color(*kind)).expect("syntax color role"),
             6,

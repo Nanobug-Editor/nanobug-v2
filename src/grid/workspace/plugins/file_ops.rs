@@ -474,7 +474,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nanobug::plugins::session::Key;
+    use nanobug::{i18n, plugins::session::Key};
     use nanobug_plugin_sdk::Instance;
 
     #[test]
@@ -570,13 +570,21 @@ mod tests {
             .open(&source)?
             .set_times(fs::FileTimes::new().set_modified(modified))?;
         let profile = tempfile::tempdir()?;
+        let done = i18n::format(
+            "plugin_feedback.file_done",
+            &[("label", &plan.entries[0].label)],
+        );
+        let skipped = i18n::format(
+            "plugin_feedback.file_not_run",
+            &[("label", &plan.entries[2].label)],
+        );
         let (changes, status) = plan.execute(profile.path(), None);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].from, root.join("first.txt"));
         assert!(changes[0].to.is_none());
-        assert!(status[0].starts_with("Done"));
-        assert!(status[1].starts_with("Failed"));
-        assert!(status[2].starts_with("Not run"));
+        assert_eq!(status[0], done);
+        assert!(status[1].starts_with(i18n::text("plugin_feedback.file_failed")));
+        assert_eq!(status[2], skipped);
         assert_eq!(fs::read_to_string(root.join("first.txt"))?, "created");
         assert!(!root.join("last.txt").exists());
         assert_eq!(fs::read_to_string(&source)?, "edited");
@@ -612,7 +620,7 @@ mod tests {
         let profile = tempfile::tempdir()?;
         let (changes, status) = plan.execute(profile.path(), None);
         assert!(changes.is_empty());
-        assert!(status[0].starts_with("Failed"));
+        assert!(status[0].starts_with(i18n::text("plugin_feedback.file_failed")));
         assert_eq!(fs::read_to_string(from)?, "source text");
         assert_eq!(fs::read_to_string(to)?, "user's target");
         Ok(())
@@ -632,9 +640,13 @@ mod tests {
                 text: "planned".into(),
             }],
         )?;
+        let skipped = i18n::format(
+            "plugin_feedback.file_not_run",
+            &[("label", &plan.entries[0].label)],
+        );
         let (changes, report) = plan.execute(profile.path(), None);
         assert!(changes.is_empty());
-        assert!(report.iter().any(|line| line.starts_with("Not run")));
+        assert!(report.contains(&skipped));
         assert!(!root.join("new.txt").exists());
         Ok(())
     }

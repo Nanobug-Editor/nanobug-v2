@@ -53,15 +53,15 @@ impl Engine {
                     .is_some_and(|module| module.document_filetypes.contains(*filetype))
             })
             .map(str::to_owned);
-        let document_sql_dialect = filetype_document
+        let document_profile = filetype_document
             .filter(|_| {
-                record.release.manifest.id == nanobug_plugin_sdk::sql::PACKAGE_ID
+                self.profiles.families.contains_key(&record.release.manifest.id)
                     && record.grants.contains(&Permission::ReadDocument)
-                    && self.sql_dispatch_allowed(key)
+                    && self.profile_dispatch_allowed(key)
             })
-            .zip(self.view.sql_dialects.get(&project.id))
+            .zip(self.view.active_profiles.get(&project.id))
             .filter(|(snapshot, selection)| {
-                selection.matches(snapshot.opening, snapshot.path.as_deref())
+                selection.owner == record.release.manifest.id && selection.matches(snapshot.opening, snapshot.path.as_deref())
             })
             .map(|(_, selection)| selection.id.to_owned());
         let document = document.map(|snapshot| snapshot.as_ref().clone());
@@ -103,7 +103,8 @@ impl Engine {
             event,
             document,
             document_filetype,
-            document_sql_dialect,
+            legacy_fields: record.release.guest_fields(document_profile.as_deref()),
+            document_profile,
             settings,
             draft,
             viewport: self.layouts.get(key).copied(),
@@ -147,7 +148,7 @@ impl Engine {
     ) -> bool {
         let id = self.next();
         let allowed = !self.installation.busy(&key.namespace)
-            && self.sql_dispatch_allowed(&key)
+            && self.profile_dispatch_allowed(&key)
             && self.lifecycle.wanted.contains_key(&key)
             && (matches!(kind, CallKind::Service | CallKind::RejectedService | CallKind::Continued | CallKind::UserContinuation { .. } | CallKind::ReadContinuation { .. })
                 || !self.installation.ready_candidates.contains(&key.namespace));
@@ -185,7 +186,7 @@ impl Engine {
         let input = if kind == CallKind::UiControl {
             self.input_with_document(&key, event, false, None)
         } else { self.input(&key, event, kind == CallKind::User) };
-        let sql_generation = self.sql_generation(&key);
+        let profile_generation = self.profile_generation(&key);
         let send = || -> anyhow::Result<()> {
             anyhow::ensure!(
                 !closing,
@@ -266,7 +267,7 @@ impl Engine {
                 Call {
                     instance: key.instance.clone(),
                     version,
-                    sql_generation,
+                    profile_generation,
                     documents,
                     format_path,
                     deadline: Instant::now() + timeout,
@@ -503,7 +504,7 @@ impl Engine {
                 let valid = self.lifecycle.wanted.contains_key(&key)
                     && self.projects.contains_key(&call.instance.project)
                     && (call.version.is_none() || call.version == current)
-                    && call.sql_generation == self.sql_generation(&key)
+                    && call.profile_generation == self.profile_generation(&key)
                     && Instant::now() <= call.deadline;
                 if !valid || settings_reply && !settings_current {
                     if let Some(reply) = call.reply {

@@ -10,7 +10,7 @@
 
 结果为 `Prepared { sources, alignment: CompactComparison }`。`alignment.spans()` 存储连续行与占位区间，`alignment.rows(visible_range)` 只展开查询范围。`TextPresentation.row_spans` 是对应的 UI 表示，不与旧 `rows` 同时声明。折叠、行号、光标转移和滚动使用这份投影，滚动不重新计算差异。编辑本地文档后合并后台任务，旧版本结果不能发布或用于应用改动。
 
-原生工具通过 `Service::CaptureComparison` 返回完整来源。宿主在结果进入 WASM 前取走两份原文，返回授权句柄；插件用 `TextDocument.snapshot = Some(ComparisonSnapshot { handle, side })` 引用，`side = 0` 为新/左侧，`1` 为旧/右侧。正文保持空，快照只读。宿主按插件、项目和运行代际验证句柄；关闭或重载后的持久缓存必须重新获取授权。近期授权有容量上限，返回较早比较时应按原文件身份重新请求。
+原生工具通过 `Service::CaptureComparison` 返回完整来源。插件用 `pair_pointer` 指向工具响应中单独的 [CaptureInput](../../plugins/sdk/src/comparison/capture.rs) 对象，例如 `/sources` 指向 `{"left":"当前内容","right":"基准内容"}`。宿主只把这个值替换成 `CaptureResult { handle, runs }`。省略该值或设为 `null` 时不创建快照。其他字段、二进制内容处理、路径和版本语义归插件所有。插件用 `TextDocument.snapshot = Some(ComparisonSnapshot { handle, side })` 引用，`side = 0` 为新/左侧，`1` 为旧/右侧。正文保持空，快照只读。宿主按插件、项目和运行代际验证句柄。关闭或重载后的持久缓存必须重新获取授权。近期授权有容量上限，返回较早比较时应按原文件身份重新请求。
 
 当前完整比较限制为**每侧 64 MiB、200 万物理行**；超过上限返回错误并用所属窗口 GridToast 提示，不把截断结果当作完整差异。每个插件/项目最多保留 4 个近期授权，授权缓存原文字节预算为 192 MiB；此预算不代表进程总内存，仍显示的面板持有自己的共享引用。切换文件会取消原生采集；已进入差异算法的任务在返回后丢弃过期结果。三栏合并仍使用原有接口。
 

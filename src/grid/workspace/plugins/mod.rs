@@ -21,12 +21,13 @@ mod git_native_panel_test;
 #[cfg(all(test, windows))]
 mod file_sync_test;
 mod hover;
-mod image;
+mod file_surface;
 mod interaction;
 mod language;
 mod loading_hint;
 
 mod closing;
+mod manager_browser;
 mod manager_input;
 #[cfg(all(test, windows))]
 mod native_checkbox_tests;
@@ -48,6 +49,7 @@ mod navigation;
 #[cfg(all(test, windows))]
 mod native_notice_tests;
 mod native_syntax;
+mod readme_syntax;
 #[cfg(all(test, windows))]
 mod native_syntax_tests;
 mod outline;
@@ -61,7 +63,7 @@ mod rust_plugin_test;
 mod session_link;
 pub(super) mod settings_data;
 pub(super) mod shortcuts;
-mod sql_dialect;
+mod profiles;
 mod surface_link;
 mod syntax_selection;
 mod workflow;
@@ -72,7 +74,7 @@ mod trust_tests;
 use super::{Workspace, editor_close::CloseTarget};
 use crate::grid::windows::plugin_manager::{
     Detail, Input, ManagerView, ManagerWindow, Page, Presentation, Prompt, SEARCH_BUTTONS,
-    comparison, prompt_button_at, rows, secondary_description, secondary_list_entries,
+    comparison, prompt_button_at, rows, secondary_description,
 };
 use crate::grid::windows::plugin_surface::SurfaceSnapshot;
 use crate::{
@@ -99,6 +101,7 @@ use nanobug_plugin_sdk::{
 pub(super) use project_session::PluginWindowsSnapshot;
 use rows::{Row, Target};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+pub(super) use trust::TrustPrompt;
 use unicode_segmentation::UnicodeSegmentation;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -123,8 +126,6 @@ struct DraftClose {
 pub(super) struct PluginCoordinator {
     /// Unified project trust confirmation; plugin modules never own separate authorization prompts.
     trust_dialog: Option<trust::Dialog>,
-    /// Prevent pending asynchronous publications from reopening a dialog already answered this session.
-    trust_presented: std::collections::BTreeSet<u64>,
     /// One not-yet-dispatched user command waiting for the committed trust publication.
     trust_command: Option<trust::DeferredCommand>,
     pub(super) surface: SurfaceWindow,
@@ -142,6 +143,7 @@ pub(super) struct PluginCoordinator {
     loading_panel: Entity<Panel>,
     /// Retained plugin entries scroll independently of tabs and footer actions.
     pub(in crate::grid::workspace) list_panel: Entity<Panel>,
+    pub(in crate::grid::workspace) inspector_panel: Entity<Panel>,
     manager: ManagerWindow,
     /// Directory project whose navigation currently occupies the native plugin windows.
     project_windows_scope: Option<u64>,
@@ -159,10 +161,12 @@ pub(super) struct PluginCoordinator {
     visible_syntax: Vec<Arc<DocumentSnapshot>>,
     /// Independent requests for language colors in guest-owned historical text panes.
     native_syntax: native_syntax::State,
+    /// One syntax-only request for the currently visible plugin overview.
+    readme_syntax: readme_syntax::State,
     active: Option<u64>,
     projects: Vec<Project>,
-    /// SQL overrides in the last project snapshot sent to the supervisor.
-    sql_dialects: BTreeMap<u64, String>,
+    /// Profile overrides in the last project snapshot sent to the supervisor.
+    profile_overrides: BTreeMap<u64, String>,
     /// File type overrides in the last project snapshot sent to the supervisor.
     document_filetypes: nanobug::plugins::session::DocumentFiletypes,
     document_saves: nanobug::plugins::session::DocumentSaves,
@@ -210,7 +214,6 @@ impl PluginCoordinator {
     ) -> Self {
         Self {
             trust_dialog: None,
-            trust_presented: Default::default(),
             trust_command: None,
             surface: SurfaceWindow::default(),
             options,
@@ -223,6 +226,7 @@ impl PluginCoordinator {
             panel: cx.new(|_| Panel::new(metrics)),
             loading_panel: cx.new(|_| Panel::new(metrics)),
             list_panel: cx.new(|_| Panel::new(metrics)),
+            inspector_panel: cx.new(|_| Panel::new(metrics)),
             manager: ManagerWindow::default(),
             project_windows_scope: None,
             pending_project_surface: None,
@@ -233,9 +237,10 @@ impl PluginCoordinator {
             open_snapshots: BTreeMap::new(),
             visible_syntax: Vec::new(),
             native_syntax: native_syntax::State::default(),
+            readme_syntax: readme_syntax::State::default(),
             active: None,
             projects: Vec::new(),
-            sql_dialects: BTreeMap::new(),
+            profile_overrides: BTreeMap::new(),
             document_filetypes: Default::default(),
             document_saves: Default::default(),
             open: false,
@@ -309,15 +314,23 @@ impl PluginCoordinator {
         }
     }
 
-    fn update_view(&mut self) {
+    fn update_view(&mut self, mappings: &nanobug::vim::InputMappings) {
         let Some(session) = &self.session else {
             return;
         };
-        self.view = session.view();
+        let next=session.view();
+        if self.view.profile_definitions != next.profile_definitions {
+            mappings.set_profile_commands(next.profile_definitions.values().map(|p| p.command.clone()));
+        }
+        if next.installations_loaded && (!self.view.installations_loaded || !Arc::ptr_eq(&next.installed,&self.view.installed)) {
+            nanobug::plugins::preview::bind_extensions(&next.installed);
+        }
+        self.view=next;
         let review = self.view.review.as_ref().map(|review| review.token);
         if self.manager.review_token != review {
             self.manager.review_token = review;
             self.manager.review_page = 0;
+            self.manager.inspector.review = None;
         }
         if let Some(key) = &self.surface.key
             && let Some(surface) = self.view.surfaces.get(key)
@@ -353,6 +366,7 @@ impl PluginCoordinator {
         }
     }
 
+    #[cfg(test)]
     fn rows(&self) -> Vec<Row> {
         if self.has_operation_rows() {
             workflow::rows(self)
@@ -396,6 +410,7 @@ impl PluginCoordinator {
     /// Publish immutable package facts; native text layout contributes only its byte count.
     fn row_context(&self) -> rows::RowContext<'_> {
         rows::RowContext {
+            module_text: None,
             manager: &self.manager,
             view: &self.view,
             active: self.active,

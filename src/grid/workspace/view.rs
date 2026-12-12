@@ -648,21 +648,24 @@ impl Render for Workspace {
         } else {
             Vec::new()
         };
-        let mut image_previews = if self.file_picker.is_none() && !native_panel {
-            self.prepare_image_previews(window, cx)
+        let file_surfaces = if self.file_picker.is_none() && !native_panel {
+            self.prepare_file_surfaces(window, cx)
         } else if native_panel && self.file_picker.is_none() {
-            let metrics=self.metrics;let now=self.scroll_epoch.elapsed().as_secs_f64();
-            self.native_overlay_mut().map(|panel|panel.image_scenes(metrics,now,window.scale_factor(),cx)).unwrap_or_default()
+            let metrics = self.metrics;
+            let now = self.scroll_epoch.elapsed().as_secs_f64();
+            let providers = self.preview_session_view();
+            let scope = self.projects.active_project().map_or(0, |p| p.plugin_scope);
+            self.native_overlay_mut()
+                .map(|panel| panel.snapshot_scenes(metrics, now, window.scale_factor(), &providers, scope, cx))
+                .unwrap_or_default()
         } else {
             Vec::new()
         };
+        self.retain_surface_textures(&file_surfaces, window, cx);
         let plugin_backdrop = dialog_area
             .filter(|_| self.file_picker.is_none())
             .and_then(|_| self.plugin_surface_backdrop(window, cx));
         if let Some(area) = dialog_area {
-            for preview in &mut image_previews {
-                preview.prepare_backdrop(window, cx);
-            }
             let outline = DialogBackdrop::outline(
                 area.pixels(self.metrics),
                 self.metrics.cw,
@@ -676,7 +679,7 @@ impl Render for Workspace {
             for (_, preview) in &markdown {
                 preview.backdrop_revision().hash(&mut revision);
             }
-            for preview in &image_previews {
+            for preview in &file_surfaces {
                 preview.backdrop_revision().hash(&mut revision);
             }
             if let Some(plugin) = &plugin_backdrop {
@@ -691,7 +694,7 @@ impl Render for Workspace {
                     for (_, preview) in &markdown {
                         preview.stamp_backdrop(raster, cx);
                     }
-                    for preview in &image_previews {
+                    for preview in &file_surfaces {
                         preview.stamp_backdrop(raster);
                     }
                     if let Some(plugin) = &plugin_backdrop {
@@ -882,9 +885,9 @@ impl Render for Workspace {
                                         .filter_map(|(_, preview)| preview.element(Some(region))),
                                 )
                                 .children(
-                                    image_previews
+                                    file_surfaces
                                         .iter()
-                                        .filter_map(|preview| preview.element(Some(region), cx)),
+                                        .filter_map(|preview| preview.element(Some(region))),
                                 )
                         });
                     let mut underlay = div()
@@ -1009,9 +1012,9 @@ impl Render for Workspace {
                             .filter_map(|(_, preview)| preview.element(None)),
                     )
                     .children(
-                        image_previews
+                        file_surfaces
                             .iter()
-                            .filter_map(|preview| preview.element(None, cx)),
+                            .filter_map(|preview| preview.element(None)),
                     );
             }
         }

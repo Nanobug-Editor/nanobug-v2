@@ -101,6 +101,21 @@ impl Trust {
         }
     }
 
+    /// Read under the writer lock. A deleted state file revokes its grants. Only
+    /// pre-migration choices can exist in memory before the first file is written.
+    fn rules_for_update(&self) -> anyhow::Result<Rules> {
+        Ok(
+            read_json(&self.path, 1024 * 1024)?.unwrap_or_else(|| Rules {
+                legacy: if self.stamp.is_none() {
+                    self.rules.legacy.clone()
+                } else {
+                    BTreeMap::new()
+                },
+                ..Rules::default()
+            }),
+        )
+    }
+
     /// Resolve live `projects` once and discard identities belonging to closed roots.
     pub(super) fn sync(&mut self, projects: &BTreeMap<u64, Project>) -> anyhow::Result<()> {
         self.roots
@@ -131,8 +146,7 @@ impl Trust {
                     .write(true)
                     .open(self.path.with_extension("lock"))?;
                 lock.lock()?;
-                let mut rules: Rules =
-                    read_json(&self.path, 1024 * 1024)?.unwrap_or_else(|| self.rules.clone());
+                let mut rules = self.rules_for_update()?;
                 for (key, canonical) in identified {
                     if let Some(allow) = rules.legacy.remove(&key) {
                         rules.projects.entry(canonical).or_insert(allow);
@@ -157,26 +171,33 @@ impl Trust {
             .get(canonical)
             .copied()
             .or_else(|| self.rules.legacy.get(&query::project_key(root)).copied())
-            .or_else(|| self.directory(canonical).map(|_| true))
+            .or_else(|| {
+                Self::containing(&self.rules, canonical)
+                    .next()
+                    .map(|_| true)
+            })
     }
 
-    /// Find the most specific trusted directory containing physical `root`.
-    fn directory(&self, root: &Path) -> Option<&PathBuf> {
-        self.rules
+    /// Ancestors are ordered nearest first and only matched on component boundaries.
+    fn containing<'a>(rules: &'a Rules, root: &'a Path) -> impl Iterator<Item = &'a PathBuf> {
+        rules
             .directories
             .iter()
+            .rev()
             .filter(|directory| root.starts_with(directory))
-            .max_by_key(|directory| directory.components().count())
     }
 
     /// Describe `root` for the UI using the same decisions enforced by native tool checks.
     pub(super) fn status(&self, root: &Path) -> ProjectTrust {
         let canonical = self.roots.get(root).map_or(root, PathBuf::as_path);
         let decision = self.decision(root);
+        let mut directories = Self::containing(&self.rules, canonical);
         ProjectTrust {
             root: canonical.into(),
             parent: canonical.parent().map(Path::to_path_buf),
-            trusted_directory: self.directory(canonical).cloned(),
+            trusted_directory: directories.next().cloned(),
+            outer_directory: directories.next().cloned(),
+            explicit: self.rules.projects.contains_key(canonical),
             trusted: decision == Some(true),
             decided: decision.is_some(),
         }
@@ -196,6 +217,16 @@ impl Trust {
 
     /// Atomically apply `choice` to physical `root`, merging other windows' saved decisions.
     pub(super) fn choose(&mut self, root: &Path, choice: TrustChoice) -> anyhow::Result<()> {
+        self.commit(root, choice, None)
+    }
+
+    /// Recheck the displayed physical path and rule under the same lock as the write.
+    pub(super) fn commit(
+        &mut self,
+        root: &Path,
+        choice: TrustChoice,
+        expected: Option<&ProjectTrust>,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.error.is_none(),
             "Could not read saved project trust: {}",
@@ -211,8 +242,19 @@ impl Trust {
             .write(true)
             .open(self.path.with_extension("lock"))?;
         lock.lock()?;
-        let mut rules: Rules =
-            read_json(&self.path, 1024 * 1024)?.unwrap_or_else(|| self.rules.clone());
+        let mut rules = self.rules_for_update()?;
+        if let Some(expected) = expected {
+            let mut directories = Self::containing(&rules, &canonical);
+            anyhow::ensure!(
+                canonical == expected.root
+                    && directories.next() == expected.trusted_directory.as_ref()
+                    && directories.next() == expected.outer_directory.as_ref()
+                    && rules.projects.get(&canonical).copied()
+                        == expected.explicit.then_some(expected.trusted),
+                "{}",
+                crate::i18n::text("project_trust.changed")
+            );
+        }
         // Once this root is known, old hash-only choices must not reappear after a directory grant.
         rules.legacy.remove(&query::project_key(root));
         rules.legacy.remove(&query::project_key(&canonical));
@@ -228,14 +270,18 @@ impl Trust {
                     .parent()
                     .context("This project has no parent directory")?;
                 rules.directories.insert(parent.into());
+            }
+            TrustChoice::InheritDirectory => {
+                anyhow::ensure!(
+                    Self::containing(&rules, &canonical).next().is_some(),
+                    "{}",
+                    crate::i18n::text("project_trust.changed")
+                );
                 rules.projects.remove(&canonical);
             }
             TrustChoice::RemoveTrustedDirectory => {
-                let directory = rules
-                    .directories
-                    .iter()
-                    .filter(|directory| canonical.starts_with(directory))
-                    .max_by_key(|directory| directory.components().count())
+                let directory = Self::containing(&rules, &canonical)
+                    .next()
                     .cloned()
                     .context("This project has no trusted containing directory")?;
                 rules.directories.remove(&directory);

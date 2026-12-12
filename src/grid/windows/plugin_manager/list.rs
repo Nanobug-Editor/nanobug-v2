@@ -41,17 +41,15 @@ impl Key {
     }
 }
 impl ListCache {
-    pub fn rows(&self, ui: &RowContext<'_>) -> Option<Arc<ListFrame<Row>>> {
-        if ui.manager.detail.is_some() {
-            return None;
-        }
+    pub fn rows(&self, ui: &RowContext<'_>) -> Arc<ListFrame<Row>> {
+        let selection = ui.manager.source_selection();
         let mut cache = self.inner.borrow_mut();
         if cache.key.as_ref().is_none_or(|key| !key.matches(ui)) {
             let preserve = cache
                 .key
                 .as_ref()
                 .is_some_and(|key| key.page == ui.manager.page && key.query == ui.manager.search);
-            let rows = rows::build(ui)
+            let rows = rows::source(ui)
                 .into_iter()
                 .enumerate()
                 .map(|(index, row)| {
@@ -67,11 +65,11 @@ impl ListCache {
                 })
                 .collect();
             // Actions may include a newer package source even when their displayed label is equal.
-            let selected = cache
-                .publication
-                .replace(rows, ui.manager.selection, |_, _| false);
-            if preserve && selected != ui.manager.selection {
-                cache.pending_selection = Some((ui.manager.selection, selected));
+            let selected = cache.publication.replace(rows, selection, |_, _| false);
+            if preserve && selected != selection {
+                cache.pending_selection = Some((selection, selected));
+            } else {
+                cache.pending_selection = None;
             }
             cache.key = Some(Key {
                 view: ui.view.clone(),
@@ -83,9 +81,9 @@ impl ListCache {
         }
         let selected = cache
             .pending_selection
-            .filter(|(before, _)| *before == ui.manager.selection)
-            .map_or(ui.manager.selection, |(_, after)| after);
-        Some(cache.publication.frame(selected))
+            .filter(|(before, _)| *before == selection)
+            .map_or(selection, |(_, after)| after);
+        cache.publication.frame(selected)
     }
     pub fn begin_frame(&self) -> Option<HostPaint<ListFrame<Row>>> {
         self.inner.borrow().publication.begin_frame()
@@ -101,7 +99,14 @@ impl ListCache {
 }
 impl super::ManagerWindow {
     pub(in crate::grid) fn reconcile_result_selection(&mut self) {
-        self.selection = self.list.take_selection(self.selection);
+        if self.showing_commands() {
+            return;
+        }
+        if self.detail.is_some() {
+            self.list_selection = self.list.take_selection(self.list_selection);
+        } else {
+            self.selection = self.list.take_selection(self.selection);
+        }
     }
     pub(in crate::grid) fn begin_list_frame(&self) -> Option<HostPaint<ListFrame<Row>>> {
         self.list.begin_frame()

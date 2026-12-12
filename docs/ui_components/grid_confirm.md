@@ -4,18 +4,18 @@
 
 ## 定义选项
 
-动作可以是布尔值，也可以是实现了 `Copy` 的枚举。翻译文件用 `&` 标记助记键，例如英文 `&Yes`、中文 `是(&Y)`。按键匹配忽略大小写，绘制时为解析出的字母加下划线。
+动作可以是布尔值，也可以是实现了 `Copy` 的枚举。翻译文件用 `&` 标记助记键，例如英文 `&Yes`、中文 `是(&Y)`。[GridShortcut](grid_shortcut.md) 为英文词内字母加下划线，将中文括号内的字母绘制为上标，按键匹配忽略大小写。
 
 ```rust
-use crate::ui::{
-    components::grid_confirm::{ButtonAlign, GridConfirm},
-    mnemonic::Mnemonic,
+use crate::ui::components::{
+    grid_confirm::{ButtonAlign, GridConfirm},
+    grid_shortcut::GridShortcut,
 };
 use nanobug::i18n;
 
 let choices = GridConfirm::new([
-    (true, Mnemonic::parse(i18n::text("start.remove_yes"))),
-    (false, Mnemonic::parse(i18n::text("start.remove_no"))),
+    (true, GridShortcut::localized_button(i18n::text("start.remove_yes"))),
+    (false, GridShortcut::localized_button(i18n::text("start.remove_no"))),
 ]);
 let slots = choices.slots(2..width.saturating_sub(2), ButtonAlign::Center, 2, spacing);
 for button in &slots {

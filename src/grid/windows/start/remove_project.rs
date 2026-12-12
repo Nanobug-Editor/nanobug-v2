@@ -5,7 +5,7 @@ use crate::ui::components::grid_confirm::{ButtonAlign, ConfirmButton, GridConfir
 use crate::{
     grid::render::{Frame, MessageLevel, Rect},
     ui::{
-        mnemonic::Mnemonic,
+        components::grid_shortcut::GridShortcut,
         text::TextSpacing,
         theme::{MUTED, TEXT},
     },
@@ -28,10 +28,16 @@ pub(in crate::grid) struct RemoveProject {
 }
 
 /// Resolve the localized confirmation and cancellation captions in display order.
-fn buttons() -> [(bool, Mnemonic); 2] {
+fn buttons() -> [(bool, GridShortcut<'static>); 2] {
     [
-        (true, Mnemonic::parse(i18n::text("start.remove_yes"))),
-        (false, Mnemonic::parse(i18n::text("start.remove_no"))),
+        (
+            true,
+            GridShortcut::localized_button(i18n::text("start.remove_yes")),
+        ),
+        (
+            false,
+            GridShortcut::localized_button(i18n::text("start.remove_no")),
+        ),
     ]
 }
 
@@ -148,12 +154,12 @@ mod tests {
         assert_eq!(project.area(90, 32).h, 4);
     }
 
-    /// Check localized labels, their underlined letters and equivalence between clicks and keys.
+    /// Check localized access keys and equivalence between clicks and keys.
     #[test]
     fn captions_share_keyboard_and_mouse_choices() {
-        let captions = match i18n::locale() {
-            Locale::English => ["[Yes]", "[No]"],
-            Locale::SimplifiedChinese => ["[是(Y)]", "[否(N)]"],
+        let (captions, expected) = match i18n::locale() {
+            Locale::English => (["[Yes]", "[No]"], LabelStyle::Key),
+            Locale::SimplifiedChinese => (["[是Y]", "[否N]"], LabelStyle::Superscript),
         };
         let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
         let area = RemoveProject {
@@ -174,12 +180,12 @@ mod tests {
             .zip(captions.into_iter().zip(["y", "n"]))
         {
             assert_eq!(label.spans().map(|(text, _)| text).concat(), caption);
-            let underlined: Vec<_> = label
+            let marked: Vec<_> = label
                 .spans()
                 .into_iter()
-                .filter_map(|(text, style)| (style == LabelStyle::Key).then_some(text))
+                .filter_map(|(text, style)| (style == expected).then_some(text))
                 .collect();
-            assert_eq!(underlined, [key.to_ascii_uppercase()]);
+            assert_eq!(marked, [key.to_ascii_uppercase()]);
             assert_eq!(press(key, false), Some(confirm));
             assert_eq!(
                 RemoveProject::click_choice(area, (area.x + slot.start, row), &spacing),

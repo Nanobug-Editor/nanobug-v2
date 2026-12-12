@@ -34,6 +34,8 @@ pub(super) struct Notifications {
     /// Native owner of the visible warning; ordinary file warnings have no panel owner.
     native_owner: Option<Key>,
     file_owner: Option<FileWarningOwner>,
+    /// Only the host's blocked-command warning can open this project's trust manager.
+    trust_owner: Option<u64>,
     /// A close-service warning belongs to the plugin manager dialog while it stays open.
     plugin_close: bool,
     /// Warning content and its independent two-second dismissal task.
@@ -52,6 +54,7 @@ impl Notifications {
             detached_notices:BTreeMap::new(),pending_detached:None,detached_owner:None,
             native_owner: None,
             file_owner: None,
+            trust_owner: None,
             plugin_close: false,
             toast: None,
             panel: cx.new(|_| Panel::new(metrics)),
@@ -75,14 +78,63 @@ pub(super) fn file_open_warning_text(path: &Path) -> String {
 impl Workspace {
     /// Show a passive file synchronization warning in the owning ordinary content area.
     pub(super) fn warn_file_change(&mut self, message: String, window: &Window, cx: &mut Context<Self>) {
+        self.show_notice(MessageLevel::Warning, message, window, cx);
+    }
+
+    /// Show passive feedback in the current workspace without taking keyboard focus.
+    pub(super) fn show_notice(&mut self, level: MessageLevel, message: String, window: &Window, cx: &mut Context<Self>) {
+        self.notifications.trust_owner = None;
+        self.notifications.detached_owner = None;
         self.notifications.file_owner = None;
         self.notifications.native_owner = None;
         self.notifications.plugin_close = false;
-        self.notifications.toast = GridToast::show(MessageLevel::Warning, message, window, cx, |workspace, cx| {
-            workspace.notifications.toast = None;
-            cx.notify();
-        });
+        self.notifications.toast = GridToast::show(
+            level,
+            message,
+            window,
+            cx,
+            |workspace, cx| {
+                workspace.notifications.toast = None;
+                workspace.notifications.trust_owner = None;
+                cx.notify();
+            },
+        );
         cx.notify();
+    }
+
+    pub(super) fn warn_restricted(&mut self, scope: u64, window: &Window, cx: &mut Context<Self>) {
+        self.warn_file_change(i18n::text("project_trust.blocked").into(), window, cx);
+        self.notifications.trust_owner = Some(scope);
+    }
+
+    pub(super) fn hit_restricted_notice(&self, position: gpui::Point<gpui::Pixels>) -> bool {
+        let Some(scope) = self.notifications.trust_owner else {
+            return false;
+        };
+        let Some(toast) = self.notifications.toast.as_ref() else {
+            return false;
+        };
+        if self
+            .projects
+            .active_project()
+            .is_none_or(|p| p.plugin_scope != scope)
+        {
+            return false;
+        }
+        let (viewport, available) = self.notification_viewport();
+        viewport.w > 0
+            && viewport.h > 0
+            && toast
+                .layout(viewport, available, &self.spacing)
+                .0
+                .pixels(self.metrics)
+                .contains(&position)
+    }
+
+    pub(super) fn clear_restricted_notice(&mut self) {
+        if self.notifications.trust_owner.take().is_some() {
+            self.notifications.toast = None;
+        }
     }
 
     pub(super) fn file_warning_viewport(&self, owner: FileWarningOwner) -> Option<Rect> {
@@ -107,14 +159,7 @@ impl Workspace {
 
     /// Show a local-history failure without modifying content or taking keyboard focus.
     pub(super) fn warn_file_history(&mut self, message: String, window: &Window, cx: &mut Context<Self>) {
-        self.notifications.file_owner = None;
-        self.notifications.native_owner = None;
-        self.notifications.plugin_close = false;
-        self.notifications.toast = GridToast::show(MessageLevel::Warning, message, window, cx, |workspace, cx| {
-            workspace.notifications.toast = None;
-            cx.notify();
-        });
-        cx.notify();
+        self.warn_file_change(message, window, cx);
     }
     /// Present close-service failures above the owning dialog without changing its rows or focus.
     pub(super) fn warn_plugin_close(
@@ -125,6 +170,7 @@ impl Workspace {
     ) {
         self.notifications.file_owner = None;
         self.notifications.native_owner = None;
+        self.notifications.trust_owner = None;
         self.notifications.plugin_close = true;
         self.notifications.toast = GridToast::show(
             MessageLevel::Warning,
@@ -200,6 +246,14 @@ impl Workspace {
 
     /// Start the latest queued message's timer in `window` and repaint through `cx`.
     pub(super) fn flush_notifications(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.notifications.trust_owner.is_some_and(|scope| {
+            self.projects
+                .active_project()
+                .is_none_or(|p| p.plugin_scope != scope)
+                || !self.project_restricted(scope)
+        }) {
+            self.clear_restricted_notice();
+        }
         if self.notifications.detached_owner.as_ref().is_some_and(|key|key.instance.project!=self.projects.active().plugin_scope||!self.notifications.detached_notices.contains_key(key)){
             self.notifications.detached_owner=None;self.notifications.toast=None;
         }
@@ -237,6 +291,7 @@ impl Workspace {
         let Some(message) = message else {
             return;
         };
+        self.clear_restricted_notice();
         self.notifications.file_owner = None;
         self.notifications.plugin_close = false;
         let current_owner = (self.notifications.native_owner.clone(), self.notifications.detached_owner.clone(),

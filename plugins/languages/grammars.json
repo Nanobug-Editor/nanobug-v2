@@ -1,0 +1,658 @@
+{
+  "rust": {
+    "members": [
+      [
+        "function_item",
+        "*",
+        "impl_item"
+      ],
+      [
+        "function_item",
+        "*",
+        "trait_item"
+      ],
+      [
+        "function_signature_item",
+        "*",
+        "impl_item"
+      ],
+      [
+        "function_signature_item",
+        "*",
+        "trait_item"
+      ]
+    ],
+    "roles": [
+      {
+        "node": "!",
+        "parents": [
+          "macro_invocation"
+        ],
+        "role": "macro"
+      },
+      {
+        "parents": [
+          "attribute"
+        ],
+        "node": "identifier",
+        "role": "attribute"
+      },
+      {
+        "parents": [
+          "macro_invocation"
+        ],
+        "field": "macro",
+        "role": "macro"
+      },
+      {
+        "parents": [
+          "mod_item"
+        ],
+        "node": "identifier",
+        "role": "module"
+      },
+      {
+        "parents": [
+          "struct_item"
+        ],
+        "field": "name",
+        "role": "struct"
+      },
+      {
+        "parents": [
+          "trait_item"
+        ],
+        "field": "name",
+        "role": "interface"
+      },
+      {
+        "parents": [
+          "enum_item"
+        ],
+        "field": "name",
+        "role": "enum"
+      },
+      {
+        "parents": [
+          "enum_variant"
+        ],
+        "field": "name",
+        "role": "enum_member"
+      }
+    ]
+  },
+  "python": {
+    "members": [
+      [
+        "function_definition",
+        "block",
+        "class_definition"
+      ],
+      [
+        "function_definition",
+        "decorated_definition",
+        "block",
+        "class_definition"
+      ]
+    ],
+    "constructors": [
+      "__init__"
+    ]
+  },
+  "ruby": {
+    "members": [
+      [
+        "method"
+      ],
+      [
+        "singleton_method"
+      ]
+    ],
+    "constructors": [
+      "initialize"
+    ]
+  },
+  "javascript": {
+    "constructors": [
+      "constructor"
+    ]
+  },
+  "jsx": {
+    "constructors": [
+      "constructor"
+    ]
+  },
+  "tsx": {
+    "constructors": [
+      "constructor"
+    ]
+  },
+  "typescript": {
+    "constructors": [
+      "constructor"
+    ]
+  },
+  "css": {
+    "captures": {
+      "tag": "css_selector",
+      "attribute": "css_selector",
+      "property": "css_property"
+    },
+    "nodes": {
+      "tag_name": "css_selector",
+      "class_name": "css_selector",
+      "id_name": "css_selector",
+      "pseudo_class_selector": "css_selector",
+      "pseudo_element_selector": "css_selector",
+      "property_name": "css_property"
+    }
+  },
+  "html": {
+    "captures": {
+      "attribute": "tag_attribute"
+    },
+    "roles": [
+      {
+        "node": "attribute_name",
+        "prefixes": [
+          "v-",
+          "x-",
+          ":",
+          "@",
+          "#",
+          "[",
+          "(",
+          "*",
+          "bind-",
+          "on-",
+          "let-",
+          "v-bind:",
+          "v-on:",
+          "bind:",
+          "on:",
+          "use:",
+          "let:",
+          "class:",
+          "style:",
+          "transition:",
+          "in:",
+          "out:",
+          "animate:",
+          "client:",
+          "set:",
+          "define:"
+        ],
+        "role": "template_directive"
+      }
+    ],
+    "nodes": {
+      "attribute_name": "tag_attribute"
+    },
+    "component_prefixes": [
+      "svelte:"
+    ],
+    "regions": {
+      "script_element": {
+        "paired": true,
+        "prefer_language": true,
+        "languages": {
+          "js": "javascript",
+          "javascript": "javascript",
+          "jsx": "javascript",
+          "ts": "typescript",
+          "typescript": "typescript",
+          "tsx": "tsx"
+        },
+        "types": {
+          "": "javascript",
+          "module": "javascript",
+          "text/javascript": "javascript",
+          "application/javascript": "javascript",
+          "text/ecmascript": "javascript",
+          "application/ecmascript": "javascript",
+          "application/json": "json",
+          "application/ld+json": "json",
+          "importmap": "json",
+          "speculationrules": "json"
+        }
+      },
+      "style_element": {
+        "paired": true,
+        "languages": {
+          "": "css",
+          "css": "css"
+        },
+        "types": {
+          "": "css",
+          "text/css": "css"
+        }
+      }
+    },
+    "outline": true
+  },
+  "vue": {
+    "captures": {
+      "attribute": "tag_attribute"
+    },
+    "roles": [
+      {
+        "node": "attribute_name",
+        "prefixes": [
+          "v-",
+          "x-",
+          ":",
+          "@",
+          "#",
+          "[",
+          "(",
+          "*",
+          "bind-",
+          "on-",
+          "let-",
+          "v-bind:",
+          "v-on:",
+          "bind:",
+          "on:",
+          "use:",
+          "let:",
+          "class:",
+          "style:",
+          "transition:",
+          "in:",
+          "out:",
+          "animate:",
+          "client:",
+          "set:",
+          "define:"
+        ],
+        "role": "template_directive"
+      }
+    ],
+    "nodes": {
+      "attribute_name": "tag_attribute"
+    },
+    "component_prefixes": [
+      "svelte:"
+    ],
+    "regions": {
+      "script_element": {
+        "paired": true,
+        "prefer_language": true,
+        "languages": {
+          "js": "javascript",
+          "javascript": "javascript",
+          "jsx": "javascript",
+          "ts": "typescript",
+          "typescript": "typescript",
+          "tsx": "tsx"
+        },
+        "types": {
+          "": "javascript",
+          "module": "javascript",
+          "text/javascript": "javascript",
+          "application/javascript": "javascript",
+          "text/ecmascript": "javascript",
+          "application/ecmascript": "javascript",
+          "application/json": "json",
+          "application/ld+json": "json",
+          "importmap": "json",
+          "speculationrules": "json"
+        }
+      },
+      "style_element": {
+        "paired": true,
+        "languages": {
+          "": "css",
+          "css": "css"
+        },
+        "types": {
+          "": "css",
+          "text/css": "css"
+        }
+      },
+      "element": {
+        "paired": true,
+        "tag": "template",
+        "languages": {
+          "": "html",
+          "html": "html"
+        },
+        "structure_only": true
+      }
+    },
+    "outline": true,
+    "root_only": true
+  },
+  "vue-template": {
+    "captures": {
+      "attribute": "tag_attribute"
+    },
+    "roles": [
+      {
+        "node": "attribute_name",
+        "prefixes": [
+          "v-",
+          "x-",
+          ":",
+          "@",
+          "#",
+          "[",
+          "(",
+          "*",
+          "bind-",
+          "on-",
+          "let-",
+          "v-bind:",
+          "v-on:",
+          "bind:",
+          "on:",
+          "use:",
+          "let:",
+          "class:",
+          "style:",
+          "transition:",
+          "in:",
+          "out:",
+          "animate:",
+          "client:",
+          "set:",
+          "define:"
+        ],
+        "role": "template_directive"
+      }
+    ],
+    "nodes": {
+      "attribute_name": "tag_attribute"
+    },
+    "component_prefixes": [
+      "svelte:"
+    ],
+    "regions": {
+      "script_element": {
+        "paired": true,
+        "prefer_language": true,
+        "languages": {
+          "js": "javascript",
+          "javascript": "javascript",
+          "jsx": "javascript",
+          "ts": "typescript",
+          "typescript": "typescript",
+          "tsx": "tsx"
+        },
+        "types": {
+          "": "javascript",
+          "module": "javascript",
+          "text/javascript": "javascript",
+          "application/javascript": "javascript",
+          "text/ecmascript": "javascript",
+          "application/ecmascript": "javascript",
+          "application/json": "json",
+          "application/ld+json": "json",
+          "importmap": "json",
+          "speculationrules": "json"
+        }
+      },
+      "style_element": {
+        "paired": true,
+        "languages": {
+          "": "css",
+          "css": "css"
+        },
+        "types": {
+          "": "css",
+          "text/css": "css"
+        }
+      },
+      "element": {
+        "paired": true,
+        "tag": "template",
+        "languages": {
+          "": "html",
+          "html": "html"
+        },
+        "structure_only": true
+      }
+    },
+    "outline": true,
+    "root_only": true
+  },
+  "svelte": {
+    "captures": {
+      "attribute": "tag_attribute"
+    },
+    "roles": [
+      {
+        "node": "attribute_name",
+        "prefixes": [
+          "v-",
+          "x-",
+          ":",
+          "@",
+          "#",
+          "[",
+          "(",
+          "*",
+          "bind-",
+          "on-",
+          "let-",
+          "v-bind:",
+          "v-on:",
+          "bind:",
+          "on:",
+          "use:",
+          "let:",
+          "class:",
+          "style:",
+          "transition:",
+          "in:",
+          "out:",
+          "animate:",
+          "client:",
+          "set:",
+          "define:"
+        ],
+        "role": "template_directive"
+      }
+    ],
+    "nodes": {
+      "attribute_name": "tag_attribute"
+    },
+    "component_prefixes": [
+      "svelte:"
+    ],
+    "regions": {
+      "script_element": {
+        "paired": true,
+        "prefer_language": true,
+        "languages": {
+          "js": "javascript",
+          "javascript": "javascript",
+          "jsx": "javascript",
+          "ts": "typescript",
+          "typescript": "typescript",
+          "tsx": "tsx"
+        },
+        "types": {
+          "": "javascript",
+          "module": "javascript",
+          "text/javascript": "javascript",
+          "application/javascript": "javascript",
+          "text/ecmascript": "javascript",
+          "application/ecmascript": "javascript",
+          "application/json": "json",
+          "application/ld+json": "json",
+          "importmap": "json",
+          "speculationrules": "json"
+        }
+      },
+      "style_element": {
+        "paired": true,
+        "languages": {
+          "": "css",
+          "css": "css"
+        },
+        "types": {
+          "": "css",
+          "text/css": "css"
+        }
+      }
+    }
+  },
+  "astro": {
+    "captures": {
+      "attribute": "tag_attribute"
+    },
+    "roles": [
+      {
+        "node": "attribute_name",
+        "prefixes": [
+          "v-",
+          "x-",
+          ":",
+          "@",
+          "#",
+          "[",
+          "(",
+          "*",
+          "bind-",
+          "on-",
+          "let-",
+          "v-bind:",
+          "v-on:",
+          "bind:",
+          "on:",
+          "use:",
+          "let:",
+          "class:",
+          "style:",
+          "transition:",
+          "in:",
+          "out:",
+          "animate:",
+          "client:",
+          "set:",
+          "define:"
+        ],
+        "role": "template_directive"
+      }
+    ],
+    "nodes": {
+      "attribute_name": "tag_attribute"
+    },
+    "component_prefixes": [
+      "svelte:"
+    ],
+    "regions": {
+      "script_element": {
+        "paired": true,
+        "prefer_language": true,
+        "languages": {
+          "js": "javascript",
+          "javascript": "javascript",
+          "jsx": "javascript",
+          "ts": "typescript",
+          "typescript": "typescript",
+          "tsx": "tsx"
+        },
+        "types": {
+          "": "javascript",
+          "module": "javascript",
+          "text/javascript": "javascript",
+          "application/javascript": "javascript",
+          "text/ecmascript": "javascript",
+          "application/ecmascript": "javascript",
+          "application/json": "json",
+          "application/ld+json": "json",
+          "importmap": "json",
+          "speculationrules": "json"
+        }
+      },
+      "style_element": {
+        "paired": true,
+        "languages": {
+          "": "css",
+          "css": "css"
+        },
+        "types": {
+          "": "css",
+          "text/css": "css"
+        }
+      },
+      "frontmatter": {
+        "child": "frontmatter_js_block",
+        "grammar": "typescript"
+      }
+    }
+  },
+  "json": {
+    "captures": {
+      "property": "config_key",
+      "string.special.key": "config_key"
+    },
+    "roles": [
+      {
+        "parents": [
+          "pair"
+        ],
+        "field": "key",
+        "role": "config_key"
+      }
+    ]
+  },
+  "yaml": {
+    "captures": {
+      "property": "config_key",
+      "string.special.key": "config_key"
+    },
+    "roles": [
+      {
+        "parents": [
+          "block_mapping_pair",
+          "flow_pair"
+        ],
+        "field": "key",
+        "role": "config_key"
+      }
+    ]
+  },
+  "toml": {
+    "captures": {
+      "property": "config_key",
+      "string.special.key": "config_key"
+    },
+    "nodes": {
+      "bare_key": "config_key",
+      "quoted_key": "config_key"
+    }
+  },
+  "markdown": {
+    "regions": {
+      "inline": {
+        "grammar": "markdown_inline",
+        "structure_only": true
+      }
+    }
+  },
+  "c": {
+    "roles": [
+      {
+        "anonymous": true,
+        "prefixes": [
+          "#"
+        ],
+        "role": "directive"
+      }
+    ]
+  },
+  "cpp": {
+    "roles": [
+      {
+        "anonymous": true,
+        "prefixes": [
+          "#"
+        ],
+        "role": "directive"
+      }
+    ]
+  }
+}

@@ -1,7 +1,8 @@
 //! Independent QuickJS rules with cumulative execution and overall deadlines.
 
 use crate::Output;
-use nanobug_plugin_sdk::{ErrorKind, MAX_ORDINARY_MESSAGE, Query, Reply, Request, receive};
+use nanobug_plugin_wire::{ErrorKind, Query, Reply, Request, receive};
+use nanobug_plugin_sdk::{MAX_ORDINARY_MESSAGE};
 use rquickjs::{
     CaughtError, Context, Ctx, Function, Module, Object, Runtime, module::Declared,
     promise::MaybePromise,

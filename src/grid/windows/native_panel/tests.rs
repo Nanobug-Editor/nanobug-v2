@@ -760,6 +760,67 @@ fn native_cursor_menu_owns_navigation_and_restores_the_editor() {
     assert_eq!(panel.caret(&spacing, cursor_metrics()), editor_caret);
 }
 
+/// A unique enabled access key wins over a navigation alias. Disabled actions
+/// stay inert and unassigned navigation keys still move through the menu.
+#[test]
+fn native_menu_shortcuts_and_pointer_choose_the_same_enabled_item() {
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
+    for caption in ["创建检查点(&K)", "Create chec&kpoint"] {
+        let mut frame = frame();
+        frame.menu = Some(
+            serde_json::from_value(json!({
+                "title":"History", "items":[
+                    {"label":"&First", "action":"first"},
+                    {"label":"禁用(&D)", "action":"disabled", "disabled":true},
+                    {"label":caption, "action":"checkpoint"}
+                ]
+            }))
+            .unwrap(),
+        );
+        for click in [false, true] {
+            let mut panel = NativePanel::new(&frame, 1, "");
+            panel.layout(Rect {
+                x: 5,
+                y: 3,
+                w: 40,
+                h: 10,
+            });
+            let key = |p: &mut NativePanel, input| {
+                p.key(
+                    &Keystroke::parse(input).unwrap(),
+                    &spacing,
+                    Path::new("."),
+                    0.,
+                )
+            };
+            assert!(key(&mut panel, "d").is_empty());
+            assert!(panel.context_open());
+            let result = if click {
+                let metrics = cursor_metrics();
+                let menu = panel.context_menu.as_ref().unwrap();
+                let area = menu.area(panel.context_viewport(), &spacing).unwrap();
+                panel.press(
+                    metrics.at(area.x as f32 + 2.5, area.y as f32 + 3.5),
+                    1,
+                    metrics,
+                    &spacing,
+                    0.,
+                )
+            } else {
+                key(&mut panel, "k")
+            };
+            assert!(
+                matches!(result.as_slice(), [Effect::Action { action, .. }] if action == "checkpoint")
+            );
+        }
+    }
+}
+
 /// A collapsed editor keeps a navigable title caret without exposing its hidden text caret.
 #[test]
 fn native_cursor_collapsed_title_does_not_point_into_hidden_text() {

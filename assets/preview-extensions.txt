@@ -1,0 +1,1 @@
+png jpg jpeg jpe svg gif webp bmp ico tif tiff

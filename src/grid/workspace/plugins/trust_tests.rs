@@ -1,10 +1,10 @@
 //! Native keyboard and pointer coverage for the shared project trust confirmation.
 use super::*;
-use crate::grid::workspace::native_test;
+use crate::grid::workspace::{editor_close::CloseTarget, native_test, projects::WorkspaceTabs};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
-    AppContext, AsyncApp, Keystroke, Modifiers, MouseButton, MouseDownEvent, WindowHandle, point,
-    px,
+    AppContext, AsyncApp, EntityInputHandler, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    WindowHandle, point, px,
 };
 use nanobug::i18n::{self, Locale};
 use std::time::Duration;
@@ -76,36 +76,21 @@ fn native_project_trust_keyboard_mouse_and_saved_refusal() -> Result<()> {
         ],
         temp.path(),
     )?;
-    native_test::run_async_visible(
-        project,
+    native_test::run_async_with_tabs(
+        WorkspaceTabs::new(vec![project]),
         options,
+        true,
         |_| {},
         async move |handle, app| {
             let _temp = temp;
             until(handle, app, |workspace| {
-                workspace
-                    .plugins
-                    .view
-                    .project_trust
-                    .contains_key(&workspace.projects.active().plugin_scope)
-            })
-            .await?;
-            handle.update(app, |workspace, _, _| -> Result<()> {
-                workspace
-                    .plugins
-                    .session
-                    .as_ref()
-                    .unwrap()
-                    .send(Action::RequestProjectTrust(
-                        workspace.projects.active().plugin_scope,
-                    ))?;
-                Ok(())
-            })??;
-            until(handle, app, |workspace| {
                 workspace.project_trust_area().is_some()
             })
-            .await?;
+            .await
+            .context("opening an empty directory prompts before any plugin request")?;
+            capture(handle, app, "trust-first-open")?;
             handle.update(app, |workspace, window, cx| {
+                assert!(workspace.plugins.view.trust_requests.is_empty());
                 assert!(!workspace.accepts_native_text());
                 press(workspace, "escape", window, cx);
             })?;
@@ -133,14 +118,18 @@ fn native_project_trust_keyboard_mouse_and_saved_refusal() -> Result<()> {
 
             for locale in [Locale::English, Locale::SimplifiedChinese] {
                 i18n::set_locale(locale);
-                handle.update(app, |workspace, window, cx| {
-                    workspace.open_plugin_manager(window, cx);
-                    press(workspace, "t", window, cx);
+                handle.update(app, |ws, window, cx| {
+                    ws.sync(window, cx);
+                    let range = ws.restricted_badge().expect("clickable restricted badge");
+                    let origin = ws.footer_bounds().origin;
+                    let at = point(
+                        origin.x + px(ws.metrics.cw * (range.start as f32 + 0.5)),
+                        origin.y + px(ws.metrics.lh * 0.5),
+                    );
+                    ws.mouse_down(&click(at, MouseButton::Left), window, cx);
+                    assert!(ws.project_trust_area().is_some());
+                    assert!(!ws.accepts_native_text());
                 })?;
-                until(handle, app, |workspace| {
-                    workspace.project_trust_area().is_some()
-                })
-                .await?;
                 capture(
                     handle,
                     app,
@@ -150,56 +139,299 @@ fn native_project_trust_keyboard_mouse_and_saved_refusal() -> Result<()> {
                         "trust-zh"
                     },
                 )?;
-                handle.update(app, |workspace, window, cx| -> Result<()> {
-                    let area = workspace.project_trust_area().unwrap();
-                    let bounds = area.pixels(workspace.metrics);
-                    workspace.mouse_down(
-                        &MouseDownEvent {
-                            button: MouseButton::Left,
-                            position: point(
-                                bounds.left() + px(workspace.metrics.cw * 3.5),
-                                bounds.top() + px(workspace.metrics.lh * 7.5),
-                            ),
-                            modifiers: Modifiers::default(),
-                            click_count: 1,
-                            first_mouse: false,
-                        },
-                        window,
-                        cx,
+                handle.update(app, |ws, window, cx| {
+                    let origin = ws.project_trust_area().unwrap().pixels(ws.metrics).origin;
+                    let at = point(
+                        origin.x + px(ws.metrics.cw * 4.5),
+                        origin.y + px(ws.metrics.lh * 9.5),
                     );
-                    Ok(())
-                })??;
-                until(handle, app, |workspace| {
-                    workspace.project_trust_area().is_none()
-                        && workspace
-                            .plugins
-                            .view
-                            .project_execution
-                            .get(&workspace.projects.active().plugin_scope)
-                            == Some(&true)
-                })
-                .await?;
-                handle.update(app, |workspace, window, cx| {
-                    press(workspace, "t", window, cx);
-                    press(workspace, "r", window, cx);
+                    ws.mouse_down(&click(at, MouseButton::Left), window, cx);
                 })?;
-                until(handle, app, |workspace| {
-                    workspace.project_trust_area().is_none()
-                        && workspace
-                            .plugins
-                            .view
-                            .project_execution
-                            .get(&workspace.projects.active().plugin_scope)
-                            == Some(&false)
+                until(handle, app, |ws| {
+                    ws.project_trust_area().is_some() && ws.restricted_badge().is_none()
                 })
-                .await?;
+                .await
+                .context("project trust button switches to trusted in place")?;
+                app.background_executor()
+                    .timer(Duration::from_millis(70))
+                    .await;
+                handle.update(app, |ws, window, cx| {
+                    press(ws, "escape", window, cx);
+                    assert!(ws.project_trust_area().is_none());
+                    let (_, bounds) = ws
+                        .tabs
+                        .click_targets(ws.tab_metrics())
+                        .find(|(target, _)| {
+                            matches!(
+                                target,
+                                crate::grid::workspace::tabs::CaptionTarget::Project(_)
+                            )
+                        })
+                        .expect("project tab");
+                    if locale == Locale::English {
+                        ws.right_mouse_down(
+                            &click(bounds.center(), MouseButton::Right),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        post_caption_click(window, bounds.center());
+                    }
+                })?;
+                until(handle, app, |ws| ws.vim_menu.is_some())
+                    .await
+                    .context("project caption context menu")?;
+                capture(handle, app, "trust-menu")?;
+                handle.update(app, |ws, window, cx| {
+                    press(ws, "enter", window, cx);
+                    assert!(ws.project_trust_area().is_some());
+                    press(ws, "r", window, cx);
+                })?;
+                until(handle, app, |ws| {
+                    ws.project_trust_area().is_some() && ws.restricted_badge().is_some()
+                })
+                .await
+                .context("project menu restricts the same project")?;
+                app.background_executor()
+                    .timer(Duration::from_millis(70))
+                    .await;
+                handle.update(app, |ws, window, cx| {
+                    press(ws, "c", window, cx);
+                    assert!(ws.project_trust_area().is_none());
+                    ws.projects
+                        .active_mut()
+                        .focus_pane(crate::grid::workspace::layout::Focus::Editor);
+                    press(ws, "shift-;", window, cx);
+                    ws.replace_text_in_range(None, "trust", window, cx);
+                    press(ws, "enter", window, cx);
+                    assert!(
+                        ws.project_trust_area().is_some(),
+                        "the Ex command opens management"
+                    );
+                    press(ws, "escape", window, cx);
+                    assert!(ws.restricted_badge().is_some());
+                    ws.warn_restricted(ws.projects.active().plugin_scope, window, cx);
+                })?;
+                capture(handle, app, "trust-blocked")?;
+                handle.update(app, |ws, window, cx| {
+                    let area = ws
+                        .layout
+                        .visible_region(ws.layout.pane_area())
+                        .pixels(ws.metrics);
+                    let at = point(
+                        area.right() - px(ws.metrics.cw * 3.),
+                        area.top() + px(ws.metrics.lh * 1.5),
+                    );
+                    assert!(ws.hit_restricted_notice(at));
+                    ws.mouse_down(&click(at, MouseButton::Left), window, cx);
+                    assert!(ws.project_trust_area().is_some() && !ws.hit_restricted_notice(at));
+                    press(ws, "escape", window, cx);
+                })?;
             }
             Ok(())
         },
     )
 }
 
-/// A native Git command resumes once after the first grant, without requiring the shortcut again.
+fn click(position: gpui::Point<gpui::Pixels>, button: MouseButton) -> MouseDownEvent {
+    MouseDownEvent {
+        button,
+        position,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    }
+}
+
+/// Windows sends caption clicks outside GPUI's ordinary right-button route.
+fn post_caption_click(window: &Window, position: gpui::Point<gpui::Pixels>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{
+        Foundation::{HWND, POINT},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{HTCAPTION, PostMessageW, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP},
+    };
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).unwrap().as_raw()
+    else {
+        unreachable!()
+    };
+    let hwnd = handle.hwnd.get() as HWND;
+    let mut at = POINT {
+        x: (f32::from(position.x) * window.scale_factor()).round() as i32,
+        y: (f32::from(position.y) * window.scale_factor()).round() as i32,
+    };
+    assert_ne!(unsafe { ClientToScreen(hwnd, &mut at) }, 0);
+    let data = ((at.x as u16 as u32) | ((at.y as u16 as u32) << 16)) as isize;
+    for message in [WM_NCRBUTTONDOWN, WM_NCRBUTTONUP] {
+        assert_ne!(
+            unsafe { PostMessageW(hwnd, message, HTCAPTION as usize, data) },
+            0
+        );
+    }
+}
+
+/// Only the foreground directory asks. Inherited and explicit answers survive tab changes.
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_project_trust_start_page_switch_inheritance_and_reopen() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let first = temp.path().join("dev/first");
+    let sibling = temp.path().join("dev/second");
+    let outside = temp.path().join("other");
+    let file = temp.path().join("notes.txt");
+    for path in [&first, &sibling, &outside] {
+        std::fs::create_dir_all(path)?;
+    }
+    std::fs::write(&file, "notes")?;
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async_with_tabs(
+        WorkspaceTabs::new(Vec::new()),
+        options,
+        true,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            until(handle, app, |ws| ws.plugins.session.is_some()).await?;
+            handle.update(app, |ws, window, cx| -> Result<()> {
+                assert!(ws.projects.start().is_some() && ws.project_trust_area().is_none());
+                ws.open_standalone_file(file.canonicalize()?, window, cx)?;
+                ws.sync(window, cx);
+                Ok(())
+            })??;
+            until(handle, app, |ws| {
+                ws.plugins
+                    .view
+                    .project_trust
+                    .contains_key(&ws.projects.active().plugin_scope)
+            })
+            .await?;
+            let (second, third) = handle.update(app, |ws, window, cx| -> Result<_> {
+                assert!(ws.project_trust_area().is_none());
+                ws.open_start_tab(window, cx);
+                ws.open_project(&first, window, cx);
+                let second = ws.projects.add(sibling.canonicalize()?, None).0;
+                let third = ws.projects.add(outside.canonicalize()?, None).0;
+                ws.sync(window, cx);
+                Ok((second, third))
+            })??;
+            until(handle, app, |ws| {
+                ws.project_trust_area().is_some() && ws.plugins.view.project_trust.len() == 4
+            })
+            .await
+            .context("opening a directory from the start page")?;
+            handle.update(app, |ws, window, cx| {
+                press(ws, "d", window, cx);
+                press(ws, "enter", window, cx);
+            })?;
+            until(handle, app, |ws| {
+                ws.project_trust_area().is_none() && ws.restricted_badge().is_some()
+            })
+            .await?;
+            handle.update(app, |ws, window, cx| {
+                ws.manage_project_trust(window, cx);
+                press(ws, "d", window, cx);
+                press(ws, "enter", window, cx);
+                assert!(ws.project_trust_area().is_some());
+                press(ws, "d", window, cx);
+            })?;
+            capture(handle, app, "trust-scope")?;
+            handle.update(app, |ws, window, cx| press(ws, "y", window, cx))?;
+            until(handle, app, |ws| {
+                let execution = &ws.plugins.view.project_execution;
+                ws.project_trust_area().is_some()
+                    && execution.get(&ws.projects.active().plugin_scope) == Some(&false)
+                    && execution.get(&ws.projects.project(second).plugin_scope) == Some(&true)
+            })
+            .await
+            .context("preserve explicit restriction when trusting the parent")?;
+            app.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+            capture(handle, app, "trust-override")?;
+            handle.update(app, |ws, window, cx| {
+                press(ws, "i", window, cx);
+                press(ws, "y", window, cx);
+            })?;
+            until(handle, app, |ws| {
+                let execution = &ws.plugins.view.project_execution;
+                ws.project_trust_area().is_some()
+                    && execution.get(&ws.projects.active().plugin_scope) == Some(&true)
+                    && execution.get(&ws.projects.project(second).plugin_scope) == Some(&true)
+                    && !execution.contains_key(&ws.projects.project(third).plugin_scope)
+            })
+            .await
+            .context("directory choice applies only to the two sibling projects")?;
+            app.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
+            capture(handle, app, "trust-inherited")?;
+            handle.update(app, |ws, window, cx| {
+                press(ws, "escape", window, cx);
+                assert!(ws.select_tab(second, window, cx));
+                ws.sync(window, cx);
+            })?;
+            app.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+            handle.update(app, |ws, window, cx| {
+                assert!(ws.project_trust_area().is_none());
+                assert!(ws.select_tab(third, window, cx));
+                ws.sync(window, cx);
+                ws.open_plugin_manager(window, cx);
+            })?;
+            app.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+            handle.update(app, |ws, window, cx| {
+                assert!(ws.plugins.open && ws.project_trust_area().is_none());
+                press(ws, "escape", window, cx);
+            })?;
+            until(handle, app, |ws| ws.project_trust_area().is_some())
+                .await
+                .context("the other project's pending prompt follows the existing modal")?;
+            handle.update(app, |ws, window, cx| press(ws, "r", window, cx))?;
+            let restricted = |ws: &Workspace| {
+                ws.plugins
+                    .view
+                    .project_execution
+                    .get(&ws.projects.active().plugin_scope)
+                    == Some(&false)
+            };
+            until(handle, app, |ws| {
+                restricted(ws) && ws.project_trust_area().is_none()
+            })
+            .await?;
+            handle.update(app, |ws, window, cx| {
+                let old = ws.projects.active().plugin_scope;
+                ws.finish_close(CloseTarget::Tab, window, cx);
+                ws.open_project(&outside, window, cx);
+                assert_ne!(old, ws.projects.active().plugin_scope);
+                ws.sync(window, cx);
+            })?;
+            until(handle, app, restricted).await?;
+            assert!(handle.update(app, |ws, _, _| ws.project_trust_area().is_none())?);
+            handle.update(app, |ws, window, cx| {
+                assert!(ws.select_tab(second, window, cx));
+                ws.sync(window, cx);
+                ws.manage_project_trust(window, cx);
+                press(ws, "u", window, cx);
+            })?;
+            capture(handle, app, "trust-revoke")?;
+            handle.update(app, |ws, window, cx| press(ws, "y", window, cx))?;
+            until(handle, app, |ws| {
+                ws.restricted_badge().is_some() && ws.project_trust_area().is_some()
+            })
+            .await
+            .context("revoking a directory updates the inherited project in place")?;
+            Ok(())
+        },
+    )
+}
+
+/// Opening only a file keeps the first native Git command pending until the user grants trust.
 #[test]
 #[ignore = "requires Windows native renderer, matching runtime, and NANOBUG_GIT_PLUGIN_ZIP"]
 fn native_project_trust_resumes_git_after_first_grant() -> Result<()> {
@@ -248,9 +480,10 @@ fn native_project_trust_resumes_git_after_first_grant() -> Result<()> {
         &mut vec!["--plugin-profile".into(), profile.into_os_string()],
         temp.path(),
     )?;
-    native_test::run_async_visible(
-        project,
+    native_test::run_async_with_tabs(
+        WorkspaceTabs::new(vec![project.join("file.txt")]),
         options,
+        true,
         |_| {},
         async move |handle, app| {
             let _temp = temp;
@@ -301,6 +534,7 @@ fn native_project_trust_resumes_git_after_first_grant() -> Result<()> {
             })
             .await?;
             handle.update(app, |workspace, window, cx| {
+                assert!(workspace.project_trust_area().is_none());
                 for key in ["space", "g", "g"] {
                     press(workspace, key, window, cx);
                 }

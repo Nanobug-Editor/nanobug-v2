@@ -239,7 +239,7 @@ fn restored_sql_panes_share_buffer_dialect() -> Result<()> {
     let mut project = Project::new(root.clone(), None);
     project.editor.open(path.clone(), 0.)?;
     let first = project.active_editor_id();
-    project.editor.set_sql_dialect(Some("postgresql"));
+    project.editor.set_language_profile(Some("postgresql".into()));
     assert!(project.open_split(
         SplitAxis::Columns,
         true,
@@ -254,14 +254,14 @@ fn restored_sql_panes_share_buffer_dialect() -> Result<()> {
     )?);
     let second = project.active_editor_id();
     assert_ne!(second, first);
-    assert_eq!(project.editor.buffer().sql_dialect(), Some("postgresql"));
+    assert_eq!(project.editor.buffer().language_profile().as_deref(), Some("postgresql"));
 
     let mut restored = ProjectSnapshot::capture(&project).restore(root)?;
     assert_eq!(restored.active_editor_id(), second);
-    assert_eq!(restored.editor.buffer().sql_dialect(), None);
-    restored.editor.set_sql_dialect(Some("sqlite"));
+    assert_eq!(restored.editor.buffer().language_profile(), None);
+    restored.editor.set_language_profile(Some("sqlite".into()));
     let other = restored.editor_by_id(first).unwrap().buffer();
-    assert_eq!(other.sql_dialect(), Some("sqlite"));
+    assert_eq!(other.language_profile().as_deref(), Some("sqlite"));
     Ok(())
 }
 

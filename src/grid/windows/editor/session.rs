@@ -77,18 +77,18 @@ impl EditorWindow {
     }
 
     /// Whether the active file is an image preview rather than editable text.
-    pub(in crate::grid) fn is_image(&self) -> bool {
-        self.buffer().vim.doc.is_image()
+    pub(in crate::grid) fn is_file_surface(&self) -> bool {
+        self.buffer().vim.doc.is_file_surface()
     }
 
     /// Inspect the active image's retained resource and viewport.
-    pub(in crate::grid) fn image(&self) -> Option<&super::image::ImagePreview> {
-        self.buffer().image.as_ref()
+    pub(in crate::grid) fn file_surface(&self) -> Option<&super::file_surface::FileSurface> {
+        self.buffer().file_surface.as_ref()
     }
 
     /// Route preview operations to the active image without exposing the buffer collection.
-    pub(in crate::grid) fn image_mut(&mut self) -> Option<&mut super::image::ImagePreview> {
-        self.buffers[self.active].image.as_mut()
+    pub(in crate::grid) fn file_surface_mut(&mut self) -> Option<&mut super::file_surface::FileSurface> {
+        self.buffers[self.active].file_surface.as_mut()
     }
 
     /// Point the ordinary Vim search prompt at the focused PTY's output.
@@ -158,7 +158,7 @@ impl EditorWindow {
         self.composition.clear();
         self.dragging = None;
         for buffer in &mut self.buffers {
-            if let Some(image) = &mut buffer.image {
+            if let Some(image) = &mut buffer.file_surface {
                 image.release();
             }
         }
@@ -192,9 +192,9 @@ impl EditorWindow {
         &self.buffers[self.active]
     }
 
-    /// Override the SQL dialect for the selected buffer without touching its text.
-    pub(in crate::grid) fn set_sql_dialect(&mut self, dialect: Option<&'static str>) {
-        self.buffers[self.active].set_sql_dialect(dialect);
+    /// Override the language profile for the selected buffer without touching its text.
+    pub(in crate::grid) fn set_language_profile(&mut self, profile: Option<String>) {
+        self.buffers[self.active].set_language_profile(profile);
     }
 
     /// Native input routes use this preedit without changing committed document text.
@@ -262,8 +262,8 @@ impl EditorWindow {
     pub(in crate::grid) fn stop_drag(&mut self) -> bool {
         let text = self.dragging.take().is_some();
         let image = self
-            .image_mut()
-            .is_some_and(super::image::ImagePreview::release);
+            .file_surface_mut()
+            .is_some_and(super::file_surface::FileSurface::release);
         text || image
     }
 
@@ -271,8 +271,8 @@ impl EditorWindow {
     pub(in crate::grid) fn is_dragging(&self) -> bool {
         self.dragging.is_some()
             || self
-                .image()
-                .is_some_and(super::image::ImagePreview::dragging)
+                .file_surface()
+                .is_some_and(super::file_surface::FileSurface::dragging)
     }
 
     /// Discard fractional horizontal wheel movement when the window loses its input session.

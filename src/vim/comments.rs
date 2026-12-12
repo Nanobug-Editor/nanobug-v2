@@ -8,53 +8,23 @@ use std::{ops::Range, path::Path};
 pub(super) const COMMENT_OPERATOR: char = '\u{8}';
 
 /// Delimiters before and after the text of one commented line.
-#[derive(Clone, Copy)]
 struct CommentStyle {
     /// Opening delimiter, including its preferred spacing.
-    prefix: &'static str,
+    prefix: String,
     /// Closing delimiter and spacing for languages that require it.
-    suffix: &'static str,
+    suffix: String,
 }
 
 impl CommentStyle {
     /// Resolve a supported comment style from a file's path.
     fn for_path(path: &Path) -> Option<Self> {
-        let name = path.file_name()?.to_str()?.to_ascii_lowercase();
-        let ext = path
-            .extension()
-            .unwrap_or_default()
-            .to_str()?
-            .to_ascii_lowercase();
-        let (prefix, suffix) = match name.as_str() {
-            "dockerfile" | "makefile" | "gnumakefile" | "cmakelists.txt" | "meson.build"
-            | ".env" | ".gitignore" | ".gitattributes" | ".editorconfig" => ("# ", ""),
-            _ => match ext.as_str() {
-                "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "hxx" | "rs" | "go" | "js" | "mjs"
-                | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" | "java" | "kt" | "kts" | "cs"
-                | "swift" | "dart" | "zig" | "jsonc" | "scss" | "less" | "proto" | "groovy"
-                | "gradle" => ("// ", ""),
-                "py" | "pyw" | "rb" | "r" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "psm1"
-                | "toml" | "yml" | "yaml" | "cmake" | "ex" | "exs" | "nix" | "awk" | "hcl"
-                | "cfg" | "env" => ("# ", ""),
-                "lua" | "sql" | "hs" => ("-- ", ""),
-                "css" | "php" => ("/* ", " */"),
-                "html" | "htm" | "xhtml" | "xml" | "svg" | "md" | "markdown" | "vue" | "svelte" => {
-                    ("<!-- ", " -->")
-                }
-                "ini" | "lisp" | "clj" | "scm" => ("; ", ""),
-                "ml" | "mli" => ("(* ", " *)"),
-                "tex" => ("% ", ""),
-                "vim" => ("\"", ""),
-                "bat" | "cmd" => ("REM ", ""),
-                _ => return None,
-            },
-        };
+        let [prefix,suffix] = crate::syntax::registry::comment(path)?;
         Some(Self { prefix, suffix })
     }
 
     /// Find the uncommented byte range and the end of the closing marker in `line`.
     /// Prefer exact delimiter spacing, then accept manually typed markers.
-    fn interior(self, line: &str) -> Option<(Range<usize>, usize)> {
+    fn interior(&self, line: &str) -> Option<(Range<usize>, usize)> {
         let trimmed = line.trim_start_matches([' ', '\t']);
         let indent = line.len() - trimmed.len();
         let body = if self.suffix.is_empty() {
@@ -67,7 +37,7 @@ impl CommentStyle {
             let start = indent + prefix.len();
             Some((start..start + middle.len(), indent + body.len()))
         };
-        interior(self.prefix, self.suffix)
+        interior(&self.prefix, &self.suffix)
             .or_else(|| interior(self.prefix.trim(), self.suffix.trim()))
     }
 }
@@ -134,12 +104,12 @@ impl Vim {
                 let shared = text.starts_with(&indent);
                 self.replace(
                     line.end..line.end,
-                    style.suffix,
+                    &style.suffix,
                     self.doc.revision == revision,
                 );
                 if shared {
                     let at = line.start + indent.len();
-                    self.replace(at..at, style.prefix, self.doc.revision == revision);
+                    self.replace(at..at, &style.prefix, self.doc.revision == revision);
                 } else {
                     self.replace(
                         line.start..line.start + indent.len(),

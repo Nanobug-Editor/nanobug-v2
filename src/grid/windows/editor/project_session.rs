@@ -184,20 +184,20 @@ mod tests {
         std::fs::write(&image, bytes)?;
         let mut editor = EditorWindow::new(Document::new(""));
         editor.open(image.clone(), 0.)?;
-        assert!(editor.is_image());
+        assert!(editor.is_file_surface());
         let snapshot = editor.snapshot_for_project(&root);
         let (mut restored, skipped) = EditorWindow::restore_project_snapshot(snapshot, &root);
         assert_eq!(skipped, 0);
         assert_eq!(restored.buffers().len(), 1);
-        assert!(restored.is_image());
-        assert!(restored.image().is_some());
+        assert!(restored.is_file_surface());
+        assert!(restored.file_surface().is_some());
         assert!(restored.vim().is_read_only());
         assert_eq!(restored.vim().doc.path.as_deref(), Some(image.as_path()));
         let split = restored
             .buffer()
             .split_view()
             .expect("image supports splits");
-        assert!(split.image.is_some());
+        assert!(split.file_surface.is_some());
         assert!(split.vim.is_read_only());
         assert_eq!(
             split.vim.doc.buffer_number(),
@@ -218,13 +218,12 @@ mod tests {
         let text = editor.buffer().id;
         editor.open(path, 0.)?;
         let image = editor.buffer().id;
-        let preview = editor.image_mut().expect("image preview");
-        preview.configure(Some(240.));
-        preview.press([20., 30.], 0.);
+        let preview = editor.file_surface_mut().expect("image preview");
+        preview.press([20., 30.]);
         assert!(editor.is_dragging());
         assert!(editor.stop_drag());
         assert!(!editor.is_dragging());
-        editor.image_mut().unwrap().press([20., 30.], 0.);
+        editor.file_surface_mut().unwrap().press([20., 30.]);
         assert!(editor.select_buffer(text, 0.));
         assert!(editor.select_buffer(image, 0.));
         assert!(!editor.is_dragging());

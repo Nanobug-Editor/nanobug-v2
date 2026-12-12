@@ -53,6 +53,10 @@ fn response(request: &SnapshotSyntax, status: SyntaxStatus) -> SyntaxResponse {
 }
 
 impl LargeSyntax {
+    pub(in crate::plugins::session::engine) fn with_parser(parser: Syntax) -> Self {
+        Self {parser, ..Default::default()}
+    }
+
     fn highlight(&mut self, id: u64, request: SnapshotSyntax) -> SyntaxResponse {
         let mut response = response(&request, SyntaxStatus::Unavailable);
         if request.source.text.len() > crate::comparison_service::MAX_SOURCE_BYTES
@@ -74,10 +78,11 @@ impl LargeSyntax {
             },
             |t| matches!(t, "markdown" | "md"),
         );
-        let grammar = crate::plugins::session::builtin_syntax_grammar(
+        let custom = self.parser.contributed(request.path.as_deref(),request.filetype.as_deref());
+        let grammar = custom.as_deref().or_else(||crate::plugins::session::builtin_syntax_grammar(
             request.path.as_deref(),
             request.filetype.as_deref(),
-        );
+        ));
         if !markdown && grammar.is_none() {
             return response;
         }

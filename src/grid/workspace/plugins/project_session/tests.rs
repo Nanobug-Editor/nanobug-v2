@@ -34,7 +34,7 @@ fn restores_plugin_windows_without_replaying_prompt_or_draft() -> Result<()> {
                     let plugins = &mut workspace.plugins;
                     let old_scope = plugins.project_windows_scope.unwrap();
                     plugins.open = true;
-                    plugins.manager.page = Page::Zip;
+                    plugins.manager.page = Page::Marketplace;
                     plugins.manager.search = "confirmed filter".into();
                     plugins.manager.selection = 4;
                     plugins.manager.open_search();
@@ -66,7 +66,7 @@ fn restores_plugin_windows_without_replaying_prompt_or_draft() -> Result<()> {
                     ensure!(workspace.projects.select(next));
                     workspace.sync_project_plugin_windows();
                     let plugins = &mut workspace.plugins;
-                    ensure!(plugins.open && plugins.manager.page == Page::Zip);
+                    ensure!(plugins.open && plugins.manager.page == Page::Marketplace);
                     ensure!(
                         plugins.manager.search == "confirmed filter"
                             && plugins.manager.selection == 4

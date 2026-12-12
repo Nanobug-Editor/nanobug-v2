@@ -6,16 +6,16 @@ use nanobug::document::Document;
 use std::path::PathBuf;
 
 impl EditorWindow {
-    /// Consume one live image failure without placing its diagnostic inside the content canvas.
+    /// Consume one live preview failure without placing its diagnostic inside the content canvas.
     pub(in crate::grid) fn take_file_resource_error(&mut self) -> Option<(u64, String)> {
-        self.buffers.iter_mut().find_map(|buffer| buffer.image.as_mut()?.take_error().map(|error| (buffer.vim.doc.buffer_number(), error)))
+        self.buffers.iter_mut().find_map(|buffer| buffer.file_surface.as_mut()?.take_error().map(|error| (buffer.vim.doc.buffer_number(), error)))
     }
 
-    /// Invalidate live image data for `path` while preserving each view's independent controls.
+    /// Invalidate live preview data for `path` while preserving each view's independent controls.
     pub(in crate::grid) fn invalidate_file_resource(&mut self, path: &std::path::Path) {
         for buffer in &mut self.buffers {
             if buffer.vim.doc.path.as_deref().is_some_and(|current| nanobug::filesystem::normalized_path(current) == path)
-                && let Some(image) = &mut buffer.image { image.invalidate(); }
+                && let Some(surface) = &mut buffer.file_surface { surface.invalidate(); }
         }
     }
 
@@ -156,10 +156,10 @@ impl EditorWindow {
                     let source = owner.get();
                     buffer.vim.doc.join_buffer(&source.vim.doc);
                     buffer.share_buffer_options(source);
-                    buffer.image = source
-                        .image
+                    buffer.file_surface = source
+                        .file_surface
                         .as_ref()
-                        .map(super::image::ImagePreview::shared_view);
+                        .map(super::file_surface::FileSurface::shared_view);
                 }
                 Entry::Vacant(entry) => {
                     entry.insert(buffer.shared_view());
@@ -186,8 +186,8 @@ impl EditorWindow {
         let was_active = self.buffer().id;
         let mut buffer = self.buffers.remove(index);
         buffer.vim.cancel_pending();
-        if let Some(image) = &mut buffer.image {
-            image.release();
+        if let Some(surface) = &mut buffer.file_surface {
+            surface.release();
         }
         self.reconcile_buffers(was_active);
         buffer
@@ -202,7 +202,7 @@ impl EditorWindow {
         exclusive: bool,
     ) -> anyhow::Result<Option<PathBuf>> {
         anyhow::ensure!(
-            !self.buffers[index].vim.doc.is_image(),
+            !self.buffers[index].vim.doc.is_file_surface(),
             nanobug::i18n::text("editor.read_only_preview")
         );
         let doc = &mut self.buffers[index].vim.doc;
@@ -251,7 +251,7 @@ impl EditorWindow {
         for buffer in &mut self.buffers {
             if buffer.vim.doc.buffer_number() != number { continue; }
             buffer.vim.doc.relocate(path.to_owned());
-            if buffer.vim.doc.is_image() { buffer.reset_image(); }
+            if buffer.vim.doc.is_file_surface() { buffer.reset_file_surface(); }
             let doc = &buffer.vim.doc;
             self.jump_history.update_path(doc.opening, doc.path.as_deref());
         }
@@ -279,8 +279,8 @@ impl EditorWindow {
                         to.join(relative)
                     };
                     buffer.vim.doc.relocate(path);
-                    if buffer.vim.doc.is_image() {
-                        buffer.reset_image();
+                    if buffer.vim.doc.is_file_surface() {
+                        buffer.reset_file_surface();
                     }
                     let doc = &buffer.vim.doc;
                     self.jump_history

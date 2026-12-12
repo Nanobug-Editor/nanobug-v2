@@ -23,6 +23,7 @@ pub(in crate::grid) struct PluginCommand {
 /// A menu instance bound to its original Vim document and mode-specific action paths.
 pub(in crate::grid) struct VimMenu {
     pub(in crate::grid) opening: u64,
+    pub(in crate::grid) trust_scope: Option<u64>,
     pub(in crate::grid) menu: GridMenu,
     /// At most one pending hover callback; replacing or dropping the menu cancels it.
     pub(in crate::grid) hover_task: Option<Task<()>>,
@@ -31,6 +32,51 @@ pub(in crate::grid) struct VimMenu {
 }
 
 impl VimMenu {
+    /// A project tab has a host-only menu, independent of editor and plugin bindings.
+    pub(in crate::grid) fn project(
+        scope: u64,
+        title: String,
+        anchor: (usize, usize),
+    ) -> Result<Self, String> {
+        let (label, mnemonic) = crate::ui::components::grid_shortcut::GridShortcut::menu_parts(
+            i18n::text("project_trust.menu"),
+        );
+        let root = String::from("project");
+        let item = Item {
+            id: "trust".into(),
+            label,
+            mnemonic,
+            enabled: true,
+            kind: MenuKind::Action {
+                action: "trust".into(),
+                argument: serde_json::Value::Null,
+            },
+            shortcut: Some(":trust".into()),
+            disabled_reason: None,
+            icon: None,
+            tooltip: None,
+        };
+        let tree = MenuTree {
+            levels: BTreeMap::from([(
+                root.clone(),
+                MenuLevel {
+                    title,
+                    items: vec![item],
+                },
+            )]),
+            root,
+        };
+        Ok(Self {
+            opening: 0,
+            trust_scope: Some(scope),
+            // The only row already shows its mnemonic and the equivalent Ex command.
+            menu: GridMenu::new(tree, anchor, String::new())?,
+            hover_task: None,
+            entries: BTreeMap::new(),
+            commands: BTreeMap::new(),
+        })
+    }
+
     /// Resolve the bounded hierarchy once; navigation afterwards stays inside the host.
     pub(in crate::grid) fn new(
         vim: &Vim,
@@ -59,6 +105,7 @@ impl VimMenu {
         }
         Ok(Self {
             opening: vim.doc.opening,
+            trust_scope: None,
             hover_task: None,
             menu: GridMenu::new(tree, anchor, i18n::text("vim_menu.hint").into())?,
             entries,

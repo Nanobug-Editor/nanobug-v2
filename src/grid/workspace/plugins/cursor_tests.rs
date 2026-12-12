@@ -1,4 +1,7 @@
 //! Exercise retained plugin fields, character buttons and images in a native workspace.
+mod readme;
+mod readme_syntax;
+mod info;
 
 use super::{Input, Prompt, Workspace};
 use crate::grid::windows::plugin_manager::layout::ListLayout;
@@ -700,6 +703,40 @@ impl Drop for RestoreLocale {
     }
 }
 
+/// Module state and other pages cannot replace the package description.
+fn verify_fixed_plugin_description(
+    workspace: &mut Workspace,
+    expected: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    let area = workspace.plugin_manager_area();
+    let layout = workspace.plugin_manager_view().plugin_list_layout(area);
+    let description = (layout.summary.x + 2, layout.summary.y + 2);
+    let check = |ws: &Workspace, cx: &mut Context<Workspace>| -> Result<()> {
+        let (frame, _) = ws.plugin_manager_view().manager_frame(area);
+        ws.plugins.panel.update(cx, |panel, cx| panel.set(frame, cx));
+        let labels = ws.plugins.panel.read(cx).row_labels(description.1);
+        ensure!(labels.iter().any(|text| text == expected), "{expected:?} missing in {labels:?}");
+        Ok(())
+    };
+    press(workspace, "home", window, cx)?;
+    check(workspace, cx)?;
+    press(workspace, "j", window, cx)?;
+    ensure!(workspace.plugins.manager.selection == 1);
+    check(workspace, cx)?;
+    click_manager(workspace, description, 2, window, cx)?;
+    ensure!(workspace.plugins.manager.detail.is_some());
+    ensure!(workspace.plugins.manager.selection == 1);
+    click_manager(workspace, (layout.detail.x + 2, layout.detail.y + 1), 1, window, cx)?;
+    ensure!(workspace.plugins.manager.selection == 0);
+    for key in ["4", "5", "3", "6"] {
+        press(workspace, key, window, cx)?;
+        check(workspace, cx)?;
+    }
+    Ok(())
+}
+
 /// The same live manager keeps commands and drafts intact while all host captions change locale.
 #[test]
 #[ignore = "requires the Windows native renderer and serialized locale changes"]
@@ -762,17 +799,30 @@ fn plugin_i18n_switch_preserves_commands_settings_and_permission_layout() -> Res
                 workspace.plugins.manager.search = "Canonical SQL".into();
                 ensure!(workspace.plugin_manager_view().rows()[0].label == name);
                 workspace.plugins.manager.search.clear();
-                workspace.plugins.manager.detail = Some(namespace.clone());
-                workspace.plugins.manager.detail_page = Detail::Modules;
+                workspace.plugins.manager.selection = 0;
+                press(workspace, "6", window, cx)?;
+                ensure!(workspace.plugins.manager.detail_page == Detail::Info);
+                let collapsed = workspace.plugin_manager_view().rows().len();
+                ensure!(matches!(workspace.plugin_manager_view().rows()[0].target, Target::ToggleModules));
+                press(workspace, "enter", window, cx)?;
                 let view = workspace.plugin_manager_view();
                 let rows = view.rows();
-                ensure!(rows[0].label.ends_with(ready));
-                ensure!((0..rows.len()).any(|index| rows[index].label.trim() == command
-                    && matches!(&rows[index].target, Target::Command(target, id) if target == &key && id == "dialect")));
+                ensure!(rows.len() == collapsed + 1 && rows[1].label.ends_with(ready));
+                ensure!(!(0..rows.len()).any(|i| matches!(rows[i].target, Target::Command(..))));
+                press(workspace, "c", window, cx)?;
+                let view = workspace.plugin_manager_view();
+                let rows = view.rows();
+                ensure!(rows.len() == 1 && rows[0].label.contains(command)
+                    && matches!(&rows[0].target, Target::Command(target, id) if target == &key && id == "dialect"));
+                press(workspace, "escape", window, cx)?;
+                ensure!(workspace.plugins.manager.detail_page == Detail::Info);
                 let bindings = super::shortcuts::bindings(&workspace.plugins.view, Some(7),
                     Some(nanobug::plugins::package::CommandContext::EditorNormal));
                 ensure!(bindings.iter().any(|binding| binding.command == "dialect" && binding.title == command
                     && binding.shortcut == "F10" && binding.issue.is_none()));
+                verify_fixed_plugin_description(
+                    workspace, installed.release.manifest.display(locale.tag()).1, window, cx,
+                )?;
 
                 let page_id = format!("plugin.{namespace}.global");
                 workspace.plugins.settings_sources.insert(page_id.clone(), Source {
@@ -809,7 +859,10 @@ fn plugin_i18n_switch_preserves_commands_settings_and_permission_layout() -> Res
                 }))??;
             }
             app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
-                let review = session::InstallReview { token: 1, manifest: installed.release.manifest.clone(),
+                let review = session::InstallReview {
+                    token: 1,
+                    readmes: Default::default(),
+                    manifest: installed.release.manifest.clone(),
                     additional: [Permission::ReadDocument, Permission::RunTool, Permission::ReadRulePaths].into(),
                     additional_rule_paths: vec!["C:/用户/{raw}/config.toml".into()] };
                 let (pages, _) = workspace.plugin_manager_view().install_review_page(&review, workspace.plugin_manager_area());
@@ -929,14 +982,17 @@ fn verify_search_buttons(
 
     // Switch tabs through their blank cells before reopening the footer input.
     let tabs = layout.tabs(&workspace.plugins.manager, &workspace.spacing);
-    ensure!(tabs.visible().count() == 3);
-    let zip = tabs.hit_columns(2);
-    click_manager(workspace, (zip.end - 1, layout.list.y), 1, window, cx)?;
-    ensure!(workspace.plugins.manager.page == super::Page::Zip && !workspace.accepts_native_text());
+    ensure!(tabs.visible().count() == 2);
+    let market = tabs.hit_columns(1);
+    click_manager(workspace, (market.end - 1, layout.list.y), 1, window, cx)?;
+    ensure!(
+        workspace.plugins.manager.page == super::Page::Marketplace
+            && !workspace.accepts_native_text()
+    );
     let installed = tabs.hit_columns(0);
     let divider = installed.end;
     click_manager(workspace, (divider, layout.list.y), 1, window, cx)?;
-    ensure!(workspace.plugins.manager.page == super::Page::Zip);
+    ensure!(workspace.plugins.manager.page == super::Page::Marketplace);
     click_manager(workspace, (installed.start, layout.list.y), 1, window, cx)?;
     ensure!(workspace.plugins.manager.page == super::Page::Installed);
     press(workspace, "/", window, cx)?;
@@ -956,9 +1012,7 @@ fn verify_search_buttons(
     workspace.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
     press(workspace, "escape", window, cx)?;
     ensure!(!workspace.accepts_native_text() && workspace.plugins.composition.is_empty());
-    press(workspace, "3", window, cx)?;
-    ensure!(workspace.plugins.manager.page == super::Page::Zip);
-    press(workspace, "enter", window, cx)?;
+    press(workspace, "z", window, cx)?;
     ensure!(
         workspace
             .file_picker
@@ -968,7 +1022,7 @@ fn verify_search_buttons(
     ensure!(!workspace.plugins.open && !workspace.accepts_native_text());
     press(workspace, "escape", window, cx)?;
     ensure!(workspace.file_picker.is_none() && workspace.plugins.open);
-    ensure!(workspace.plugins.manager.page == super::Page::Zip);
+    ensure!(workspace.plugins.manager.page == super::Page::Installed);
     Ok(())
 }
 
@@ -997,8 +1051,7 @@ fn plugin_zip_picker_reuses_browsing_and_returns_to_the_manager() -> Result<()> 
         cx.update(|cx| {
             handle.update(cx, |workspace, window, cx| -> Result<()> {
                 workspace.plugins.open = true;
-                press(workspace, "3", window, cx)?;
-                press(workspace, "enter", window, cx)?;
+                press(workspace, "z", window, cx)?;
                 Ok(())
             })
         })??;
@@ -1035,14 +1088,14 @@ fn plugin_zip_picker_reuses_browsing_and_returns_to_the_manager() -> Result<()> 
                 ensure!(state.entry().is_some_and(|entry| entry.path == archive));
                 press(workspace, "enter", window, cx)?;
                 ensure!(workspace.file_picker.is_none() && workspace.plugins.open);
-                ensure!(workspace.plugins.manager.page == super::Page::Zip);
+                ensure!(workspace.plugins.manager.page == super::Page::Installed);
                 ensure!(workspace.projects.active().root == root);
                 ensure!(workspace.file_picker_directory.as_deref() == Some(ordinary_location));
 
                 // Feed the real supervisor's published location into this session-less window.
                 Arc::make_mut(&mut workspace.plugins.view).local_zip_directory =
                     Some(nested.clone());
-                press(workspace, "enter", window, cx)?;
+                press(workspace, "z", window, cx)?;
                 Ok(())
             })
         })??;
@@ -1056,7 +1109,7 @@ fn plugin_zip_picker_reuses_browsing_and_returns_to_the_manager() -> Result<()> 
         cx.update(|cx| {
             handle.update(cx, |workspace, window, cx| -> Result<()> {
                 press(workspace, "escape", window, cx)?;
-                press(workspace, "enter", window, cx)
+                press(workspace, "z", window, cx)
             })
         })??;
         wait_for_picker_directory(handle, cx, &nested).await?;
@@ -1522,14 +1575,22 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                 let namespace = record.release.manifest.identity().namespace();
                 ensure!(workspace.plugins.manager.detail.as_deref() == Some(namespace.as_str()));
                 ensure!(workspace.plugin_manager_area() == area);
-                let overview_end = 2 + workspace
-                    .spacing
-                    .columns(i18n::text("plugin_manager.overview"));
-                click_manager(workspace, (overview_end + 2, 2), 1, window, cx)?;
-                ensure!(workspace.plugins.manager.detail_page == super::Detail::Modules);
-                click_manager(workspace, (overview_end, 2), 1, window, cx)?;
-                ensure!(workspace.plugins.manager.detail_page == super::Detail::Modules,"title divider is inert");
-                click_manager(workspace, (overview_end-1, 2), 1, window, cx)?;
+                let tabs = workspace.plugin_manager_view().inspector_tabs(&list);
+                let overview_end = tabs.hit_columns(0).end;
+                click_manager(
+                    workspace,
+                    (tabs.hit_columns(1).start, list.detail.y),
+                    1,
+                    window,
+                    cx,
+                )?;
+                ensure!(workspace.plugins.manager.detail_page == super::Detail::Rules);
+                click_manager(workspace, (overview_end, list.detail.y), 1, window, cx)?;
+                ensure!(
+                    workspace.plugins.manager.detail_page == super::Detail::Rules,
+                    "title divider is inert"
+                );
+                click_manager(workspace, (overview_end - 1, list.detail.y), 1, window, cx)?;
                 ensure!(workspace.plugins.manager.detail_page == super::Detail::Overview);
                 press(workspace, "q", window, cx)?;
                 ensure!(
@@ -1544,10 +1605,15 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                     (142, 40, false),
                     (240, 90, true),
                 ] {
-                    let area = super::ManagerWindow::area(cols, rows);
+                    let grid = crate::grid::render::Rect {
+                        w: cols,
+                        h: rows,
+                        ..Default::default()
+                    };
+                    let area = super::ManagerWindow::area(grid, cols as f32, rows as f32, 0.);
                     let list = ListLayout::new(area, has_feedback);
                     ensure!(area.x + area.w <= cols && area.y + area.h <= rows);
-                    ensure!(area.w <= 112 && area.h <= 32);
+                    ensure!(area.w == (cols * 4 + 2) / 5 && area.h == (rows * 4 + 2) / 5);
                     ensure!((cols - area.w).abs_diff(2 * area.x) <= 1);
                     ensure!((rows - area.h).abs_diff(2 * area.y) <= 1);
                     let filter = list.prompt(
@@ -1565,16 +1631,16 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                         list.tabs(&workspace.plugins.manager, &workspace.spacing)
                             .visible()
                             .count()
-                            == 3
+                            == 2
                     );
-                    ensure!(list.list.y + list.list.h == list.description.y);
-                    if list.description.h > 0 {
-                        let slot = list.description.border_title_columns(None);
-                        let title = list.description_title(&workspace.spacing);
-                        ensure!(title.start == slot.start && title.end <= slot.end);
-                        ensure!(!title.is_empty() && list.description.h <= 4);
+                    ensure!(list.list.y + list.list.h == list.footer.y);
+                    ensure!(list.summary.y == list.list.y && list.summary.x == list.detail.x);
+                    ensure!(list.summary.w == list.detail.w && list.summary.h <= 5);
+                    ensure!(list.summary.y + list.summary.h == list.detail.y);
+                    ensure!(list.detail.y + list.detail.h == list.footer.y);
+                    if !list.compact {
+                        ensure!(list.list.x + list.list.w < list.summary.x);
                     }
-                    ensure!(list.description.y + list.description.h <= list.footer.y);
                     ensure!(list.footer.y + list.footer.h == area.h - 1);
                 }
                 Ok(())
@@ -1592,17 +1658,14 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
 #[ignore = "requires the Windows native renderer"]
 fn plugin_tabs_repaint_on_the_first_keypress() -> Result<()> {
     run_workspace(async |handle, cx| {
-        let list_row = cx.update(|app| {
+        let (list_row, detail_row) = cx.update(|app| {
             handle.update(app, |workspace, window, cx| -> Result<_> {
                 workspace.plugins.view = Arc::new(manager_list_view()?);
                 workspace.plugins.open = true;
                 workspace.sync(window, cx);
                 let area = workspace.plugin_manager_area();
-                Ok(workspace
-                    .plugin_manager_view()
-                    .plugin_list_layout(area)
-                    .list
-                    .y)
+                let layout = workspace.plugin_manager_view().plugin_list_layout(area);
+                Ok((layout.list.y, layout.detail.y))
             })
         })??;
 
@@ -1628,8 +1691,9 @@ fn plugin_tabs_repaint_on_the_first_keypress() -> Result<()> {
             })?
         };
 
-        for (row, keys) in [(list_row, &["3", "2", "1"][..]), (2, &["2", "3", "4", "1"])] {
-            if row == 2 {
+        for (detail, keys) in [(false, &["2", "1"][..]), (true, &["4", "5", "6", "3"])] {
+            let row = if detail { detail_row } else { list_row };
+            if detail {
                 cx.update(|app| {
                     handle.update(app, |workspace, window, cx| {
                         press(workspace, "enter", window, cx)?;
@@ -1671,7 +1735,6 @@ fn verify_manager_title_closes(
     use super::Page;
 
     for (page, next) in [
-        (Page::Zip, Some(Page::Installed)),
         (Page::Installed, Some(Page::Marketplace)),
         (Page::Marketplace, None),
     ] {
@@ -1802,7 +1865,7 @@ async fn capture_plugin_manager(
         ),
         (
             Locale::SimplifiedChinese,
-            "manager-capped-zh.png",
+            "manager-wide-zh.png",
             1600.,
             1000.,
             false,
@@ -1810,7 +1873,7 @@ async fn capture_plugin_manager(
         ),
         (
             Locale::SimplifiedChinese,
-            "manager-detail-capped-zh.png",
+            "manager-detail-wide-zh.png",
             1600.,
             1000.,
             false,
@@ -1858,6 +1921,27 @@ async fn capture_plugin_manager(
                 workspace.plugins.manager.search.clear();
                 workspace.sync(window, cx);
                 let area = workspace.plugin_manager_area();
+                let size = window.viewport_size();
+                let bounds = area.pixels(workspace.metrics);
+                for (total, start, extent, cell) in [
+                    (
+                        size.width,
+                        bounds.left(),
+                        bounds.size.width,
+                        workspace.metrics.cw,
+                    ),
+                    (
+                        size.height,
+                        bounds.top(),
+                        bounds.size.height,
+                        workspace.metrics.lh,
+                    ),
+                ] {
+                    let total = f32::from(total);
+                    let extent = f32::from(extent);
+                    ensure!((extent - total * 0.8).abs() <= cell * 0.5 + 0.01);
+                    ensure!((2. * f32::from(start) + extent - total).abs() <= cell + 0.01);
+                }
                 if detail {
                     press(workspace, "enter", window, cx)?;
                     ensure!(workspace.plugins.manager.detail.is_some());

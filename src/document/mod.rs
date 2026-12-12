@@ -2,7 +2,7 @@
 mod anchor;
 mod folds;
 mod history;
-mod image;
+mod file_surface;
 mod local_history;
 mod mark_modifiers;
 mod recovery;
@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use folds::Folds;
 pub(crate) use folds::{FoldChange, FoldEdge, FoldLevel};
 use history::{History, Snapshot};
-pub use image::is_image_path;
+pub use file_surface::{is_preview_path,set_preview_extensions};
 pub use local_history::HistoryBaseline;
 pub(crate) use mark_modifiers::MarkEdit;
 pub use mark_modifiers::{MarkModifiers, current_mark_modifiers, with_mark_modifiers};
@@ -81,8 +81,8 @@ pub struct Document {
 pub struct DocumentContent {
     /// Absolute save path; None identifies an untitled buffer.
     pub path: Option<PathBuf>,
-    /// Image identity whose bytes are owned by the preview, never by the text model.
-    image: bool,
+    /// Read-only file identity whose bytes are owned by the preview, never by the text model.
+    file_surface: bool,
     /// Text with LF internal newlines and original tabs retained.
     pub text: String,
     /// Starting byte of every line, including a final empty line after LF.
@@ -137,7 +137,7 @@ impl Document {
         let opening = next_opening();
         let content = Arc::new(DocumentContent {
             path: None,
-            image: false,
+            file_surface: false,
             text: text.into(),
             starts: line_starts(text),
             revision: 0,
@@ -164,14 +164,14 @@ impl Document {
         }
     }
 
-    /// Open `path` as UTF-8 or an image placeholder; missing files retain their named type.
+    /// Open `path` as UTF-8 or a file preview placeholder; missing files retain their named type.
     pub fn open(path: &Path) -> Result<Self> {
         let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let mut doc = Self::new("");
                 doc.path = Some(path.to_path_buf());
-                doc.image = is_image_path(path);
+                doc.file_surface = is_preview_path(path);
                 doc.disk_version = Some(DiskVersion::Missing);
                 doc.publish_content();
                 return Ok(doc);
@@ -184,8 +184,8 @@ impl Document {
                 &[("path", &path.display())]
             ));
         }
-        if is_image_path(path) {
-            return Ok(Self::image_placeholder(fs::canonicalize(path)?));
+        if is_preview_path(path) {
+            return Ok(Self::preview_placeholder(fs::canonicalize(path)?));
         }
         if metadata.len() > MAX_FILE_BYTES as u64 {
             bail!(i18n::text("document.file_too_large"));
@@ -197,10 +197,10 @@ impl Document {
         Self::from_file_bytes(fs::canonicalize(path)?, bytes)
     }
 
-    /// Open checked text bytes with their encoding, or retain an image path without text decoding.
+    /// Open checked text bytes with their encoding, or retain a preview path without text decoding.
     pub(crate) fn from_file_bytes(path: PathBuf, bytes: Vec<u8>) -> Result<Self> {
-        if is_image_path(&path) {
-            return Ok(Self::image_placeholder(path));
+        if is_preview_path(&path) {
+            return Ok(Self::preview_placeholder(path));
         }
         anyhow::ensure!(bytes.len() <= MAX_FILE_BYTES, i18n::text("document.file_too_large"));
         let version = DiskVersion::Saved {
@@ -309,7 +309,7 @@ impl Document {
     /// Inherit the filename, file kind, encoding and disk baseline from `source`.
     fn copy_file_state(&mut self, source: &Self) {
         self.path.clone_from(&source.path);
-        self.image = source.image;
+        self.file_surface = source.file_surface;
         self.crlf = source.crlf;
         self.bom = source.bom;
         self.disk_version = source.disk_version;
@@ -359,15 +359,15 @@ impl Document {
     /// Reread this buffer's file without replacing its Session identity or clearing undo.
     pub fn reload_file(&mut self) -> Result<()> {
         self.refresh_shared();
-        if self.is_image() {
-            return self.reload_image_placeholder();
+        if self.is_file_surface() {
+            return self.reload_preview_placeholder();
         }
         let path = self
             .path
             .as_deref()
             .context(i18n::text("document.missing_filename"))?;
         let fresh = Self::open(path)?;
-        if fresh.is_image() {
+        if fresh.is_file_surface() {
             self.replace_file_contents(fresh);
             return Ok(());
         }
@@ -404,15 +404,15 @@ impl Document {
     pub fn unload_file_contents(&mut self) {
         let mut unloaded = Self::new("");
         unloaded.set_ex_filename(self.path.clone());
-        unloaded.image = self.image;
+        unloaded.file_surface = self.file_surface;
         self.shared.signs.clear();
         self.replace_file_contents(unloaded);
     }
 
     /// Load an unloaded buffer from disk without recording an initial undo operation.
     pub fn load_file_contents(&mut self) -> Result<()> {
-        if self.is_image() {
-            return self.reload_image_placeholder();
+        if self.is_file_surface() {
+            return self.reload_preview_placeholder();
         }
         let path = self
             .path
@@ -572,9 +572,9 @@ impl Document {
         content.history.checkpoint(&content.text, cursor);
     }
 
-    /// Replace valid byte `range` with `text`, optionally checkpointing; image previews reject edits.
+    /// Replace valid byte `range` with `text`, optionally checkpointing; file previews reject edits.
     pub fn replace(&mut self, range: Range<usize>, text: &str, checkpoint: bool) {
-        if self.is_image() {
+        if self.is_file_surface() {
             return;
         }
         let marks = MarkEdit::new(self, range.clone(), text.len(), None);
@@ -589,7 +589,7 @@ impl Document {
         checkpoint: bool,
         marks: &MarkEdit,
     ) {
-        if self.is_image() {
+        if self.is_file_surface() {
             return;
         }
         if self.text[range.clone()] == *text {

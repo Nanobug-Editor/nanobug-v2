@@ -299,6 +299,7 @@ impl Engine {
             additional.insert(Permission::ReadRulePaths);
         }
         self.view.review = Some(InstallReview {
+            readmes: package.release.readmes.clone(),
             token,
             manifest: manifest.clone(),
             additional,

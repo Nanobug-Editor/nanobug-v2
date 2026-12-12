@@ -136,7 +136,7 @@ pub(super) fn step<T>(
 ) -> Result<T> {
     app.update(|app| {
         window.update(app, |workspace, window, cx| {
-            workspace.plugins.update_view();
+            workspace.plugins.update_view(&workspace.input_mappings);
             workspace.sync_plugin_projects();
             f(workspace, window, cx)
         })

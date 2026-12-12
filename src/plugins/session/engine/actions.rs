@@ -49,7 +49,7 @@ impl Engine {
                         let result = syntax
                             .lock()
                             .unwrap()
-                            .node_ranges(id, language, document)
+                            .node_ranges(id, &language, document)
                             .map_err(|error| error.to_string());
                         let _ = reply.try_send(result);
                     }
@@ -235,14 +235,15 @@ impl Engine {
             Action::WorkspaceResult(id,result)=>self.workspace_result(id,result),
             Action::RetryBackgroundTool(key, tool) => self.retry_background_tool(key, tool),
             Action::ReviewToolOperations(namespace) => self.review_tool_operations(namespace),
-            Action::SetProjectSqlDialect {
+            Action::SetProjectProfile {
+                owner,
                 project,
-                dialect,
+                profile,
                 reply,
             } => {
                 let result = self
-                    .sql_dialects
-                    .set(project, dialect)
+                    .profiles
+                    .set(&owner, project, profile)
                     .map_err(|error| error.to_string());
                 if result.is_ok() {
                     self.reconcile();
@@ -269,6 +270,27 @@ impl Engine {
                 let result = self.projects.get(&project).context("Project was closed")
                     .and_then(|project| self.trust.choose(&project.root, choice));
                 if result.is_ok() { self.publish_project_trust(); }
+                let _ = reply.try_send(result.map_err(|error| format!("{error:#}")));
+            }
+            Action::ConfirmProjectTrust {
+                project,
+                expected,
+                choice,
+                reply,
+            } => {
+                let result = self
+                    .projects
+                    .get(&project)
+                    .context("Project was closed")
+                    .and_then(|project| self.trust.commit(&project.root, choice, Some(&expected)));
+                self.publish_project_trust();
+                let result = result.and_then(|()| {
+                    self.view
+                        .project_trust
+                        .get(&project)
+                        .cloned()
+                        .context("Project was closed")
+                });
                 let _ = reply.try_send(result.map_err(|error| format!("{error:#}")));
             }
             Action::RequestProjectTrust(project) => self.request_project_trust(project),

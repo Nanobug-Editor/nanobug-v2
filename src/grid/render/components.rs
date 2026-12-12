@@ -156,7 +156,7 @@ impl Frame {
         self.button_enabled(row, button, ink, spacing, true);
     }
 
-    /// Disabled buttons retain mnemonic underlines while all caption spans use half opacity.
+    /// Disabled buttons retain their access key style at half opacity.
     pub(in crate::grid) fn button_enabled<A>(
         &mut self,
         row: usize,
@@ -165,12 +165,9 @@ impl Frame {
         spacing: &TextSpacing,
         enabled: bool,
     ) {
-        let mut start = button.columns.start;
-        for (text, style) in button.caption.spans() {
-            start = self.place_label(row, start..button.columns.end, text, spacing, style, |_| {
-                super::CellPaint::new(ink, 0, !enabled)
-            });
-        }
+        button
+            .caption
+            .draw_enabled(self, row, button.columns.clone(), ink, spacing, enabled);
     }
 
     /// Allocate a fixed frame at `area`, measuring its plain `title` with `spacing`.
@@ -201,24 +198,30 @@ mod tests {
     use gpui::{FontId, NoopTextSystem};
     use std::{path::Path, sync::Arc};
 
-    /// Both locales keep mnemonic spans underlined when the entire disabled caption is dimmed.
+    /// Dimming preserves the locale's decoration, ink and precise span placement.
     #[test]
     fn disabled_buttons_dim_all_spans_without_losing_mnemonics() {
-        use crate::ui::{
-            components::grid_button_row::{BorrowedButtonRow, ButtonAlign},
-            mnemonic::BorrowedMnemonic,
+        use crate::ui::components::{
+            grid_button_row::{BorrowedButtonRow, ButtonAlign},
+            grid_shortcut::GridShortcut,
         };
         let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
-        for text in ["&Commit", "提交(&C)"] {
-            let buttons = BorrowedButtonRow::new([(0, BorrowedMnemonic::parse(text))]);
+        for (text, expected) in [
+            ("&Commit", LabelStyle::Key),
+            ("提交(&C)", LabelStyle::Superscript),
+        ] {
+            let buttons = BorrowedButtonRow::new([(0, GridShortcut::localized_button(text))]);
             let slot = &buttons.slots(0..40, ButtonAlign::Start, 1, &spacing)[0];
             for enabled in [false, true] {
                 let mut frame = Frame::new(40, 1);
                 frame.button_enabled(0, slot, TEXT, &spacing, enabled);
+                let labels = &frame.labels[0];
+                let key = labels.iter().find(|label| label.style == expected).unwrap();
+                assert_eq!(key.text.cells[0].paint.foreground, GOLD);
                 assert!(
-                    frame.labels[0]
-                        .iter()
-                        .any(|label| label.style == LabelStyle::Key)
+                    labels
+                        .windows(2)
+                        .all(|pair| { pair[1].x == pair[0].x + pair[0].width() })
                 );
                 assert!(
                     frame.labels[0]
@@ -226,6 +229,36 @@ mod tests {
                         .flat_map(|label| &label.text.cells)
                         .all(|cell| cell.paint.dimmed == !enabled)
                 );
+            }
+        }
+    }
+
+    /// Narrow slots prioritize the key and never paint over an adjacent action.
+    #[test]
+    fn clipped_buttons_keep_one_access_key_inside_their_hit_target() {
+        use crate::ui::components::{
+            grid_button_row::{BorrowedButtonRow, ButtonAlign},
+            grid_shortcut::GridShortcut,
+        };
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 6.4);
+        for (caption, style) in [
+            ("Restore &Defaults", LabelStyle::Key),
+            ("恢复默认值(&D)", LabelStyle::Superscript),
+        ] {
+            let row = BorrowedButtonRow::new([(true, GridShortcut::localized_button(caption))]);
+            for width in 0..=22 {
+                let slot = &row.slots(2..2 + width, ButtonAlign::Start, 1, &spacing)[0];
+                let mut frame = Frame::new(30, 1);
+                frame.button(0, slot, TEXT, &spacing);
+                let labels = &frame.labels[0];
+                assert_eq!(
+                    labels.iter().filter(|l| l.style == style).count(),
+                    usize::from(width > 0)
+                );
+                assert!(labels.iter().all(|label| {
+                    label.x >= slot.columns.start * UNITS_PER_COLUMN
+                        && label.x + label.width() <= slot.columns.end * UNITS_PER_COLUMN
+                }));
             }
         }
     }

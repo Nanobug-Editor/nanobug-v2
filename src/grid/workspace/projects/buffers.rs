@@ -565,23 +565,23 @@ mod tests {
         let initial = project.editor.buffer().id;
         let number = project.list_unloaded_file(path.clone(), None);
         assert!(project.select_session_buffer(number, 0.));
-        assert!(project.editor.is_image());
+        assert!(project.editor.is_file_surface());
         assert!(project.editor.vim().is_read_only());
         assert_eq!(project.editor.vim().doc.buffer_number(), number);
         assert!(!project.editor.buffer().supports_shared_view());
         assert!(project.editor.buffer().supports_file_view());
         let view = project.shared_file_view(&path).expect("shared image file");
-        assert!(view.vim.doc.is_image());
+        assert!(view.vim.doc.is_file_surface());
         assert_eq!(view.vim.doc.buffer_number(), number);
         let active = project.editor.buffer().id;
         project.editor.select_buffer(initial, 0.);
         project.detach_active_label(active, 0.);
         assert!(project.select_session_buffer(number, 0.));
-        assert!(project.editor.is_image());
+        assert!(project.editor.is_file_surface());
         assert!(project.unload_session_buffer(number, 0.));
         assert!(!project.session_buffer_loaded(number));
         assert!(project.select_session_buffer(number, 0.));
-        assert!(project.editor.is_image());
+        assert!(project.editor.is_file_surface());
         assert!(project.editor.vim().is_read_only());
         assert_eq!(project.editor.vim().doc.buffer_number(), number);
         assert!(

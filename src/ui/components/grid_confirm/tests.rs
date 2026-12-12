@@ -1,5 +1,5 @@
 use super::{ButtonAlign, GridConfirm};
-use crate::ui::{mnemonic::Mnemonic, text::TextSpacing};
+use crate::ui::{components::grid_shortcut::GridShortcut, text::TextSpacing};
 use gpui::{FontId, NoopTextSystem};
 use std::sync::Arc;
 
@@ -8,8 +8,11 @@ use std::sync::Arc;
 fn localized_and_physical_buttons_share_their_visible_hit_targets() {
     let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
     for captions in [["&Yes", "&No"], ["是(&Y)", "否(&N)"]] {
-        let choices =
-            GridConfirm::new([true, false].into_iter().zip(captions.map(Mnemonic::parse)));
+        let choices = GridConfirm::new(
+            [true, false]
+                .into_iter()
+                .zip(captions.map(GridShortcut::localized_button)),
+        );
         let slots = choices.slots(4..40, ButtonAlign::Center, 2, &spacing);
         for (button, key) in slots.iter().zip(["y", "N"]) {
             assert_eq!(choices.key(key), Some(button.action));

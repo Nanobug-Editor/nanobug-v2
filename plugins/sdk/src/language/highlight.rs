@@ -8,20 +8,42 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 macro_rules! roles {
     ($( $role:ident, $wire:literal, $capture:literal, $parent:expr, $description:literal; )+) => {
         /// Meaning of a syntax span, independent of the active palette.
-        #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        pub enum SyntaxKind { $( #[doc = $description] $role, )+ Extension(super::extension::Extension) }
         #[repr(u8)]
-        pub enum SyntaxKind { $( #[doc = $description] #[serde(rename = $wire)] $role, )+ }
+        enum Ordinal { $( $role, )+ }
+
+        impl Serialize for SyntaxKind {
+            fn serialize<S:serde::Serializer>(&self, serializer:S)->Result<S::Ok,S::Error> {
+                serializer.serialize_str(self.wire())
+            }
+        }
+        impl<'de> Deserialize<'de> for SyntaxKind {
+            fn deserialize<D:serde::Deserializer<'de>>(d:D)->Result<Self,D::Error> {
+                let name = <std::borrow::Cow<'de,str>>::deserialize(d)?;
+                match name.as_ref() {
+                    $( $wire => Ok(Self::$role), )+
+                    wire => Self::extension(&wire.replace('_',".")).ok_or_else(||serde::de::Error::custom("Invalid semantic role")),
+                }
+            }
+        }
         impl SyntaxKind {
+            pub(super) fn wire(self) -> &'static str {
+                match self { $( Self::$role => $wire, )+ Self::Extension(id) => id.wire() }
+            }
+            pub fn index(self) -> usize {
+                match self { $(Self::$role => Ordinal::$role as usize,)+ Self::Extension(id) => Self::ALL.len()+id.index() }
+            }
             /// All roles, in parent-before-child order.
             pub const ALL: &'static [Self] = &[$( Self::$role, )+];
             /// Stable name used by Ex and portable settings.
-            pub const fn group(self) -> &'static str { match self { $( Self::$role => stringify!($role), )+ } }
+            pub fn group(self) -> &'static str { match self { $( Self::$role => stringify!($role), )+ Self::Extension(id) => id.group() } }
             /// Canonical Tree-sitter capture linked to the Ex group.
-            pub const fn capture_group(self) -> &'static str { match self { $( Self::$role => concat!("@", $capture), )+ } }
+            pub fn capture_group(self) -> &'static str { match self { $( Self::$role => concat!("@", $capture), )+ Self::Extension(id) => id.capture() } }
             /// Optional sparse color key in a theme file.
-            pub const fn theme_key(self) -> &'static str { match self { $( Self::$role => concat!("syntax_", $wire), )+ } }
+            pub fn theme_key(self) -> &'static str { match self { $( Self::$role => concat!("syntax_", $wire), )+ Self::Extension(id) => id.theme() } }
             /// Less specific role used when the user has supplied no override.
-            pub const fn parent(self) -> Option<Self> { match self { $( Self::$role => $parent, )+ } }
+            pub const fn parent(self) -> Option<Self> { match self { $( Self::$role => $parent, )+ Self::Extension(_) => None } }
             /// Accept a canonical query capture, ignoring outline and fold captures.
             pub fn from_capture(capture: &str) -> Option<Self> { Some(match capture { $( $capture => Self::$role, )+ _ => return None }) }
         }
@@ -79,13 +101,7 @@ roles! {
     Component, "component", "tag.component", Some(Self::Tag), "Component names.";
     TagAttribute, "tag_attribute", "tag.attribute", None, "Tag attributes.";
     TemplateDirective, "template_directive", "tag.directive", Some(Self::TagAttribute), "Template directives.";
-    CssSelector, "css_selector", "css.selector", None, "CSS selectors.";
-    CssProperty, "css_property", "css.property", None, "CSS properties.";
     ConfigKey, "config_key", "property.key", None, "Configuration keys.";
-    SqlTable, "sql_table", "sql.table", None, "Table names.";
-    SqlColumn, "sql_column", "sql.column", None, "Column names.";
-    SqlAlias, "sql_alias", "sql.alias", None, "Aliases.";
-    SqlParameter, "sql_parameter", "sql.parameter", None, "Bound parameters.";
     MarkupHeading, "markup_heading", "markup.heading", None, "Headings.";
     MarkupEmphasis, "markup_emphasis", "markup.italic", None, "Emphasis.";
     MarkupStrong, "markup_strong", "markup.strong", None, "Strong emphasis.";
@@ -129,7 +145,9 @@ impl DocumentFeatures {
             let Some(fragment) = text.get(range.start..range.end).filter(|s| !s.is_empty()) else {
                 continue;
             };
-            if let Some(kind) = SyntaxKind::from_capture(&name) {
+            if let Some(kind) =
+                SyntaxKind::from_capture(&name).or_else(|| SyntaxKind::extension(&name))
+            {
                 result.highlights.push(Highlight::new(range, kind));
             } else if name == "fold" && fragment.contains('\n') {
                 result.folds.push(range);

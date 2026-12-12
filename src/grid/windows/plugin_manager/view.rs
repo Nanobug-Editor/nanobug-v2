@@ -15,7 +15,8 @@ use crate::{
         theme::{ACCENT, GOLD, MUTED, TEXT},
     },
 };
-use nanobug::i18n;
+use nanobug::{i18n, plugins::session::DocumentSyntax, vim::InputMappings};
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Row of the four plugin detail tabs, below the scope or prompt row.
@@ -37,10 +38,14 @@ pub(in crate::grid) struct Presentation {
 
 /// One source for drawing, caret placement, scrolling and pointer hit testing.
 pub(in crate::grid) struct ManagerView<'a> {
+    pub(in crate::grid) browser: super::inspector::BrowserFrame,
     /// Local navigation and input state used by all geometry calculations.
     pub manager: &'a ManagerWindow,
     /// Read-only package, project and document data.
     pub data: RowContext<'a>,
+    /// Only apply a preview result to the exact immutable README it was requested for.
+    pub readme_syntax: Option<(&'a Arc<str>, &'a Arc<DocumentSyntax>)>,
+    pub mappings: &'a InputMappings,
     /// Native preedit displayed without committing it to the prompt.
     pub composition: &'a Composition,
     /// Shared character measurement for rendering and hit testing.
@@ -88,25 +93,27 @@ impl std::ops::Index<usize> for VisibleRows<'_> {
 }
 
 impl ManagerView<'_> {
+    pub(in crate::grid) fn into_action_rows(self) -> Vec<Row> {
+        self.presentation
+            .rows
+            .unwrap_or_else(|| rows::build(&self.data))
+    }
+
     /// Measure the detail tabs for both painting and pointer input in `area`.
     fn detail_tabs(&self, area: Rect) -> Option<TitleTabs<4>> {
         if self.manager.detail.is_none()
+            || self.manager.commands.is_some()
             || self.presentation.document_hint.is_some()
             || area.h <= DETAIL_TABS_ROW
         {
             return None;
         }
-        let labels = [
-            "plugin_manager.overview",
-            "plugin_manager.modules",
-            "plugin_manager.rules",
-            "plugin_manager.logs",
-        ];
-        Some(TitleTabs::new(
+        Some(TitleTabs::numbered(
             2..area.w.saturating_sub(2),
-            labels.map(i18n::text),
+            Detail::titles(),
             false,
             self.spacing,
+            1,
         ))
     }
 
@@ -148,18 +155,25 @@ impl ManagerView<'_> {
                 );
             }
             let ink = if index == selected { ACCENT } else { MUTED };
-            end = Some(frame.label(row, columns, label, ink, self.spacing));
+            end = Some(if let Some(shortcut) = tabs.shortcut(index) {
+                shortcut.draw(frame, row, columns, ink, self.spacing)
+            } else {
+                frame.label(row, columns, label, ink, self.spacing)
+            });
         }
         end
     }
 
     pub(in crate::grid) fn rows(&self) -> VisibleRows<'_> {
+        if self.presentation.rows.is_none() && let Some(menu) = &self.manager.commands {
+            return VisibleRows::Operation(&menu.rows);
+        }
         match &self.presentation.rows {
             Some(rows) => VisibleRows::Operation(rows),
-            None => self.manager.list.rows(&self.data).map_or_else(
-                || VisibleRows::Browser(rows::build(&self.data)),
-                VisibleRows::Cached,
-            ),
+            None if self.manager.detail.is_some() || self.data.view.waiting_for_operations => {
+                VisibleRows::Browser(rows::build(&self.data))
+            }
+            None => self.source_rows(),
         }
     }
     pub(in crate::grid) fn plugin_prompt_text(&self, columns: usize) -> (String, String) {
@@ -205,18 +219,24 @@ impl ManagerView<'_> {
             i18n::text("plugin_manager.install").into()
         } else if manager.confirm_remove.is_some() {
             i18n::text("plugin_manager.uninstall").into()
+        } else if manager.showing_commands() {
+            i18n::text("plugin_manager.commands").into()
         } else if let Some(preview) = self.comparison_preview() {
             i18n::text(preview.source.title()).into()
         } else {
-            manifest.map_or_else(
-                || i18n::text("plugin_manager.title").into(),
-                |manifest| {
-                    i18n::format(
-                        "plugin_manager.details",
-                        &[("name", &manifest.display(i18n::locale().tag()).0)],
-                    )
-                },
-            )
+            if self.uses_plugin_list_layout() {
+                i18n::text("plugin_manager.title").into()
+            } else {
+                manifest.map_or_else(
+                    || i18n::text("plugin_manager.title").into(),
+                    |manifest| {
+                        i18n::format(
+                            "plugin_manager.details",
+                            &[("name", &manifest.display(i18n::locale().tag()).0)],
+                        )
+                    },
+                )
+            }
         };
         let list = self
             .uses_plugin_list_layout()
@@ -229,7 +249,11 @@ impl ManagerView<'_> {
         });
         if let Some(layout) = list {
             let body = self.draw_plugin_list(&mut frame, &layout);
-            return (frame, Some((layout.entries, body)));
+            return (
+                frame,
+                (!(layout.compact && (manager.detail.is_some() || self.reading_review())))
+                    .then_some((layout.entries, body)),
+            );
         }
         let right = area.w.saturating_sub(2);
         let document_list = self.presentation.document_hint.is_some();
@@ -279,6 +303,14 @@ impl ManagerView<'_> {
                 self.spacing,
             );
             let (pages, page) = self.install_review_page(review, area);
+            if !review.readmes.documents().is_empty() {
+                let hint = crate::ui::components::grid_key_hints::GridKeyHints::fit(
+                    right.saturating_sub(2),
+                    [(i18n::text("plugin_manager.review_readme"), "3")],
+                    self.spacing,
+                );
+                frame.key_hints(2, 2, &hint, (TEXT, TEXT), self.spacing);
+            }
             for (row, line) in pages[page].iter().enumerate() {
                 frame.label(row + 4, 2..right, line, TEXT, self.spacing);
             }
@@ -317,6 +349,10 @@ impl ManagerView<'_> {
             self.prompt_buttons(&mut frame, area.h - 2, right.saturating_sub(SEARCH_BUTTONS));
             return (frame, None);
         }
+        if self.presentation.rows.is_none() && let Some(menu) = &manager.commands {
+            let layer = self.draw_commands(&mut frame, area, menu);
+            return (frame, Some(layer));
+        }
         if manager.prompt.is_some() {
             let (label, text) = self.plugin_prompt_text(area.w.saturating_sub(SEARCH_BUTTONS + 5));
             let preedit = if manager
@@ -353,10 +389,9 @@ impl ManagerView<'_> {
         }
         if let Some(tabs) = self.detail_tabs(area) {
             let selected = match manager.detail_page {
-                Detail::Overview | Detail::Settings | Detail::Cleanup => 0,
-                Detail::Modules => 1,
-                Detail::Rules | Detail::Compare => 2,
-                Detail::Logs | Detail::Operations => 3,
+                Detail::Compare => Detail::Rules.browser_tab().unwrap(),
+                Detail::Operations => Detail::Logs.browser_tab().unwrap(),
+                page => page.browser_tab().unwrap_or_default(),
             };
             self.draw_tabs(&mut frame, DETAIL_TABS_ROW, tabs, selected);
         }
@@ -483,6 +518,13 @@ impl ManagerView<'_> {
     pub(in crate::grid) fn entries_area(&self, area: Rect) -> Rect {
         if self.uses_plugin_list_layout() {
             self.plugin_list_layout(area).entries
+        } else if self.manager.showing_commands() && self.presentation.rows.is_none() {
+            Rect {
+                x: 2,
+                y: 2,
+                w: area.w.saturating_sub(4),
+                h: area.h.saturating_sub(5),
+            }
         } else {
             secondary_list_entries(area)
         }
@@ -591,7 +633,10 @@ impl ManagerView<'_> {
                 visible,
             ));
         }
-        let entries = layout.map_or_else(|| secondary_list_entries(area), |layout| layout.entries);
+        if layout.is_some() && (manager.detail.is_some() || self.reading_review()) {
+            return Some((0., 0., 1., false, false));
+        }
+        let entries = self.entries_area(area);
         let len = self.plugin_row_count(area);
         let selected = manager.selection.min(len.saturating_sub(1));
         let list = self.plugin_list(entries.h, len);

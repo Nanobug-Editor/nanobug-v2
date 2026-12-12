@@ -29,13 +29,46 @@ pub(super) fn action(session: &Session, key: &Key, pane: &str, action: &str, arg
         panel_id: panel.id.clone(), panel_revision: panel.revision, menu: (pane=="@menu").then(||panel.menu.clone()).flatten(), pane: pane.into(), action: action.into(), argument }).unwrap();
 }
 
+/// Resolve the same generation-bound sources the native editor renders. Assertions on
+/// the raw control frame (including its size) still use the original published View.
+pub(super) fn displayed(view: &View, key: &Key, source: &Panel) -> Panel {
+    let mut panel = source.clone();
+    let generation = view.surfaces[key].generation;
+    for pane in &mut panel.panes {
+        let Content::Text {document} = &mut pane.content else {continue};
+        if let Some(binding) = document.binding {
+            let live = &view.document_bindings[&binding];
+            assert_eq!((&live.owner,live.generation), (key,generation));
+            if document.snapshot.is_none() {
+                // The disposable project's clean local buffer is represented by its
+                // document grant alone after staging a different file.
+                assert!(document.text.is_empty());
+                document.text = std::fs::read_to_string(&live.path).unwrap();
+                continue;
+            }
+        }
+        let Some(snapshot) = document.snapshot else {continue};
+        assert!(document.text.is_empty() && (document.read_only || document.binding.is_some()));
+        let Some(grant) = view.comparison_bindings.get(&snapshot.handle) else {continue};
+        assert_eq!((&grant.owner,grant.generation), (key,generation));
+        let side = snapshot.side as usize;
+        document.text = grant.data.documents[side].text.to_string();
+        if let Some(group) = &document.presentation.scroll_group {
+            document.presentation = nanobug_plugin_sdk::comparison::compact_presentations(
+                &grant.data.prepared.alignment,group
+            )[side].clone();
+        }
+    }
+    panel
+}
+
 /// Wait for a committed native view rather than sleeping for an assumed worker duration.
 pub(super) fn panel(session: &Session, key: &Key, predicate: impl Fn(&Panel) -> bool) -> Arc<View> {
     let started = Instant::now();
     loop {
         let view = session.view();
         let native = view.surfaces.get(key).and_then(|surface| surface.frame.panel.as_ref());
-        if native.is_some_and(&predicate) { return view; }
+        if native.is_some_and(|panel| predicate(&displayed(&view, key, panel))) { return view; }
         assert!(started.elapsed() < Duration::from_secs(20), "native view timed out: {:?}; runtime={:?}; logs={:?}",
             native.map(|panel| (&panel.focus, panel.revision, panel.closed, panel.panes.iter().map(|pane| {
                 (&pane.id, if let Content::List { selected, .. } = &pane.content { selected.as_deref() } else { None })
@@ -106,7 +139,7 @@ fn installed_git_plugin_reads_references_history_and_diff() {
     action(&session, &key, "files", "open-file", json!({"id":"中文 文件.txt"}));
     let view = panel(&session, &key, |panel| panel.focus.as_deref() == Some("new")
         && panel.panes.iter().any(|pane| pane.id == "new" && matches!(&pane.content, Content::Text { document } if document.text == "after\nextra\n")));
-    let native = view.surfaces[&key].frame.panel.as_ref().unwrap();
+    let native = displayed(&view,&key,view.surfaces[&key].frame.panel.as_ref().unwrap());
     assert!(native.panes.iter().any(|pane| pane.id == "old" && matches!(&pane.content, Content::Text { document } if document.text == "before\n" && document.read_only)));
     action(&session, &key, "new", "menu", json!({}));
     panel(&session, &key, |panel| panel.menu.is_some());

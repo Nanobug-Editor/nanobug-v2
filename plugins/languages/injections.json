@@ -1,0 +1,76 @@
+{
+  "fragments": [
+    "\n[\n  \"as\" \"async\" \"await\" \"break\" \"case\" \"catch\" \"class\" \"const\" \"continue\"\n  \"debugger\" \"default\" \"delete\" \"do\" \"else\" \"export\" \"extends\" \"finally\"\n  \"for\" \"from\" \"function\" \"if\" \"import\" \"in\" \"instanceof\" \"let\" \"new\" \"of\"\n  \"return\" \"static\" \"switch\" \"throw\" \"try\" \"typeof\" \"var\" \"void\" \"while\" \"yield\"\n] @keyword\n\n[(comment) (hash_bang_line)] @comment\n[(string) (template_string) (regex)] @string\n[(number) (true) (false) (null) (undefined)] @constant\n\n(function_declaration name: (identifier) @function @symbol.function)\n(generator_function_declaration name: (identifier) @function @symbol.function)\n(method_definition name: (property_identifier) @function @symbol.method)\n(variable_declarator\n  name: (identifier) @function @symbol.function\n  value: [(arrow_function) (function_expression)])\n(class_declaration name: (_) @type @symbol.class)\n(call_expression function: (identifier) @function)\n(call_expression function: (member_expression property: (property_identifier) @function))\n(new_expression constructor: (identifier) @type)\n\n[(statement_block) (class_body) (object) (array)] @fold\n",
+    "\n[\n  \"abstract\" \"declare\" \"enum\" \"implements\" \"interface\" \"keyof\" \"namespace\"\n  \"private\" \"protected\" \"public\" \"type\" \"readonly\" \"override\" \"satisfies\"\n] @keyword\n[(type_identifier) (predefined_type)] @type\n(decorator (identifier) @attribute)\n(interface_declaration name: (type_identifier) @symbol.interface)\n(type_alias_declaration name: (type_identifier) @symbol.type)\n(enum_declaration name: (identifier) @type @symbol.enum)\n(abstract_class_declaration name: (type_identifier) @symbol.class)\n(function_signature name: (identifier) @function @symbol.function)\n(method_signature name: (property_identifier) @function @symbol.method)\n[(interface_body) (enum_body) (object_type)] @fold\n",
+    "\n(jsx_opening_element) @fold\n(jsx_element) @fold\n(jsx_self_closing_element) @fold\n(jsx_opening_element name: (identifier) @type)\n(jsx_closing_element name: (identifier) @type)\n(jsx_self_closing_element name: (identifier) @type)\n(jsx_attribute (property_identifier) @attribute)\n",
+    "\n[(tag_name) (unit)] @type\n[(attribute_name) (property_name) (class_name) (id_name) (feature_name)] @attribute\n(function_name) @function\n(string_value) @string\n[(integer_value) (float_value) (color_value)] @constant\n[(comment) (js_comment)] @comment\n\n[\n  \"@charset\" \"@import\" \"@media\" \"@keyframes\" \"@namespace\" \"@supports\"\n  (at_keyword) (important) (from) (to)\n] @keyword\n\n(rule_set (selectors) @symbol.selector)\n(keyframes_statement (keyframes_name) @symbol.keyframes)\n\n[(block) (keyframe_block_list) (comment)] @fold\n",
+    "\n(string) @string\n[(number) (null) (true) (false)] @constant\n(comment) @comment\n[(array) (object)] @fold\n"
+  ],
+  "queries": {
+    "javascript": [
+      0
+    ],
+    "typescript": [
+      0,
+      1
+    ],
+    "tsx": [
+      0,
+      1,
+      2
+    ],
+    "css": [
+      3
+    ],
+    "json": [
+      4
+    ]
+  },
+  "rules": {
+    "javascript": {
+      "constructors": [
+        "constructor"
+      ]
+    },
+    "typescript": {
+      "constructors": [
+        "constructor"
+      ]
+    },
+    "tsx": {
+      "constructors": [
+        "constructor"
+      ]
+    },
+    "css": {
+      "captures": {
+        "tag": "css_selector",
+        "attribute": "css_selector",
+        "property": "css_property"
+      },
+      "nodes": {
+        "tag_name": "css_selector",
+        "class_name": "css_selector",
+        "id_name": "css_selector",
+        "pseudo_class_selector": "css_selector",
+        "pseudo_element_selector": "css_selector",
+        "property_name": "css_property"
+      }
+    },
+    "json": {
+      "captures": {
+        "property": "config_key",
+        "string.special.key": "config_key"
+      },
+      "roles": [
+        {
+          "parents": [
+            "pair"
+          ],
+          "field": "key",
+          "role": "config_key"
+        }
+      ]
+    }
+  }
+}

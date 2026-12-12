@@ -1,6 +1,7 @@
 //! Process startup: resolve the initial project, register assets and open the native workspace.
 
 mod plugin_install;
+mod plugin_pack;
 mod startup;
 
 #[cfg(test)]
@@ -51,6 +52,9 @@ pub(crate) fn set_exit_code(code: i32) {
 pub(crate) fn run() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").into());
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--pack-plugin") {
+        std::process::exit(plugin_pack::run(&args[1..], &cwd));
+    }
     if let Some(code) = plugin_install::run_if_requested(&args, &cwd) {
         std::process::exit(code);
     }

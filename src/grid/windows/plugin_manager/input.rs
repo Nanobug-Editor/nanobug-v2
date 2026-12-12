@@ -18,12 +18,7 @@ mod tests {
     #[test]
     fn closes_only_the_selected_list_title() {
         let mut manager = ManagerWindow::default();
-        assert!(matches!(
-            manager.close_list_tab(Page::Zip),
-            ListTabClose::Page(None)
-        ));
-        assert!(manager.page == Page::Installed);
-        assert!(manager.select_tab(Page::Zip as u8).is_none());
+        assert!(manager.select_tab(2).is_none());
         assert!(manager.page == Page::Installed);
         assert!(matches!(
             manager.close_list_tab(Page::Installed),
@@ -83,13 +78,7 @@ impl ManagerWindow {
         let manager = &mut *self;
         manager.comparison = None;
         if manager.detail.is_some() {
-            manager.detail_page = match index {
-                0 => Detail::Overview,
-                1 => Detail::Modules,
-                2 => Detail::Rules,
-                3 => Detail::Logs,
-                _ => return None,
-            };
+            manager.detail_page = *Detail::BROWSER.get(index as usize)?;
         } else {
             let page = *Page::ALL.get(index as usize)?;
             if manager.page == page || !manager.list_tab_open(page) {

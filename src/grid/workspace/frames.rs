@@ -21,7 +21,7 @@ use crate::{
         components::grid_file_row::display_path,
         theme::{
             ACCENT, CURRENT, CURSOR_TEXT, FOOTER_BLUE, FOOTER_DETAILS, FOOTER_INSERT,
-            FOOTER_VISUAL, MUTED, TEXT, ThemeComponent, WARNING_TEXT,
+            FOOTER_VISUAL, GOLD, MUTED, TEXT, ThemeComponent, WARNING_TEXT,
         },
     },
 };
@@ -29,7 +29,7 @@ use gpui::{App, AppContext, Context, Entity, px};
 use nanobug::{
     animation::scroll::ScrollInput,
     i18n,
-    plugins::session::{LanguageServerPhase, SqlDialectSource},
+    plugins::session::LanguageServerPhase,
     vim::Mode,
 };
 use std::{
@@ -338,6 +338,78 @@ impl Workspace {
         }
     }
 
+    /// Share the measured mode chip between footer painting and trust hit testing.
+    fn footer_mode(
+        &self,
+        left: &std::ops::Range<usize>,
+    ) -> (std::borrow::Cow<'static, str>, u32, usize) {
+        let active = self.projects.active();
+        let vim = active.editor.vim();
+        let (mode, mode_color) = if active.focus == Focus::Manager {
+            (i18n::text("manager.title"), FOOTER_BLUE)
+        } else if let Some(terminal) = active.editor.terminal() {
+            (
+                terminal.mode_label(),
+                if terminal.accepts_text() {
+                    FOOTER_INSERT
+                } else {
+                    FOOTER_BLUE
+                },
+            )
+        } else if active.editor.markdown_view_mode() == Some(MarkdownViewMode::Preview) {
+            (i18n::text("editor.markdown_preview"), FOOTER_BLUE)
+        } else {
+            let color = match vim.mode {
+                Mode::Insert | Mode::Replace => FOOTER_INSERT,
+                Mode::Visual | Mode::VisualLine | Mode::VisualBlock => FOOTER_VISUAL,
+                _ => FOOTER_BLUE,
+            };
+            (vim.mode.label(), color)
+        };
+        let mode_with_keymap = (active.focus == Focus::Editor
+            && active.editor.terminal().is_none())
+        .then(|| vim.active_keymap_label())
+        .flatten()
+        .map(|keymap| format!("{mode} [{keymap}]"));
+        let mode =
+            mode_with_keymap.map_or(std::borrow::Cow::Borrowed(mode), std::borrow::Cow::Owned);
+        let mode_limit = left.end.saturating_sub(FOOTER_CHIP_PAD + 1);
+        let mode_end = (left.start + self.spacing.columns(&mode)).min(mode_limit);
+        let tip = mode_end + FOOTER_CHIP_PAD;
+        (mode, mode_color, tip)
+    }
+
+    pub(super) fn restricted_badge(&self) -> Option<std::ops::Range<usize>> {
+        let active = self.projects.active_project()?;
+        if self.native_overlay().is_some()
+            || active.hidden_pane != Some(Focus::Editor)
+                && matches!(active.editor.vim().mode, Mode::Command | Mode::Search)
+        {
+            return None;
+        }
+        let left = self.footer_slots().left;
+        let (_, _, tip) = self.footer_mode(&left);
+        self.badge_after_mode(tip, left.end)
+    }
+
+    fn badge_after_mode(&self, tip: usize, limit: usize) -> Option<std::ops::Range<usize>> {
+        if !self.project_restricted(self.projects.active().plugin_scope) {
+            return None;
+        }
+        let start = tip + 1 + FOOTER_LABEL_GAP;
+        let end = start + self.spacing.columns(i18n::text("project_trust.restricted"));
+        (end <= limit).then_some(start..end)
+    }
+
+    pub(super) fn hit_restricted_badge(&self, position: gpui::Point<gpui::Pixels>) -> bool {
+        let bounds = self.footer_bounds();
+        bounds.contains(&position)
+            && self.restricted_badge().is_some_and(|range| {
+                let column = (f32::from(position.x - bounds.origin.x) / self.metrics.cw) as usize;
+                range.contains(&column)
+            })
+    }
+
     /// Draw the footer with inward-pointing status badges and dim the mode when `modal_open`.
     fn footer_frame(&self, modal_open: bool) -> Frame {
         if !modal_open && let Some(panel) = self.native_overlay() {
@@ -404,36 +476,8 @@ impl Workspace {
             return footer;
         }
 
-        let (mode, mode_color) = if active.focus == Focus::Manager {
-            (i18n::text("manager.title"), FOOTER_BLUE)
-        } else if let Some(terminal) = active.editor.terminal() {
-            (
-                terminal.mode_label(),
-                if terminal.accepts_text() {
-                    FOOTER_INSERT
-                } else {
-                    FOOTER_BLUE
-                },
-            )
-        } else if active.editor.markdown_view_mode() == Some(MarkdownViewMode::Preview) {
-            (i18n::text("editor.markdown_preview"), FOOTER_BLUE)
-        } else {
-            let color = match vim.mode {
-                Mode::Insert | Mode::Replace => FOOTER_INSERT,
-                Mode::Visual | Mode::VisualLine | Mode::VisualBlock => FOOTER_VISUAL,
-                _ => FOOTER_BLUE,
-            };
-            (vim.mode.label(), color)
-        };
-        let mode_with_keymap = (active.focus == Focus::Editor
-            && active.editor.terminal().is_none())
-        .then(|| vim.active_keymap_label())
-        .flatten()
-        .map(|keymap| format!("{mode} [{keymap}]"));
-        let mode = mode_with_keymap.as_deref().unwrap_or(mode);
-        let mode_limit = slots.left.end.saturating_sub(FOOTER_CHIP_PAD + 1);
-        let mode_end = (slots.left.start + self.spacing.columns(mode)).min(mode_limit);
-        let tip = mode_end + FOOTER_CHIP_PAD;
+        let (mode, mode_color, tip) = self.footer_mode(&slots.left);
+        let mode_end = tip - FOOTER_CHIP_PAD;
         let (background, foreground) = if modal_open {
             (CURRENT, MUTED)
         } else {
@@ -444,21 +488,17 @@ impl Workspace {
         footer.label(
             0,
             slots.left.start..mode_end,
-            mode,
+            &mode,
             foreground,
             &self.spacing,
         );
 
         let verbose = self.input_mappings.last_ex_diagnostic();
-        let sql_dialect = self.active_sql_dialect();
-        let sql_warning = sql_dialect
-            .and_then(|selection| selection.directory_warning.as_deref())
-            .unwrap_or_default();
+        let language_profile = self.active_language_profile();
         let feedback = [
             active.status.as_str(),
             vim.message.as_str(),
             verbose.as_str(),
-            sql_warning,
         ]
         .into_iter()
         .find(|message| !message.is_empty());
@@ -468,30 +508,20 @@ impl Workspace {
             .filter(|_| feedback.is_none())
             .map(|file| footer_file_path(&active.root, file));
         let message = feedback.or(path.as_deref()).unwrap_or_default();
-        let message_start = (tip + 1 + FOOTER_LABEL_GAP).min(slots.left.end);
-        let mut message_end = slots.left.end;
-        if let Some(selection) = sql_dialect {
-            let label = nanobug_plugin_sdk::sql::dialect(selection.id).map_or_else(
-                || i18n::text("editor.sql_status_generic").into(),
-                |dialect| {
-                    i18n::format(
-                        "editor.sql_status_dialect",
-                        &[
-                            ("name", &dialect.name),
-                            (
-                                "source",
-                                &i18n::text(match selection.source {
-                                    SqlDialectSource::Buffer => "editor.sql_source_buffer",
-                                    SqlDialectSource::Extension => "editor.sql_source_extension",
-                                    SqlDialectSource::Directory => "editor.sql_source_directory",
-                                    SqlDialectSource::Project => "editor.sql_source_project",
-                                    SqlDialectSource::Generic => "editor.sql_status_generic",
-                                }),
-                            ),
-                        ],
-                    )
-                },
+        let mut message_start = (tip + 1 + FOOTER_LABEL_GAP).min(slots.left.end);
+        if let Some(badge) = self.badge_after_mode(tip, slots.left.end) {
+            message_start = (badge.end + FOOTER_LABEL_GAP).min(slots.left.end);
+            footer.label(
+                0,
+                badge,
+                i18n::text("project_trust.restricted"),
+                GOLD,
+                &self.spacing,
             );
+        }
+        let mut message_end = slots.left.end;
+        if let Some(selection) = language_profile {
+            let label = selection.definition.label(i18n::locale().tag(), &selection.id, selection.source);
             let width = self.spacing.columns(&label) + FOOTER_LABEL_GAP;
             if width < message_end - message_start {
                 let left = footer.right_label(0, message_end, &label, TEXT, &self.spacing);

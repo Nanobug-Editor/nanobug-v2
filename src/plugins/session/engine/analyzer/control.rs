@@ -35,8 +35,8 @@ pub(in crate::plugins::session::engine) struct ServerControls {
 struct Retiring {
     /// Handle used to wait for actual process exit.
     server: Analyzer,
-    /// Whether this child blocks another SQL dialect in the same project.
-    sql: bool,
+    /// Whether this child blocks another active-only server in the same project.
+    active_only: bool,
 }
 
 impl ServerControls {
@@ -53,11 +53,11 @@ impl ServerControls {
         !self.suspended.contains_key(key) && !self.retiring.contains_key(key)
     }
 
-    /// Keep a new SQL backend from overlapping another dialect still stopping in `project`.
-    pub(super) fn sql_retiring(&self, project: u64) -> bool {
+    /// Keep a new active-only server from overlapping a previous one still stopping in `project`.
+    pub(super) fn profile_retiring(&self, project: u64) -> bool {
         self.retiring
             .iter()
-            .any(|(key, worker)| key.instance.project == project && worker.sql)
+            .any(|(key, worker)| key.instance.project == project && worker.active_only)
     }
 
     /// Retire a superseded `binding`, releasing its promises before starting the next instance.
@@ -69,7 +69,7 @@ impl ServerControls {
                     key,
                     Retiring {
                         server,
-                        sql: binding.kind.is_sql(),
+                        active_only: binding.kind.active_only(),
                     },
                 );
             }
@@ -319,7 +319,7 @@ mod tests {
     use crate::plugins::{
         package::{InstallStore, Installed},
         session::{Project, State, View, engine::runtime::Runtime},
-        tools::rust_analyzer::Server,
+        tools::lsp::Server,
     };
     use anyhow::{Context as _, ensure};
     use nanobug_plugin_sdk::DocumentSnapshot;
@@ -441,7 +441,7 @@ mod tests {
             automatic_exclusions: Arc::default(),
             server_id: 1,
             generation: 1,
-            sql_generation: None,
+            profile_generation: None,
             server: Some(Analyzer::with_test_worker(stop.clone(), worker)),
             phase: LanguageServerPhase::Ready,
             documents: Vec::new(),

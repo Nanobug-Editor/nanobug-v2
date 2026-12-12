@@ -40,6 +40,8 @@ mod ui_publication;
 mod ui_recovery;
 #[path = "session/ui_canvas.rs"]
 mod ui_canvas;
+#[path = "session/language_profiles.rs"]
+mod language_profiles;
 #[path = "session/sql_dialect.rs"]
 mod sql_dialect;
 #[path = "session/service_continuations.rs"]

@@ -2,6 +2,45 @@
 use super::*;
 use crate::syntax::markdown::{code_blocks, code_extension};
 
+/// A fenced snippet has a virtual filename and no directory or buffer override.
+/// Capture the project preference once, then resolve each child by its own suffix.
+#[derive(Clone)]
+pub(super) struct FenceProfiles {
+    pub(super) definition: Arc<nanobug_plugin_sdk::profiles::Profiles>,
+    pub(super) project: Option<String>,
+}
+
+impl FenceProfiles {
+    pub(super) fn select(&self, path: Option<&std::path::Path>) -> Option<String> {
+        self.definition
+            .select(path?, None, None, self.project.as_deref())
+            .map(|(id, _)| id.to_owned())
+    }
+}
+
+#[test]
+fn fence_profiles_resolve_each_child_independently_of_the_markdown_path() {
+    use std::path::Path;
+
+    let mut profiles = FenceProfiles {
+        definition: Arc::new(
+            crate::plugins::profiles::PREVIOUS.packages["sql"]
+                .profiles
+                .clone(),
+        ),
+        project: Some("sqlite".to_owned()),
+    };
+    let choose = |profiles: &FenceProfiles, name: &str| profiles.select(Some(Path::new(name)));
+    assert_eq!(choose(&profiles, "README.md"), None);
+    assert_eq!(choose(&profiles, "example.sql").as_deref(), Some("sqlite"));
+    assert_eq!(
+        choose(&profiles, "example.pgsql").as_deref(),
+        Some("postgresql")
+    );
+    profiles.project = None;
+    assert_eq!(choose(&profiles, "example.sql").as_deref(), Some("generic"));
+}
+
 /// Recognize a Markdown `request` with the same explicit-type precedence as provider matching.
 pub(super) fn matches(request: &SyntaxRequest) -> bool {
     request.filetype.as_deref().map_or_else(

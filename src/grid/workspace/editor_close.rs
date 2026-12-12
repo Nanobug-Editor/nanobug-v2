@@ -11,7 +11,7 @@ use crate::{
         windows::editor::EditorWindow,
     },
     ui::{
-        mnemonic::Mnemonic,
+        components::grid_shortcut::GridShortcut,
         text::TextSpacing,
         theme::{ACCENT, MUTED, TEXT},
     },
@@ -49,13 +49,13 @@ enum Choice {
 }
 
 /// Resolve captions for the active language, with bulk choices for `multiple` files.
-fn buttons(multiple: bool) -> impl Iterator<Item = (Choice, Mnemonic)> {
+fn buttons(multiple: bool) -> impl Iterator<Item = (Choice, GridShortcut<'static>)> {
     BUTTONS
         .into_iter()
         .filter(move |(choice, _)| {
             multiple || !matches!(choice, Choice::SaveAll | Choice::DiscardAll)
         })
-        .map(|(choice, label)| (choice, Mnemonic::parse(i18n::text(label))))
+        .map(|(choice, label)| (choice, GridShortcut::localized_button(i18n::text(label))))
 }
 
 /// Measure localized choices within `width` using `spacing`, including bulk actions for `multiple`.

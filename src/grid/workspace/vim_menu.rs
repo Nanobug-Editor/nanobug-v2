@@ -88,6 +88,52 @@ impl Workspace {
         true
     }
 
+    /// Exclude start tabs, editor pages and unused caption space from the project menu.
+    pub(super) fn context_project_tab(&self, position: Point<Pixels>) -> Option<usize> {
+        if self.modal_open() || self.screen_fullscreen() {
+            return None;
+        }
+        self.tabs
+            .click_targets(self.tab_metrics())
+            .find_map(|(target, bounds)| {
+                let super::tabs::CaptionTarget::Project(index) = target else {
+                    return None;
+                };
+                (bounds.contains(&position) && self.projects.indexed().any(|(i, _)| i == index))
+                    .then_some(index)
+            })
+    }
+
+    pub(super) fn project_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(index) = self.context_project_tab(position) else {
+            return false;
+        };
+        if self.projects.selected != index {
+            self.activate_project_tab(index, window, cx);
+        }
+        if self.projects.selected != index || self.modal_open() {
+            return true;
+        }
+        let project = self.projects.active();
+        let anchor = (
+            self.metrics.cell(position).0,
+            self.vim_menu_viewport().y + 1,
+        );
+        match VimMenu::project(project.plugin_scope, project.name().into_owned(), anchor) {
+            Ok(menu) => {
+                self.vim_menu = Some(menu);
+                self.sync(window, cx);
+            }
+            Err(error) => self.warn_file_change(error, window, cx),
+        }
+        true
+    }
+
     /// Route a fresh right click to PopUp without changing the editor's selection.
     pub(super) fn right_mouse_down(
         &mut self,
@@ -104,7 +150,9 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.native_plugin_context_click(event, window, cx) {
+        if self.project_context_menu(event.position, window, cx)
+            || self.native_plugin_context_click(event, window, cx)
+        {
             cx.stop_propagation();
             return;
         }
@@ -145,6 +193,18 @@ impl Workspace {
     /// Enter the selected submenu or dispatch its action against the menu's original editor.
     fn activate_vim_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = &self.vim_menu else { return };
+        if let Some(scope) = menu.trust_scope {
+            self.vim_menu = None;
+            if self
+                .projects
+                .active_project()
+                .is_some_and(|p| p.plugin_scope == scope)
+            {
+                self.manage_project_trust(window, cx);
+            }
+            self.sync(window, cx);
+            return;
+        }
         if let Some(command)=menu.selected_command().cloned() {
             self.vim_menu=None;
             if self.projects.active_project().is_some_and(|project|project.plugin_scope==command.key.instance.project) {
@@ -204,6 +264,18 @@ impl Workspace {
             }
             return;
         }
+        if !event.is_held
+            && !mods.control
+            && !mods.platform
+            && !mods.function
+            && let [letter] = raw.as_bytes()
+            && letter.is_ascii_alphanumeric()
+            && menu.menu.select_mnemonic(char::from(*letter))
+        {
+            self.held_close_key = Some(raw.into());
+            self.activate_vim_menu(window, cx);
+            return;
+        }
         if !mods.modified() {
             let delta = match raw {
                 "up" | "k" => -1,
@@ -241,17 +313,6 @@ impl Workspace {
                 }
                 return;
             }
-        }
-        if !event.is_held
-            && !mods.control
-            && !mods.platform
-            && !mods.function
-            && let [letter] = raw.as_bytes()
-            && letter.is_ascii_alphabetic()
-            && menu.menu.select_mnemonic(char::from(*letter))
-        {
-            self.held_close_key = Some(raw.into());
-            self.activate_vim_menu(window, cx);
         }
     }
 
@@ -506,6 +567,15 @@ mod tests {
                         workspace.projects.active().editor.vim().doc.cursor == 1,
                         "Action must execute once"
                     );
+                    // An explicitly marked key takes precedence over the movement alias.
+                    ex(workspace, "nnoremenu Choose.Chec&kpoint l", window, cx)?;
+                    ex(workspace, "nnoremenu Choose.Slot&2 l", window, cx)?;
+                    for (key, cursor) in [("k", 2), ("2", 3)] {
+                        ex(workspace, "popup Choose", window, cx)?;
+                        press(workspace, key, window, cx)?;
+                        ensure!(workspace.vim_menu.is_none(), "menu did not activate {key}");
+                        ensure!(workspace.projects.active().editor.vim().doc.cursor == cursor);
+                    }
                     Ok(())
                 })?
             },

@@ -11,7 +11,7 @@ use crate::plugins::{
         DocumentDiagnostics, DocumentSyntax, LanguageServerPhase, LanguageServerStatus, State,
         declared_server,
     },
-    tools::rust_analyzer::{self, Analyzer, Event, ProjectSettings, Request, Server},
+    tools::lsp::{self, Analyzer, Event, ProjectSettings, Request, Server},
 };
 use nanobug_plugin_sdk::{
     Diagnostic, DiagnosticSeverity, DocumentSnapshot, Edit, Output, Permission, PluginEvent,
@@ -27,24 +27,24 @@ use std::{
 
 /// One running server and its versioned documents for a live language module.
 pub(super) struct Binding {
-    file_watches: Vec<rust_analyzer::watch_files::WatchPattern>,
+    file_watches: Vec<lsp::watch_files::WatchPattern>,
     file_revision: u64,
     root: PathBuf,
     /// Adapter selected by the current package manifest.
     kind: Server,
     /// Automatic exclusions used to initialize this server generation.
     automatic_exclusions: Arc<[String]>,
-    /// Identifies this process even if the Rust module reuses its WASM worker.
+    /// Identifies this process even if the language module reuses its WASM worker.
     server_id: u64,
     generation: u64,
-    /// Active unified SQL attachment supplied to the native process.
-    sql_generation: Option<u64>,
+    /// Active profile attachment supplied to the native process.
+    profile_generation: Option<u64>,
     server: Option<Analyzer>,
     /// Last phase of this process generation.
     phase: LanguageServerPhase,
     documents: Vec<Arc<DocumentSnapshot>>,
     /// Language identifiers sent for the explicitly typed document overlays.
-    languages: BTreeMap<u64, &'static str>,
+    languages: BTreeMap<u64, String>,
     saves: BTreeMap<u64, u64>,
     diagnostics: BTreeMap<u64, Arc<DocumentDiagnostics>>,
     semantics: BTreeMap<u64, Arc<DocumentSyntax>>,
@@ -56,8 +56,8 @@ pub(super) struct Binding {
 struct Call {
     request: Request,
     document: Arc<DocumentSnapshot>,
-    /// Active dialect routing at the time of the query.
-    sql_generation: Option<u64>,
+    /// Active profile routing at the time of the query.
+    profile_generation: Option<u64>,
     offset: usize,
     answer: Answer,
     deadline: Instant,
@@ -94,14 +94,14 @@ impl Engine {
             .cloned()
             .collect();
         let mut old = std::mem::take(&mut self.analyzers);
-        // SQL uses one active dialect per project. Stop obsolete children before considering a new key.
-        let obsolete_sql = old
+        // Retire active-only servers before switching this project's profile.
+        let obsolete_profiles = old
             .iter()
-            .filter(|(key, binding)| binding.kind.is_sql() && !keys.contains(key))
+            .filter(|(key, binding)| binding.kind.active_only() && !keys.contains(key))
             .map(|(key, _)| key.clone())
             .collect::<Vec<_>>();
-        for key in obsolete_sql {
-            let binding = old.remove(&key).expect("known SQL binding");
+        for key in obsolete_profiles {
+            let binding = old.remove(&key).expect("known active binding");
             self.server_controls.retire(key, binding);
         }
         let mut visible = BTreeMap::new();
@@ -112,14 +112,14 @@ impl Engine {
         for key in keys {
             let project = self.projects[&key.instance.project].clone();
             let server_kind = self.analyzer_kind(&key).expect("selected language server");
-            if server_kind.is_sql() && self.server_controls.sql_retiring(project.id) {
+            if server_kind.active_only() && self.server_controls.profile_retiring(project.id) {
                 continue;
             }
             let generation = self.lifecycle.runtimes[&key.namespace].generation;
-            let sql_generation = self.sql_generation(&key);
+            let profile_generation = self.profile_generation(&key);
             let starts_early = self.rules.start_language_server(&key);
-            // A different open SQL buffer may select a different dialect than the active one.
-            let overlays = (!server_kind.is_sql()).then_some(&project.open_documents);
+            // Active-only servers must not receive overlays belonging to other profiles.
+            let overlays = (!server_kind.active_only()).then_some(&project.open_documents);
             let mut languages = BTreeMap::new();
             let documents: Vec<_> = project
                 .document
@@ -142,7 +142,7 @@ impl Engine {
                     {
                         languages.insert(
                             document.opening,
-                            server_kind.explicit_language_id(filetype)?,
+                            server_kind.explicit_language_id(filetype)?.to_owned(),
                         );
                     }
                     Some(Arc::clone(document))
@@ -188,8 +188,15 @@ impl Engine {
                     let root = project.root.clone();
                     let closed =
                         Arc::clone(self.project_flags.entry(key.instance.project).or_default());
-                    let result = Analyzer::start(
-                        server_kind,
+                    let adapter=server_kind.needs_adapter().then(||{
+                        let store=self.store.clone();
+                        let record=self.records[&key.namespace].clone();
+                        let wasm=self.lifecycle.wanted[&key].wasm.clone().expect("validated language module");
+                        Box::new(move ||store.verified_asset(&record.release,&wasm)) as lsp::LoadAdapter
+                    });
+                    let result = Analyzer::start_with_adapter(
+                        adapter,
+                        server_kind.clone(),
                         root.clone(),
                         Some(settings),
                         closed,
@@ -209,7 +216,7 @@ impl Engine {
                         automatic_exclusions,
                         server_id,
                         generation,
-                        sql_generation: None,
+                        profile_generation: None,
                         server,
                         phase,
                         documents: Vec::new(),
@@ -234,20 +241,20 @@ impl Engine {
             if !same_documents(&binding.documents, &documents)
                 || binding.languages != languages
                 || binding.saves != saves
-                || binding.sql_generation != sql_generation
+                || binding.profile_generation != profile_generation
             {
                 if let Some(server) = &binding.server {
                     server.sync_with_languages(
                         documents.clone(),
                         languages.clone(),
                         saves.clone(),
-                        sql_generation,
+                        profile_generation,
                     );
                 }
-                if binding.sql_generation != sql_generation {
+                if binding.profile_generation != profile_generation {
                     binding.diagnostics.clear();
                     binding.semantics.clear();
-                    binding.sql_generation = sql_generation;
+                    binding.profile_generation = profile_generation;
                 }
                 binding.saves = saves;
                 binding.semantics.retain(|opening, entry| {
@@ -315,7 +322,7 @@ impl Engine {
             });
             let status = LanguageServerStatus {
                 document: current_document.map(|(opening, path)| (opening, path.clone())),
-                name: binding.kind.name(),
+                name: binding.kind.name().to_owned(),
                 phase: binding.phase,
             };
             // Loading belongs to every live binding, even when another server owns the file.
@@ -394,9 +401,28 @@ impl Engine {
                 })
     }
 
-    /// Resolve the server declared by the current module, including the legacy Rust flag.
+    /// Resolve the server declared by the current module, including the legacy flag.
     fn analyzer_kind(&self, key: &Key) -> Option<Server> {
-        declared_server(self.lifecycle.wanted.get(key)?)
+        let mut server = declared_server(self.lifecycle.wanted.get(key)?)?;
+        let manifest = &self.records.get(&key.namespace)?.release.manifest;
+        if let Server::Plugin(spec) = &mut server
+            && let Some(old) = crate::plugins::profiles::previous(manifest)
+                .and_then(|entry| entry.servers.iter()
+                    .filter_map(|name| crate::plugins::profiles::PREVIOUS.servers.get(name))
+                    .find(|old| old.executable == spec.executable))
+            && old.client.status_method == spec.client.status_method
+            && !spec.client.hooks.contains(&nanobug_plugin_sdk::language::adapter::Hook::Status)
+            && spec.client.ready_pointer.is_none()
+        {
+            spec.client.declaration_field.clone_from(&old.client.declaration_field);
+            spec.client.ready_pointer.clone_from(&old.client.ready_pointer);
+            spec.client.experimental.clone_from(&old.client.experimental);
+            spec.client.diagnostic_refresh = old.client.diagnostic_refresh;
+            if let (Some(current), Some(previous)) = (&mut spec.client.companion, &old.client.companion) {
+                current.package_levels = current.package_levels.or(previous.package_levels);
+            }
+        }
+        Some(server)
     }
 
     /// Handle declared language queries in the host, leaving unrelated plugin events on WASM.
@@ -419,8 +445,8 @@ impl Engine {
         let Some(server) = self.analyzer_kind(key) else {
             return false;
         };
-        // SQLFluff diagnoses documents and leaves keyword completion to the guest.
-        if matches!(request, Request::Completion) && server.sqlfluff_dialect().is_some() {
+        // The plugin may reserve completion for the guest, even with a native server.
+        if matches!(request, Request::Completion) && server.guest_completion() {
             return false;
         }
         if !self
@@ -442,9 +468,9 @@ impl Engine {
             true
         };
         if !self.analyzer_allowed(key) {
-            return fail(format!(
-                "{} needs project execution permission. Open the plugin's Modules page.",
-                server.name()
+            return fail(crate::i18n::format(
+                "plugin_manager.server_permission",
+                &[("name", &server.name())],
             ));
         }
         self.sync_analyzers();
@@ -455,7 +481,7 @@ impl Engine {
             ));
         };
         let id = self.next();
-        let sql_generation = self.sql_generation(key);
+        let profile_generation = self.profile_generation(key);
         let Some(binding) = self.analyzers.get_mut(key) else {
             return fail(format!(
                 "{} is unavailable for this document.",
@@ -495,12 +521,12 @@ impl Engine {
                 version(&document),
                 deadline,
             )
-        } else if binding.kind == Server::RustAnalyzer
+        } else if binding.kind.client().indexed_navigation
             && !path.starts_with(&binding.root)
             && binding.kind.language_id(path).is_some()
             && matches!(request, Request::Definition | Request::Hover)
         {
-            // rust-analyzer can navigate indexed dependencies without receiving an editor overlay.
+            // An indexed dependency can be queried without opening an overlay.
             server.request_indexed(id, request, document.clone(), offset, deadline)
         } else {
             return fail("The language server needs an open file in this project.".into());
@@ -513,7 +539,7 @@ impl Engine {
             Call {
                 request,
                 document,
-                sql_generation,
+                profile_generation,
                 offset,
                 answer: reply.clone(),
                 deadline,
@@ -528,7 +554,7 @@ impl Engine {
             return;
         }
         let current = self.active_document(key).cloned();
-        let sql_generation = self.sql_generation(key);
+        let profile_generation = self.profile_generation(key);
         let Some(binding) = self
             .analyzers
             .get_mut(key)
@@ -551,7 +577,7 @@ impl Engine {
                 });
                 let response = if now >= call.deadline
                     || !current_matches
-                    || sql_generation != call.sql_generation
+                    || profile_generation != call.profile_generation
                 {
                     Err("Document changed or language server request expired".into())
                 } else {
@@ -616,9 +642,9 @@ impl Engine {
             Event::Diagnostics {
                 snapshot,
                 items,
-                sql_generation: received,
+                profile_generation: received,
             } => {
-                if sql_generation != received {
+                if profile_generation != received {
                     return;
                 }
                 if self.lifecycle.wanted[key]
@@ -697,8 +723,8 @@ fn same_snapshot(a: &DocumentSnapshot, b: &DocumentSnapshot) -> bool {
 
 /// Read an LSP range in UTF-16 units and return validated UTF-8 byte offsets.
 fn range(text: &str, value: &Value) -> Option<(usize, usize)> {
-    let start = rust_analyzer::offset_at(text, value.get("start")?)?;
-    let end = rust_analyzer::offset_at(text, value.get("end")?)?;
+    let start = lsp::offset_at(text, value.get("start")?)?;
+    let end = lsp::offset_at(text, value.get("end")?)?;
     (start <= end).then_some((start, end))
 }
 
@@ -785,7 +811,7 @@ fn definitions(result: &Value) -> Vec<Definition> {
                 .get("targetUri")
                 .or_else(|| item.get("uri"))?
                 .as_str()?;
-            let path = rust_analyzer::uri_path(uri)?;
+            let path = lsp::uri_path(uri)?;
             let position = item
                 .get("targetSelectionRange")
                 .or_else(|| item.get("range"))?
@@ -886,7 +912,7 @@ mod tests {
                 automatic_exclusions: Arc::default(),
                 server_id: 1,
                 generation: 1,
-                sql_generation: None,
+                profile_generation: None,
                 server: None,
                 phase,
                 documents: Vec::new(),

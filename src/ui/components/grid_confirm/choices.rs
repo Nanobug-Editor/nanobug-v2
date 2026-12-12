@@ -1,6 +1,7 @@
 use super::{ButtonAlign, ConfirmButton};
 use crate::ui::{
-    components::grid_button_row::GridButtonRow, mnemonic::Mnemonic, text::TextSpacing,
+    components::{grid_button_row::GridButtonRow, grid_shortcut::GridShortcut},
+    text::TextSpacing,
 };
 use std::ops::Range;
 
@@ -8,7 +9,7 @@ use std::ops::Range;
 pub(crate) struct GridConfirm<A>(GridButtonRow<A>);
 
 impl<A: Copy> GridConfirm<A> {
-    pub(crate) fn new(choices: impl IntoIterator<Item = (A, Mnemonic)>) -> Self {
+    pub(crate) fn new(choices: impl IntoIterator<Item = (A, GridShortcut<'static>)>) -> Self {
         Self(GridButtonRow::new(choices))
     }
     pub(crate) fn key(&self, key: &str) -> Option<A> {

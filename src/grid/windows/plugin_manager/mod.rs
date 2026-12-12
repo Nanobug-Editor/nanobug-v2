@@ -3,7 +3,10 @@
 use crate::ui::components::grid_view::GridView;
 
 pub(in crate::grid) mod comparison;
+mod commands;
 mod input;
+mod inspector;
+pub(in crate::grid) use inspector::{BrowserAction, BrowserHit};
 pub(in crate::grid) mod layout;
 pub(in crate::grid) mod rows;
 mod session;
@@ -14,7 +17,7 @@ pub(in crate::grid) use controls::Cleanup;
 
 pub(in crate::grid) use input::ListTabClose;
 pub(in crate::grid) use layout::{
-    SEARCH_BUTTONS, prompt_button_at, secondary_description, secondary_list_entries,
+    SEARCH_BUTTONS, prompt_button_at, secondary_description,
 };
 use nanobug::{
     i18n,
@@ -29,14 +32,14 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(in crate::grid) enum Page {
     #[default]
+    #[serde(alias = "Zip")]
     Installed,
     Marketplace,
-    Zip,
 }
 
 impl Page {
     /// Top-level pages in the order of the tab captions and numeric bindings.
-    pub(in crate::grid) const ALL: [Self; 3] = [Self::Installed, Self::Marketplace, Self::Zip];
+    pub(in crate::grid) const ALL: [Self; 2] = [Self::Installed, Self::Marketplace];
 }
 
 /// Detail tab retained while navigating within a package.
@@ -44,9 +47,10 @@ impl Page {
 pub(in crate::grid) enum Detail {
     #[default]
     Overview,
-    Modules,
     Rules,
     Logs,
+    #[serde(alias = "Modules")]
+    Info,
     Operations,
     Settings,
     Compare,
@@ -114,6 +118,8 @@ impl Input {
 /// Local navigation and review state, separate from the session's published package data.
 #[derive(Default)]
 pub(in crate::grid) struct ManagerWindow {
+    pub(in crate::grid) inspector: inspector::Inspector,
+    commands: Option<commands::Menu>,
     pub(in crate::grid) review_token: Option<u64>,
     pub(in crate::grid) review_page: usize,
     pub(in crate::grid) page: Page,

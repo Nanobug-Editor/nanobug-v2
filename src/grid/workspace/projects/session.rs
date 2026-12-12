@@ -96,6 +96,7 @@ impl WorkspaceTabs {
         let mut project = snapshot.layout.restore(root.clone())?;
         if snapshot.standalone {
             project.manager = None;
+            project.trust_prompt = super::TrustPrompt::OnRequest;
         }
         let existing = if snapshot.standalone {
             project

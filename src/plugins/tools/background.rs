@@ -3,7 +3,8 @@
 use super::{PreparedExecutable, Process, Source, command};
 use crate::plugins::{pipe::process_private_bytes, session::Project};
 use anyhow::{Context, Result, ensure};
-use nanobug_plugin_sdk::{DocumentSnapshot, ToolSnapshot, ToolSnapshotReply, receive, send};
+use nanobug_plugin_wire::{receive, send};
+use nanobug_plugin_sdk::{DocumentSnapshot, ToolSnapshot, ToolSnapshotReply};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};

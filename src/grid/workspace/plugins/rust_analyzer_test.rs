@@ -118,7 +118,7 @@ async fn capture_rust_status(
     phase: Option<LanguageServerPhase>,
     sample: Option<&str>,
 ) -> Result<image::RgbaImage> {
-    let expected = phase.map(|phase| ("rust-analyzer", phase));
+    let expected = phase.map(|phase| ("rust-analyzer".to_owned(), phase));
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let (actual, hint, bounds, scale) = app.update(|app| {
@@ -133,7 +133,7 @@ async fn capture_rust_status(
                     point(right, bottom),
                 );
                 (
-                    workspace.active_language_server_status(),
+                    workspace.active_language_server_status().map(|(name, phase)| (name.to_owned(), phase)),
                     workspace.language_loading_hint_area().map(|area| {
                         let mut bounds = area.pixels(workspace.metrics);
                         // The final grid row extends below its visible border stroke.

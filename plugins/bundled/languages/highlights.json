@@ -1,0 +1,38 @@
+{
+  "css.selector": {
+    "key": "settings_core.CssSelector",
+    "sample": ".card",
+    "section": "settings_core.web_syntax",
+    "fallback": "attribute"
+  },
+  "css.property": {
+    "key": "settings_core.CssProperty",
+    "sample": "color",
+    "section": "settings_core.web_syntax",
+    "fallback": "attribute"
+  },
+  "sql.table": {
+    "key": "settings_core.SqlTable",
+    "sample": "users",
+    "section": "settings_core.sql_syntax",
+    "fallback": "type"
+  },
+  "sql.column": {
+    "key": "settings_core.SqlColumn",
+    "sample": "user_id",
+    "section": "settings_core.sql_syntax",
+    "fallback": null
+  },
+  "sql.alias": {
+    "key": "settings_core.SqlAlias",
+    "sample": "u",
+    "section": "settings_core.sql_syntax",
+    "fallback": null
+  },
+  "sql.parameter": {
+    "key": "settings_core.SqlParameter",
+    "sample": "$1",
+    "section": "settings_core.sql_syntax",
+    "fallback": "attribute"
+  }
+}

@@ -1,6 +1,6 @@
 # GridView
 
-`GridView` 是公共 UI 滚动视图，入口为 `src/ui/components/grid_view/mod.rs`。内部调用不依赖窗口、文档或 GPUI 的内置 `ScrollViewport`，后者位于 `src/animation/scroll/viewport.rs`，持有两个独立的 `GridScroll` 动画轴。
+`GridView` 是公共 UI 滚动视图，入口为 `src/ui/components/grid_view/mod.rs`。内部调用不依赖窗口、文档或 GPUI 的内置 `ScrollViewport`，后者位于 `plugins/sdk/src/scroll/viewport.rs`，由 `src/animation/scroll.rs` 重新导出，持有两个独立的 `GridScroll` 动画轴。编辑器通过 `x_mut()` 和 `y_mut()` 操作视图。插件可以直接使用 SDK 的 `scroll` 模块，按宿主提供的单调时间推进动画。
 
 每个独立内容视口持有自己的 `GridView`，不在绘制时重新创建。编辑区的横向、纵向偏移属于同一个视图；Markdown 预览、列表、树和弹层分别持有实例。
 

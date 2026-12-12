@@ -47,7 +47,12 @@ fn versioned_tool_bundle(
     background: Option<&[String]>,
     version: &str,
 ) {
-    let executable = system32().join("WindowsPowerShell/v1.0/powershell.exe");
+    let repository = service["service"] == "run_repository_tool";
+    let executable = system32().join(if repository {
+        "findstr.exe"
+    } else {
+        "WindowsPowerShell/v1.0/powershell.exe"
+    });
     let mut manifest = format!(
         "name='Native Tool Fixture'\nid='native-tool-fixture'\nversion={version:?}\n\
          permissions=['read_document','run_tool']\n\
@@ -57,6 +62,10 @@ fn versioned_tool_bundle(
          [tools.test-tool]\npath_setting='executable'\n",
         serde_json::to_string(&executable).unwrap()
     );
+    if repository {
+        manifest = manifest.replace("['read_document','run_tool']", "['read_document','run_tool','change_files']");
+        manifest.push_str("[tools.test-tool.repository]\nmarker='.sample'\nmissing_marker='No sample root'\nsave_failure='Save cancelled: '\n");
+    }
     if let Some(args) = background {
         manifest.push_str(&format!(
             "background={{ args = {} }}\n",
@@ -186,6 +195,52 @@ fn update(project: &mut Project, text: &str) {
 }
 
 #[test]
+fn repository_tool_obeys_its_own_marker_and_save_barrier() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = project(directory.path(), 1);
+    let bundle = directory.path().join("fixture.zip");
+    tool_bundle(&bundle, json!({
+        "service":"run_repository_tool", "tool":"test-tool", "root":project.root,
+        "args":["/C:operation"], "operation_id_field":"/operation",
+        "stdin":r#"{"operation":""}"#
+    }), None);
+    let editor = session(&directory.path().join("profile"));
+    let namespace = install(&editor, bundle);
+    let key = key(&namespace, &project);
+    editor.projects(Some(project.id), vec![project.clone()]);
+    editor.send(Action::SetProjectExecution(project.id, true)).unwrap();
+    wait(&editor, |v| v.modules.get(&key) == Some(&State::Ready)
+        && v.project_execution.get(&project.id) == Some(&true));
+    let logged = |v: &View, message: &str| v.logs.get(&namespace)
+        .is_some_and(|lines| lines.iter().any(|line| line.contains(message)));
+
+    invoke(&editor, &key);
+    let blocked = wait(&editor, |v| logged(v, "No sample root"));
+    assert!(blocked.repository_tools.is_empty());
+    fs::write(project.root.join(".sample"), "workspace").unwrap();
+
+    let prepare = || {
+        invoke(&editor, &key);
+        let view = wait(&editor, |v| !v.repository_tools.is_empty());
+        let (&id, request) = view.repository_tools.first_key_value().unwrap();
+        assert_eq!(request.project, project.id);
+        assert_eq!(request.root, project.root.canonicalize().unwrap());
+        id
+    };
+    let cancelled = prepare();
+    editor.send(Action::RepositorySaved(cancelled, Err("conflict".into()))).unwrap();
+    wait(&editor, |v| logged(v, "Save cancelled: conflict"));
+    editor.send(Action::RepositorySaved(cancelled, Ok(()))).unwrap();
+    let saved = prepare();
+    assert_ne!(saved, cancelled);
+    editor.send(Action::RepositorySaved(saved, Ok(()))).unwrap();
+    editor.send(Action::ReviewToolOperations(namespace.clone())).unwrap();
+    wait(&editor, |v| v.tool_operations.as_ref().is_some_and(|(owner, receipts)| {
+        owner == &namespace && receipts.len() == 1 && receipts[0].code == Some(0)
+    }));
+}
+
+#[test]
 fn a_background_tool_recovers_with_new_unsaved_text_and_closes_with_its_project() {
     let directory = tempfile::tempdir().unwrap();
     let mut first = project(directory.path(), 1);
@@ -222,7 +277,7 @@ fn a_background_tool_recovers_with_new_unsaved_text_and_closes_with_its_project(
     let blocked = wait(&editor, |view| {
         view.logs.get(&namespace).is_some_and(|logs| {
             logs.iter()
-                .any(|line| line.contains("Project execution is blocked"))
+                .any(|line| line.contains("Restricted Mode") && line.contains("Project Trust"))
         })
     });
     assert!(blocked.background_tools.is_empty());

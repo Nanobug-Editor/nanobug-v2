@@ -1,6 +1,6 @@
 //! Exercise deadlines and independent progress through the actual QuickJS worker.
 
-use nanobug_plugin_sdk::{ErrorKind, Reply, Request, WIRE, receive, send};
+use nanobug_plugin_wire::{ErrorKind, Reply, Request, WIRE, receive, send};
 use serde_json::json;
 use std::{
     io::BufReader,
@@ -423,7 +423,7 @@ fn rule_child_has_no_direct_tcp_or_udp_endpoint_during_an_approved_query() {
     else {
         panic!("expected only the approved local path query")
     };
-    assert_eq!(kind, nanobug_plugin_sdk::Query::Exists);
+    assert_eq!(kind, nanobug_plugin_wire::Query::Exists);
     assert_eq!(args, json!({"path":"fixture"}));
 
     let netstat =

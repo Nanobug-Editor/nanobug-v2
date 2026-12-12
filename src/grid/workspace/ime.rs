@@ -238,7 +238,7 @@ impl Workspace {
             self.projects.active_project().is_some_and(|project| {
                 project.focus == Focus::Editor
                     && project.editor.markdown_view_mode() != Some(MarkdownViewMode::Preview)
-                    && (!project.editor.is_image()
+                    && (!project.editor.is_file_surface()
                         || project.editor.vim().mode == nanobug::vim::Mode::Command)
                     && project.editor.vim().accepts_text()
             })

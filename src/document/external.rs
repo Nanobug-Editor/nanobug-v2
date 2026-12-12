@@ -314,7 +314,7 @@ impl Document {
                 DiskUpdate::Unchanged
             });
         }
-        if self.is_image() {
+        if self.is_file_surface() {
             self.disk_version = Some(snapshot.version);
             self.noticed_disk_version = None;
             self.revision += 1;

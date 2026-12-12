@@ -1,8 +1,8 @@
-//! Filter explicit image opens before startup creates any editing tabs or panes.
+//! Filter explicit file preview requests before startup creates any editing tabs or panes.
 
 use super::{Restart, RestartTab};
 use crate::grid::WorkspaceTabs;
-use nanobug::{document::is_image_path, plugins::session::Options};
+use nanobug::{document::is_preview_path, plugins::session::Options};
 use std::path::{Path, PathBuf};
 
 /// Open allowed `paths` or `restart` tabs with the chosen Session policy and plugin `options`.
@@ -13,9 +13,16 @@ pub(crate) fn prepare(
     restore_sessions: bool,
     options: &Options,
 ) -> (WorkspaceTabs, Option<String>, Vec<PathBuf>) {
+    if options.enabled
+        && let Ok(installed) = options.clone().store().and_then(|store| store.list())
+    {
+        nanobug::plugins::preview::bind_extensions(&installed);
+    } else {
+        nanobug::plugins::preview::bind_extensions(&[]);
+    }
     let mut blocked = Vec::new();
     let allowed = |path: &Path, blocked: &mut Vec<PathBuf>| {
-        if !is_image_path(path) || path.is_dir() {
+        if !is_preview_path(path) || path.is_dir() {
             return true;
         }
         let supported = options.can_preview_file(path).unwrap_or_else(|error| {

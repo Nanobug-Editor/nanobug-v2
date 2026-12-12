@@ -123,34 +123,10 @@ pub fn code_blocks(source: &str) -> Vec<CodeBlock> {
 
 /// Translate common Markdown fence aliases to language-plugin filetype names.
 fn normalize_language(info: &str) -> String {
-    let lower = info.to_ascii_lowercase();
-    match lower.as_str() {
-        "rs" => "rust",
-        "py" | "python3" => "python",
-        "js" | "node" | "nodejs" => "javascript",
-        "ts" => "typescript",
-        "c++" => "cpp",
-        "cs" | "c#" => "csharp",
-        "sh" | "shell" => "bash",
-        "yml" => "yaml",
-        "md" => "markdown",
-        "ps1" => "powershell",
-        _ => &lower,
-    }
-    .to_owned()
+    crate::syntax::registry::fence(info)
 }
 
-/// A synthetic extension for legacy providers that match paths instead of explicit filetypes.
-pub fn code_extension(language: &str) -> &str {
-    match language {
-        "rust" => "rs",
-        "python" => "py",
-        "javascript" => "js",
-        "typescript" => "ts",
-        "csharp" => "cs",
-        "bash" => "sh",
-        "powershell" => "ps1",
-        "markdown" => "md",
-        other => other,
-    }
+/// Synthetic extension for providers that match paths.
+pub fn code_extension(language: &str) -> String {
+    crate::syntax::registry::primary(language)
 }
