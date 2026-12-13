@@ -34,7 +34,7 @@ struct NativeLists {
     /// Native panel identity, preventing reuse after replacing the whole surface.
     panel: String,
     /// Bounded rows retained across temporary removal of their panes.
-    cache: nanobug_plugin_sdk::panel::ListSnapshotCache,
+    cache: nanobug_ui_model::panel::ListSnapshotCache,
 }
 
 #[derive(Default)]
@@ -89,7 +89,7 @@ impl Frames {
     pub(super) fn model_bytes(&self, per_scope: &mut BTreeMap<Key, usize>) {
         for (owner, lists) in &self.lists {
             *per_scope.entry(owner.clone()).or_default() += lists.cache.memory_bytes()
-                + std::mem::size_of::<NativeLists>() - std::mem::size_of::<nanobug_plugin_sdk::panel::ListSnapshotCache>()
+                + std::mem::size_of::<NativeLists>() - std::mem::size_of::<nanobug_ui_model::panel::ListSnapshotCache>()
                 + lists.panel.capacity();
         }
         for (owner, queue) in &self.pending {

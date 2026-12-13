@@ -6,7 +6,8 @@ use nanobug_plugin_sdk::panel::{ChangeKind, LineMark};
 /// Checkbox-only updates must not rebuild deep-tree navigation on the UI thread.
 #[test]
 fn checkbox_updates_reuse_multilevel_tree_navigation() {
-    use nanobug_plugin_sdk::panel::{CheckState, Content, ListRowState, ListSnapshot, ListSnapshotCache, Row};
+    use nanobug_plugin_sdk::panel::{CheckState, Content, ListRowState, ListSnapshot, Row};
+    use nanobug_ui_model::panel::ListSnapshotCache;
     let mut rows = Vec::new();
     for group in 0..100 {
         for depth in 0..8 {

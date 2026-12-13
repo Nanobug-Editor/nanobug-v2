@@ -2,7 +2,8 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use nanobug_plugin_wire::{Reply, Request, WIRE, receive, send};
-use nanobug_plugin_sdk::{Input, Instance, Output, PluginEvent, ServiceResult, panel::{Content, ListSnapshotCache, Panel}};
+use nanobug_ui_model::panel::ListSnapshotCache;
+use nanobug_plugin_sdk::{Input, Instance, Output, PluginEvent, ServiceResult, panel::{Content, Panel}};
 use serde_json::json;
 use std::{
     collections::BTreeMap,

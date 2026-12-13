@@ -4141,6 +4141,7 @@ dependencies = [
  "nanobug-bundled-languages",
  "nanobug-plugin-sdk",
  "nanobug-plugin-wire",
+ "nanobug-ui-model",
  "rquickjs",
  "serde_json",
  "tempfile",

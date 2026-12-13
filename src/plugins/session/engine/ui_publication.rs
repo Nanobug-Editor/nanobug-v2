@@ -1,6 +1,9 @@
 //! Authenticated SDK publications reuse the pure queue and the existing native window renderer.
 use super::*;
-use nanobug_plugin_sdk::{panel, ui::*};
+use nanobug_plugin_sdk::ui::*;
+use nanobug_ui_model::{
+    OwnerContext, PublicationTicket, PublishedFrame, SurfaceScene, UiRuntime, panel,
+};
 mod control;
 #[cfg(test)]
 mod tests;

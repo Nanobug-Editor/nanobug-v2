@@ -1,5 +1,22 @@
 //! Negotiated UI transactions. The host authenticates ownership; guest data never names an owner.
-pub use nanobug_ui_model::*;
+pub use crate::panel;
+pub use nanobug_ui_model::{
+    CONTRACT, CheckState, NodeKind, NodeProps, NodePropsPatch, NodeSpec, Presentation,
+    Property, ResourceChange, ResourceContent, ResourceKind, ResourceRef, ResourceSlot,
+    RowEdit, SurfaceChange, SurfaceHandle, SurfaceUpdate, UiBatch, UiOp, UiPublisher,
+    UiReceipt, UiTransaction, ViewGuard,
+};
+
+pub mod menu {
+    pub use nanobug_ui_model::menu::{
+        ContextMenu, MAX_MENU_DEPTH, MAX_MENU_ITEMS, MenuAnchor, MenuEntry, MenuKind,
+        MenuLevel, MenuTree,
+    };
+}
+
+pub mod reactive {
+    pub use nanobug_ui_model::reactive::{Computed, Edit, Error, Read, State, batch};
+}
 use serde::{Deserialize, Serialize};
 
 /// Register a bounded, complete Canvas scene. Unchanged resources can be rebound without decoding;

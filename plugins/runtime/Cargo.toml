@@ -15,6 +15,7 @@ tree-sitter = { version = "0.26.13", features = ["wasm"] }
 wasmtime = { version = "=50.0.0", default-features = false, features = ["anyhow", "cache", "cranelift", "runtime", "std"] }
 
 [dev-dependencies]
+nanobug-ui-model = { path = "../../crates/ui_model" }
 async-channel = "2.5"
 nanobug = { path = "../.." }
 tempfile = "3"

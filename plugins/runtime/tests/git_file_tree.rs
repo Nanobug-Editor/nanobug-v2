@@ -224,7 +224,7 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
         !panel(&snapshot)?.closed,
         "snapshot must keep the panel open"
     );
-    let mut baselines = nanobug_plugin_sdk::panel::ListSnapshotCache::default();
+    let mut baselines = nanobug_ui_model::panel::ListSnapshotCache::default();
     baselines.resolve(&mut panel(&snapshot)?.clone()).map_err(anyhow::Error::msg)?;
 
     let work = worker.call(

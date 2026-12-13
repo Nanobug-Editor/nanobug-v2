@@ -2,7 +2,8 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use nanobug_plugin_wire::{Reply, Request, WIRE, receive, send};
-use nanobug_plugin_sdk::{Input, Instance, Output, PluginEvent, Service, ServiceResult, panel::{Content, ListSnapshotCache, Panel}};
+use nanobug_ui_model::{OwnerContext, panel::ListSnapshotCache};
+use nanobug_plugin_sdk::{Input, Instance, Output, PluginEvent, Service, ServiceResult, panel::{Content, Panel}};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -40,8 +41,8 @@ struct Worker {
     ui_state_enabled: bool,
     /// Exercise the negotiated publisher with actual host acknowledgements in the same fuel lane.
     ui_grant: Option<nanobug_plugin_sdk::ui::Grant>,
-    ui_store: nanobug_plugin_sdk::ui::SceneStore,
-    ui_adapter: nanobug_plugin_sdk::panel::NativeResourceAdapter,
+    ui_store: nanobug_ui_model::SceneStore,
+    ui_adapter: nanobug_ui_model::panel::NativeResourceAdapter,
 }
 
 impl Worker {
@@ -159,7 +160,7 @@ impl Worker {
                         }
                         ensure!(complete,"UI cleanup did not quiesce");
                         let handle = self.ui_grant.as_ref().unwrap().surfaces[0];
-                        let panel = self.ui_adapter.prepare(self.ui_store.surface(nanobug_plugin_sdk::ui::OwnerContext::new(9,1),handle).unwrap()).map_err(anyhow::Error::msg)?;
+                        let panel = self.ui_adapter.prepare(self.ui_store.surface(nanobug_ui_model::OwnerContext::new(9,1),handle).unwrap()).map_err(anyhow::Error::msg)?;
                         output.surface = Some(nanobug_plugin_sdk::GridSurface { panel:Some(panel),..Default::default() });
                         (self.last_compute_us,self.last_wire_bytes,self.last_history_rows)=metrics;
                     }
