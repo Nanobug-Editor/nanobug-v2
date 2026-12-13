@@ -317,7 +317,7 @@ impl Workspace {
                 return;
             }
         };
-        if doc.text.len() > 120 * 1024 {
+        if doc.text.len() > nanobug_plugin_sdk::MAX_DOCUMENT_BYTES {
             let error = nanobug::i18n::text("plugin_feedback.snapshot_limit");
             if let Some(save) = save {
                 self.plugins.formatting.pending.remove(&opening);

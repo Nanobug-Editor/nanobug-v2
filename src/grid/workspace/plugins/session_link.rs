@@ -288,8 +288,9 @@ impl Workspace {
                     source.vim().filetype_override().as_deref(),
                 )
                 .is_some();
+                let within_limit = doc.text.len() <= nanobug_plugin_sdk::MAX_DOCUMENT_BYTES;
                 let document =
-                    ((document_readers || native) && doc.text.len() <= 120 * 1024).then(|| {
+                    ((document_readers || native) && within_limit).then(|| {
                         let snapshot = self
                             .plugins
                             .snapshots
@@ -316,7 +317,7 @@ impl Workspace {
                             let other = &buffer.vim.doc;
                             if buffer.list_owner().is_some()
                                 || !seen.insert(snapshot_identity(other))
-                                || other.text.len() > 120 * 1024
+                                || other.text.len() > nanobug_plugin_sdk::MAX_DOCUMENT_BYTES
                                 || other.text.len() > remaining
                             {
                                 return None;

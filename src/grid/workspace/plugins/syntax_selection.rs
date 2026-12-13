@@ -5,11 +5,8 @@ use super::{Context, Workspace};
 use crate::grid::windows::editor::EditorWindow;
 use gpui::{ClipboardItem, Window};
 use nanobug::animation::scroll::ScrollInput;
-use nanobug_plugin_sdk::DocumentSnapshot;
+use nanobug_plugin_sdk::{DocumentSnapshot, MAX_DOCUMENT_BYTES};
 use std::{ops::Range, sync::Arc};
-
-/// Match the syntax worker's existing text budget before cloning a source document.
-const MAX_SYNTAX_BYTES: usize = 120 * 1024;
 
 impl Workspace {
     /// Ask for the nodes of the active editor or focused `preview` through `window` and `cx`.
@@ -31,7 +28,7 @@ impl Workspace {
         let path = doc.path.clone();
         let receiver = self.plugins.session.as_ref().and_then(|session| {
             let language = nanobug::syntax::registry::selection_grammar(path.as_deref()?)?;
-            if doc.text.len() > MAX_SYNTAX_BYTES {
+            if doc.text.len() > MAX_DOCUMENT_BYTES {
                 return None;
             }
             session
