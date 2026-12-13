@@ -6,6 +6,12 @@
 
 原生面板 `native-panel-2026-12-05-4` 的 `Panel.metadata_actions` 声明仅需导航上下文的动作。宿主保留焦点、文档身份／版本、选中行范围，省略完整正文；键盘、按钮、菜单使用同一规则，文本变更通知不受影响。关闭等动作应声明此策略，避免每次按键重传大文件。详见 [原生面板](../../docs/ui_components/native_panel.md)。
 
+## 插件可用的接口
+
+插件只需依赖 `nanobug-plugin-sdk`。`Input.document` 存在时是完整的 `DocumentSnapshot`，用 `opening` 和 `revision` 标识当前打开的文件及其修订。普通快照和格式化替换文本各自最多 `MAX_DOCUMENT_BYTES`（120 KiB，含上限），用 `text.len()` 计算 UTF-8 字节数。超限时返回 `Output.format_error` 并留空编辑集合。原生面板和大型语法服务按各自的契约限制大小。
+
+方言通过 `Input.document_profile` 传递。文档增量、旧包别名和工作进程的指令由宿主与运行时维护。插件用 `ui::UiPublisher`、`ui::UiTransaction`、`ui::UiReceipt` 和 `panel::PanelPublisher` 发布界面并处理回执。需要模拟宿主的本机测试可将 `nanobug-ui-model` 加入 `dev-dependencies`，在 `#[cfg(test)]` 中创建场景。生产代码通过 SDK 的 `ui`、`panel` 和 `preview` 模块声明组件。
+
 ## 磁盘文件变化订阅
 
 清单显式声明 `[experiments] file_changes = "file-changes-2026-12-05-1"`，并沿用现有 `ReadProject` 权限。宿主通过 `Input.file_changes_contract` 提供能力；未提供时保留旧宿主行为。`Output.file_subscriptions = Some(Vec<files::Watch>)` 替换模块订阅，`Some(vec![])` 取消，`None` 保留当前订阅。路径相对项目根，`.` 表示根；可配置递归、事件类型及相对排除前缀，每模块最多 32 个范围，禁止路径逃逸。
@@ -134,6 +140,44 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - `format` 提供者收到 `Format` 后，可以用 `Output.edits` 返回文本修改，或用 `Output.format_error` 报告失败。保存到新路径时，事件的可选 `path` 字段会提供目标，但编辑范围仍以当前缓冲区为准。
 - 通过 `[modules.formatter]` 和 `Service::FormatLanguage` 调用标准输入格式化工具。需要文档读写、本机工具权限和项目执行许可。已归档安装包的旧请求由运行时转换。完整字段和查询策略见[语言插件接口](../../docs/plugin_language_profiles.md)。
 - 纯 WASM 格式化器只需读取和编辑文档权限，可直接在 `Format` 事件中返回结果。
+
+### 语言适配器的诊断响应
+
+在语言服务器的 `client.hooks` 声明 `"diagnostic"`，用 `export_language_adapter!` 导出 `fn(serde_json::Value) -> serde_json::Value`。`language::adapter::Request::Diagnostic` 首轮给出 URI、当前文本、可用的磁盘文本和缓存。续发请求会带回上一轮的 `state` 及服务器的 `result`。语法节点的范围用 UTF-8 字节表示，返回的 LSP 诊断范围用 UTF-16 列表示。
+
+| `DiagnosticResponse` 字段 | 省略 | 显式 `null` | 其他值 |
+| --- | --- | --- | --- |
+| `cache` | 保持缓存 | 清空缓存 | 替换缓存，可为布尔值 |
+| `item` | 保持补充诊断 | 移除补充诊断 | 用一个 LSP 诊断对象替换 |
+| `method` | 结束 | 结束 | 请求清单 `client.methods` 允许的方法 |
+| `params`、`state` | 默认 `null` | 传入 `null` | 前者给服务器，后者随下一次回调原样带回 |
+
+整个响应为 `null` 或 `{}` 时保持原值。Rust 的 `None` 对应省略，`Some(Value::Null)` 可显式清空。宿主只接受同一文档版本和截止时间内的响应，最多续发 4 次。以下片段在首次回调请求一个已声明的方法，第二次用返回的诊断对象更新补充诊断。约定示例方法在没有诊断时返回 `null`。
+
+```rust
+use nanobug_plugin_sdk::language::adapter::{DiagnosticResponse, Request};
+use serde_json::{Value, json};
+
+nanobug_plugin_sdk::export_language_adapter!(adapt);
+
+fn adapt(input: Value) -> Value {
+    let Ok(Request::Diagnostic { uri, state, result, .. }) = serde_json::from_value(input)
+    else { return Value::Null };
+    if state.is_null() {
+        return json!(DiagnosticResponse::follow_up(
+            "sample/check", json!({"uri": uri}), json!("checking")
+        ));
+    }
+    json!(DiagnosticResponse {
+        item: Some(result.unwrap_or(Value::Null)),
+        ..Default::default()
+    })
+}
+```
+
+### 由插件解析格式化配置
+
+`profiles::FormatterResolver` 在清单中声明可读取的文件名及选项到固定参数的映射。`Request::Formatter` 给出项目相对目录、上次请求的文件和不透明状态。用 `FormatterResolution::Read` 请求下一个文件，`Ready` 选择一个选项或沿用原参数，`Error` 报告解析失败。此入口需要 `read_project` 及已有的格式化授权。宿主负责路径和额度校验，插件负责文件格式和继承顺序。详见[协议与示例](../../docs/plugin_language_profiles.md#全文格式化)。
 
 ## 编辑区文件预览
 

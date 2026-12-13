@@ -2,6 +2,8 @@
 //! Run with cargo test --test plugin_boundaries. Test fixtures and package data are separate.
 use std::path::Path;
 use syn::visit::{self, Visit};
+#[path = "plugin_boundaries/api.rs"]
+mod api;
 
 const PRIVATE_FIELDS: &[&str] = &[
     "rust_analyzer",

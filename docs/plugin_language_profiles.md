@@ -98,6 +98,14 @@ guest_completion = true
 
 [适配器协议](../plugins/sdk/src/language/adapter.rs)定义 `Hook`、`Request`、`Method` 和 `Relay`。`status_method` 声明服务通知名，简单的布尔状态可直接声明字段。复杂状态由插件的 `status` 回调处理。`methods` 限制可请求的服务方法。`companion` 声明需要协同的第二个端点，协议内容由插件转换。宿主负责消息大小、请求次数、文档版本和会话生命周期。运行示例见同级 Rust、Vue 和 TypeScript 插件的清单及适配器。
 
+### 诊断回调
+
+普通快照的上限是 SDK 的 `MAX_DOCUMENT_BYTES`，按 UTF-8 字节计算并包含边界值。插件接收完整快照。`Request::Diagnostic` 初次带上当前文本和可用的已保存文本，若设置 `declaration_field`，运行时还会提供语法节点。返回 `DiagnosticResponse` 或 JSON `null`。旧版 JSON 对象可以直接反序列化。
+
+- `cache` 和 `item` 各自独立。省略字段保留原值，显式 `null` 只清空该字段。新值分别替换缓存和单条补充诊断，服务端已有的诊断保持不变。诊断使用 LSP 的 UTF-16 位置。
+- `method` 省略或为 `null` 时结束。若有方法，宿主核对 `client.methods` 后将 `params` 发送给服务器，把 `state` 连同响应 `result` 交给下一轮回调。两者默认均为 `null`。使用 `DiagnosticResponse::follow_up` 可构造续发请求。
+- 每个初始请求最多续发四次，沿用原 URI、版本和截止时间。过期结果直接丢弃。响应为 `null` 或空对象时不更新缓存和诊断。参见 [SDK 回调示例](../plugins/sdk/README.md#语言适配器的诊断响应)。
+
 ## 全文格式化
 
 ```toml
@@ -106,7 +114,21 @@ executable = "sample-format"
 args = ["--stdin-filepath", "{filename}"]
 ```
 
-提供 `format` 的模块在等待式调用中提交 `Service::FormatLanguage { tool }`，其中工具名与声明相同。工作区把未保存的正文送入标准输入并校验返回版本。需要读取项目选项时，通过 `project_value` 声明 TOML 文件、字段、继承路径、默认值和参数模板。需要脚本入口时用 `script` 提供备用启动命令。
+提供 `format` 的模块在等待式调用中提交 `Service::FormatLanguage { tool }`，其中工具名与声明相同。工作区把未保存的正文送入标准输入并校验返回版本。需要脚本入口时用 `script` 提供备用启动命令。无需读取项目配置的格式化器只使用原有的参数和工作目录。
+
+有项目配置时，模块应有 `read_project` 权限和 `nb_adapt` 导出。把以下子表放在 `[modules.formatter]` 后。此入口独立于语言服务器的 `hooks`。
+
+```toml
+[modules.formatter.resolver]
+filename = "style.toml"
+choices = { compact = "--style=compact", wide = "--style=wide" }
+```
+
+1. 宿主先验证工具、项目执行许可及文件归属，再调用 `Request::Formatter`。`directory` 是相对项目根的现有目录，根目录用空字符串表示。首次 `file` 和 `state` 均为 `null`。
+2. 插件返回 `{"action":"read","path":"src/style.toml","state":"local"}`。宿主把同一路径和 UTF-8 正文放在 `file.path`、`file.text`，原样带回 `state`。文件不存在时 `text` 为 `null`。插件决定如何解析和是否继续读取其他目录。
+3. `{"action":"ready","choice":"wide"}` 只会追加预先声明的一个参数 `--style=wide`。`choice` 省略或为 `null` 时沿用原参数。`{"action":"error","message":"Invalid style"}` 结束本次格式化。失败时手动格式化保留缓冲区，启用保存时格式化的编辑器保存操作会写入原文。
+
+读取路径使用 `/` 分隔，只能指向项目内声明的同名文件。宿主检查实际路径，拒绝绝对路径、越界、重复请求和未登记的选项。单次请求最多读取 64 个文件、合计 1 MiB，往返状态序列化后最多 4096 字节。查找与工具执行共用原请求的截止时间。项目文件内容不会直接拼入命令行。Cargo 的 edition 和工作区继承逻辑由 Rust 插件的 `src/project/formatter.rs` 实现。
 
 ## 语法规则
 
@@ -121,7 +143,7 @@ args = ["--stdin-filepath", "{filename}"]
 
 ## 已发布插件的兼容性
 
-`src/plugins/profiles/archive.rs` 按包 ID、规范名称和版本范围匹配 `compatibility.toml`。匹配的旧包可继续使用已登记的服务名、旧布尔开关和格式化请求。新包在清单中声明所需能力。`plugins/languages/adapters/` 保存从 Rust、Vue 插件编译的适配器快照，Vue 快照也包含 TypeScript 转换。只有旧式服务别名使用快照。新包按安装记录验证本包 WASM。`grammars.json` 和 `injections.json` 为缺少策略的旧查询和内置语法操作提供默认数据。
+`src/plugins/profiles/archive.rs` 按包 ID、规范名称和版本范围匹配 `compatibility.toml`。匹配的旧包可继续使用已登记的服务名、旧布尔开关和格式化请求。新包在清单中声明所需能力。`plugins/languages/adapters/` 保存从 Rust、Vue 插件编译的适配器快照，Vue 快照也包含 TypeScript 转换。旧式服务别名、登记过的旧格式化请求以及完全匹配旧 `project_value` 声明的 Rust 版本可使用快照。新包按安装记录验证本包 WASM。宿主在内部工作进程打开实例时绑定兼容信息，运行时仅在序列化旧包输入时补齐已登记的方言别名。`archive_*` 指令留在内部，SDK 的 `Input` 不携带兼容字段。`grammars.json` 和 `injections.json` 为缺少策略的旧查询和内置语法操作提供默认数据。
 
 `plugins/languages/compatibility.toml` 是旧包的冻结声明，记录旧服务名、原偏好目录和提供者对应关系。新插件在自身清单中声明配置。旧版方言包仍可单独工作。新包加载失败或停用时，已有旧提供者可继续处理请求。
 
