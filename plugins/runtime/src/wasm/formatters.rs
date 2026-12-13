@@ -33,7 +33,7 @@ pub(super) fn call(
     else {
         return Ok(output);
     };
-    if input.legacy_fields.get("archive_offline").and_then(serde_json::Value::as_str) != Some(tool) {
+    if guest.compatibility.offline.as_deref() != Some(tool) {
         return Ok(output);
     }
     let Some((_, bytes)) = ADAPTERS.iter().find(|(name, _)| *name == tool) else {

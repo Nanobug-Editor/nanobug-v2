@@ -11,8 +11,18 @@ use std::{
     path::PathBuf,
 };
 
-/// Includes verified dynamic grammar transfers.
-pub const WIRE: u32 = 4;
+/// Version 5 binds compatibility to a verified instance on open.
+pub const WIRE: u32 = 5;
+
+/// Private worker policy. Only the optional profile alias belongs in guest JSON.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Compatibility {
+    pub profile_alias: Option<String>,
+    pub query: Option<String>,
+    pub offline: Option<String>,
+    pub formatter: Option<String>,
+}
 
 /// Host requests accepted by the private worker protocol.
 #[derive(Debug, Deserialize, Serialize)]
@@ -31,6 +41,8 @@ pub enum Request {
     },
     Open {
         id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compatibility: Option<Compatibility>,
         instance: Instance,
         wasm: PathBuf,
         input: Box<Input>,

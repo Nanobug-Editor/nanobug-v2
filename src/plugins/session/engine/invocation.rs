@@ -103,7 +103,6 @@ impl Engine {
             event,
             document,
             document_filetype,
-            legacy_fields: record.release.guest_fields(document_profile.as_deref()),
             document_profile,
             settings,
             draft,

@@ -34,29 +34,17 @@ pub(super) static PREVIOUS: LazyLock<Catalog> = LazyLock::new(|| {
 });
 
 impl super::package::Release {
-    /// Build compatibility fields for a worker request from the verified release.
-    /// Ordinary activation, read-only preview and direct worker clients use the same policy.
-    pub fn guest_fields(&self, profile: Option<&str>) -> BTreeMap<String, serde_json::Value> {
+    /// Select the private policy once per verified release, before starting its guest.
+    pub fn worker_compatibility(&self) -> Option<nanobug_plugin_wire::Compatibility> {
         let manifest = &self.manifest;
-        let mut fields = BTreeMap::new();
-        let Some(entry) = previous(manifest) else {
-            return fields;
-        };
-        if manifest.profiles.is_none()
-            && let Some((old, value)) = PREVIOUS.packages.get(&manifest.id).zip(profile)
-        {
-            fields.insert(old.input_key.clone(), value.into());
-        }
-        if let Some(grammar) = &entry.query {
-            fields.insert("archive_query".into(), grammar.clone().into());
-        }
-        if let Some(tool) = &entry.offline {
-            fields.insert("archive_offline".into(), tool.clone().into());
-        }
-        if let Some(tool) = &entry.formatter {
-            fields.insert("archive_formatter".into(), tool.clone().into());
-        }
-        fields
+        let entry = previous(manifest)?;
+        Some(nanobug_plugin_wire::Compatibility {
+            profile_alias: PREVIOUS.packages.get(&manifest.id)
+                .filter(|_| manifest.profiles.is_none()).map(|old| old.input_key.clone()),
+            query: entry.query.clone(),
+            offline: entry.offline.clone(),
+            formatter: entry.formatter.clone(),
+        })
     }
 }
 
@@ -68,4 +56,21 @@ pub fn same_provider(a: &str, b: &str) -> bool {
             .get(*id)
             .is_some_and(|p| p.profiles.choices.contains_key(*previous))
     })
+}
+
+#[test]
+fn worker_policy_applies_only_to_a_registered_package_release() {
+    let mut release: super::package::Release = serde_json::from_value(serde_json::json!({
+        "manifest":{"id":"sql","name":"SQL","version":"0.1.1","engines":{"nanobug":"*"}},
+        "digest":"test", "files":{}, "source":"old.zip"
+    })).unwrap();
+    let policy = release.worker_compatibility().unwrap();
+    assert_eq!(policy.profile_alias.as_deref(), Some("document_sql_dialect"));
+    assert_eq!(policy.query.as_deref(), Some("sql"));
+    assert_eq!(policy.offline.as_deref(), Some("sqlformat"));
+    release.manifest.name = "Unrelated".into();
+    assert!(release.worker_compatibility().is_none());
+    release.manifest.name = "SQL".into();
+    release.manifest.version = semver::Version::new(0, 2, 1);
+    assert!(release.worker_compatibility().is_none());
 }

@@ -212,6 +212,7 @@ impl Worker {
         self.result(
             id,
             Request::Open {
+                compatibility: None,
                 id,
                 wasm,
                 instance: instance(),
@@ -300,7 +301,6 @@ fn input(event: PluginEvent) -> Input {
         document: None,
         document_filetype: None,
         document_profile: None,
-        legacy_fields: Default::default(),
         ui_state_enabled: false,
         ui_state: None,
         file_changes_contract: None,
@@ -407,7 +407,7 @@ fn negotiated_git_cold_work_tree_restores_long_paths_and_keeps_gestures_bounded(
     opening.ui_state = Some(nanobug_plugin_sdk::ui_state::Snapshot { values:saved });
     let id = cold.next_id;
     cold.next_id += 1;
-    let restored = cold.result(id, Request::Open { id, wasm, instance:instance(), interactive:true, input:Box::new(opening) })?;
+    let restored = cold.result(id, Request::Open { compatibility: None, id, wasm, instance:instance(), interactive:true, input:Box::new(opening) })?;
     ensure!(restored.services.is_empty() && restored.ui_state.is_empty(), "cold restore queried Git or rewrote the checkpoint");
     ensure!(list(&restored,"history")?.0.len() == 40, "cold restore lost history");
     ensure!(list(&restored,"work-files")?.0.iter().filter(|row| row.expanded.is_none()).count() == paths.len(), "cold restore lost pending files");
@@ -1070,6 +1070,7 @@ fn preserved_history_reference_activation(section: &str, reference: &str) -> Res
     let restored = worker.result(
         id,
         Request::Open {
+            compatibility: None,
             id,
             wasm,
             instance: instance(),

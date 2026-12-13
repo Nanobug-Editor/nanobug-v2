@@ -399,7 +399,6 @@ fn exercise(
         document: Some(document.clone()),
         document_filetype: None,
         document_profile: None,
-        legacy_fields: installed.release.guest_fields(None),
         event: PluginEvent::Open,
         settings: Default::default(),
         draft: Default::default(),
@@ -415,6 +414,7 @@ fn exercise(
 
     let opened = result(
         wasm.request(Request::Open {
+            compatibility: installed.release.worker_compatibility(),
             id: 1,
             instance: instance.clone(),
             wasm: wasm_path.clone(),
@@ -500,6 +500,7 @@ fn exercise(
         input.event = PluginEvent::Open;
         result(
             wasm.request(Request::Open {
+                compatibility: installed.release.worker_compatibility(),
                 id: 4,
                 instance: completion.clone(),
                 wasm: wasm_path,
@@ -623,7 +624,6 @@ fn release_python_explicit_filetype_with_no_extension() {
         document: Some(doc.clone()),
         document_filetype: Some("python".into()),
         document_profile: None,
-        legacy_fields: Default::default(),
         event: PluginEvent::Open,
         settings: Default::default(),
         draft: String::new(),
@@ -638,6 +638,7 @@ fn release_python_explicit_filetype_with_no_extension() {
     };
     let opened = result(
         wasm.request(Request::Open {
+            compatibility: None,
             id: 1,
             instance: instance.clone(),
             wasm: module.clone(),
@@ -689,6 +690,7 @@ fn release_python_explicit_filetype_with_no_extension() {
     input.event = PluginEvent::Open;
     result(
         wasm.request(Request::Open {
+            compatibility: None,
             id: 4,
             instance: instance.clone(),
             wasm: module,

@@ -70,6 +70,7 @@ impl Worker {
     /// Open `wasm` as the named interactive module and verify its initial state.
     fn open(&mut self, module: &str, wasm: &Path) {
         let reply = self.request(Request::Open {
+            compatibility: None,
             id: 1,
             instance: instance(module),
             wasm: wasm.to_path_buf(),
@@ -114,7 +115,6 @@ fn input(event: PluginEvent) -> Input {
         document: None,
         document_filetype: None,
         document_profile: None,
-        legacy_fields: Default::default(),
         settings: BTreeMap::new(),
         draft: String::new(),
         viewport: None,
@@ -176,6 +176,7 @@ fn negotiated_ui_memory_envelope_does_not_change_ordinary_plugins() {
             });
         }
         let reply = worker.request(Request::Open {
+            compatibility: None,
             id: 1, instance: instance(module), wasm, input: Box::new(value), interactive: true,
         });
         assert_eq!(matches!(reply, Reply::Result { .. }), allowed, "{module}: {reply:?}");
@@ -359,6 +360,7 @@ fn ordinary_input_and_output_limits_remain_bounded() {
     let large = temp.path().join("large-ordinary.wasm");
     fixed_output_fixture(&large, &response, None);
     let rejected = worker.request(Request::Open {
+        compatibility: None,
         id: 3,
         instance: instance("large-ordinary"),
         wasm: large,
@@ -388,6 +390,7 @@ fn native_panel_output_has_its_own_finite_limit() {
         let mut ordinary = input(PluginEvent::Open);
         ordinary.native_panel_contract = contract;
         let rejected = worker.request(Request::Open {
+            compatibility: None,
             id: 1, instance: instance(module), wasm: wasm.clone(),
             input: Box::new(ordinary), interactive: true,
         });
@@ -396,6 +399,7 @@ fn native_panel_output_has_its_own_finite_limit() {
     let mut native = input(PluginEvent::Open);
     native.native_panel_contract = Some(nanobug_plugin_sdk::panel::CONTRACT.into());
     let accepted = worker.request(Request::Open {
+        compatibility: None,
         id: 1,
         instance: instance("native"),
         wasm,
@@ -412,6 +416,7 @@ fn native_panel_output_has_its_own_finite_limit() {
         Some(nanobug_plugin_sdk::MAX_NATIVE_PANEL_OUTPUT + 1),
     );
     let rejected = worker.request(Request::Open {
+        compatibility: None,
         id: 2,
         instance: instance("oversized-native"),
         wasm: oversized,
@@ -444,6 +449,7 @@ fn native_panel_cannot_hide_oversized_ordinary_fields() {
         let wasm = temp.path().join(format!("{module}.wasm"));
         fixed_output_fixture(&wasm, &output, None);
         let rejected = worker.request(Request::Open {
+            compatibility: None,
             id: 1, instance: instance(module), wasm,
             input: Box::new(native.clone()), interactive: true,
         });
@@ -454,6 +460,7 @@ fn native_panel_cannot_hide_oversized_ordinary_fields() {
     let wasm = temp.path().join("invalid-panel.wasm");
     fixed_output_fixture(&wasm, &output, None);
     let rejected = worker.request(Request::Open {
+        compatibility: None,
         id: 1, instance: instance("invalid-panel"), wasm,
         input: Box::new(native), interactive: true,
     });

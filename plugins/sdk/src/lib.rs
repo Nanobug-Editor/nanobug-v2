@@ -319,10 +319,6 @@ pub struct Input {
     /// Profile selected for this module and the supplied readable document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_profile: Option<String>,
-    /// Wire aliases for older package versions, provided only by the host's compatibility catalog.
-    #[doc(hidden)]
-    #[serde(default, flatten)]
-    pub legacy_fields: BTreeMap<String, Value>,
     pub settings: BTreeMap<String, Value>,
     pub draft: String,
     #[serde(default)]

@@ -48,6 +48,7 @@ impl Engine {
         let version = signature(&input, settings_revision);
         let request = Request::Open {
             id,
+            compatibility: self.releases[&key.namespace].worker_compatibility(),
             instance: key.instance.clone(),
             wasm: path,
             input: Box::new(input),

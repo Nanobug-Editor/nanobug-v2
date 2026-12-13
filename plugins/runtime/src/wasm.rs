@@ -9,7 +9,7 @@ use nanobug_plugin_sdk::{
     DocumentSnapshot, Input, Instance, MAX_MESSAGE, MAX_NATIVE_PANEL_OUTPUT, MAX_ORDINARY_MESSAGE,
     PluginEvent, MAX_DOCUMENT_BYTES,
 };
-use nanobug_plugin_wire::{ErrorKind, Reply, Request, WorkerTiming, receive};
+use nanobug_plugin_wire::{Compatibility, ErrorKind, Reply, Request, WorkerTiming, receive};
 use std::{
     collections::{BTreeMap, VecDeque},
     io::BufRead,
@@ -136,12 +136,25 @@ fn validate(module: Module) -> Result<Module> {
 
 /// All live guest state for one project module in one execution lane.
 struct Guest {
+    compatibility: Compatibility,
     instance: wasmtime::Instance,
     store: Store<StoreLimits>,
     memory: Memory,
     alloc: TypedFunc<i32, i32>,
     run: TypedFunc<(i32, i32), i64>,
     free: TypedFunc<(i32, i32), ()>,
+}
+
+fn guest_input(input: &Input, policy: &Compatibility) -> Result<Vec<u8>> {
+    let Some((alias, profile)) = policy.profile_alias.as_deref().zip(input.document_profile.as_deref())
+    else {
+        return Ok(serde_json::to_vec(input)?);
+    };
+    let mut data = serde_json::to_value(input)?;
+    ensure!(!alias.starts_with("archive_") && !alias.is_empty() && data.get(alias).is_none(),
+        "invalid compatibility alias");
+    data[alias] = profile.into();
+    Ok(serde_json::to_vec(&data)?)
 }
 
 impl Guest {
@@ -159,6 +172,7 @@ impl Guest {
         store.set_fuel(fuel)?;
         let instance = wasmtime::Instance::new(&mut store, module, &[])?;
         Ok(Self {
+            compatibility: Compatibility::default(),
             instance,
             memory: instance
                 .get_memory(&mut store, "memory")
@@ -209,17 +223,7 @@ impl Guest {
 
     /// Copy a complete request and response through the guest's checked memory.
     fn call(&mut self, input: &Input, fuel: u64) -> Result<nanobug_plugin_sdk::Output> {
-        // Internal migration directives are for the worker. Only previous guest field
-        // aliases, when present, belong to the WASM request.
-        let bytes = if input.legacy_fields.is_empty() {
-            serde_json::to_vec(input)?
-        } else {
-            let mut request = serde_json::to_value(input)?;
-            if let Some(fields) = request.as_object_mut() {
-                fields.retain(|key, _| !key.starts_with("archive_"));
-            }
-            serde_json::to_vec(&request)?
-        };
+        let bytes = guest_input(input, &self.compatibility)?;
         let native = input.has_native_panel_budget();
         let file_changes =
             input.file_changes_contract.as_deref() == Some(nanobug_plugin_sdk::files::CONTRACT);
@@ -258,10 +262,7 @@ impl Guest {
         let mut decoded: nanobug_plugin_sdk::Output = match serde_json::from_slice(&output) {
             Ok(output) => output,
             Err(error) => {
-                let Some(tool) = input
-                    .legacy_fields
-                    .get("archive_formatter")
-                    .and_then(serde_json::Value::as_str)
+                let Some(tool) = self.compatibility.formatter.as_deref()
                 else {
                     return Err(error).context("invalid WASM response JSON");
                 };
@@ -282,10 +283,7 @@ impl Guest {
                 serde_json::from_value(old).context("invalid archived WASM response JSON")?
             }
         };
-        if let Some(archive) = input
-            .legacy_fields
-            .get("archive_query")
-            .and_then(serde_json::Value::as_str)
+        if let Some(archive) = self.compatibility.query.as_deref()
         {
             const PREVIOUS: &[(&str, &str, &str)] =
                 include!(concat!(env!("OUT_DIR"), "/queries.rs"));
@@ -389,6 +387,7 @@ fn lane(engine: Engine, requests: mpsc::Receiver<Job>, output: Output, fuel: u64
             Job::Request(
                 Request::Open {
                     id,
+                    compatibility,
                     instance,
                     wasm,
                     input,
@@ -414,6 +413,7 @@ fn lane(engine: Engine, requests: mpsc::Receiver<Job>, output: Output, fuel: u64
                         MEMORY
                     };
                     let mut guest = Guest::new(&engine, &modules[&wasm], fuel, memory_limit)?;
+                    guest.compatibility = compatibility.unwrap_or_default();
                     timing.initialize_us = elapsed_us(start);
                     let start = Instant::now();
                     let result = guest.call(&input, fuel)?;
@@ -584,6 +584,32 @@ fn elapsed_us(start: Instant) -> u64 {
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+
+    #[test]
+    fn guest_only_sees_the_current_profile_alias() {
+        let mut input: Input = serde_json::from_value(serde_json::json!({
+            "event":{"event":"open"}, "document":null, "settings":{}, "draft":"",
+            "archive_offline":"untrusted", "document_profile":"first"
+        })).unwrap();
+        let mut policy = Compatibility {
+            profile_alias: Some("old_profile".into()), query: Some("private".into()),
+            formatter: Some("private".into()), offline: Some("private".into()),
+        };
+        for profile in ["first", "second"] {
+            input.document_profile = Some(profile.into());
+            let mut expected = serde_json::to_value(&input).unwrap();
+            assert!(expected.get("archive_offline").is_none());
+            assert_eq!(guest_input(&input, &Compatibility::default()).unwrap(), serde_json::to_vec(&input).unwrap());
+            expected["old_profile"] = profile.into();
+            assert_eq!(guest_input(&input, &policy).unwrap(), serde_json::to_vec(&expected).unwrap());
+        }
+        for reserved in ["archive_query", "settings"] {
+            policy.profile_alias = Some(reserved.into());
+            assert!(guest_input(&input, &policy).is_err());
+        }
+        input.document_profile = None;
+        assert_eq!(guest_input(&input, &policy).unwrap(), serde_json::to_vec(&input).unwrap());
+    }
 
     #[test]
     fn format_budget_scales_only_for_document_work() {

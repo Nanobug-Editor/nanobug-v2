@@ -126,7 +126,6 @@ fn input(event: PluginEvent) -> Input {
         document: None,
         document_filetype: None,
         document_profile: None,
-        legacy_fields: Default::default(),
         ui_state_enabled: false,
         ui_state: None,
         file_changes_contract: None,
@@ -194,6 +193,7 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
     let opened = worker.result(
         1,
         Request::Open {
+            compatibility: None,
             id: 1,
             instance: instance(),
             wasm,
@@ -375,6 +375,7 @@ fn real_git_deleted_file_in_large_commit_keeps_ui_responsive() -> Result<()> {
     worker.result(
         1,
         Request::Open {
+            compatibility: None,
             id: 1,
             instance: instance(),
             wasm,
@@ -527,6 +528,7 @@ fn replay_real_diff(select_large: bool) -> Result<()> {
     worker.result(
         1,
         Request::Open {
+            compatibility: None,
             id: 1,
             instance: instance(),
             wasm,

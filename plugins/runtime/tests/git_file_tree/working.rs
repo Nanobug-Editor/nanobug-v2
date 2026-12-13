@@ -19,6 +19,7 @@ fn real_git_working_diff_returns_and_opens_another_file() -> Result<()> {
     let opened = worker.result(
         1,
         Request::Open {
+            compatibility: None,
             id: 1,
             instance: instance(),
             wasm,

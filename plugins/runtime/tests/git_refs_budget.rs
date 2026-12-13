@@ -141,7 +141,6 @@ fn input(event: PluginEvent) -> Input {
         document: None,
         document_filetype: None,
         document_profile: None,
-        legacy_fields: Default::default(),
         ui_state_enabled: false,
         ui_state: None,
         file_changes_contract: None,
@@ -212,6 +211,7 @@ fn real_git_reference_trees_and_history_activation_fit_interactive_budget() -> R
     let opened = worker.result(
         1,
         Request::Open {
+            compatibility: None,
             id: 1,
             instance: instance(),
             wasm,

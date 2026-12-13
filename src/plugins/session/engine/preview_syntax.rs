@@ -445,10 +445,6 @@ impl PreviewSyntax {
             event: PluginEvent::Open,
             document: Some(document.clone()),
             document_filetype: filetype,
-            legacy_fields: provider
-                .record
-                .release
-                .guest_fields(provider.profile.as_deref()),
             document_profile: provider.profile,
             settings: provider.settings,
             draft: String::new(),
@@ -466,6 +462,7 @@ impl PreviewSyntax {
             *id,
             Request::Open {
                 id: *id,
+                compatibility: provider.record.release.worker_compatibility(),
                 instance: instance.clone(),
                 wasm,
                 input: Box::new(input.clone()),
