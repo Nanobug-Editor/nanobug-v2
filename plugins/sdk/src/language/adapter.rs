@@ -17,6 +17,13 @@ pub enum Hook {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "hook", rename_all = "snake_case")]
 pub enum Request {
+    /// Formatter configuration. Directory and file paths are relative to the
+    /// open project. First call has no file and null state.
+    Formatter {
+        directory: String,
+        file: Option<FormatterFile>,
+        state: Value,
+    },
     Status {
         method: String,
         params: Value,
@@ -61,6 +68,30 @@ pub enum Request {
 }
 
 pub type Declaration = (String, usize, usize, Option<[usize; 2]>);
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FormatterFile {
+    pub path: String,
+    /// Missing files return None. Invalid, inaccessible or oversized files abort the request.
+    pub text: Option<String>,
+}
+
+/// A bounded read, a declared option (None uses the original arguments), or failure.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FormatterResolution {
+    Read {
+        path: String,
+        #[serde(default)]
+        state: Value,
+    },
+    Ready {
+        choice: Option<String>,
+    },
+    Error {
+        message: String,
+    },
+}
 
 /// A diagnostic hook may return JSON null for no change, or an object with any of
 /// these fields. Existing untyped guests use the same JSON representation.

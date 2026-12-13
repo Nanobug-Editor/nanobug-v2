@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) use language::{format_language,validate_formatter};
+pub(super) use language::{FormatAdapter, format_language, validate_formatter};
 pub(super) use receipt::review;
 pub use receipt::{ToolOperation, ToolOperationState};
 

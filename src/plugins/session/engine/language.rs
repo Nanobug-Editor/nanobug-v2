@@ -163,13 +163,45 @@ impl Engine {
                 })
             }
             Service::FormatLanguage { tool } => {
-                let spec = match self.lifecycle.wanted.get(key).and_then(|module|module.formatter.as_ref()) {
-                    Some(spec) => (spec.executable==tool).then_some(spec),
-                    None => crate::plugins::profiles::previous(&self.records[&key.namespace].release.manifest)
+                let (Some(module), Some(record)) = (
+                    self.lifecycle.wanted.get(key),
+                    self.records.get(&key.namespace),
+                ) else {
+                    pending.fail("Formatter module is unavailable");
+                    return true;
+                };
+                let manifest = &record.release.manifest;
+                let archived =
+                    crate::plugins::profiles::archive::formatter_adapter(manifest, module, &tool);
+                let spec = match &module.formatter {
+                    Some(spec) if spec.executable == tool && module.archived_formatter.is_some() => {
+                        archived.and_then(|_| crate::plugins::profiles::PREVIOUS.formatters.get(&tool))
+                    }
+                    Some(spec) => (spec.executable == tool).then_some(spec),
+                    None => crate::plugins::profiles::previous(manifest)
                         .filter(|entry| entry.formatter.as_deref() == Some(&tool))
                         .and_then(|_| crate::plugins::profiles::PREVIOUS.formatters.get(&tool)),
                 }.cloned();
-                let Some(spec)=spec else { pending.fail("Unknown formatter for this module");return true; };
+                let Some(spec) = spec else {
+                    pending.fail("Unknown formatter for this module");
+                    return true;
+                };
+                let adapter = if spec.resolver.is_some() {
+                    if !record.grants.contains(&Permission::ReadProject) {
+                        pending.fail("Formatter configuration requires project read permission");
+                        return true;
+                    }
+                    if let Some(name) = archived {
+                        Some(tools::FormatAdapter::Archived { store: self.store.clone(), name })
+                    } else {
+                        module.wasm.clone().zip(self.releases.get(&key.namespace))
+                            .map(|(wasm, release)| tools::FormatAdapter::Installed {
+                                store: self.store.clone(),
+                                release: Arc::clone(release),
+                                wasm,
+                            })
+                    }
+                } else { None };
                 let (root, path, document) =
                     match self.format_source(&pending, document, spec.extension.as_deref()) {
                         Ok(source) => source,
@@ -181,8 +213,9 @@ impl Engine {
                 let closed =
                     Arc::clone(self.project_flags.entry(key.instance.project).or_default());
                 self.tool_io.submit(move || {
-                    let result =
-                        tools::format_language(&spec, &root, &path, &document, deadline, &closed);
+                    let result = tools::format_language(
+                        &spec, adapter, &root, &path, &document, deadline, &closed,
+                    );
                     let _ = finish.send(ResultEvent::LanguageService(
                         pending,
                         result

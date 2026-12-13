@@ -252,21 +252,18 @@ pub struct Formatter {
     pub script: Option<CommandSpec>,
     #[serde(default)]
     pub extension: Option<String>,
-    #[serde(default)]
-    pub project_value: Option<ProjectValue>,
+    /// Optional, plugin-owned configuration lookup through the module's nb_adapt export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolver: Option<FormatterResolver>,
 }
 
-/// Read an optional value from a project manifest, supporting inherited workspace settings.
+/// The adapter may request only this basename inside the project and select at
+/// most one predeclared argument. File content is never expanded into a command.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct ProjectValue {
+pub struct FormatterResolver {
     pub filename: String,
-    pub section: String,
-    pub key: String,
-    pub default: String,
-    pub inherit: String,
-    pub inherited_path: Vec<String>,
-    pub argument: String,
+    pub choices: BTreeMap<String, String>,
 }
 
 /// Adapter output for a status notification. Missing readiness leaves the last state unchanged.

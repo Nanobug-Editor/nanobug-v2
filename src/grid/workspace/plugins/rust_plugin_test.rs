@@ -295,6 +295,15 @@ fn native_rust_plugin_installs_and_edits_current_rust_buffer() -> Result<()> {
     )
 }
 
+/// Exercise the plugin-aware editor save action. Ex :write has separate copy semantics.
+fn save(workspace: &mut Workspace, window: &mut Window, cx: &mut GpuiContext<Workspace>) {
+    let edit = workspace.projects.active_mut().editor.edit(|vim, register| {
+        vim.key("Ctrl+s", register)
+    });
+    workspace.apply_edit(edit, window, cx);
+    workspace.sync(window, cx);
+}
+
 /// Verify rustfmt edits the in-memory document and follows the active project's save setting.
 #[test]
 #[ignore = "requires Windows GPUI, the matching runtime, rustfmt and NANOBUG_RUST_PLUGIN_ZIP"]
@@ -387,18 +396,27 @@ fn native_rust_plugin_formats_unsaved_buffer_and_project_saves() -> Result<()> {
             })
             .await?;
             step(app, window, |workspace, native, cx| {
-                command(workspace, ":w", native, cx);
+                save(workspace, native, cx);
                 Ok(())
             })?;
             until(app, window, "formatted Rust source on disk", |workspace| {
-                let doc = &workspace.projects.active().editor.vim().doc;
-                Ok(!doc.modified() && fs::read_to_string(&source)? == formatted)
+                let project = workspace.projects.active();
+                if project.editor.vim().doc.modified() {
+                    return Ok(false);
+                }
+                let saved = fs::read_to_string(&source)?;
+                ensure!(
+                    saved == formatted,
+                    "Unexpected saved Rust source {saved:?}, status {:?}",
+                    project.status
+                );
+                Ok(true)
             })
             .await?;
 
             // Save As uses the destination's config, and the buffer retains its original LF policy.
             step(app, window, |workspace, native, cx| {
-                command(workspace, ":w generated/lib.rs", native, cx);
+                workspace.save_with_plugins(Some(destination.clone()), false, native, cx);
                 Ok(())
             })?;
             until(
@@ -434,7 +452,7 @@ fn native_rust_plugin_formats_unsaved_buffer_and_project_saves() -> Result<()> {
                 let editor = &mut workspace.projects.active_mut().editor;
                 let doc = &mut editor.buffer_mut().vim.doc;
                 doc.replace(0..doc.text.len(), invalid, true);
-                command(workspace, ":w", native, cx);
+                save(workspace, native, cx);
                 Ok(())
             })?;
             until(
@@ -470,7 +488,7 @@ fn native_rust_plugin_formats_unsaved_buffer_and_project_saves() -> Result<()> {
                 let doc = &mut editor.buffer_mut().vim.doc;
                 ensure!(doc.path.as_ref() == Some(&other_source));
                 doc.replace(0..doc.text.len(), unformatted, true);
-                command(workspace, ":w", native, cx);
+                save(workspace, native, cx);
                 Ok(())
             })?;
             until(app, window, "save in the other Rust project", |workspace| {

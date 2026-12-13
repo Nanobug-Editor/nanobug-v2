@@ -260,6 +260,14 @@ executable = "rustfmt"
 args = ["--emit", "stdout", "--color", "never"]
 extension = "rs"
 environment = { RUSTUP_AUTO_INSTALL = "0" }
+resolver = { filename = "Cargo.toml", choices = { "2015" = "--edition=2015", "2018" = "--edition=2018", "2021" = "--edition=2021", "2024" = "--edition=2024" } }
+
+# Only these historical releases may use the frozen formatter adapter.
+[formatter_adapters.rust]
+name = "Rust"
+versions = "<=0.3.7"
+tool = "rustfmt"
+adapter = "rust"
 project_value = { filename = "Cargo.toml", section = "package", key = "edition", default = "2015", inherit = "workspace", inherited_path = ["workspace", "package", "edition"], argument = "--edition={}" }
 
 [formatters.prettier]

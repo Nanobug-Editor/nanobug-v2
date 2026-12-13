@@ -114,6 +114,9 @@ pub struct Module {
     /// Explicit stdin formatter owned by the format provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formatter: Option<nanobug_plugin_sdk::profiles::Formatter>,
+    /// Opaque archived declaration retained for rollback. Never evaluated by the host.
+    #[serde(skip)]
+    pub(super) archived_formatter: Option<serde_json::Value>,
     /// Use a host-supported language server for this module's document extensions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language_server: Option<crate::plugins::tools::lsp::Server>,
@@ -487,6 +490,17 @@ impl Manifest {
             );
             if let Some(formatter) = &module.formatter {
                 crate::plugins::tools::validate_formatter(formatter)?;
+                if module.archived_formatter.is_some() {
+                    ensure!(
+                        formatter.resolver.is_none()
+                            && super::profiles::archive::formatter_adapter(self, module, &formatter.executable).is_some(),
+                        "Unregistered historical formatter configuration"
+                    );
+                }
+                ensure!(
+                    formatter.resolver.is_none() || (module.wasm.is_some() && self.permissions.contains(&Permission::ReadProject)),
+                    "Formatter configuration requires a WASM module and project read permission"
+                );
                 ensure!(
                     module.provides.contains(&Provider::Format)
                         && self.permissions.contains(&Permission::RunTool),

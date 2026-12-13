@@ -10,7 +10,8 @@ use std::{
     sync::atomic::AtomicBool,
     time::Instant,
 };
-mod project_value;
+mod resolver;
+pub(in crate::plugins) use resolver::FormatAdapter;
 
 pub(in crate::plugins) fn validate_formatter(spec: &Formatter) -> Result<()> {
     let valid = crate::plugins::package::valid_id;
@@ -23,14 +24,7 @@ pub(in crate::plugins) fn validate_formatter(spec: &Formatter) -> Result<()> {
                 .iter()
                 .all(|(k, v)| servers::valid_variable(k) && !v.contains('\0'))
             && spec.extension.as_deref().is_none_or(valid)
-            && spec
-                .project_value
-                .as_ref()
-                .is_none_or(|v| Path::new(&v.filename)
-                    .file_name()
-                    .is_some_and(|s| s == v.filename.as_str())
-                    && !v.inherited_path.is_empty()
-                    && !v.argument.contains('\0')),
+            && spec.resolver.as_ref().is_none_or(resolver::valid),
         "Invalid formatter declaration"
     );
     Ok(())
@@ -38,17 +32,25 @@ pub(in crate::plugins) fn validate_formatter(spec: &Formatter) -> Result<()> {
 
 pub(in crate::plugins) fn format_language(
     spec: &Formatter,
+    adapter: Option<FormatAdapter>,
     project: &Path,
     path: &Path,
     document: &DocumentSnapshot,
     deadline: Instant,
     closed: &AtomicBool,
 ) -> Result<String> {
-    let process = formatter(spec, project, path)?;
+    let process = formatter(spec, project, path, adapter, deadline, closed)?;
     format_snapshot(process, &spec.executable, document, deadline, closed)
 }
 
-fn formatter(spec: &Formatter, project: &Path, path: &Path) -> Result<Command> {
+fn formatter(
+    spec: &Formatter,
+    project: &Path,
+    path: &Path,
+    adapter: Option<FormatAdapter>,
+    deadline: Instant,
+    closed: &AtomicBool,
+) -> Result<Command> {
     let root = project.canonicalize()?;
     let file = resolve_prefix(&root.join(path))?;
     ensure!(
@@ -97,10 +99,11 @@ fn formatter(spec: &Formatter, project: &Path, path: &Path) -> Result<Command> {
             process.arg(arg);
         }
     }
-    if let Some(field) = &spec.project_value
-        && let Some(value) = project_value::lookup(field, &root, directory)?
-    {
-        process.arg(field.argument.replace("{}", &value));
+    if let Some(config) = &spec.resolver {
+        let adapter = adapter.context("Missing formatter adapter")?;
+        if let Some(arg) = adapter.resolve(config, &root, directory, deadline, closed)? {
+            process.arg(arg);
+        }
     }
     Ok(process)
 }
@@ -149,8 +152,9 @@ mod tests {
             revision: 1,
             text: source.into(),
         };
-        let mut spec = crate::plugins::profiles::PREVIOUS.formatters[tool].clone();
-        if let Some(archives) = std::env::var_os("NANOBUG_TEST_PROVIDER_ZIPS") {
+        let profile = tempfile::tempdir()?;
+        let store = crate::plugins::package::InstallStore::new(profile.path().into());
+        let (spec, adapter) = if let Some(archives) = std::env::var_os("NANOBUG_TEST_PROVIDER_ZIPS") {
             let id = match tool {
                 "prettier" => "typescript",
                 "gofmt" => "go",
@@ -163,21 +167,34 @@ mod tests {
                 "csharpier" => "csharp",
                 _ => anyhow::bail!("Unknown formatter fixture"),
             };
-            let profile = tempfile::tempdir()?;
-            let store = crate::plugins::package::InstallStore::new(profile.path().into());
             let zip = PathBuf::from(archives).join(format!("nanobug-{id}-plugin.zip"));
             let package = store.prepare(&zip)?;
-            spec = package
-                .release
+            let grants = package.release.manifest.permissions.clone();
+            let release = std::sync::Arc::new(store.install(package, &grants)?.release);
+            let (spec, wasm) = release
                 .manifest
                 .modules
                 .iter()
-                .find_map(|module| module.formatter.clone())
+                .find_map(|module| Some((module.formatter.clone()?, module.wasm.clone()?)))
                 .context("Missing contributed formatter")?;
             assert_eq!(spec.executable, tool);
-        }
+            let adapter = spec.resolver.as_ref().map(|_| FormatAdapter::Installed {
+                store,
+                release,
+                wasm,
+            });
+            (spec, adapter)
+        } else {
+            let spec = crate::plugins::profiles::PREVIOUS.formatters[tool].clone();
+            let adapter = spec.resolver.as_ref().map(|_| FormatAdapter::Archived {
+                store,
+                name: "rust",
+            });
+            (spec, adapter)
+        };
         format_language(
             &spec,
+            adapter,
             project,
             path,
             &document,

@@ -17,6 +17,7 @@ pub(super) struct PreviousPackage {
 #[derive(Deserialize)]
 pub(super) struct Catalog {
     archive: BTreeMap<String, archive::Entry>,
+    formatter_adapters: BTreeMap<String, archive::FormatterAdapter>,
     pub packages: BTreeMap<String, PreviousPackage>,
     pub servers: BTreeMap<String, LanguageServer>,
     pub windows_search: BTreeMap<String, nanobug_plugin_sdk::native_tools::WindowsSearch>,

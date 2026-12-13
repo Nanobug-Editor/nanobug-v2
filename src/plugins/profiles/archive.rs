@@ -6,6 +6,35 @@ use serde::Deserialize;
 use serde_json::Value;
 
 #[derive(Deserialize)]
+pub(super) struct FormatterAdapter {
+    name: String,
+    versions: semver::VersionReq,
+    tool: String,
+    adapter: String,
+    project_value: Value,
+}
+
+/// Reuse a frozen provider only for the registered package and exact old declaration.
+pub(in crate::plugins) fn formatter_adapter(
+    manifest: &Manifest,
+    module: &crate::plugins::package::Module,
+    tool: &str,
+) -> Option<&'static str> {
+    let entry = PREVIOUS.formatter_adapters.get(&manifest.id)?;
+    let matched = match &module.archived_formatter {
+        Some(field) => field == &entry.project_value,
+        None => {
+            module.formatter.is_none() && previous(manifest)?.formatter.as_deref() == Some(tool)
+        }
+    };
+    (matched
+        && entry.name == manifest.name
+        && entry.versions.matches(&manifest.version)
+        && entry.tool == tool)
+        .then_some(&entry.adapter)
+}
+
+#[derive(Deserialize)]
 pub(in crate::plugins) struct Entry {
     name: String,
     versions: semver::VersionReq,
@@ -117,17 +146,30 @@ pub(in crate::plugins) mod modules {
                         fields.insert("legacy_server".into(), flag);
                     }
                 }
-                serde_json::from_value(value).map_err(D::Error::custom)
+                let old = value
+                    .get_mut("formatter")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|fields| fields.remove("project_value"))
+                    .filter(|field| !field.is_null());
+                let mut module: Module = serde_json::from_value(value).map_err(D::Error::custom)?;
+                module.archived_formatter = old;
+                Ok(module)
             })
             .collect()
     }
 
     pub fn serialize<S: Serializer>(modules: &[Module], out: S) -> Result<S::Ok, S::Error> {
-        if !modules.iter().any(|m| m.legacy_server) {
+        if !modules
+            .iter()
+            .any(|m| m.legacy_server || m.archived_formatter.is_some())
+        {
             return modules.serialize(out);
         }
         let mut values = serde_json::to_value(modules).map_err(S::Error::custom)?;
-        for value in values.as_array_mut().unwrap() {
+        for (module, value) in modules.iter().zip(values.as_array_mut().unwrap()) {
+            if let Some(old) = &module.archived_formatter {
+                value["formatter"]["project_value"] = old.clone();
+            }
             if let Some(fields) = value.as_object_mut()
                 && let Some(flag) = fields.remove("legacy_server")
             {
@@ -136,6 +178,27 @@ pub(in crate::plugins) mod modules {
         }
         values.serialize(out)
     }
+}
+
+#[test]
+fn old_formatter_is_opaque_and_bound_to_the_original_release() {
+    let mut host = serde_json::json!({
+        "name":"Rust", "id":"rust", "version":"0.3.7", "engines":{"nanobug":"*"},
+        "modules":[{"id":"format","formatter":{"executable":"rustfmt", "args":[],
+          "project_value":PREVIOUS.formatter_adapters["rust"].project_value}}]
+    });
+    let manifest: Manifest = serde_json::from_value(host.clone()).unwrap();
+    let adapter = |m: &Manifest| formatter_adapter(m, &m.modules[0], "rustfmt");
+    assert_eq!(adapter(&manifest), Some("rust"));
+    assert_eq!(
+        serde_json::to_value(&manifest).unwrap()["modules"][0]["formatter"]["project_value"],
+        host["modules"][0]["formatter"]["project_value"]
+    );
+    host["version"] = "0.3.8".into();
+    assert!(adapter(&serde_json::from_value(host.clone()).unwrap()).is_none());
+    host["version"] = "0.3.7".into();
+    host["modules"][0]["formatter"]["project_value"]["key"] = "changed".into();
+    assert!(adapter(&serde_json::from_value(host).unwrap()).is_none());
 }
 
 #[test]
