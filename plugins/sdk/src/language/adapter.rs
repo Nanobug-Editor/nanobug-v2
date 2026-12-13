@@ -62,6 +62,67 @@ pub enum Request {
 
 pub type Declaration = (String, usize, usize, Option<[usize; 2]>);
 
+/// A diagnostic hook may return JSON null for no change, or an object with any of
+/// these fields. Existing untyped guests use the same JSON representation.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DiagnosticResponse {
+    /// None leaves the cache alone. Some(Null) clears it. Other values replace it.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache: Option<Value>,
+    /// None keeps the supplemental diagnostic. Some(Null) clears it. Supply a
+    /// diagnostic object to replace it, with ranges expressed in LSP UTF-16 positions.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub item: Option<Value>,
+    /// Optional next request. Must be in the module's declared methods. At most
+    /// four continuations share the initiating document version and deadline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// Sent to the selected method, defaulting to null.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub params: Value,
+    /// Returned unchanged with the next Diagnostic request, defaulting to null.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub state: Value,
+}
+
+// Serde invokes this function only for a present field, including explicit null.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+
+impl DiagnosticResponse {
+    pub fn follow_up(method: impl Into<String>, params: Value, state: Value) -> Self {
+        Self {
+            method: Some(method.into()),
+            params,
+            state,
+            ..Default::default()
+        }
+    }
+}
+
+#[test]
+fn diagnostic_patches_preserve_absence_null_and_old_continuations() {
+    use serde_json::json;
+    for data in [
+        json!({}),
+        json!({"cache":null, "item":null}),
+        json!({"cache":false, "item":{"message":"missing"}}),
+        json!({"method":"example/next","params":{"at":0},"state":[1]}),
+    ] {
+        let response: DiagnosticResponse = serde_json::from_value(data.clone()).unwrap();
+        assert_eq!(serde_json::to_value(response).unwrap(), data);
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Method {
     pub method: String,

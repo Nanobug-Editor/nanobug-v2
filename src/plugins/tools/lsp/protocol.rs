@@ -2,6 +2,7 @@
 //! Guest code can describe an LSP request, never start a process or write to an editor.
 use super::*;
 use crate::plugins::pipe::Worker;
+use nanobug_plugin_sdk::language::adapter::DiagnosticResponse;
 use nanobug_plugin_wire::{Reply, Request as WireRequest};
 
 pub(super) struct Protocol {
@@ -82,9 +83,13 @@ impl Client {
         };
         let client = self.server.client();
         if check.step == 0 {
-            let items = if client.hooks.contains(&nanobug_plugin_sdk::language::adapter::Hook::Result) {
-                self.protocol
-                    .adapt(AdapterInput::Result { result:result.clone() })?
+            let items = if client
+                .hooks
+                .contains(&nanobug_plugin_sdk::language::adapter::Hook::Result)
+            {
+                self.protocol.adapt(AdapterInput::Result {
+                    result: result.clone(),
+                })?
             } else {
                 result["items"].take()
             };
@@ -94,7 +99,10 @@ impl Client {
             items.truncate(512);
             open.report_diagnostics(items, event);
         }
-        if !client.hooks.contains(&nanobug_plugin_sdk::language::adapter::Hook::Diagnostic) {
+        if !client
+            .hooks
+            .contains(&nanobug_plugin_sdk::language::adapter::Hook::Diagnostic)
+        {
             return Ok(());
         }
         let Some(reports) = &mut open.reports else {
@@ -105,44 +113,70 @@ impl Client {
             return Ok(());
         }
         let field = client.declaration_field.clone().filter(|_| first);
-        let mut output = self.protocol.adapt(AdapterInput::Diagnostic {
-            uri:request.uri.clone(), state:check.state, cache:reports.cache.clone(),
-            grammar: field.as_ref().map(|_|self.server.spec().language.clone()),
-            name_field:field, text:first.then(||open.snapshot.text.clone()),
-            saved:first.then(||reports.disk.as_deref().map(str::to_owned)).flatten(),
-            result:(!first).then(||result.take()), text_nodes:None, saved_nodes:None,
+        let value = self.protocol.adapt(AdapterInput::Diagnostic {
+            uri: request.uri.clone(),
+            state: check.state,
+            cache: reports.cache.clone(),
+            grammar: field.as_ref().map(|_| self.server.spec().language.clone()),
+            name_field: field,
+            text: first.then(|| open.snapshot.text.clone()),
+            saved: first
+                .then(|| reports.disk.as_deref().map(str::to_owned))
+                .flatten(),
+            result: (!first).then(|| result.take()),
+            text_nodes: None,
+            saved_nodes: None,
         })?;
-        if let Some(cache) = output.get("cache") {
-            reports.cache = cache.clone();
+        let Some(output) = serde_json::from_value::<Option<DiagnosticResponse>>(value)? else {
+            return Ok(());
+        };
+        if Instant::now() >= request.deadline {
+            return Ok(());
         }
-        if let Some(item) = output.get_mut("item") {
-            reports.extra = item.is_object().then(|| item.take());
-            reports.publish(&open.snapshot, event);
-        }
-        if let Some(method) = output["method"].as_str() {
+        if let Some(method) = &output.method {
             ensure!(
                 check.step < 4 && client.methods.contains(method),
                 "Undeclared language adapter method"
             );
-            if Instant::now() >= request.deadline {
-                return Ok(());
-            }
+        }
+        if apply_diagnostic(reports, output.cache, output.item)? {
+            reports.publish(&open.snapshot, event);
+        }
+        if let Some(method) = output.method {
             self.diagnostic_serial += 1;
             let id = format!("diagnostics-{}", self.diagnostic_serial);
-            self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":output["params"]}))?;
+            self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":output.params}))?;
             self.diagnostic_requests.insert(
                 id,
                 (
                     request,
                     Check {
                         step: check.step + 1,
-                        state: output["state"].take(),
+                        state: output.state,
                     },
                 ),
             );
         }
         Ok(())
     }
+}
+
+/// Return whether the displayed supplemental diagnostic needs publishing.
+fn apply_diagnostic(
+    reports: &mut reports::Reports,
+    cache: Option<Value>,
+    item: Option<Value>,
+) -> Result<bool> {
+    ensure!(
+        item.as_ref().is_none_or(|v| v.is_null() || v.is_object()),
+        "Invalid diagnostic item"
+    );
+    if let Some(cache) = cache {
+        reports.cache = cache;
+    }
+    let Some(item) = item else { return Ok(false) };
+    reports.extra = (!item.is_null()).then_some(item);
+    Ok(true)
 }
 
 impl Check {
@@ -157,6 +191,26 @@ impl Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn omitted_diagnostic_keeps_the_supplement() {
+        let mut reports = reports::Reports::default();
+        reports.extra = Some(json!({"message":"previous"}));
+        assert!(!apply_diagnostic(&mut reports, Some(json!(false)), None).unwrap());
+        assert_eq!(reports.extra.unwrap()["message"], "previous");
+        assert_eq!(reports.cache, false);
+    }
+
+    #[test]
+    fn null_diagnostic_clears_only_the_supplement() {
+        let mut reports = reports::Reports::default();
+        reports.extra = Some(json!({"message":"previous"}));
+        reports.cache = json!(true);
+        assert!(apply_diagnostic(&mut reports, None, Some(Value::Null)).unwrap());
+        assert!(reports.extra.is_none());
+        assert_eq!(reports.cache, true);
+        assert!(apply_diagnostic(&mut reports, Some(Value::Null), Some(json!(1))).is_err());
+        assert_eq!(reports.cache, true);
+    }
     #[test]
     fn entry_ranges_use_utf16_and_defer_alternative_entries_to_cargo() {
         let mut protocol = Protocol::new(&Server::RustAnalyzer);
