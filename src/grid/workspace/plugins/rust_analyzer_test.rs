@@ -1712,6 +1712,11 @@ fn native_rust_analyzer_completes_diagnoses_and_navigates_unsaved_rust() -> Resu
             // The loading-hint test exercises requests during indexing. These longer editing checks
             // begin after initial project loading to exercise ready-state editor behavior.
             until(app, window, "Rust language server ready", |workspace| {
+                let errors = &workspace.plugins.view.analyzer_errors;
+                ensure!(
+                    !errors.keys().any(|key| key.instance.project == scope),
+                    "Rust server failed to start: {errors:?}"
+                );
                 Ok(workspace.active_language_server_status()
                     == Some(("rust-analyzer", LanguageServerPhase::Ready)))
             })

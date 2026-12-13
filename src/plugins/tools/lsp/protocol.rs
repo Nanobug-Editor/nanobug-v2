@@ -65,6 +65,12 @@ pub(super) struct Check {
     step: u8,
 }
 
+impl DiagnosticRequest {
+    fn current(&self, version: i32) -> bool {
+        self.version == version && Instant::now() < self.deadline
+    }
+}
+
 impl Client {
     /// Bound all follow-up operations to the original URI, revision and deadline.
     pub(super) fn diagnostic_response(
@@ -77,7 +83,7 @@ impl Client {
         let Some(open) = self
             .documents
             .get_mut(&request.uri)
-            .filter(|open| open.version == request.version && Instant::now() < request.deadline)
+            .filter(|open| request.current(open.version))
         else {
             return Ok(());
         };
@@ -96,6 +102,9 @@ impl Client {
             let Value::Array(mut items) = items else {
                 return Ok(());
             };
+            if !request.current(open.version) {
+                return Ok(());
+            }
             items.truncate(512);
             open.report_diagnostics(items, event);
         }
@@ -130,14 +139,11 @@ impl Client {
         let Some(output) = serde_json::from_value::<Option<DiagnosticResponse>>(value)? else {
             return Ok(());
         };
-        if Instant::now() >= request.deadline {
+        if !request.current(open.version) {
             return Ok(());
         }
         if let Some(method) = &output.method {
-            ensure!(
-                check.step < 4 && client.methods.contains(method),
-                "Undeclared language adapter method"
-            );
+            Check::validate_method(check.step, method, &client.methods)?;
         }
         if apply_diagnostic(reports, output.cache, output.item)? {
             reports.publish(&open.snapshot, event);
@@ -180,6 +186,12 @@ fn apply_diagnostic(
 }
 
 impl Check {
+    fn validate_method(step: u8, method: &str, allowed: &BTreeSet<String>) -> Result<()> {
+        ensure!(step < 4, "Too many diagnostic continuations");
+        ensure!(allowed.contains(method), "Undeclared language adapter method");
+        Ok(())
+    }
+
     pub(super) fn initial() -> Self {
         Self {
             state: Value::Null,
@@ -191,6 +203,23 @@ impl Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn continuations_require_permission_remaining_steps_and_a_live_version() {
+        let allowed = BTreeSet::from(["sample/check".into()]);
+        assert!(Check::validate_method(3, "sample/check", &allowed).is_ok());
+        assert!(Check::validate_method(4, "sample/check", &allowed).is_err());
+        assert!(Check::validate_method(0, "unknown", &allowed).is_err());
+        let mut request = DiagnosticRequest {
+            uri: "file:///fixture".into(),
+            version: 3,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        assert!(request.current(3));
+        assert!(!request.current(4));
+        request.deadline = Instant::now();
+        assert!(!request.current(3));
+    }
+
     #[test]
     fn omitted_diagnostic_keeps_the_supplement() {
         let mut reports = reports::Reports::default();
@@ -210,6 +239,8 @@ mod tests {
         assert_eq!(reports.cache, true);
         assert!(apply_diagnostic(&mut reports, Some(Value::Null), Some(json!(1))).is_err());
         assert_eq!(reports.cache, true);
+        assert!(!apply_diagnostic(&mut reports, Some(Value::Null), None).unwrap());
+        assert_eq!(reports.cache, Value::Null);
     }
     #[test]
     fn entry_ranges_use_utf16_and_defer_alternative_entries_to_cargo() {
