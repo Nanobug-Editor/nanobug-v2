@@ -19,7 +19,7 @@ use std::{
 
 const SYNC_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_DOCUMENTS: usize = 16;
-const MAX_DOCUMENT_BYTES: usize = 120 * 1024;
+use nanobug_plugin_sdk::MAX_DOCUMENT_BYTES;
 const MAX_RESULT_BYTES: usize = 64 * 1024;
 const PRIVATE_LIMIT: u64 = 384 * 1024 * 1024;
 const MEMORY_SAMPLE: Duration = Duration::from_secs(1);

@@ -226,7 +226,7 @@ impl Workspace {
         let Some((scope, doc)) = self.definition_hover_target() else {
             return;
         };
-        if doc.text.len() > nanobug_plugin_sdk::document_wire::MAX_DOCUMENT_BYTES {
+        if doc.text.len() > nanobug_plugin_sdk::MAX_DOCUMENT_BYTES {
             self.set_status(i18n::text("editor.plugin_document_too_large").into());
             self.sync(window, cx);
             return;

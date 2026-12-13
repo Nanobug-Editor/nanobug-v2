@@ -770,7 +770,7 @@ impl Workspace {
             return;
         };
         let doc = &project.editor.vim().doc;
-        if doc.text.len() > nanobug_plugin_sdk::document_wire::MAX_DOCUMENT_BYTES {
+        if doc.text.len() > nanobug_plugin_sdk::MAX_DOCUMENT_BYTES {
             if automatic {
                 self.dismiss_completion(cx);
             } else {

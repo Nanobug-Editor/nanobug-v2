@@ -1,7 +1,9 @@
 //! Private transport for the editor and its workers. Never linked by guest SDKs.
 use nanobug_plugin_sdk::{
-    DocumentSnapshot, Input, Instance, MAX_MESSAGE, Output, document_wire, language,
+    DocumentSnapshot, Input, Instance, MAX_MESSAGE, Output, language,
 };
+mod document;
+pub use document::DocumentDelta;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -46,7 +48,7 @@ pub enum Request {
         input: Box<Input>,
         interactive: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        delta: Option<document_wire::DocumentDelta>,
+        delta: Option<DocumentDelta>,
     },
     Close {
         id: u64,

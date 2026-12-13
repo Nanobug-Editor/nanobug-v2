@@ -7,7 +7,7 @@ use crate::Output;
 use anyhow::{Context, Result, ensure};
 use nanobug_plugin_sdk::{
     DocumentSnapshot, Input, Instance, MAX_MESSAGE, MAX_NATIVE_PANEL_OUTPUT, MAX_ORDINARY_MESSAGE,
-    PluginEvent, document_wire::MAX_DOCUMENT_BYTES,
+    PluginEvent, MAX_DOCUMENT_BYTES,
 };
 use nanobug_plugin_wire::{ErrorKind, Reply, Request, WorkerTiming, receive};
 use std::{

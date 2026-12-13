@@ -9,7 +9,7 @@ pub(super) mod lsp;
 
 use super::package::{InstallStore, Installed, ToolDecl};
 use anyhow::{Context, Result, ensure};
-use nanobug_plugin_sdk::{DocumentSnapshot, document_wire::MAX_DOCUMENT_BYTES};
+use nanobug_plugin_sdk::{DocumentSnapshot, MAX_DOCUMENT_BYTES};
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},

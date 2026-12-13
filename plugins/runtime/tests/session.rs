@@ -323,7 +323,7 @@ fn document_echo_guest() -> Vec<u8> {
 #[test]
 fn document_refresh_rebuilds_unicode_and_resends_full_after_a_base_is_evicted() {
     use nanobug::document::Document;
-    use nanobug_plugin_sdk::document_wire::DocumentDelta;
+    use nanobug_plugin_wire::DocumentDelta;
 
     let temp = tempfile::tempdir().unwrap();
     let archive = temp.path().join("documents.zip");

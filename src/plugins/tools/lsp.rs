@@ -24,7 +24,7 @@ pub use servers::Server;
 use crate::plugins::session::LanguageServerPhase;
 use anyhow::{Context, Result, ensure};
 use nanobug_plugin_sdk::language::adapter::{Request as AdapterInput, Method as AdapterMethod, Relay};
-use nanobug_plugin_sdk::{DocumentSnapshot, document_wire::MAX_DOCUMENT_BYTES};
+use nanobug_plugin_sdk::{DocumentSnapshot, MAX_DOCUMENT_BYTES};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},

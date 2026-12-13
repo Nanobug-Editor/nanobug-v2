@@ -1,9 +1,7 @@
 //! Versioned document refreshes on the private pipe. WASM still receives a complete Input.
 
-use crate::{DocumentSnapshot, Edit};
+use nanobug_plugin_sdk::{DocumentSnapshot, Edit, MAX_DOCUMENT_BYTES};
 use serde::{Deserialize, Serialize};
-
-pub const MAX_DOCUMENT_BYTES: usize = 120 * 1024;
 
 /// One contiguous replacement between two versions of the same opening.
 #[derive(Debug, Deserialize, Serialize)]
@@ -81,6 +79,34 @@ impl DocumentDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_stale_split_or_oversized_replacements_and_fall_back_to_full_text() {
+        let base = DocumentSnapshot {
+            path: None,
+            opening: 7,
+            revision: 4,
+            text: "测".repeat(MAX_DOCUMENT_BYTES / 3),
+        };
+        let delta = |end, text: &str| DocumentDelta {
+            opening: 7,
+            base_revision: 4,
+            revision: 5,
+            edit: Edit {
+                start: 0,
+                end,
+                text: text.into(),
+            },
+        };
+        assert!(delta(2, "").apply(&base).is_none());
+        assert!(delta(3, "测试").apply(&base).is_none());
+        let next = delta(3, "值").apply(&base).unwrap();
+        assert_eq!(next.text.len(), MAX_DOCUMENT_BYTES);
+        assert!(delta(3, "值").apply(&next).is_none());
+        assert!(DocumentDelta::between(&next, &base).is_none());
+        let reopened = DocumentSnapshot { opening: 8, ..next };
+        assert!(DocumentDelta::between(&base, &reopened).is_none());
+    }
 
     #[test]
     fn byte_matches_stop_at_unicode_boundaries() {

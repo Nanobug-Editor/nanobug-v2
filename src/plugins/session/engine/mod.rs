@@ -69,9 +69,9 @@ use drafts::Drafts;
 use nanobug_plugin_sdk::{
     CredentialChange, DocumentSnapshot, GridSurface,
     canvas::{EventKind, MeasureText, Viewport},
-    document_wire::{DocumentDelta, MAX_DOCUMENT_BYTES},
+    MAX_DOCUMENT_BYTES,
 };
-use nanobug_plugin_wire::{ErrorKind, Reply, Request};
+use nanobug_plugin_wire::{DocumentDelta, ErrorKind, Reply, Request};
 use nanobug_plugin_sdk::{Input, Instance, Permission, PluginEvent};
 use nanobug_plugin_sdk::{Service, ServiceRequest, ServiceResult};
 use std::{

@@ -3,8 +3,6 @@
 pub mod canvas;
 /// Shared native two-way comparison and three-way merge composition.
 pub mod comparison;
-#[doc(hidden)]
-pub mod document_wire;
 /// Data supplied by document language providers.
 pub mod language;
 pub mod native_tools;
@@ -28,6 +26,9 @@ use std::{
 
 /// Public API label. The wire protocol and experimental contracts version independently.
 pub const API: &str = "1.0";
+/// Maximum UTF-8 byte length of an ordinary plugin document snapshot or formatted
+/// replacement, inclusive. Larger syntax and native panel documents have separate budgets.
+pub const MAX_DOCUMENT_BYTES: usize = 120 * 1024;
 /// Maximum pipe envelope, including escaped bounded native tool results and panel documents.
 pub const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 /// Ordinary plugin calls retain their original input and output allowances.

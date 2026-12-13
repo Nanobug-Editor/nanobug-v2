@@ -12,7 +12,7 @@ use std::{
     path::{Component, Path},
 };
 
-const PROJECT_TEXT_LIMIT: u64 = 120 * 1024;
+const PROJECT_TEXT_LIMIT: u64 = nanobug_plugin_sdk::MAX_DOCUMENT_BYTES as u64;
 
 /// Read a bounded UTF-8 project snapshot, with an exact disk version checked on the next read.
 pub fn read_project_text(root: &Path, path: String) -> Result<ProjectText> {
