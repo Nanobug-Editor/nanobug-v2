@@ -31,7 +31,7 @@
 
 ## 实际命令与结果
 
-- 主仓库 `cargo test --workspace --locked`：成功退出，**793 通过、179 默认忽略、0 失败**。日志 `.scratch/git-plugin/workspace-tests.log`。忽略项不等于通过；本任务需要的 Git 原生/ZIP 测试另行明确运行，其他环境或外部服务测试没有普遍执行。
+- 主仓库 `cargo test --workspace --locked`：成功退出，**793 通过、179 默认忽略、0 失败**。原日志 `workspace-tests.log` 已清理。忽略项不等于通过；本任务需要的 Git 原生/ZIP 测试另行明确运行，其他环境或外部服务测试没有普遍执行。
 - 独立插件 `./Build.ps1`：成功退出，**24 项通过**（guest 5、分支 4、合并 5、仓库/提交 10），构建 WASM、静态 CRT Windows helper 和 ZIP。
 - `cargo test -p nanobug-plugin-runtime --test session git_plugin:: -- --ignored --nocapture`：实际 ZIP 的引用/历史/差异、选中文件提交两项通过。
 - `cargo test -p nanobug-plugin-runtime --test session git_flows:: -- --ignored --nocapture`：实际 ZIP 两条跨切片流程通过：多文件多行提交及失败重推；远端签出/分叉拒绝/自动与手动合并/独立推送。
@@ -55,11 +55,11 @@
 
 精确选择提交不执行 Git commit hooks；普通合并完成执行 Git commit。文本差异对二进制、非 UTF-8 及超限内容明确报错，整文件提交不依赖文本渲染。详见独立插件 `README.md`、`docs/verification.md` 与[使用指南](Git插件使用指南.md)。
 
-最终 ZIP 的四项 Session 用例顺序重跑全部通过：`cargo test -p nanobug-plugin-runtime --test session git_ -- --ignored --nocapture --test-threads=1`，4/4，83.66 秒，日志 `.scratch/git-plugin/final-session-tests.log`。隔离 HEAD 与主工作区曾共享 Cargo target，导致旧 SDK 缓存被另一副本复用；清理该 SDK 构建缓存后重跑通过，此后隔离副本改用独立 target。
+最终 ZIP 的四项 Session 用例顺序重跑全部通过：`cargo test -p nanobug-plugin-runtime --test session git_ -- --ignored --nocapture --test-threads=1`，4/4，83.66 秒，原日志 `final-session-tests.log` 已清理。隔离 HEAD 与主工作区曾共享 Cargo target，导致旧 SDK 缓存被另一副本复用；清理该 SDK 构建缓存后重跑通过，此后隔离副本改用独立 target。
 
 原生局部最终回归 `cargo test --bin nanobug grid::windows::plugin_surface -- --nocapture`：5 通过、2 个既有 Canvas 视觉用例忽略。正式发布版的额外抽验识别出首次异步打开/关闭时 footer 缓存未刷新，已在生产 Session 发布链修复并补验；fixture 的授权路径已改为与原生启动一致的 canonical 路径，并通过第二 Session/不同项目 ID 的持久化验证。
 
-发布版真实按键补验：重新运行根目录 `./Build.ps1` 成功（日志 `.scratch/git-plugin/windows-build-final.log`）。通过 `examples/git_plugin_setup.rs` 准备隔离 profile 与两个真实项目，使用正常 `dist/Nanobug.exe --plugin-profile ...` 启动。规范路径授权持久化后，实际 `<leader>gg` 首开显示当前三级分支与底部快捷键；Enter 打开历史/详情，点击文件只选择、Enter 才加载；180 行中文长差异中已观察浅黄修改、红色删除、左侧无虚构行号的补齐、纵向同步及仅左侧横移。Esc 立即返回历史；覆盖面板中 Alt+F4 正常关闭隔离窗口。用户普通配置未被验收工具改写。
+发布版真实按键补验：重新运行根目录 `./Build.ps1` 成功（原日志 `windows-build-final.log` 已清理）。通过 `examples/git_plugin_setup.rs` 准备隔离 profile 与两个真实项目，使用正常 `dist/Nanobug.exe --plugin-profile ...` 启动。规范路径授权持久化后，实际 `<leader>gg` 首开显示当前三级分支与底部快捷键；Enter 打开历史/详情，点击文件只选择、Enter 才加载；180 行中文长差异中已观察浅黄修改、红色删除、左侧无虚构行号的补齐、纵向同步及仅左侧横移。Esc 立即返回历史；覆盖面板中 Alt+F4 正常关闭隔离窗口。用户普通配置未被验收工具改写。
 
 生产订阅路径原生回归最终通过（26.41 秒），包括不借助下一按键刷新时的首开快捷键栏、关闭恢复普通状态栏以及 Alt+F4 不被插件吞掉。新增历史四列独立裁剪已通过原生及发布版验证，避免长引用挤掉作者与时间。
 
@@ -81,7 +81,7 @@
 - guest 新回归先复现缺失外框、加载焦点不存在，再分别修复。独立插件 `./Build.ps1` 的 25 项测试通过，生成 0.1.1 ZIP。
 - SDK 8 项、原生局部 5 项、资源计数 2 项通过；极小尺寸回归覆盖 81 种宽高组合，固定表头与正文共用列宽和命中几何。
 - 仅本轮改动的隔离 HEAD 候选执行完整 `cargo test --workspace --locked`：734 通过、165 忽略、0 失败。日志位于本机 `C:/Users/Tmiracle/.codex/work/git-history-nesting-workspace-tests.log`，未借用主工作区其他功能的未提交代码。
-- 实际 ZIP 原生完整流程：1 通过、0 失败，32.49 秒。49 个真实提交的列表滚动到底后展开，核对四列表头实际绘制、表头点击不误选、两层边框与子区域内距、左列上下分区、双栏等宽全高；Esc 后选中项、滚动当前位置及目标位置恢复。既有 IME、部分提交和三栏合并流程同时通过。日志 `.scratch/git-plugin/nested-history-native.log`。
+- 实际 ZIP 原生完整流程：1 通过、0 失败，32.49 秒。49 个真实提交的列表滚动到底后展开，核对四列表头实际绘制、表头点击不误选、两层边框与子区域内距、左列上下分区、双栏等宽全高；Esc 后选中项、滚动当前位置及目标位置恢复。既有 IME、部分提交和三栏合并流程同时通过。原日志 `nested-history-native.log` 已清理。
 
 Spec 审查发现的加载中 Esc 焦点缺口已修复并通过复核。Standards 审查要求新布局使用新实验契约，防止旧宿主到运行时才遇到未知字段；此次交付同时补齐该兼容门禁。
 

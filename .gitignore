@@ -5,6 +5,8 @@
 *.log
 
 # Local editor and OS files
+/.codex/
+/.scratch/
 /.idea/
 /.vscode/
 .DS_Store

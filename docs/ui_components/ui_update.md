@@ -18,7 +18,7 @@
 
 文件管理器的实际 paint 回调同时保存该帧行资源、滚动位置和动画窗口坐标。后续鼠标点击按这份快照解析实体，再查找它当前是否存在，防止插入新文件后点击到同一行号的新占用者。`retained_epoch` 在缓存祖先决策之前切换内容版本作用域，使保留层绘制与光标更新一致；不替换窗口的逻辑状态或字体缓存。
 
-20 张迁移工单及逐项证据见 `.scratch/unified-ui-updates/`；全窗口覆盖、原始旧包兼容与实际帧测量见 [集成交付报告](../research/2026-12-05-unified-ui-delivery.md)。公共模型测试与真实窗口验收分别记录。
+20 张迁移工单及逐项证据见 [统一 UI 更新工单](../tickets/unified-ui-updates/README.md)；全窗口覆盖、原始旧包兼容与实际帧测量见 [集成交付报告](../research/2026-12-05-unified-ui-delivery.md)。公共模型测试与真实窗口验收分别记录。
 
 旧 Canvas 和文字 Surface 经 `plugin_surface/legacy.rs` 的 `LegacyPublication` 接入同一个 HostView 队列。Session 在有界后台线程准备资源并验证绘图命令；UI 适配层只接收已准备的不可变场景，拒绝资源缺失和过期 generation/revision。受管 Frame 引用复用 Session 的资源预算和 Arc，不在 UI 线程重新解码图片或复制正文。非法跨类型替换也保留先前的原生文档和草稿。
 

@@ -1,6 +1,6 @@
 # 统一 UI 更新机制执行记录
 
-用户已确认方案 D、20 张垂直切片和依赖关系。本地入口为 [.scratch/unified-ui-updates/README.md](../.scratch/unified-ui-updates/README.md)。本记录严格区分代码接入、普通测试、原生像素和真实进程验证。
+用户已确认方案 D、20 张垂直切片和依赖关系。本地入口为 [统一 UI 更新工单](tickets/unified-ui-updates/README.md)。本记录严格区分代码接入、普通测试、原生像素和真实进程验证。
 
 ## 工单 01：基线
 
