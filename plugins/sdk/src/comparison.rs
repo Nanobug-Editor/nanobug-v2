@@ -1,7 +1,11 @@
 //! Host-owned comparison layouts built from the existing native text-pane contract.
 
 mod capture;
-pub use capture::{CaptureInput, CaptureResult, ChangeRun};
+#[cfg(not(target_arch = "wasm32"))]
+mod frame;
+#[cfg(not(target_arch = "wasm32"))]
+pub use frame::{TEXT_FRAME_ENV, split_frame};
+pub use capture::{CaptureFile, CaptureInput, CaptureResult, ChangeRun, IF_VERSION_ENV, PREVIEW_EXTENSIONS_ENV, SPECULATIVE_ENV, PreviewRequest, PreviewSeed};
 
 use crate::panel::{
     Axis, ChangeKind, Content, GutterSide, KeyBinding, Layout, LayoutItem, LineMark, MenuItem,

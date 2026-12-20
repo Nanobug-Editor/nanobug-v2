@@ -10,6 +10,7 @@ impl EditorWindow {
         next: Option<Arc<DocumentSyntax>>,
     ) -> bool {
         let buffer = &mut self.buffers[self.active];
+        let next = next.filter(|_| buffer.policy.allows(super::ViewCapability::SyntaxHighlight));
         if next
             .as_ref()
             .is_some_and(|data| data.version != (buffer.vim.doc.opening, buffer.vim.doc.revision))

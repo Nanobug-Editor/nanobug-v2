@@ -30,7 +30,12 @@ pub(super) fn start_fixture(
         "Expected the plugin to supply the server");
     let load = actual.needs_adapter().then(|| {
         let release = installed.release.clone();
-        Box::new(move || store.verified_asset(&release, &wasm)) as LoadAdapter
+        Box::new(move || {
+            Ok(AdapterModule {
+                wasm: store.verified_asset(&release, &wasm)?,
+                cache: store.cache_config().ok(),
+            })
+        }) as LoadAdapter
     });
     Ok(Analyzer::start_with_adapter(load, actual, root, settings, closed, move |update| {
         let _keep_alive = (&installed, &profile);

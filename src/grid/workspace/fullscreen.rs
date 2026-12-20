@@ -53,12 +53,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
-        let modifiers = key.modifiers;
-        if !key.key.eq_ignore_ascii_case("f")
-            || !modifiers.alt
-            || modifiers.control
-            || modifiers.platform
-            || modifiers.function
+        use nanobug::shortcuts::global::{FULLSCREEN, MAXIMIZE};
+        let command = crate::ui::keys::chord(key);
+        if !matches!(command.as_ref(), MAXIMIZE | FULLSCREEN)
             || self.modal_open()
             || self.command_window.is_some()
             || self.vim_menu.is_some()
@@ -93,7 +90,7 @@ impl Workspace {
         if event.is_held {
             return true;
         }
-        let mode = if modifiers.shift {
+        let mode = if command == FULLSCREEN {
             Mode::Screen
         } else {
             Mode::Content
@@ -192,6 +189,7 @@ impl Workspace {
     /// Keep command/search entry visible even when the ordinary status line is hidden.
     pub(super) fn show_workspace_footer(&self) -> bool {
         !self.screen_fullscreen()
+            || self.settings.is_some()
             || self
                 .native_overlay()
                 .filter(|_| self.native_overlay_focused())

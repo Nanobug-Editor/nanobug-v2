@@ -2,6 +2,43 @@
 
 use super::*;
 
+/// A stacked sidebar and its inset footer all border the same first comparison column.
+#[test]
+fn directional_focus_uses_pane_edges_and_keeps_tab_order_separate() {
+    let frame: Panel = serde_json::from_value(json!({
+        "id":"comparison", "focus":"files",
+        "layout":{"type":"split","axis":"horizontal","children":[
+            {"size":{"type":"fixed","value":30},"node":{"type":"split","axis":"vertical","children":[
+                {"size":{"type":"flex","value":2},"node":{"type":"pane","id":"files"}},
+                {"size":{"type":"flex","value":1},"node":{"type":"pane_with_footer","id":"draft","footer":"buttons","rows":2}}
+            ]}},
+            {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"new"}},
+            {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"old"}}
+        ]},
+        "panes":[
+            {"id":"files","title":"Files","content":{"type":"list","rows":[]}},
+            {"id":"draft","title":"Message","content":{"type":"text","document":{"id":"draft","draft":true}}},
+            {"id":"buttons","title":"","content":{"type":"buttons","items":[{"label":"Commit","action":"commit"}]}},
+            {"id":"new","title":"New","content":{"type":"text","document":{"id":"new","read_only":true}}},
+            {"id":"old","title":"Old","content":{"type":"text","document":{"id":"old","read_only":true}}}
+        ]
+    })).unwrap();
+    frame.validate().unwrap();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect { w: 120, h: 36, ..Default::default() });
+    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    for (token, expected) in [
+        ("ctrl-l", "new"), ("ctrl-l", "old"), ("ctrl-l", "old"),
+        ("ctrl-h", "new"), ("ctrl-j", "new"), ("ctrl-h", "files"),
+        ("ctrl-j", "draft"), ("ctrl-l", "new"), ("ctrl-h", "files"),
+        ("ctrl-j", "draft"), ("ctrl-j", "buttons"), ("ctrl-k", "draft"),
+        ("ctrl-k", "files"), ("ctrl-k", "files"), ("shift-tab", "old"), ("tab", "files"),
+    ] {
+        key(&mut panel, &spacing, token);
+        assert_eq!(panel.focus(), expected, "after {token}");
+    }
+}
+
 /// Tree arrows follow Explorer: open a directory, or fold it/its nearest visible parent.
 #[test]
 fn tree_arrows_fold_nearest_parent_without_activating_a_file() {

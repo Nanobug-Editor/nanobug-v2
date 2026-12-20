@@ -21,8 +21,10 @@ pub use lists::ListSnapshotCache;
 pub use resources::NativeResourceAdapter;
 pub use shared::Shared;
 
+/// Native panels with opt-in inline button panes in frame title bars.
+pub const CONTRACT: &str = "native-panel-2026-12-19-1";
 /// Native panels with host-owned complete comparison snapshots and compact row projections.
-pub const CONTRACT: &str = "native-panel-2026-12-08-1";
+pub const COMPARISON_CONTRACT: &str = "native-panel-2026-12-08-1";
 /// Column emphasis can change without republishing list data.
 pub const COLUMN_EMPHASIS_CONTRACT: &str = "native-panel-2026-12-07-1";
 /// Native panels with shared editable documents, file actions, and workspace services.
@@ -77,7 +79,8 @@ pub const LEGACY_CONTRACT: &str = "native-panel-2026-12-01-1";
 /// Accept only known panel generations no newer than the advertised host contract.
 pub fn accepts_contract(host: &str, requested: &str) -> bool {
     match host {
-        CONTRACT => requested == CONTRACT || accepts_contract(COLUMN_EMPHASIS_CONTRACT, requested),
+        CONTRACT => requested == CONTRACT || accepts_contract(COMPARISON_CONTRACT, requested),
+        COMPARISON_CONTRACT => requested == COMPARISON_CONTRACT || accepts_contract(COLUMN_EMPHASIS_CONTRACT, requested),
         COLUMN_EMPHASIS_CONTRACT => requested == COLUMN_EMPHASIS_CONTRACT || accepts_contract(SHARED_DOCUMENT_CONTRACT, requested),
         SHARED_DOCUMENT_CONTRACT => requested == SHARED_DOCUMENT_CONTRACT || accepts_contract(CONTEXT_MENU_CONTRACT, requested),
         CONTEXT_MENU_CONTRACT => requested == CONTEXT_MENU_CONTRACT || accepts_contract(METADATA_ACTIONS_CONTRACT, requested),
@@ -191,6 +194,7 @@ pub fn supports_large_documents(contract: &str) -> bool {
     matches!(
         contract,
         CONTRACT
+            | COMPARISON_CONTRACT
             | COLUMN_EMPHASIS_CONTRACT
             | SHARED_DOCUMENT_CONTRACT
             | CONTEXT_MENU_CONTRACT
@@ -218,8 +222,16 @@ pub fn supports_large_documents(contract: &str) -> bool {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(default, deny_unknown_fields)]
 pub struct Panel {
+    /// Command owning the visible activity when a module contributes multiple buttons.
+    /// This only selects the button. It never invokes a command or changes panel identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity_command: Option<String>,
     /// Apply row-declared muted columns except on selected rows. This is a view-only preference.
     pub dim_column_styles: bool,
+    /// Inline button bars docked on a frame's top edge, with an optional emphasized item index.
+    /// The first child of a two-item vertical split reserves one fallback row for narrow frames.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub frame_toolbars: BTreeMap<String, Option<usize>>,
     /// Stable identity for this panel's retained host state.
     pub id: String,
     /// Guest content revision; actions include this value and the host surface revision.
@@ -849,6 +861,10 @@ impl Panel {
     }
 
     fn validate_inner(&self, template: bool, limit: usize) -> Result<(), String> {
+        if self.activity_command.as_ref().is_some_and(|id|
+            id.is_empty() || id.len() > 256 || id.chars().any(char::is_control)) {
+            return Err("Invalid activity command ID".into());
+        }
         if self.id.is_empty()
             || self.id.len() > 256
             || self.panes.is_empty()
@@ -871,6 +887,13 @@ impl Panel {
             menu.validate()?;
             if self.menu.is_some() || !self.panes.iter().any(|pane| pane.id == menu.source) {
                 return Err("Context menu needs an existing source pane and cannot coexist with a flat menu".into());
+            }
+        }
+        for (id, active) in &self.frame_toolbars {
+            if !self.panes.iter().any(|pane| pane.id == *id
+                && matches!(&pane.content, Content::Buttons { items } if active.is_none_or(|i| i < items.len())))
+            {
+                return Err("Frame toolbars require a buttons pane and a valid optional item index".into());
             }
         }
         for (source, baseline) in &self.selection_groups {
@@ -1374,6 +1397,22 @@ mod column_tests {
         assert!(accepts_contract(CONTRACT, UNCHANGED_FOLDING_CONTRACT));
         assert!(!accepts_contract(UNCHANGED_FOLDING_CONTRACT, CONTRACT));
         assert!(supports_large_documents(UNCHANGED_FOLDING_CONTRACT));
+    }
+
+    #[test]
+    fn activity_command_is_optional_and_bounded() {
+        let mut frame = panel(vec![]);
+        let legacy = serde_json::to_value(&frame).unwrap();
+        assert!(legacy.get("activity_command").is_none());
+        assert!(serde_json::from_value::<Panel>(legacy).unwrap().activity_command.is_none());
+        frame.activity_command = Some("edit-files".into());
+        frame.validate().unwrap();
+        let received: Panel = serde_json::from_value(serde_json::to_value(&frame).unwrap()).unwrap();
+        assert_eq!(received.activity_command, frame.activity_command);
+        for invalid in [String::new(), "open\nfile".into(), "x".repeat(257)] {
+            frame.activity_command = Some(invalid);
+            assert!(frame.validate().is_err());
+        }
     }
 
     /// Retained selection is opt-in, list-bound and unavailable to older contract generations.

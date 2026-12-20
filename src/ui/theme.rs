@@ -89,6 +89,7 @@ pub(crate) struct AppearanceSettings {
     pub(crate) theme: ThemeChoice,
     pub(crate) font: GridFont,
     pub(crate) base_size: f32,
+    pub(crate) tab_close_buttons: bool,
     pub(crate) zoom: f32,
 }
 
@@ -98,6 +99,7 @@ impl Default for AppearanceSettings {
             theme: ThemeChoice::Dark,
             font: GridFont::RecMono,
             base_size: GRID_FONT_SIZE,
+            tab_close_buttons: true,
             zoom: 1.,
         }
     }

@@ -1,4 +1,4 @@
-//! Windows renderer and real workspace input coverage for the unified settings dialog.
+//! Windows renderer and real workspace input coverage for the settings panes.
 
 use super::super::{Workspace, native_test};
 use crate::{grid::windows::settings::Action, ui::components::grid_shortcut::GridShortcut};
@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-/// Send normal native key events rather than changing the dialog's selection or draft directly.
+/// Exercise selection and draft editing through native key events.
 pub(super) fn keys(
     ws: &mut Workspace,
     sequence: &[&'static str],
@@ -113,6 +113,92 @@ fn native_settings_tree_clicks_follow_late_pages() -> Result<()> {
     )
 }
 
+#[test]
+#[ignore = "requires the Windows native renderer"]
+fn native_settings_divider_and_status_bar() -> Result<()> {
+    use gpui::{MouseMoveEvent, MouseUpEvent};
+
+    let temp = tempfile::tempdir()?;
+    let options = Options::take(
+        &mut vec!["--no-plugins".into(), "--plugin-profile".into(), "profile".into()],
+        temp.path(),
+    )?;
+    let output = std::env::var_os("NANOBUG_SETTINGS_CAPTURE").map(PathBuf::from);
+    native_test::run_async_visible(
+        temp.path().to_owned(),
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            app.update_window(handle.into(), |_, w, _| w.resize(size(px(1440.), px(900.))))?;
+            app.background_executor().timer(Duration::from_millis(160)).await;
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                ws.sync(win, cx);
+                let explorer = ws.layout.tree;
+                ws.open_settings(win, cx);
+                let area = ws.settings_area();
+                let (initial, band) = ws.settings_divider().context("settings divider")?;
+                ensure!(band.size.width == px(6.));
+                let footer = |ws: &Workspace, cx: &Context<Workspace>| {
+                    ws.footer_panel.read(cx).row_labels(0).join("")
+                };
+                ensure!(footer(ws, cx).contains(i18n::text("settings.hint")));
+                keys(ws, &["tab", "j", "enter"], win, cx)?;
+                ensure!(footer(ws, cx).contains(i18n::text("settings.hint_text")));
+                let press = band.center() + point(px(2.), px(0.));
+                ws.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: press,
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    win,
+                    cx,
+                );
+                ensure!(ws.pane_resize.is_some());
+                let target = press + point(px(ws.metrics.cw * 10.), px(0.));
+                for (position, expected) in [
+                    (press, initial),
+                    (point(px(0.), press.y), area.x + 10),
+                    (point(win.viewport_size().width, press.y), area.x + area.w - 22),
+                    (target, initial + 10),
+                ] {
+                    ws.mouse_move(
+                        &MouseMoveEvent {
+                            pressed_button: Some(MouseButton::Left),
+                            position,
+                            ..Default::default()
+                        },
+                        win,
+                        cx,
+                    );
+                    ensure!(ws.settings_divider().context("drag")?.0 == expected);
+                    ensure!(ws.accepts_native_text() && ws.layout.tree == explorer);
+                }
+                ws.mouse_up(
+                    &MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: target,
+                        ..Default::default()
+                    },
+                    win,
+                    cx,
+                );
+                ensure!(ws.pane_resize.is_none());
+                keys(ws, &["escape"], win, cx)?;
+                click_button(ws, "settings.cancel", win, cx)?;
+                ensure!(ws.settings.is_none() && ws.layout.tree == explorer);
+                ws.open_settings(win, cx);
+                ensure!(ws.settings_divider().context("reopen")?.0 == initial + 10);
+                ensure!(footer(ws, cx).contains(i18n::text("settings.hint")));
+                Ok(())
+            })??;
+            capture(handle, app, output.as_deref(), "settings-resized.png").await
+        },
+    )
+}
+
 /// Locate a footer button by the visible widths of its translated character spans.
 fn button_event(ws: &Workspace, target: &str) -> Result<MouseDownEvent> {
     let area = ws.settings_area();
@@ -128,7 +214,7 @@ fn button_event(ws: &Workspace, target: &str) -> Result<MouseDownEvent> {
         if key == target {
             let position = ws.metrics.at(
                 (right - width) as f32 + 0.5,
-                (area.y + area.h - 3) as f32 + 0.5,
+                (area.y + area.h - 2) as f32 + 0.5,
             );
             return Ok(MouseDownEvent {
                 position,
@@ -203,7 +289,7 @@ async fn native_image(
     })?
 }
 
-/// Measure adjacent RGB differences in an actual crop, so blur must soften ink rather than hide it.
+/// Measure adjacent RGB differences in a native crop to detect blurred content.
 fn edge_energy(image: &image::RgbaImage) -> u64 {
     let mut energy = 0;
     for (x, y, pixel) in image.enumerate_pixels() {
@@ -349,7 +435,7 @@ fn native_settings_cursor_travels_between_regions() -> Result<()> {
     )
 }
 
-/// Check transparent dialog blur, sharp fields and real pointer routing through its value selector.
+/// Check independent pane frames, sharp project tabs and real pointer routing through the selector.
 #[test]
 #[ignore = "requires the Windows DirectWrite and DirectX renderer"]
 fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()> {
@@ -428,7 +514,12 @@ fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()
                     ensure!(visible && !insert && x > tree_x && !ws.accepts_native_text());
                     let settings = ws.settings.as_ref().context("settings")?;
                     ensure!(settings.selected_field_id() == Some("wrap"));
-                    let form = settings.layers(ws.settings_area(), ws.metrics)[2]
+                    let panes = settings.layers(ws.settings_area(), ws.metrics);
+                    ensure!(ws.settings_area() == ws.layout.visible_region(ws.layout.pane_area()));
+                    ensure!(panes[0].bounds.right() < panes[1].bounds.left());
+                    ensure!(panes[0].bounds.top() == panes[1].bounds.top());
+                    ensure!(panes[0].bounds.bottom() == panes[1].bounds.bottom());
+                    let form = panes[3]
                         .clip
                         .context("form viewport")?;
                     // Sample text on the left of the controls, from the next field through the value legend.
@@ -440,7 +531,7 @@ fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()
                         (3. * ws.metrics.lh * scale).floor() as u32,
                     );
                     let area = ws.settings_area();
-                    let samples = [(area.w / 2, area.h / 2), (2, area.h - 3)].map(|(col, row)| {
+                    let samples = [(area.w - 2, 2), (2, area.h - 3)].map(|(col, row)| {
                         let p = ws
                             .metrics
                             .at((area.x + col) as f32, (area.y + row) as f32 + 0.5);
@@ -461,19 +552,19 @@ fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()
             }
             ensure!(
                 closed[background_sample] == background_color,
-                "opening settings must not tint empty space outside the dialog"
+                "opening settings must preserve the window background"
             );
             let (tab_x, tab_y, tab_width, tab_height) = tab_sample;
             let sharp_tab =
                 image::imageops::crop_imm(&workspace_image, tab_x, tab_y, tab_width, tab_height)
                     .to_image();
-            let blurred_tab =
+            let settings_tab =
                 image::imageops::crop_imm(&closed, tab_x, tab_y, tab_width, tab_height).to_image();
             let sharp_energy = edge_energy(&sharp_tab);
-            let blurred_energy = edge_energy(&blurred_tab);
+            let settings_energy = edge_energy(&settings_tab);
             ensure!(
-                blurred_energy > 0 && blurred_energy * 2 < sharp_energy,
-                "outside tab lettering must remain visible and soften: {sharp_energy} -> {blurred_energy}"
+                sharp_energy > 0 && settings_energy * 10 >= sharp_energy * 9,
+                "project tabs must remain sharp: {sharp_energy} -> {settings_energy}"
             );
             let selector_sample = handle.update(app, |ws, w, cx| -> Result<_> {
                 keys(ws, &["enter"], w, cx)?;
@@ -497,7 +588,7 @@ fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()
             if let Some(directory) = &output {
                 fs::create_dir_all(directory)?;
                 workspace_image.save(directory.join("settings-background-before.png"))?;
-                closed.save(directory.join("settings-background-dialog.png"))?;
+                closed.save(directory.join("settings-background-panes.png"))?;
                 closed.save(directory.join("settings-switches-zh.png"))?;
                 opened.save(directory.join("settings-floating-selector-zh.png"))?;
             }
@@ -518,7 +609,7 @@ fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()
                 let softened = image::imageops::blur(crop, 2. * scale);
                 ensure!(
                     edge_energy(crop) > edge_energy(&softened) * 3,
-                    "dialog {name} must retain sharp text and selection edges"
+                    "settings {name} must retain sharp text and selection edges"
                 );
             }
             let border = handle.update(app, |ws, _, _| MouseDownEvent {
@@ -647,10 +738,26 @@ fn native_settings_five_actions_edit_real_pages() -> Result<()> {
                 ws.sync(win, cx);
                 keys(ws, &["c"], win, cx)?;
                 ensure!(ws.settings.is_some(), "launcher c must open settings");
+                let hints = ws.footer_panel.read(cx).row_labels(0).join("");
+                ensure!(hints.contains(i18n::text("settings.hint")));
                 click_button(ws, "settings.cancel", win, cx)?;
                 ensure!(ws.settings.is_none(), "mouse cancel failed");
                 ws.projects.select(0);
                 ws.sync(win, cx);
+                ws.click_activity_for_test(3, win, cx)?;
+                ensure!(ws.settings.is_some(), "settings activity opens both panes");
+                ws.click_activity_for_test(3, win, cx)?;
+                ensure!(ws.settings.is_some(), "reselecting settings must keep it open");
+                keys(ws, &["alt-h"], win, cx)?;
+                ensure!(ws.settings.is_some(), "first tab has no previous project");
+                keys(ws, &["tab", "j", "j"], win, cx)?;
+                ensure!(ws.input_mappings.options().preference("expandtab")? == true);
+                Ok(())
+            })??;
+            capture(handle, app, output.as_deref(), "settings-tab-default-zh.png").await?;
+            handle.update(app, |ws, win, cx| -> Result<()> {
+                ws.click_activity_for_test(0, win, cx)?;
+                ensure!(ws.settings.is_none(), "clean settings allow switching to files");
                 keys(ws, &["space", ",", "tab", "j", "enter"], win, cx)?;
                 ensure!(
                     ws.settings.is_some() && ws.accepts_native_text(),
@@ -668,6 +775,10 @@ fn native_settings_five_actions_edit_real_pages() -> Result<()> {
                     !ws.accepts_native_text(),
                     "navigation must exit native input immediately"
                 );
+                ws.click_activity_for_test(0, win, cx)?;
+                ensure!(ws.settings.is_some(), "switching must preserve the draft");
+                keys(ws, &["alt-l"], win, cx)?;
+                ensure!(ws.projects.selected == 0 && ws.settings.is_some());
                 let changes = ws.settings.as_ref().unwrap().plan(Action::Apply);
                 ensure!(
                     changes.len() == 1 && changes[0].1.len() == 2,
@@ -689,9 +800,11 @@ fn native_settings_five_actions_edit_real_pages() -> Result<()> {
                 keys(ws, &["tab", "k"], win, cx)?;
                 click_button(ws, "settings.apply", win, cx)?;
                 ensure!(ws.input_mappings.options().preference("shiftwidth")? == 2);
+                ensure!(ws.input_mappings.options().preference("expandtab")? == false);
                 keys(ws, &["d", "a"], win, cx)?;
                 ensure!(
-                    ws.input_mappings.options().preference("shiftwidth")? == 4,
+                    ws.input_mappings.options().preference("shiftwidth")? == 4
+                        && ws.input_mappings.options().preference("expandtab")? == true,
                     "reset must use system default"
                 );
                 keys(ws, &["r", "a"], win, cx)?;
@@ -717,10 +830,10 @@ fn native_settings_five_actions_edit_real_pages() -> Result<()> {
                     cx,
                 )?;
                 ensure!(ws.settings.is_none(), "confirm must close");
-                ensure!(ws.input_mappings.options().preference("expandtab")? == true);
+                ensure!(ws.input_mappings.options().preference("expandtab")? == false);
                 ensure!(ws.input_mappings.options().preference("number")? == false);
                 let saved = fs::read_to_string(&persistent)?;
-                ensure!(saved.contains("expandtab = true") && saved.contains("number = false"));
+                ensure!(saved.contains("expandtab = false") && saved.contains("number = false"));
                 keys(ws, &["space", ","], win, cx)?;
                 browse_to(ws, "core.highlight.Comment", win, cx)?;
                 ensure!(
@@ -919,12 +1032,12 @@ fn native_settings_rust_scan_applies_and_rolls_back() -> Result<()> {
             handle.update(app, |ws, w, cx| -> Result<()> {
                 ensure!(
                     ws.settings.is_some()
-                        && ws.input_mappings.options().preference("expandtab")? == false
+                        && ws.input_mappings.options().preference("expandtab")? == true
                 );
                 keys(ws, &["tab"], w, cx)?;
                 browse_to(ws, "core.vim.indent", w, cx)?;
                 keys(ws, &["a"], w, cx)?;
-                ensure!(ws.input_mappings.options().preference("expandtab")? == true);
+                ensure!(ws.input_mappings.options().preference("expandtab")? == false);
                 keys(ws, &["escape"], w, cx)
             })??;
             wait_for_write(handle, app).await?;
@@ -939,7 +1052,7 @@ fn native_settings_rust_scan_applies_and_rolls_back() -> Result<()> {
             handle.update(app, |ws, _, _| -> Result<()> {
                 ensure!(
                     ws.settings.is_none()
-                        && ws.input_mappings.options().preference("expandtab")? == false
+                        && ws.input_mappings.options().preference("expandtab")? == true
                 );
                 Ok(())
             })??;
@@ -1245,7 +1358,7 @@ fn native_settings_plugin_rules_edit_validate_and_roll_back() -> Result<()> {
             handle.update(app, |ws, win, cx| -> Result<()> {
                 ensure!(
                     ws.settings.is_some(),
-                    "invalid rule closed the settings dialog"
+                    "invalid rule closed settings"
                 );
                 ensure!(
                     !ws.settings.as_ref().unwrap().plan(Action::Apply).is_empty(),
@@ -1274,7 +1387,7 @@ fn native_settings_plugin_rules_edit_validate_and_roll_back() -> Result<()> {
             );
 
             handle.update(app, |ws, win, cx| -> Result<()> {
-                ensure!(ws.settings.is_none(), "Cancel left the dialog open");
+                ensure!(ws.settings.is_none(), "Cancel left settings open");
                 i18n::set_locale(Locale::English);
                 ws.open_settings(win, cx);
                 Ok(())

@@ -51,14 +51,8 @@ impl EditorWindow {
             .filter(|(target, _)| *target == actual)
             .map_or(actual as isize, |(_, requested)| requested);
         let requested = align.map_or_else(|| remembered.saturating_add(shift), |row| row as isize);
-        let delta = requested.max(0).saturating_sub(actual as isize);
-        self.track_view(
-            area,
-            false,
-            spacing,
-            [ScrollInput::Wheel(delta), ScrollInput::Advance],
-            now,
-        );
+        let rows = ScrollInput::Follow(requested.max(0) as usize);
+        self.track_view(area, false, spacing, [rows, ScrollInput::Advance], now);
         let buffer = &mut self.buffers[self.active];
         buffer.bound_scroll = Some((buffer.scroll.y().target(), requested));
     }
@@ -104,6 +98,10 @@ impl EditorWindow {
                 let top = self.buffer().scroll.y().target();
                 let maximum = self.vim().doc.display_rows().saturating_sub(text.h.max(1));
                 top.saturating_add_signed(delta).min(maximum) != top
+            }
+            ScrollInput::Follow(first) => {
+                let maximum = self.vim().doc.display_rows().saturating_sub(text.h.max(1));
+                first.min(maximum) != self.buffer().scroll.y().target()
             }
             ScrollInput::Wheel(_) | ScrollInput::Position(_) | ScrollInput::PositionWithTail(_) => {
                 true
@@ -272,6 +270,9 @@ impl EditorWindow {
                 top.saturating_add_signed(delta)
                     .min(total.saturating_sub(text.h.max(1)))
                     != top
+            }
+            ScrollInput::Follow(first) => {
+                first.min(total.saturating_sub(text.h.max(1))) != buffer.scroll.y().target()
             }
             ScrollInput::Position(_) | ScrollInput::PositionWithTail(_) => true,
             _ => false,

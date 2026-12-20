@@ -42,6 +42,8 @@ pub(super) struct Binding {
     server: Option<Analyzer>,
     /// Last phase of this process generation.
     phase: LanguageServerPhase,
+    /// Later indexing passes still update the live phase but do not repeat the startup hint.
+    reached_ready: bool,
     documents: Vec<Arc<DocumentSnapshot>>,
     /// Language identifiers sent for the explicitly typed document overlays.
     languages: BTreeMap<u64, String>,
@@ -184,15 +186,24 @@ impl Engine {
                     };
                     let server_id = self.next();
                     let finish = self.finish.clone();
+                    let supervisor = std::thread::current();
                     let owner = key.clone();
                     let root = project.root.clone();
                     let closed =
                         Arc::clone(self.project_flags.entry(key.instance.project).or_default());
-                    let adapter=server_kind.needs_adapter().then(||{
-                        let store=self.store.clone();
-                        let record=self.records[&key.namespace].clone();
-                        let wasm=self.lifecycle.wanted[&key].wasm.clone().expect("validated language module");
-                        Box::new(move ||store.verified_asset(&record.release,&wasm)) as lsp::LoadAdapter
+                    let adapter = server_kind.needs_adapter().then(|| {
+                        let store = self.store.clone();
+                        let record = self.records[&key.namespace].clone();
+                        let wasm = self.lifecycle.wanted[&key]
+                            .wasm
+                            .clone()
+                            .expect("validated language module");
+                        Box::new(move || {
+                            Ok(lsp::AdapterModule {
+                                wasm: store.verified_asset(&record.release, &wasm)?,
+                                cache: store.cache_config().ok(),
+                            })
+                        }) as lsp::LoadAdapter
                     });
                     let result = Analyzer::start_with_adapter(
                         adapter,
@@ -201,8 +212,14 @@ impl Engine {
                         Some(settings),
                         closed,
                         move |event| {
-                            let _ =
-                                finish.send(ResultEvent::Analyzer(owner.clone(), server_id, event));
+                            let interactive = matches!(event, Event::Response { .. });
+                            if finish
+                                .send(ResultEvent::Analyzer(owner.clone(), server_id, event))
+                                .is_ok()
+                                && interactive
+                            {
+                                supervisor.unpark();
+                            }
                         },
                     );
                     let (server, phase, error) = match result {
@@ -219,6 +236,7 @@ impl Engine {
                         profile_generation: None,
                         server,
                         phase,
+                        reached_ready: false,
                         documents: Vec::new(),
                         languages: BTreeMap::new(),
                         saves: BTreeMap::new(),
@@ -325,11 +343,13 @@ impl Engine {
                 name: binding.kind.name().to_owned(),
                 phase: binding.phase,
             };
-            // Loading belongs to every live binding, even when another server owns the file.
-            if matches!(
-                binding.phase,
-                LanguageServerPhase::Starting | LanguageServerPhase::Indexing
-            ) {
+            // Each process has its own initial load, independent of the selected file.
+            if !binding.reached_ready
+                && matches!(
+                    binding.phase,
+                    LanguageServerPhase::Starting | LanguageServerPhase::Indexing
+                )
+            {
                 loading.insert(key.clone(), status.clone());
             }
             // A server for the selected document takes priority over a project startup.
@@ -566,7 +586,10 @@ impl Engine {
             Event::FileWatches(watches) => { binding.file_watches = watches; binding.file_revision += 1; },
             Event::FileWatchOverflow => { binding.file_revision += 1; },
             Event::FileWatchRestricted(count) => { self.log(&key.namespace, &format!("{count} watched-file patterns outside the project read scope were omitted")); },
-            Event::Phase(phase) => binding.phase = phase,
+            Event::Phase(phase) => {
+                binding.phase = phase;
+                binding.reached_ready |= phase == LanguageServerPhase::Ready;
+            }
             Event::Response { id, result } => {
                 let Some(call) = binding.calls.remove(&id) else {
                     return;
@@ -915,6 +938,7 @@ mod tests {
                 profile_generation: None,
                 server: None,
                 phase,
+                reached_ready: phase == LanguageServerPhase::Ready,
                 documents: Vec::new(),
                 languages: BTreeMap::new(),
                 saves: BTreeMap::new(),
@@ -952,7 +976,8 @@ mod tests {
                 },
             );
         }
-        let selected = loading_binding(&mut engine, 1, "alpha", Ready);
+        let selected = loading_binding(&mut engine, 1, "alpha", Indexing);
+        engine.analyzer_event(&selected, 1, Event::Phase(Ready));
         let loading = loading_binding(&mut engine, 1, "beta", Indexing);
         let other = loading_binding(&mut engine, 2, "gamma", Starting);
         // Only alpha owns the selected file; HashMap iteration must not choose this fixture's winner.
@@ -995,9 +1020,22 @@ mod tests {
         assert!(!engine.view.language_server_loading.contains_key(&loading));
         assert!(engine.view.language_server_loading.contains_key(&other));
 
-        // An attached server remains independently visible without a selected document.
+        // The same process can become busy again without another startup.
+        engine.analyzer_event(&selected, 1, Event::Phase(Indexing));
+        engine.sync_analyzers();
+        assert_eq!(engine.analyzers[&selected].server_id, 1);
+        assert_eq!(engine.view.language_servers[&1].phase, Indexing);
+        assert!(
+            !engine.view.language_server_loading.contains_key(&selected),
+            "background indexing reopened the startup hint for the same server"
+        );
+        engine.analyzer_event(&selected, 1, Event::Phase(Ready));
+
+        // A new process gets its own initial loading hint, even without a selected document.
         engine.projects.get_mut(&1).unwrap().document = None;
-        engine.analyzer_event(&loading, 1, Event::Phase(Starting));
+        let loading = loading_binding(&mut engine, 1, "beta", Starting);
+        engine.analyzers.get_mut(&loading).unwrap().server_id = 2;
+        engine.analyzer_event(&loading, 1, Event::Phase(Ready));
         engine.sync_analyzers();
         assert_eq!(
             engine.view.language_server_loading[&loading].phase,
@@ -1006,7 +1044,7 @@ mod tests {
         assert_eq!(engine.view.language_server_loading[&loading].document, None);
         assert!(!engine.view.language_servers.contains_key(&1));
 
-        engine.analyzer_event(&loading, 1, Event::Failed("test transport failure".into()));
+        engine.analyzer_event(&loading, 2, Event::Failed("test transport failure".into()));
         engine.sync_analyzers();
         assert_eq!(engine.analyzers[&loading].phase, Failed);
         assert!(!engine.view.language_server_loading.contains_key(&loading));

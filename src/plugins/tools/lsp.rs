@@ -135,7 +135,13 @@ pub(in crate::plugins) struct Analyzer {
     worker: thread::JoinHandle<()>,
 }
 
-pub(in crate::plugins) type LoadAdapter = Box<dyn FnOnce() -> Result<PathBuf> + Send>;
+pub(in crate::plugins) struct AdapterModule {
+    pub(in crate::plugins) wasm: PathBuf,
+    pub(in crate::plugins) cache: Option<PathBuf>,
+}
+
+pub(in crate::plugins) type LoadAdapter = Box<dyn FnOnce() -> Result<AdapterModule> + Send>;
+
 impl Analyzer {
     #[cfg(test)]
     pub(in crate::plugins) fn start(
@@ -295,9 +301,12 @@ impl Analyzer {
     /// Queue `query` without blocking the session thread.
     fn enqueue(&self, query: Query) -> std::result::Result<(), String> {
         self.queries.try_send(query).map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => "Language server request queue is busy".into(),
-            mpsc::TrySendError::Disconnected(_) => "Language server is stopped".into(),
-        })
+            mpsc::TrySendError::Full(_) => "Language server request queue is busy",
+            mpsc::TrySendError::Disconnected(_) => "Language server is stopped",
+        })?;
+        // Interactive requests need not wait for the next maintenance tick.
+        self.worker.thread().unpark();
+        Ok(())
     }
 }
 
@@ -409,6 +418,7 @@ fn start_endpoint(mut command: Command, name: &str) -> Result<Endpoint> {
                 }
             }
         })?;
+    let worker = thread::current();
     thread::Builder::new()
         .name(format!("nanobug-{name}-output"))
         .spawn(move || {
@@ -416,7 +426,16 @@ fn start_endpoint(mut command: Command, name: &str) -> Result<Endpoint> {
             loop {
                 let message = read_message(&mut reader);
                 let done = message.is_err();
-                if send.send(message).is_err() || done {
+                // Wake after publication for RPC replies and requests. Keep high-volume
+                // progress notifications batched on the regular tick.
+                let wake = done || message.as_ref().is_ok_and(|value| value.get("id").is_some());
+                if send.send(message).is_err() {
+                    break;
+                }
+                if wake {
+                    worker.unpark();
+                }
+                if done {
                     break;
                 }
             }
@@ -1524,6 +1543,38 @@ mod tests {
             reopened["params"]["textDocument"]["languageId"],
             "javascript"
         );
+        Ok(())
+    }
+
+    /// A parked worker must receive the request even without a maintenance tick.
+    #[test]
+    fn hover_wakes_idle_analyzer() -> Result<()> {
+        let (queries, incoming) = mpsc::sync_channel::<Query>(1);
+        let (sent, received) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let worker = thread::spawn(move || {
+            while !stopped.load(Ordering::Acquire) {
+                thread::park();
+                if let Ok(query) = incoming.try_recv() {
+                    let _ = sent.send(query.id);
+                    break;
+                }
+            }
+        });
+        let mut analyzer = Analyzer::with_test_worker(stop, worker);
+        analyzer.queries = queries;
+        analyzer
+            .request(
+                1,
+                Request::Hover,
+                std::env::current_dir()?.join("main.rs"),
+                0,
+                (1, 1),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(received.recv_timeout(Duration::from_secs(2))?, 1);
         Ok(())
     }
 

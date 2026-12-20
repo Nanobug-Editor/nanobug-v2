@@ -557,6 +557,51 @@ mod tests {
         );
     }
 
+    /// Comment delimiters inherit the comment role, including nested documentation markers.
+    #[test]
+    fn rust_comment_delimiters_match_the_body() {
+        use nanobug_plugin_sdk::language::{DocumentFeatures, SyntaxKind::*};
+        let text = "//! inner\n/// outer\n// plain\n/*! inner */\n/** outer */\n/* plain */\n\
+                    fn f() { let _ = !false; let _ = 4 / 2; }";
+        let doc = DocumentSnapshot {
+            opening: 1,
+            revision: 0,
+            path: None,
+            text: text.into(),
+        };
+        let mut worker = Syntax::default();
+        for source in ["", "[(line_comment) (block_comment)] @comment"] {
+            let query = format!("{HIGHLIGHT_QUERY_PREFIX}{source}");
+            let result = worker
+                .run("rust".into(), &doc, Projection::Query(&query))
+                .unwrap();
+            let parsed: SyntaxQuery = serde_json::from_value(result).unwrap();
+            let spans = DocumentFeatures::from_captures(text, parsed.captures).highlights;
+            let kind_at = |offset| {
+                spans
+                    .iter()
+                    .find(|s| s.range.start <= offset && offset < s.range.end)
+                    .map(|s| s.kind)
+            };
+            for (comment, expected) in [
+                ("//! inner", DocComment),
+                ("/// outer", DocComment),
+                ("// plain", Comment),
+                ("/*! inner */", DocComment),
+                ("/** outer */", DocComment),
+                ("/* plain */", Comment),
+            ] {
+                let start = text.find(comment).unwrap();
+                for offset in start..start + comment.len() {
+                    assert_eq!(kind_at(offset), Some(expected), "{comment} at byte {offset}");
+                }
+            }
+            for token in ["!false", "/ 2"] {
+                assert_eq!(kind_at(text.find(token).unwrap()), Some(Operator));
+            }
+        }
+    }
+
     /// Verify representative tokens and their innermost style in each language family.
     #[test]
     fn rich_roles_reach_source_tokens_in_each_family() {

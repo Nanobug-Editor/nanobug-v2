@@ -72,8 +72,73 @@ fn comparison_focus_reveals_long_line_caret_without_another_key() {
     panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 0.1);
     let editor = panel.editor().unwrap();
     assert_eq!(editor.vim().doc.cursor, text.len() - 1);
+    assert_eq!(editor.buffer().scroll.x().target(),
+        panel.panes["new"].editor.as_ref().unwrap().buffer().scroll.x().target());
     assert!(editor.buffer().scroll.x().target() > 32_000,
         "focus transfer must reveal the horizontal caret without a subsequent movement key");
+}
+
+/// Wheel events on either side use the longer visible source, even with focus outside the pair.
+#[test]
+fn comparison_horizontal_wheel_shares_motion_and_limits() {
+    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    let metrics = Metrics {
+        origin: gpui::point(gpui::px(0.), gpui::px(0.)),
+        cw: 10., lh: 20., font_size: 16.,
+    };
+    for (new, old, focus) in [
+        ("x".repeat(180), "short".into(), "new"),
+        (String::new(), "y".repeat(180), "files"),
+    ] {
+        let diff = nanobug_comparison::compare(&old, &new);
+        let pane = |id: &str, text| ComparisonPane::new(id, id,
+            TextDocument { id: id.into(), text, read_only: true, ..Default::default() });
+        let view = two_way(pane("new", new), pane("old", old), &diff.rows, "pair");
+        let mut panes = view.panes;
+        panes.push(serde_json::from_value(json!({
+            "id":"files", "title":"Files", "content":{"type":"list","rows":[{"id":"a","text":"a.rs"}]}
+        })).unwrap());
+        let layout = serde_json::from_value(json!({"type":"split","axis":"horizontal","children":[
+            {"size":{"type":"fixed","value":16},"node":{"type":"pane","id":"files"}},
+            {"size":{"type":"flex","value":1},"node":view.layout}
+        ]})).unwrap();
+        let frame = Panel { id: "wheel".into(), focus: Some(focus.into()), layout, panes, ..Default::default() };
+        let mut panel = NativePanel::new(&frame, 1, "");
+        panel.layout(Rect { w: 101, h: 18, ..Default::default() });
+        let area = panel.editor_area("new").unwrap();
+        let maximum = 181 - panel.panes["new"].editor.as_ref().unwrap().text_area(area).w;
+        let point = |id: &str| metrics.at(panel.editor_area(id).unwrap().x as f32 + 6., 4.);
+        let left = point("new");
+        let right = point("old");
+        assert_eq!(panel.wheel_columns_at(left, metrics, 6.), 0);
+        assert_eq!(panel.wheel_columns_at(right, metrics, 6.), 1);
+        for tick in 0..240 {
+            let now = tick as f64 / 120.;
+            let wheel = match tick {
+                0..=9 => Some((right, 5)),
+                10 => Some((left, -3)),
+                11 => Some((left, 500)),
+                120 => Some((right, -500)),
+                _ => None,
+            };
+            if let Some((at, delta)) = wheel {
+                panel.scroll_at(at, metrics, &spacing, ScrollInput::Advance, ScrollInput::Wheel(delta), now);
+            } else {
+                panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, now);
+            }
+            assert_eq!(panel.focus(), focus);
+            let x = |id: &str| panel.panes[id].editor.as_ref().unwrap().buffer().scroll.x();
+            let (a, b) = (x("new"), x("old"));
+            assert_eq!((a.position(), a.target(), a.velocity()), (b.position(), b.target(), b.velocity()));
+            match tick {
+                9 => assert_eq!(a.target(), 50),
+                10 => assert!(a.target() < 50),
+                119 => assert_eq!(a.position(), maximum as f32),
+                239 => assert_eq!(a.position(), 0.),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Closed unchanged regions count once; measured columns survive tabs, Unicode and short targets.
@@ -171,6 +236,83 @@ fn comparison_columns_show_equal_character_counts_at_every_width() {
         );
         assert_eq!(text("new").w, text("old").w, "viewport width {width}");
     }
+}
+
+/// Binding a live Markdown file must not split the comparison pane during or after alignment.
+#[test]
+fn bound_markdown_comparison_uses_the_full_pane() {
+    use nanobug_plugin_sdk::comparison::two_way_async;
+
+    let mut doc = Document::new("# Current\n\nA long line of Markdown text");
+    doc.path = Some("README.md".into());
+    let current = TextDocument {
+        id: "current".into(),
+        binding: Some(7),
+        ..Default::default()
+    };
+    let previous = TextDocument {
+        id: "previous".into(),
+        text: "# Previous\n\nA long line of Markdown text".into(),
+        ..Default::default()
+    };
+    let view = two_way_async(
+        ComparisonPane::new("new", "Current", current),
+        ComparisonPane::new("old", "Previous", previous),
+        "pair",
+    );
+    let frame = Panel {
+        id: "markdown".into(),
+        focus: Some("new".into()),
+        layout: view.layout,
+        panes: view.panes,
+        ..Default::default()
+    };
+    frame.validate().unwrap();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect { w: 186, h: 24, ..Default::default() });
+    panel.bind_document("new", 7, Some(doc.shared_view()));
+    let area = panel.editor_area("new").unwrap();
+    let width = |panel: &NativePanel, id: &str| {
+        let editor = panel.panes[id].editor.as_ref().unwrap();
+        editor.text_area(panel.editor_area(id).unwrap()).w
+    };
+    let pending = width(&panel, "new");
+    assert_eq!(panel.editor().unwrap().view_policy().0, ViewContext::Diff);
+    panel.finish_comparisons();
+    let editor = panel.editor().unwrap();
+    assert!(editor.has_comparison_view());
+    assert!(!editor.vim().is_read_only());
+    assert_eq!(width(&panel, "new"), width(&panel, "old"));
+    assert_eq!(pending, width(&panel, "new"));
+    assert!(editor.markdown_preview_area(area).is_none());
+    assert!(EditorWindow::new(doc).markdown_preview_area(area).is_some());
+}
+
+/// The host classifies the actual layout independently of language, mutability or pane names.
+#[test]
+fn three_way_and_embedded_views_can_share_an_editable_source_without_layout_leaks() {
+    let mut frame = merge_frame();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    for id in ["current", "result", "incoming"] {
+        let editor = panel.panes[id].editor.as_ref().unwrap();
+        assert_eq!(editor.view_policy().0, ViewContext::Merge);
+        assert!(!editor.view_policy().allows(nanobug::view::ViewCapability::Split));
+    }
+    frame.panes.retain(|pane| pane.id == "result");
+    frame.layout = Layout::Pane { id: "result".into() };
+    if let Content::Text { document } = &mut frame.panes[0].content {
+        document.presentation = Default::default();
+        document.presentation.soft_wrap = true;
+    }
+    frame.revision += 1;
+    frame.validate().unwrap();
+    panel.sync(&frame, 1, "");
+    let editor = panel.editor().unwrap();
+    assert_eq!(editor.view_policy().0, ViewContext::Embedded);
+    assert!(editor.view_policy().allows(nanobug::view::ViewCapability::SoftWrap));
+    assert!(!editor.has_comparison_view());
+    assert!(!editor.vim().is_read_only());
+    assert_eq!(editor.vim().doc.text, "head\ntail\n");
 }
 
 /// Different source line counts cannot steal text cells on only one side of a comparison.

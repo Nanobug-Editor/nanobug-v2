@@ -78,6 +78,7 @@ impl EditorWindow {
     ) -> anyhow::Result<()> {
         let previous = self.buffer().id;
         let replace_empty = self.buffers.len() == 1
+            && !self.buffer().pinned()
             && self.terminal().is_none()
             && self.buffer().vim.doc.path.is_none()
             && self.buffer().vim.doc.text.is_empty()
@@ -118,8 +119,15 @@ impl EditorWindow {
 
     /// Retain a new `view` of a Session buffer without changing the active label.
     pub(in crate::grid) fn retain_buffer_view(&mut self, view: Buffer) -> usize {
+        let mut view = view;
+        let pinned = std::mem::take(&mut view.pinned);
+        let id = view.id;
         self.push_buffer(view);
-        self.buffers.len() - 1
+        if !pinned {
+            return self.buffers.len() - 1;
+        }
+        self.set_tab_pinned(id, true);
+        self.buffer_index(id).unwrap()
     }
 
     /// Synchronize shared text, file names, and dirty status before consuming this pane's state.

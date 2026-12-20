@@ -1,0 +1,14 @@
+[package]
+name = "nanobug-i18n"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Embedded messages and locale preferences for Nanobug"
+
+[dependencies]
+anyhow = "1"
+nanobug-app-data = { path = "../app_data" }
+toml = "0.8.23"
+
+[dev-dependencies]
+tempfile = "3.27.0"

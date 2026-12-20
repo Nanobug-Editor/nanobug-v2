@@ -21,7 +21,7 @@ impl Segment {
     fn motion_key(&self) -> Option<(u64, bool)> {
         match self.hit.as_ref().map(|(target, _)| target) {
             Some(HeaderTarget::Buffer(id)) => Some((*id, false)),
-            Some(HeaderTarget::Overflow(_)) => None,
+            Some(HeaderTarget::Overflow(_) | HeaderTarget::Close(_)) => None,
             None => self.separator_after.map(|id| (id, true)),
         }
     }

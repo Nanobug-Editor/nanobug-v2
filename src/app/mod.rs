@@ -36,11 +36,12 @@ pub(crate) struct Restart {
     pub(crate) command: String,
 }
 
-static RESTART: Mutex<Option<Restart>> = Mutex::new(None);
+type PendingRestart = (Restart, Option<crate::software_update::Prepared>);
+static RESTART: Mutex<Option<PendingRestart>> = Mutex::new(None);
 
 /// Queue an approved restart to launch when the native event loop exits.
-pub(crate) fn schedule_restart(restart: Restart) {
-    *RESTART.lock().expect("restart request") = Some(restart);
+pub(crate) fn schedule_restart(restart: Restart, update: Option<crate::software_update::Prepared>) {
+    *RESTART.lock().expect("restart request") = Some((restart, update));
 }
 
 /// Publish `code` after closing the native workspace has been approved.
@@ -52,6 +53,10 @@ pub(crate) fn set_exit_code(code: i32) {
 pub(crate) fn run() {
     let cwd = std::env::current_dir().unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").into());
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if crate::software_update::run_helper(&args) {
+        return;
+    }
     if args.first().is_some_and(|arg| arg == "--pack-plugin") {
         std::process::exit(plugin_pack::run(&args[1..], &cwd));
     }
@@ -209,6 +214,8 @@ pub(crate) fn run() {
                 };
                 cx.on_window_closed(|cx, _| cx.quit()).detach();
                 cx.activate(true);
+                #[cfg(windows)]
+                crate::software_update::ready();
                 if let Some(command) = startup {
                     let _ = workspace.update(cx, |workspace, window, cx| {
                         workspace.run_restart_command(&command, window, cx);
@@ -218,8 +225,8 @@ pub(crate) fn run() {
         })
         .detach();
     });
-    if let Some(restart) = RESTART.lock().expect("restart request").take() {
-        if let Err(error) = launch_restart(restart) {
+    if let Some((restart, update)) = RESTART.lock().expect("restart request").take() {
+        if let Err(error) = launch_restart(restart, update) {
             eprintln!("Could not restart Nanobug: {error}");
         }
     }
@@ -259,7 +266,7 @@ fn take_restart(args: &mut Vec<OsString>) -> Option<Restart> {
 }
 
 /// Pass the restart state and preserve plugin options without shell interpretation.
-fn launch_restart(restart: Restart) -> std::io::Result<()> {
+fn launch_restart(restart: Restart, update: Option<crate::software_update::Prepared>) -> std::io::Result<()> {
     let mut original = std::env::args_os().skip(1).collect::<Vec<_>>();
     take_restart(&mut original);
     let mut options = Vec::<OsString>::new();
@@ -288,6 +295,16 @@ fn launch_restart(restart: Restart) -> std::io::Result<()> {
             RestartTab::File(path) => child.arg("file").arg(path),
         };
     }
-    child.args(options).spawn()?;
+    child.args(options);
+    #[cfg(windows)]
+    if let Some(update) = update {
+        match update.launch(&child) {
+            Ok(()) => return Ok(()),
+            Err(error) => crate::software_update::report(&error),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = update;
+    child.spawn()?;
     Ok(())
 }

@@ -49,6 +49,21 @@ fn builtin_comparisons_read_complete_existing_large_files() {
             assert!(!panel.hunks.contains_key(group));
             panel.finish_comparisons();
             assert!(!panel.hunks[group].changes.is_empty(), "{group} lost changes for {relative}");
+            if relative.ends_with("long_lines.txt") {
+                let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+                let metrics = Metrics {
+                    origin: gpui::point(gpui::px(0.), gpui::px(0.)), cw: 9., lh: 20., font_size: 16.,
+                };
+                let area = panel.editor_area(previous).unwrap();
+                let point = metrics.at(area.x as f32 + 5., area.y as f32 + 3.);
+                panel.scroll_at(point, metrics, &spacing, ScrollInput::Advance, ScrollInput::Wheel(16), 0.);
+                for tick in 1..90 {
+                    panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, tick as f64 / 120.);
+                    let x = |id: &str| panel.panes[id].editor.as_ref().unwrap().buffer().scroll.x();
+                    assert_eq!(x(current).position(), x(previous).position(), "{group}: frame {tick}");
+                    assert_eq!(x(current).target(), 16, "{group}: long line did not scroll");
+                }
+            }
             for (id, expected) in [(current, &new_text), (previous, &old_text)] {
                 let doc = &panel.panes[id].editor.as_ref().unwrap().vim().doc;
                 assert_eq!(&doc.text, expected, "{group}/{id} truncated {relative}");

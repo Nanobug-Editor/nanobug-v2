@@ -1,6 +1,6 @@
 //! Stable browsing state for reopening the plugin manager in a project.
 
-use super::{Detail, Input, ManagerWindow, Page, Prompt};
+use super::{Detail, ManagerWindow, Page};
 use serde::{Deserialize, Serialize};
 
 #[test]
@@ -34,23 +34,10 @@ pub(in crate::grid) struct ManagerSnapshot {
 impl ManagerWindow {
     /// Capture browsing state without capturing prompt input or pending operations.
     pub(in crate::grid) fn project_snapshot(&self) -> ManagerSnapshot {
-        let (search, selection, offset) = match &self.prompt {
-            Some(Input {
-                kind:
-                    Prompt::Search {
-                        original,
-                        selection,
-                        offset,
-                    },
-                ..
-            }) => (original, *selection, *offset),
-            _ => {
-                let (selection, offset) = self.commands.as_ref().map_or(
-                    (self.selection, self.offset), |menu| menu.previous,
-                );
-                (&self.search, selection, offset)
-            }
-        };
+        let (selection, offset) = self
+            .commands
+            .as_ref()
+            .map_or((self.selection, self.offset), |menu| menu.previous);
         let (detail_page, selection, offset) = match self.detail_page {
             Detail::Compare => self
                 .comparison
@@ -64,7 +51,7 @@ impl ManagerWindow {
             detail: self.detail.clone(),
             detail_page,
             position: (selection, offset, self.list_selection),
-            search: search.clone(),
+            search: self.search.clone(),
             retained_open: self.retained_open,
             scope: (self.all_projects, self.local_project),
         }
@@ -75,6 +62,7 @@ impl ManagerWindow {
         self.close_commands();
         self.reset_list_tabs();
         self.inspector = Default::default();
+        self.source_wheel = Default::default();
         self.page = snapshot.page;
         self.detail = snapshot.detail;
         self.detail_page = snapshot.detail_page;

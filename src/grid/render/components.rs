@@ -1,11 +1,11 @@
 //! Adapt the shared UI components to character-cell frames.
 
-use super::{Frame, LabelStyle};
+use super::{Frame, LabelStyle, OutlineStyle};
 use crate::ui::components::grid_key_hints::GridKeyHints;
 use crate::ui::{
-    components::grid_text_field::FieldLayout,
+    components::grid_text_field::{BorderedField, FieldContent, FieldLayout},
     text::UNITS_PER_COLUMN,
-    theme::{SELECTION, TEXT},
+    theme::{ACCENT, MUTED, SELECTION, TEXT},
 };
 use crate::ui::{
     components::{
@@ -82,6 +82,39 @@ impl Frame {
             );
         }
         self.label(y, slot, field.text(), TEXT, spacing);
+    }
+
+    /// Paint a single-line field without taking ownership of focus or the editing state.
+    pub(in crate::grid) fn bordered_text_field(
+        &mut self,
+        field: &BorderedField,
+        content: FieldContent<'_>,
+        placeholder: &str,
+        spacing: &TextSpacing,
+    ) {
+        let text = field.text_area();
+        if text.h == 0 || text.w == 0 {
+            return;
+        }
+        let focused = matches!(content, FieldContent::Editing(_));
+        let border = if focused { ACCENT } else { MUTED };
+        self.outline(field.bounds(), border, OutlineStyle::Solid, []);
+        if let Some((column, icon)) = field.leading_icon() {
+            self.icon(column, text.y, icon.clone());
+        }
+        let columns = text.x..text.x + text.w;
+        match content {
+            FieldContent::Editing(layout) if !layout.text().is_empty() => {
+                self.text_field(text.y, columns, &layout, spacing);
+            }
+            FieldContent::Value(value) if !value.is_empty() => {
+                let value = spacing.ellipsize(value, text.w);
+                self.label(text.y, columns, &value, ACCENT, spacing);
+            }
+            _ => {
+                self.label(text.y, columns, placeholder, MUTED, spacing);
+            }
+        }
     }
 
     /// Draw a file row. When its name fits better in an allowed overflow layer, return that
@@ -197,6 +230,33 @@ mod tests {
     use crate::ui::{components::grid_file_row::FileRowState, theme::CURRENT};
     use gpui::{FontId, NoopTextSystem};
     use std::{path::Path, sync::Arc};
+
+    #[test]
+    fn bordered_text_field_uses_the_same_text_slot_and_highlights_only_when_editing() {
+        use crate::ui::{components::grid_text_field::GridTextField, ime::Composition};
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        let area = Rect { x: 2, y: 1, w: 12, h: 3 };
+        let field = BorderedField::new(area, None);
+        let input = GridTextField::default();
+        let composition = Composition::default();
+        let draft = field.layout(&input, "long text 123456789", &composition, &spacing);
+        assert!(draft.caret_columns() < field.text_area().w as f32);
+        for (content, border) in [
+            (FieldContent::Value(""), MUTED),
+            (FieldContent::Value("Rust"), MUTED),
+            (FieldContent::Editing(draft), ACCENT),
+        ] {
+            let mut frame = Frame::new(18, 5);
+            frame.bordered_text_field(&field, content, "Filter", &spacing);
+            assert_eq!(frame.outlines.len(), 1);
+            assert_eq!(frame.outlines[0].area, area);
+            assert_eq!(frame.outlines[0].color, border);
+            assert_eq!(frame.outlines[0].style, OutlineStyle::Solid);
+            let text = &frame.labels[2][0];
+            assert_eq!(text.x, 3 * UNITS_PER_COLUMN);
+            assert!(text.width() <= 10 * UNITS_PER_COLUMN);
+        }
+    }
 
     /// Dimming preserves the locale's decoration, ink and precise span placement.
     #[test]

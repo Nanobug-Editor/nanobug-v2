@@ -181,6 +181,11 @@ impl<'a> GridShortcut<'a> {
         }
     }
 
+    /// Visible key text for icon-only controls that position their own legend.
+    pub(crate) fn legend(&self) -> &str {
+        &self.legend
+    }
+
     pub(crate) fn matches(&self, key: &str) -> bool {
         let binding = self.native.unwrap_or(&self.legend);
         !binding.is_empty() && binding.eq_ignore_ascii_case(key)

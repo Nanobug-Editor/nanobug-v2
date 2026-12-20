@@ -29,6 +29,122 @@ fn rust_session(project: &Path, profile: &Path) -> Result<Session> {
     Ok(Session::start(options(project, profile)?).0)
 }
 
+/// Resolve a standard-library call under the same toolchain as this checkout.
+#[test]
+#[ignore = "requires Windows GPUI, matching runtime, rust-analyzer, rust-src and NANOBUG_RUST_PLUGIN_ZIP"]
+fn native_rust_hover_on_std_write() -> Result<()> {
+    use nanobug::plugins::session::LanguageServerPhase;
+
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().join("profile");
+    let project = temp.path().join("workspace");
+    let source = project.join("src/lib.rs");
+    fs::create_dir_all(project.join("src"))?;
+    fs::copy("rust-toolchain.toml", project.join("rust-toolchain.toml"))?;
+    fs::write(
+        project.join("Cargo.toml"),
+        "[package]\nname='hover_std'\nversion='0.1.0'\nedition='2024'\n",
+    )?;
+    let rust = "use std::fs;\n#[test]\nfn save() { fs::write(\"data\", b\"\").unwrap(); }\n";
+    fs::write(&source, rust)?;
+    let source = source.canonicalize()?;
+    let session = rust_session(&project, &profile)?;
+    native_test::run_async_visible(
+        project.clone(),
+        options(&project, &profile)?,
+        move |workspace| use_session(workspace, session),
+        async move |window, app| {
+            let cursor = rust.find("write").unwrap() + 1;
+            step(app, window, |workspace, native, cx| {
+                workspace.open(source, native, cx);
+                let vim = &mut workspace.projects.active_mut().editor.buffer_mut().vim;
+                vim.set_cursor(cursor);
+                workspace.sync(native, cx);
+                Ok(())
+            })?;
+            until(app, window, "Rust hover provider", |workspace| {
+                Ok(workspace.layout.visible_cols >= 60
+                    && workspace.layout.visible_rows >= 16
+                    && workspace.plugins.view.modules.iter().any(|(key, state)| {
+                        key.instance.module == "complete" && *state == State::Ready
+                    }))
+            })
+            .await?;
+            let hover = |workspace: &mut Workspace,
+                         native: &mut Window,
+                         cx: &mut GpuiContext<Workspace>| {
+                workspace.key_down(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse("shift-k")?,
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    native,
+                    cx,
+                );
+                ensure!(workspace.plugins.definition_hover.is_some());
+                Ok(())
+            };
+            // An untrusted project rejects the request before any symbol can be resolved.
+            let panes = step(app, window, |workspace, native, cx| {
+                hover(workspace, native, cx)?;
+                Ok(workspace.editor_rects())
+            })?;
+            until(app, window, "rejected hover", |workspace| {
+                Ok(workspace.plugins.definition_hover.is_none())
+            })
+            .await?;
+            step(app, window, |workspace, _, cx| {
+                let project = workspace.projects.active();
+                ensure!(
+                    project.focus == Focus::Editor && project.editor.vim().doc.cursor == cursor
+                );
+                ensure!(workspace.editor_rects() == panes);
+                let layer = workspace
+                    .notification_layer(cx)
+                    .context("Provider warning")?;
+                let area = workspace
+                    .layout
+                    .visible_region(workspace.layout.pane_area());
+                let bounds = area.pixels(workspace.metrics);
+                ensure!(
+                    (f32::from(bounds.right() - layer.bounds.right()) - workspace.metrics.cw).abs()
+                        < 0.1
+                );
+                ensure!(
+                    (f32::from(layer.bounds.top() - bounds.top()) - workspace.metrics.lh).abs()
+                        < 0.1
+                );
+                workspace
+                    .plugins
+                    .session
+                    .as_ref()
+                    .context("Session")?
+                    .send(Action::SetProjectExecution(project.plugin_scope, true))?;
+                Ok(())
+            })?;
+            until(app, window, "Rust server ready", |workspace| {
+                Ok(workspace.active_language_server_status()
+                    == Some(("rust-analyzer", LanguageServerPhase::Ready)))
+            })
+            .await?;
+            app.background_executor()
+                .timer(std::time::Duration::from_millis(2100))
+                .await;
+            step(app, window, |workspace, native, cx| {
+                ensure!(workspace.notification_layer(cx).is_none());
+                hover(workspace, native, cx)
+            })?;
+            until(app, window, "K on fs::write", |workspace| {
+                Ok(workspace
+                    .definition_hover_text()
+                    .is_some_and(|text| text.contains("fn write")))
+            })
+            .await
+        },
+    )
+}
+
 /// Submit `command` through the workspace's ordinary Vim edit and command dispatch.
 fn command(
     workspace: &mut Workspace,

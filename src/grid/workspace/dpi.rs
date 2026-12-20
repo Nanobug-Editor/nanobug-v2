@@ -71,6 +71,7 @@ impl Workspace {
         let layout_changed = font_changed
             || self.appearance.base_size != next.base_size
             || self.appearance.zoom != next.zoom;
+        let tabs_changed = self.appearance.tab_close_buttons != next.tab_close_buttons;
         self.appearance = next;
         if current != updated {
             cx.set_global(updated);
@@ -78,7 +79,7 @@ impl Workspace {
         if current.light != updated.light {
             updated.update_ex_highlight_palette(&self.input_mappings);
         }
-        if current != updated || layout_changed {
+        if current != updated || layout_changed || tabs_changed {
             self.dialog_backdrop.invalidate();
             self.invalidate_plugin_appearance();
             if layout_changed {
@@ -142,7 +143,7 @@ impl Workspace {
                 &self.popup_panel,
                 &self.help.panel,
                 &self.help.body,
-                &self.help.dim_title,
+                &self.help.footer,
                 &self.help.search,
                 self.plugin_panel(),
                 &self.plugins.list_panel,

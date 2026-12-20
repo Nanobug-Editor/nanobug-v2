@@ -682,6 +682,7 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
     for line in 1..=40 {
         docs.push_str(&format!("/// # Documentation heading {line}\n"));
     }
+    docs.push_str("///\n/// [Combines 中文](https://example.com/second)\n");
     docs.push_str(concat!(
         "pub fn documented_total(left: u32, right: u32) -> u64 {\n",
         "    u64::from(left) + u64::from(right)\n",
@@ -738,20 +739,20 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 workspace.sync(native, cx);
                 Ok(cursor)
             })?;
-            until(
-                app,
-                window,
-                "Rust server ready and call site visible",
-                |workspace| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let ready = step(app, window, |workspace, _, _| {
                     let editor = &workspace.projects.active().editor;
                     let (_, _, _, _, visible) =
                         editor.body_caret(workspace.layout.editor, &workspace.spacing);
+                    ensure!(Instant::now() < deadline, "Rust hover initialization timed out, status {:?}, visible {visible}", workspace.active_language_server_status());
                     Ok(workspace.active_language_server_status()
                         == Some(("rust-analyzer", LanguageServerPhase::Ready))
                         && visible)
-                },
-            )
-            .await?;
+                })?;
+                if ready { break; }
+                app.background_executor().timer(Duration::from_millis(50)).await;
+            }
             step(app, window, |workspace, native, cx| {
                 keys(workspace, &["shift-k"], native, cx);
                 Ok(())
@@ -795,6 +796,26 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 let caret = metrics.at(x, y);
                 let body = editor.text_area(area).pixels(metrics);
                 let bounds = popup.bounds();
+                // Short lines and many rows make the scrolling footer wider than the text.
+                let details = crate::grid::windows::editor::DefinitionHoverContent::new(
+                    format!("```rust\n{}```", "fn clone(&self) -> Arc<T, A>\n".repeat(40)),
+                );
+                // Exercise both a narrow pane and a wide pane even on high-DPI test displays.
+                let mut compact = metrics;
+                compact.cw = (f32::from(native.viewport_size().width) / 120.).floor();
+                for columns in [48, 110] {
+                    let mut pane = area;
+                    pane.x = 0;
+                    pane.w = columns;
+                    let short = editor.definition_hover_popup(
+                        pane, compact, &workspace.spacing, &details, &Default::default(), native, cx,
+                    ).context("Short lines with a wide footer")?;
+                    if columns == 110 {
+                        ensure!(f32::from(short.bounds().size.width) > 60. * compact.cw);
+                    }
+                    let right = f32::from(short.bounds().right() - short.body_bounds().right());
+                    ensure!((right - compact.cw).abs() < 0.01, "Right inset {right} should be one column ({})", compact.cw);
+                }
                 ensure!(bounds.left() >= body.left() && bounds.right() <= body.right());
                 ensure!(bounds.top() >= body.top() && bounds.bottom() <= body.bottom());
                 ensure!(bounds.left() <= caret.x && caret.x < bounds.right());
@@ -824,19 +845,22 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 app.update(|app| window.update(app, |_, native, _| native.refresh()))?;
                 capture_frame(app, window)?.save(path)?;
             }
-            let (editor_top, last) = step(app, window, |workspace, native, cx| {
+            let (editor_top, last, page) = step(app, window, |workspace, native, cx| {
                 let popup = workspace
                     .definition_hover_popup(native, cx)
                     .context("Visible popup at the start of the documentation")?;
                 ensure!(popup.scroll_target() == 0 && popup.scroll_position() == 0.);
                 let last = popup.last_first_row();
-                ensure!(last > 12, "Fixture must support multiple four-row steps");
                 let row_height = workspace.metrics.lh;
+                let page = popup.page_rows(row_height);
+                ensure!((1..=24).contains(&page) && last > 3 * page);
+                ensure!(f32::from(body_clip.size.height) <= 24. * row_height);
                 ensure!(
-                    f32::from(body_clip.top() - popup.bounds().top()) < row_height
-                        && f32::from(popup.bounds().bottom() - body_clip.bottom())
-                            < 2. * row_height,
-                    "The popup must reserve less vertical room for chrome than before"
+                    (f32::from(body_clip.top() - popup.bounds().top()) - 0.5 * row_height).abs()
+                        < 0.05
+                        && (f32::from(popup.footer_bounds(row_height).top() - body_clip.bottom())
+                            - 0.375 * row_height).abs() < 0.05,
+                    "The popup must leave half a row above the body and keep the footer compact"
                 );
                 let editor_top = workspace
                     .projects
@@ -879,7 +903,7 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                     popup.scroll_target() == 2 && popup.scroll_position() < 2.,
                     "The wheel must request two rows before the body reaches its destination"
                 );
-                Ok((editor_top, last))
+                Ok((editor_top, last, page))
             })?;
             // Let real GPUI frame callbacks move the popup while sampling its visual position.
             let wait_for_position = async |target: usize,
@@ -937,18 +961,28 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
             })?;
             wait_for_position(0, &|row| row == 0.).await?;
             step(app, window, |workspace, native, cx| {
+                for (key, target) in [
+                    ("j", 1), ("down", 2), ("k", 1), ("up", 0), ("k", 0),
+                    ("shift-g", last), ("g", last), ("g", 0), ("i", 0),
+                ] {
+                    keys(workspace, &[key], native, cx);
+                    let popup = workspace.definition_hover_popup(native, cx).context("Active hover")?;
+                    ensure!(popup.scroll_target() == target, "unexpected target for {key}");
+                    let buffer = workspace.projects.active().editor.buffer();
+                    ensure!(buffer.vim.doc.cursor == cursor && buffer.scroll.y().target() == editor_top);
+                }
                 keys(workspace, &["pagedown"], native, cx);
                 let popup = workspace
                     .definition_hover_popup(native, cx)
                     .context("PageDown must keep the popup open")?;
                 ensure!(
-                    popup.scroll_target() == 4 && popup.scroll_position() < 4.,
-                    "PageDown must request four rows before the body reaches its destination"
+                    popup.scroll_target() == page && popup.scroll_position() < page as f64,
+                    "PageDown must request a full viewport"
                 );
                 Ok(())
             })?;
-            wait_for_position(4, &|row| row > 0. && row < 4. && row.fract() != 0.).await?;
-            wait_for_position(4, &|row| row == 4.).await?;
+            wait_for_position(page, &|row| row > 0. && row < page as f64 && row.fract() != 0.).await?;
+            wait_for_position(page, &|row| row == page as f64).await?;
             ensure!(
                 capture_hover_body(app, window, body_clip, scale)? != initial_body,
                 "The settled popup must paint the scrolled Markdown"
@@ -958,18 +992,18 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 Ok(())
             })?;
             // Reverse after the body passes the new target, while it is still moving down.
-            wait_for_position(12, &|row| row > 8. && row < 12.).await?;
+            wait_for_position(3 * page, &|row| row > (2 * page) as f64 && row < (3 * page) as f64).await?;
             step(app, window, |workspace, native, cx| {
                 keys(workspace, &["pageup"], native, cx);
                 let popup = workspace
                     .definition_hover_popup(native, cx)
                     .context("Reversed popup")?;
-                ensure!(popup.scroll_target() == 8 && popup.scroll_position() > 8.);
+                ensure!(popup.scroll_target() == 2 * page && popup.scroll_position() > (2 * page) as f64);
                 Ok(())
             })?;
-            wait_for_position(8, &|row| row == 8.).await?;
+            wait_for_position(2 * page, &|row| row == (2 * page) as f64).await?;
             step(app, window, |workspace, native, cx| {
-                for expected in (12..last).step_by(4).chain([last]) {
+                for expected in (3 * page..last).step_by(page).chain([last]) {
                     keys(workspace, &["pagedown"], native, cx);
                     let popup = workspace
                         .definition_hover_popup(native, cx)
@@ -1000,8 +1034,8 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                     .definition_hover_popup(native, cx)
                     .context("Popup must still be animating before Esc")?;
                 ensure!(
-                    popup.scroll_target() == last - 4
-                        && popup.scroll_position() > (last - 4) as f64
+                    popup.scroll_target() == last - page
+                        && popup.scroll_position() > (last - page) as f64
                 );
                 keys(workspace, &["escape"], native, cx);
                 ensure!(workspace.definition_hover_text().is_none());
@@ -1052,7 +1086,7 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 ensure!(workspace.definition_hover_text().is_none());
                 let vim = workspace.projects.active().editor.vim();
                 ensure!(vim.doc.path.as_ref() == Some(&source) && vim.doc.cursor == cursor);
-                keys(workspace, &["shift-k"], native, cx);
+                keys(workspace, &["shift-k", "shift-k"], native, cx);
                 Ok(())
             })?;
             until(app, window, "Rust documentation reopened", |workspace| {
@@ -1064,6 +1098,94 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                     .definition_hover_popup(native, cx)
                     .context("Reopened popup")?;
                 ensure!(popup.scroll_target() == 0 && popup.scroll_position() == 0.);
+                use gpui::EntityInputHandler;
+                let link = |workspace: &Workspace| workspace.hover_navigation().and_then(|nav| nav.link(&popup));
+                ensure!(workspace.hover_navigation().is_some());
+                use crate::grid::workspace::viewport::CursorSpace;
+                ensure!(workspace.last_cursor_space == Some(CursorSpace::HoverBody));
+                let body = workspace.cursor.read(cx).destination();
+                let caret = workspace.hover_navigation().unwrap()
+                    .caret(&popup, workspace.metrics, &workspace.spacing).context("Markdown caret")?;
+                ensure!((body.origin.x - f32::from(caret.left())).abs() < 0.01);
+                ensure!((body.origin.y - f32::from(caret.top())).abs() < 0.01);
+                ensure!(body.size.x > 2.);
+                keys(workspace, &["l"], native, cx);
+                ensure!(workspace.cursor.read(cx).destination().origin.x > body.origin.x);
+                keys(workspace, &["h"], native, cx);
+                let effect = workspace.cursor.read(cx).effect();
+                keys(workspace, &["f6"], native, cx);
+                ensure!(workspace.cursor.read(cx).effect() == effect.next(false));
+                keys(workspace, &["shift-f6"], native, cx);
+                ensure!(workspace.cursor.read(cx).effect() == effect);
+                keys(workspace, &["/"], native, cx);
+                ensure!(workspace.last_cursor_space == Some(CursorSpace::HoverSearch));
+                let search = workspace.cursor.read(cx).destination();
+                ensure!(search.size.x == 2. && search.origin.y == f32::from(popup.footer_bounds(workspace.metrics.lh).top()));
+                ensure!(workspace.accepts_native_text());
+                workspace.replace_and_mark_text_in_range(None, "zhong", Some(5..5), native, cx);
+                ensure!(workspace.cursor.read(cx).destination().origin.x > search.origin.x);
+                ensure!(workspace.marked_text_range(native, cx) == Some(0..5));
+                workspace.replace_text_in_range(None, "中文", native, cx);
+                keys(workspace, &["enter"], native, cx);
+                ensure!(!workspace.accepts_native_text());
+                ensure!(link(workspace) == Some("https://example.com/second"));
+                ensure!(workspace.definition_hover_popup(native, cx).unwrap().scroll_target() > 0);
+                keys(workspace, &["g", "g", "/"], native, cx);
+                workspace.commit_text("Combines", native, cx);
+                keys(workspace, &["enter"], native, cx);
+                ensure!(link(workspace) == Some(DOC_LINK));
+                keys(workspace, &["n"], native, cx);
+                ensure!(link(workspace) == Some("https://example.com/second"));
+                keys(workspace, &["shift-n", "l", "h", "/", "escape"], native, cx);
+                ensure!(!workspace.accepts_native_text() && link(workspace) == Some(DOC_LINK));
+                keys(workspace, &["shift-g", "g", "escape"], native, cx);
+                ensure!(workspace.hover_navigation().is_none());
+                ensure!(matches!(workspace.last_cursor_space, Some(CursorSpace::Document(_))));
+                workspace.key_down(&KeyDownEvent {
+                    keystroke: Keystroke::parse("escape")?,
+                    is_held: true,
+                    prefer_character_input: false,
+                }, native, cx);
+                let browsing = workspace.definition_hover_popup(native, cx).context("Escape keeps the popup open")?;
+                ensure!(browsing.scroll_target() == browsing.last_first_row());
+                keys(workspace, &["k"], native, cx);
+                ensure!(workspace.definition_hover_popup(native, cx).unwrap().scroll_target() == browsing.last_first_row() - 1);
+                keys(workspace, &["shift-k"], native, cx);
+                ensure!(workspace.last_cursor_space == Some(CursorSpace::HoverBody));
+                keys(workspace, &["g", "g", "g", "x"], native, cx);
+                ensure!(link(workspace).is_none());
+                ensure!(workspace.projects.active().editor.vim().doc.cursor == cursor);
+                keys(workspace, &["q"], native, cx);
+                ensure!(workspace.definition_hover_text().is_none());
+                ensure!(matches!(workspace.last_cursor_space, Some(CursorSpace::Document(_))));
+                keys(workspace, &["shift-k"], native, cx);
+                Ok(())
+            })?;
+            until(app, window, "Fresh documentation after q", |workspace| {
+                Ok(workspace.definition_hover_text().is_some())
+            })
+            .await?;
+            let first_cell = step(app, window, |workspace, native, cx| {
+                let popup = workspace.definition_hover_popup(native, cx).context("Fresh popup")?;
+                ensure!(workspace.hover_navigation().is_none());
+                ensure!(matches!(workspace.last_cursor_space, Some(crate::grid::workspace::viewport::CursorSpace::Document(_))));
+                crate::grid::windows::editor::HoverNavigation::default()
+                    .caret(&popup, workspace.metrics, &workspace.spacing).context("First glyph")
+            })?;
+            // Compare the exact same glyph before and after focusing, above the Markdown layer.
+            let initial_cell = capture_hover_body(app, window, first_cell, scale)?;
+            step(app, window, |workspace, native, cx| {
+                keys(workspace, &["shift-k"], native, cx);
+                ensure!(workspace.hover_navigation().is_some());
+                Ok(())
+            })?;
+            app.background_executor().timer(Duration::from_millis(280)).await;
+            ensure!(capture_hover_body(app, window, first_cell, scale)? != initial_cell);
+            step(app, window, |workspace, native, cx| {
+                let popup = workspace.definition_hover_popup(native, cx).context("Focused popup")?;
+                keys(workspace, &["escape"], native, cx);
+                ensure!(workspace.hover_navigation().is_none());
+                ensure!(workspace.definition_hover_text().is_some());
                 let editor = &workspace.projects.active().editor;
                 let area = workspace.layout.editor;
                 let metrics = workspace.metrics;
@@ -1096,6 +1218,10 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                             popup.scroll_target() == 0 && popup.scroll_position() == 0.
                         })
                 );
+                if workspace.definition_hover_text().is_some() {
+                    keys(workspace, &["escape"], native, cx);
+                    ensure!(workspace.definition_hover_text().is_none());
+                }
                 workspace
                     .projects
                     .active_mut()
@@ -1431,6 +1557,14 @@ fn native_rust_analyzer_starts_on_authorized_cargo_project_open() -> Result<()> 
                             view.analyzer_errors,
                         );
                         let status = view.language_servers.get(&scope);
+                        ensure!(
+                            !view
+                                .language_server_loading
+                                .keys()
+                                .any(|key| key.instance.project == scope),
+                            "Switching to {} repeated the Rust startup hint",
+                            path.display(),
+                        );
                         ensure!(
                             status.is_none_or(|status| status.phase != LanguageServerPhase::Failed),
                             "rust-analyzer stopped after opening {}",

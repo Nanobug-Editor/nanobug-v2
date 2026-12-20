@@ -134,6 +134,86 @@ fn same_image_path_in_two_openings_keeps_independent_policies() {
     });
 }
 
+/// A declaration alone must not replace text in any other view, even during installation.
+#[test]
+fn preview_registration_is_scoped_before_the_first_editor_request() {
+    use nanobug_plugin_sdk::view::ViewContext;
+    let temp = tempfile::tempdir().unwrap();
+    let archive = temp.path().join("analysis.zip");
+    bundle_guest(&archive, VIEW_MANIFEST, "true",
+        r#"{"file_preview":{"kind":"surface","version":1}}"#, false);
+    let editor = session(&temp.path().join("profile"), false);
+    let namespace = install(&editor, archive, "1.0.0");
+    let owner = key(&namespace, 1);
+    let mut workspace = project(temp.path(), 1);
+    workspace.document = Some(image(&workspace.root, "table.csv", 1));
+    editor.projects(Some(1), vec![workspace]);
+    let view = wait(&editor, |v| v.preview_providers.contains_key(&owner));
+    let provider = &view.preview_providers[&owner];
+    let path = Path::new("table.csv");
+    assert!(!editor.can_preview_file(path).unwrap());
+    assert!(view.file_previews.is_empty());
+    assert!(provider.accepts_view(ViewContext::Diff, path));
+    assert!(!provider.accepts_view(ViewContext::Merge, path));
+    assert!(provider.connect_for(ViewContext::Editor, path).is_err());
+    assert!(provider.connect().is_err());
+}
+
+const VIEW_MANIFEST: &str = r#"
+name = 'Analysis'
+id = 'analysis'
+version = '1.0.0'
+permissions = ['read_document']
+[engines]
+nanobug = '^0.1.1'
+[[modules]]
+id = 'workspace'
+wasm = 'main.wasm'
+provides = ['preview']
+document_extensions = ['csv']
+[modules.view]
+contexts = ['diff']
+capabilities = ['compare_text', 'split', 'replace_text', 'custom_scroll']
+"#;
+
+#[test]
+#[ignore = "build the release wasm32-unknown-unknown view-preview SDK example first"]
+fn negotiated_surface_grant_crosses_the_installed_wasm_worker() {
+    use nanobug_plugin_sdk::{preview::Update, view::ViewContext};
+    let temp = tempfile::tempdir().unwrap();
+    let archive = temp.path().join("analysis.zip");
+    let wasm = fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/wasm32-unknown-unknown/release/examples/view_preview.wasm")).unwrap();
+    let mut zip = ZipWriter::new(File::create(&archive).unwrap());
+    for (name, bytes) in [("nanobug-plugin.toml", VIEW_MANIFEST.as_bytes()), ("main.wasm", &wasm)] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let owner = key(&install(&editor, archive, "1.0.0"), 1);
+    editor.projects(Some(1), vec![project(temp.path(), 1)]);
+    let view = wait(&editor, |v| v.preview_providers.contains_key(&owner));
+    let provider = &view.preview_providers[&owner];
+    let mut client = provider.connect_for(ViewContext::Diff, Path::new("table.csv")).unwrap();
+    let mut update = Update {
+        viewport: [300., 100.], dpi: 1., now: 1., locale: "en".into(),
+        extension: "csv".into(), embedded: true, events: vec![],
+        state: String::new(), retained: None, source_len: None,
+    };
+    let (frame, pixels) = client.update(update.clone(), Some(b"1,2\n")).unwrap();
+    assert_eq!(frame.hint, "diff");
+    assert_eq!(frame.state, "4");
+    assert_eq!(pixels, [vec![64, 100, 120, 255]]);
+    update.retained = Some(frame.texture);
+    update.state = frame.state;
+    let (next, pixels) = client.update(update.clone(), None).unwrap();
+    assert_eq!(next.state, "4");
+    assert!(pixels.is_empty());
+    update.extension = "txt".into();
+    assert!(client.update(update, None).is_err());
+}
+
 #[test]
 #[ignore = "requires NANOBUG_IMAGE_PLUGIN_ZIP pointing to a built Image release package"]
 fn release_image_plugin_publishes_policy_through_normal_installation() {

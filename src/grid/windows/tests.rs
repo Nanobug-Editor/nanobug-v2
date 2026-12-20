@@ -51,7 +51,7 @@ fn manager_move_retargets_editor_and_edit_invalidates_transfer_undo() {
     manager.key("s", None).unwrap();
     manager.key("x", None).unwrap();
     select(&mut manager, &destination);
-    let (changes, _) = manager.transfer("v", &root, &editor.dirty_paths());
+    let (changes, _, _) = manager.transfer("v", &root, &editor.dirty_paths(), None);
     assert!(!changes.is_empty());
     assert!(editor.apply_path_changes(&changes));
     let moved = destination.join("source.txt");
@@ -62,7 +62,7 @@ fn manager_move_retargets_editor_and_edit_invalidates_transfer_undo() {
     let edit = editor.edit(|vim, register| vim.text("i!", register));
     assert_eq!(edit.changed_path.as_deref(), Some(moved.as_path()));
     manager.invalidate_history(edit.changed_path.as_deref().unwrap());
-    let (changes, _) = manager.transfer("u", &root, &editor.dirty_paths());
+    let (changes, _, _) = manager.transfer("u", &root, &editor.dirty_paths(), None);
     assert!(changes.is_empty());
     assert!(moved.exists());
     assert!(!source.exists());
@@ -85,7 +85,7 @@ fn unsaved_editor_buffers_guard_manager_transfers() {
     manager.key("c", None).unwrap();
     editor.edit(|vim, register| vim.text("i!", register));
     select(&mut manager, &destination);
-    let (changes, _) = manager.transfer("v", &root, &editor.dirty_paths());
+    let (changes, _, _) = manager.transfer("v", &root, &editor.dirty_paths(), None);
     assert!(changes.is_empty());
     assert!(!destination.join("source.txt").exists());
     assert_eq!(editor.vim().doc.text, "!saved");

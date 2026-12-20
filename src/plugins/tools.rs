@@ -126,20 +126,35 @@ pub(super) fn execute_input(run: Run, input: Option<String>) -> Result<Value> {
 /// Capture a negotiated native panel result without changing stdin, stderr or process limits.
 pub(super) fn execute_input_bounded(run: Run, input: Option<String>, output_limit: usize) -> Result<Value> {
     ensure!(output_limit <= 8 * 1024 * 1024, "Native tool output allowance exceeds 8 MiB");
-    execute_captured(run,input,output_limit,None)
+    execute_captured(run,input,output_limit,None,None)
 }
 
-/// Host-only capture budget; source bodies must be removed before a reply enters the plugin runtime.
-pub(super) fn execute_comparison(run: Run, input: String, cancel: &crate::comparison_service::Cancellation) -> Result<Value> {
-    execute_captured(run,Some(input), 256 * 1024 * 1024,Some(cancel))
+pub(super) struct ComparisonContext<'a> {
+    pub extensions: &'a str,
+    pub version: Option<&'a str>,
+    pub speculative: bool,
 }
 
-fn execute_captured(run: Run, input: Option<String>, output_limit: usize, cancel: Option<&crate::comparison_service::Cancellation>) -> Result<Value> {
+/// Host-only capture budget. Source bodies must be removed before a reply enters the plugin runtime.
+pub(super) fn execute_comparison(run: Run, input: String, cancel: &crate::comparison_service::Cancellation, context: ComparisonContext<'_>) -> Result<Value> {
+    execute_captured(run,Some(input), 256 * 1024 * 1024,Some(cancel),Some(context))
+}
+
+fn execute_captured(run: Run, input: Option<String>, output_limit: usize, cancel: Option<&crate::comparison_service::Cancellation>, context: Option<ComparisonContext<'_>>) -> Result<Value> {
     check_run(&run)?;
     ensure!(!cancel.is_some_and(|c| c.cancelled()), "Comparison capture cancelled");
     ensure!(input.as_ref().is_none_or(|text| text.len() <= 256 * 1024), "Native tool input exceeds 256 KiB");
     let operation = receipt::Operation::start(&run.profile, &run.namespace, &run.tool)?;
     let mut command = command(&run.executable, &run.project);
+    let comparison = context.is_some();
+    if let Some(context) = context {
+        use nanobug_plugin_sdk::comparison::{IF_VERSION_ENV, PREVIEW_EXTENSIONS_ENV, SPECULATIVE_ENV, TEXT_FRAME_ENV};
+        command.env(TEXT_FRAME_ENV, "1");
+        command.env(PREVIEW_EXTENSIONS_ENV, context.extensions);
+        command.env_remove(IF_VERSION_ENV).env_remove(SPECULATIVE_ENV);
+        if let Some(version) = context.version { command.env(IF_VERSION_ENV, version); }
+        if context.speculative { command.env(SPECULATIVE_ENV, "1"); }
+    }
     command.args(&run.args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::piped());
     let mut child = if run.closed.load(Ordering::Acquire) {
         operation.not_started()?;
@@ -183,12 +198,21 @@ fn execute_captured(run: Run, input: Option<String>, output_limit: usize, cancel
     }
     let errors = errors.recv_timeout(Duration::from_secs(1)).ok().and_then(Result::ok);
     let errors_truncated = errors.as_ref().is_none_or(|data| data.len() > OUTPUT_LIMIT);
-    Ok(json!({
+    let truncated = output.as_ref().is_none_or(|data| data.truncated) || errors_truncated;
+    // Adopt large UTF-8 captures directly. Serializing them through json! duplicates both sides.
+    let stdout = match output.map(|data| String::from_utf8(data.bytes)) {
+        Some(Ok(text)) => text,
+        Some(Err(error)) if comparison => return Err(error).context("Comparison output is not UTF-8"),
+        Some(Err(error)) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        None => String::new(),
+    };
+    let mut reply = json!({
         "operation": operation.id(), "state": "exited", "code": status.code(),
-        "stdout": output.as_ref().map(|data| String::from_utf8_lossy(&data.bytes)).unwrap_or_default(),
         "stderr": errors.as_ref().map(|data| String::from_utf8_lossy(&data[..data.len().min(OUTPUT_LIMIT)])).unwrap_or_default(),
-        "truncated": output.as_ref().is_none_or(|data| data.truncated) || errors_truncated,
-    }))
+        "truncated": truncated,
+    });
+    reply["stdout"] = Value::String(stdout);
+    Ok(reply)
 }
 
 fn check_run(run: &Run) -> Result<()> {
@@ -346,7 +370,7 @@ struct Captured {
 fn capture(mut source: impl Read, limit: usize) -> std::io::Result<Captured> {
     let mut bytes = Vec::new();
     let mut truncated = false;
-    let mut block = [0; 8192];
+    let mut block = vec![0; 64 * 1024];
     loop {
         let count = source.read(&mut block)?;
         if count == 0 {
@@ -387,12 +411,21 @@ fn collect<T: Send + 'static>(
                     .and_then(Result::ok),
             ));
         }
-        if Instant::now() >= deadline || run.closed.load(Ordering::Acquire) || cancel.is_some_and(|c| c.cancelled()) {
+        if cancel.is_some_and(|c| c.cancelled()) {
+            // A superseded preview has a known end. Close its child group and finalize
+            // the receipt instead of leaving a pending operation in the user profile.
+            process.group.take();
+            let _ = process.child.kill();
+            on_exit(process.child.wait()?)?;
+            anyhow::bail!("Comparison capture cancelled");
+        }
+        if Instant::now() >= deadline || run.closed.load(Ordering::Acquire) {
             anyhow::bail!(
                 "Native tool did not finish before the project closed or deadline expired"
             );
         }
-        std::thread::sleep(Duration::from_millis(20));
+        // Cancellable foreground previews should not pay another full supervisor tick at exit.
+        std::thread::sleep(Duration::from_millis(if cancel.is_some() { 4 } else { 20 }));
     }
 }
 

@@ -179,7 +179,7 @@ impl Workspace {
 
     /// Request animation frames only for visible surface panes whose controls or frames are moving.
     pub(in crate::grid::workspace) fn file_surfaces_animating(&self) -> bool {
-        if self.file_picker.is_some() || self.help.is_open() || self.plugin_popup_area().is_some() {
+        if self.file_picker.is_some() || self.help.is_open() || self.plugins.open {
             return false;
         }
         let Some(project) = self.projects.active_project() else {

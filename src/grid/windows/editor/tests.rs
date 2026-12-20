@@ -205,6 +205,35 @@ fn ex_highlight_overlays_retained_language_plugin_spans() -> Result<(), String> 
     Ok(())
 }
 
+/// A bound peer follows the requested row even when its previous animation is still in flight.
+#[test]
+fn scrollbind_retargets_in_flight_and_remembers_clipped_rows() {
+    use nanobug::animation::scroll::ScrollInput;
+
+    let mut peer = EditorWindow::new(Document::new(&"line\n".repeat(120)));
+    peer.edit(|vim, register| vim.execute_ex_line("setlocal scrollbind", register));
+    let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+    let area = Rect {
+        w: 48,
+        h: 40,
+        ..Rect::default()
+    };
+    peer.scrollbind_rows(area, &spacing, 21, None, 0.);
+    assert_eq!(peer.scrollbind_target(), Some(21));
+    peer.scrollbind_rows(area, &spacing, 0, Some(14), 0.);
+    assert_eq!(peer.scrollbind_target(), Some(14));
+    assert!(peer.buffer().scroll.y().is_active());
+    assert_eq!(peer.buffer().scroll.y().first_cell(), 0);
+
+    for (shift, target) in [(4, 18), (-3, 15), (-20, 0), (3, 0), (5, 3)] {
+        peer.scrollbind_rows(area, &spacing, shift, None, 0.);
+        assert_eq!(peer.scrollbind_target(), Some(target));
+    }
+    peer.track_view(area, false, &spacing, [ScrollInput::Advance; 2], 1.);
+    assert_eq!(peer.buffer().scroll.y().first_cell(), 3);
+    assert_eq!(peer.scrollbind_focus_correction(), 0);
+}
+
 /// Page keys can traverse a Markdown paragraph that spans more than one screen without newlines.
 #[test]
 fn markdown_pages_through_one_wrapped_source_line() {
@@ -259,11 +288,12 @@ fn markdown_gj_gk_use_measured_rows_across_wide_text_and_folds() {
     let mut editor = EditorWindow::new(doc);
     assert!(editor.set_markdown_view_mode(super::MarkdownViewMode::Edit));
     let area = Rect {
-        w: 12,
+        w: 13,
         h: 7,
         ..Rect::default()
     };
     let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+    assert_eq!(editor.gutter_area(area).x, EditorWindow::body(area).x);
     assert_eq!(editor.text_area(area).w, 6);
     let input = |editor: &mut EditorWindow, keys: &[&'static str], offset| {
         for key in keys {
@@ -395,7 +425,7 @@ fn markdown_gj_keeps_visual_operators_and_replay_on_wrapped_rows() {
     let mut editor = EditorWindow::new(doc);
     assert!(editor.set_markdown_view_mode(super::MarkdownViewMode::Edit));
     let area = Rect {
-        w: 12,
+        w: 13,
         h: 10,
         ..Rect::default()
     };
@@ -431,7 +461,7 @@ fn markdown_g_row_edges_and_middle_follow_measured_wrapping() {
     let mut editor = EditorWindow::new(doc);
     assert!(editor.set_markdown_view_mode(super::MarkdownViewMode::Edit));
     let area = Rect {
-        w: 12,
+        w: 13,
         h: 7,
         ..Rect::default()
     };
@@ -589,6 +619,7 @@ fn gutter_counts_visible_steps_from_the_absolute_caret_line() {
         }
         frame.right_aligned_icon(2, 1, super::view::FOLD_ARROW.clone(), 56);
         frame.text(1, 4, "~", MUTED, 1);
+        frame.pad_grid_edges();
         frame
     };
 
@@ -629,7 +660,7 @@ fn markdown_source_wraps_retained_text_at_grapheme_boundaries() {
     assert!(editor.set_markdown_view_mode(super::MarkdownViewMode::Edit));
     let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 6.4);
     let area = Rect {
-        w: 12,
+        w: 13,
         h: 5,
         ..Rect::default()
     };
@@ -650,6 +681,9 @@ fn markdown_source_wraps_retained_text_at_grapheme_boundaries() {
     expected_numbers.tint(1, 0, 4, CURRENT);
     expected_numbers.text(0, 2, " 1", MUTED, 2);
     expected_numbers.text(1, 3, "~", MUTED, 1);
+    expected_numbers.pad_grid_edges();
+    assert_eq!(numbers.cell_paint_at(1, 0).background, CURRENT);
+    assert_eq!(numbers.cell_paint_at(1, 5).background, CURRENT);
     assert!(numbers == expected_numbers);
 
     let width = body.w + super::TEXT_OVERSCAN;
@@ -712,7 +746,7 @@ fn markdown_list_continuations_share_the_body_column() {
     let mut editor = EditorWindow::new(doc);
     assert!(editor.set_markdown_view_mode(super::MarkdownViewMode::Edit));
     let area = Rect {
-        w: 16,
+        w: 17,
         h: 7,
         ..Rect::default()
     };
@@ -951,7 +985,7 @@ fn fold_clicks_preserve_the_caret_and_open_one_layer() {
         let y = body.y as f32 + 1.5 - top;
         let text_x = body.x as f32 + header_width - left;
         for x in [
-            body.x as f32 - 2.5,
+            body.x as f32 - 3.0,
             body.x as f32 - 0.5,
             text_x - 0.5,
             text_x + 0.5,
@@ -960,7 +994,7 @@ fn fold_clicks_preserve_the_caret_and_open_one_layer() {
         ] {
             assert!(!editor.open_fold_at_position(metrics.at(x, y), area, metrics, &spacing));
         }
-        let x = dot.map_or(body.x as f32 - 1.5, |dot| text_x + 1.5 + dot as f32);
+        let x = dot.map_or(body.x as f32 - 2.0, |dot| text_x + 1.5 + dot as f32);
         let target = metrics.at(x, y);
         assert_eq!(editor.vim().doc.folded_end_row(1), Some(5));
         editor.press(target, area, metrics, &spacing);
@@ -1458,7 +1492,7 @@ fn native_z_scroll_places_measured_columns_and_limits_rendered_rows() {
     ));
     let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
     let area = Rect {
-        w: 18,
+        w: 19,
         h: 6,
         ..Rect::default()
     };

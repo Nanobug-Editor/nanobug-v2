@@ -2,6 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use gpui::RenderImage;
 use nanobug::plugins::preview::{SurfaceClient, SurfaceProvider};
+use nanobug::view::ViewContext;
 use nanobug_plugin_sdk::preview::{Frame, MAX_SOURCE, Update};
 use std::{
     io::Read,
@@ -20,6 +21,7 @@ pub(in crate::grid) type Lease = Arc<Mutex<Option<SurfaceClient>>>;
 #[derive(Clone)]
 pub(super) struct Source {
     pub path: PathBuf,
+    pub context: ViewContext,
     pub snapshot: Option<Arc<Vec<u8>>>,
     /// A split may start before its sibling finishes loading. Only one worker receives the source.
     client: Arc<Mutex<std::sync::Weak<Mutex<Option<SurfaceClient>>>>>,
@@ -29,6 +31,7 @@ impl Source {
     pub fn file(path: PathBuf) -> Self {
         Self {
             path,
+            context: ViewContext::Editor,
             snapshot: None,
             client: Default::default(),
         }
@@ -72,8 +75,9 @@ impl Source {
     ) -> Result<Presentation> {
         let mut guard = lease.lock().unwrap_or_else(|e| e.into_inner());
         let data = if guard.is_none() {
+            let client = provider.connect_for(self.context, &self.path)?;
             let bytes = self.read()?;
-            *guard = Some(provider.connect()?);
+            *guard = Some(client);
             Some(bytes)
         } else {
             None

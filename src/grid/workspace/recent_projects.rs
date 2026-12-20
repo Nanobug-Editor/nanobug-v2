@@ -2,10 +2,22 @@
 
 use nanobug::app_data;
 use std::{
+    collections::HashSet,
     fs,
     io::{BufReader, ErrorKind, Write},
     path::{Path, PathBuf},
 };
+
+/// Only dim directories known to be gone or replaced by a file.
+pub(super) fn missing_project_roots(roots: Vec<PathBuf>) -> HashSet<PathBuf> {
+    roots
+        .into_iter()
+        .filter(|root| match root.metadata() {
+            Ok(info) => !info.is_dir(),
+            Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+        })
+        .collect()
+}
 
 /// Opened project roots in newest-first order, with an optional backing file.
 pub(super) struct RecentProjects {
@@ -147,6 +159,22 @@ fn promote(roots: &mut Vec<PathBuf>, opened: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_and_replaced_directories_are_checked_again_on_reopen() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gone = dir.path().join("removed");
+        let file = dir.path().join("file");
+        fs::write(&file, "")?;
+        let roots = vec![dir.path().to_path_buf(), gone.clone(), file.clone()];
+        assert_eq!(
+            missing_project_roots(roots.clone()),
+            HashSet::from([gone.clone(), file.clone()])
+        );
+        fs::create_dir(gone)?;
+        assert_eq!(missing_project_roots(roots), HashSet::from([file]));
+        Ok(())
+    }
 
     /// Successive opens promote projects and deduplicate their history entries.
     #[test]

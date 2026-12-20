@@ -1,4 +1,4 @@
-//! Settings dialog with a capability tree, typed form controls and a session-wide draft.
+//! Settings panes with a category tree, typed form controls and a shared draft.
 
 use crate::ui::components::grid_view::GridView;
 
@@ -298,6 +298,7 @@ pub(in crate::grid) struct Settings {
     /// 最近一次成功的显式检查结果，与错误颜色分开呈现。
     notice: String,
     pub(in crate::grid) composition: Composition,
+    split: view::Split,
     tree_scroll: GridView,
     form_scroll: GridView,
     selector_scroll: GridView,
@@ -306,6 +307,7 @@ pub(in crate::grid) struct Settings {
     wheel_remainder: [f32; 4],
     reveal: bool,
     panels: [Entity<Panel>; 7],
+    form_chrome: Entity<Panel>,
     controls: crate::ui::update::ControlPublication<controls::Controls>,
 }
 
@@ -351,6 +353,7 @@ impl Settings {
             error: String::new(),
             notice: String::new(),
             composition: Composition::default(),
+            split: view::Split::default(),
             tree_scroll: GridView::default(),
             form_scroll: GridView::default(),
             selector_scroll: GridView::default(),
@@ -358,6 +361,7 @@ impl Settings {
             wheel_remainder: [0.; 4],
             reveal: true,
             panels: std::array::from_fn(|_| cx.new(|_| Panel::new(metrics))),
+            form_chrome: cx.new(|_| Panel::new(metrics)),
             controls:Default::default(),
         }
     }
@@ -387,6 +391,10 @@ impl Settings {
                 .filter_map(|(i, n)| n.parent.is_none().then_some(i)),
         );
         self.visible = Node::visible_tree(&self.nodes, &self.expanded);
+    }
+
+    pub(in crate::grid) fn has_draft(&self) -> bool {
+        self.editor.is_some() || self.forms.iter().any(|form| form.dirty().count > 0)
     }
 
     /// Gather writes across every visited page or only the currently displayed one for Apply.

@@ -68,6 +68,7 @@ pub(super) fn expose(
         let end = clip.start + before - SEPARATOR_COLUMNS;
         segments.push(caption(
             entry,
+            spacing,
             clip.start..end,
             end as isize - entry.width(spacing) as isize,
         ));
@@ -81,6 +82,7 @@ pub(super) fn expose(
         ));
         segments.push(caption(
             &entries[visible.end],
+            spacing,
             start + SEPARATOR_COLUMNS..start + after,
             (start + SEPARATOR_COLUMNS) as isize,
         ));
@@ -89,7 +91,7 @@ pub(super) fn expose(
 }
 
 /// Retain all of `entry` at signed column `origin`, exposing only `columns`.
-fn caption(entry: &Entry, columns: Range<usize>, origin: isize) -> Segment {
+fn caption(entry: &Entry, spacing: &TextSpacing, columns: Range<usize>, origin: isize) -> Segment {
     let mut label = entry.label.clone();
     if entry.modified {
         label.push_str(MODIFIED);
@@ -105,6 +107,7 @@ fn caption(entry: &Entry, columns: Range<usize>, origin: isize) -> Segment {
         origin: origin * UNITS_PER_COLUMN as isize,
         animated_origin: None,
         partial: true,
+        close_column: entry.close.then(|| entry.width(spacing) - 1),
     }
 }
 
@@ -121,5 +124,6 @@ fn divider(columns: Range<usize>, id: u64) -> Segment {
         separator_after: Some(id),
         animated_origin: None,
         partial: false,
+        close_column: None,
     }
 }

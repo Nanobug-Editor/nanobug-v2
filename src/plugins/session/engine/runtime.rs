@@ -428,6 +428,13 @@ impl Engine {
             self.lifecycle.runtimes.get(&owner.namespace)
                 .is_some_and(|runtime|runtime.generation==*generation && runtime.worker.is_some())
         });
+        self.comparison_previews.retain(|owner, generation| {
+            self.lifecycle.wanted.contains_key(owner)
+                && self.lifecycle.runtimes.get(&owner.namespace)
+                    .is_some_and(|runtime| runtime.generation == generation && runtime.worker.is_some())
+                && self.projects.get(&owner.instance.project)
+                    .is_some_and(|project| self.trust.decision(&project.root) == Some(true))
+        });
         let before=self.view.document_bindings.len()+self.view.comparison_bindings.len();
         self.view.document_bindings.retain(|_,binding|self.lifecycle.wanted.contains_key(&binding.owner) && self.lifecycle.runtimes.get(&binding.owner.namespace).is_some_and(|runtime|runtime.generation==binding.generation && runtime.worker.is_some()));
         self.view.comparison_bindings.retain(|_,binding|self.lifecycle.wanted.contains_key(&binding.owner) && self.lifecycle.runtimes.get(&binding.owner.namespace).is_some_and(|runtime|runtime.generation==binding.generation && runtime.worker.is_some()));

@@ -118,15 +118,19 @@ pub(super) enum CloseTarget {
     /// Close the selected tab after removing its last file title from the saved session.
     LastEditorTitle(u64),
     /// Close a selection of file labels relative to this retained buffer identity.
-    BufferRange(u64, BufferRange),
+    BufferRange(PaneId, u64, BufferRange),
     /// The selected tab, including start pages.
     Tab,
+    /// Drain all project sessions and return to a single fresh start page.
+    AllProjects,
     /// The native window and all its projects.
     Quit,
     /// Close every project and return the Ex command's process exit status.
     QuitWithCode(i32),
     /// Close every project and restart the executable when approved.
     Restart,
+    /// Hand off a verified package only if this specific close is approved.
+    Update,
 }
 
 impl CloseTarget {
@@ -138,7 +142,7 @@ impl CloseTarget {
     /// Whether closing the target ends a project lifetime and must drain plugins.
     pub(super) fn closes_project(self) -> bool {
         self.closes_selected_tab()
-            || matches!(self, Self::Quit | Self::QuitWithCode(_) | Self::Restart)
+            || matches!(self, Self::AllProjects | Self::Quit | Self::QuitWithCode(_) | Self::Restart | Self::Update)
     }
 }
 
@@ -246,7 +250,7 @@ impl EditorClose {
         let others = projects.indexed().filter(|(tab, _)| {
             matches!(
                 target,
-                CloseTarget::Quit | CloseTarget::QuitWithCode(_) | CloseTarget::Restart
+                CloseTarget::AllProjects | CloseTarget::Quit | CloseTarget::QuitWithCode(_) | CloseTarget::Restart | CloseTarget::Update
             ) && *tab != projects.selected
         });
         let mut pending = VecDeque::new();
@@ -287,14 +291,14 @@ impl EditorClose {
                         pending.push_back(PendingBuffer::pane(tab, pane, index));
                     }
                 }
-                CloseTarget::BufferRange(reference, range) => {
-                    let editor = &project.editor;
+                CloseTarget::BufferRange(pane, reference, range) => {
+                    let editor = project.editor_by_id(pane)?;
                     pending.extend(range.indices(editor, reference).filter_map(|index| {
                         editor.buffers()[index]
                             .vim
                             .doc
                             .modified()
-                            .then_some(PendingBuffer::pane(tab, active_pane, index))
+                            .then_some(PendingBuffer::pane(tab, pane, index))
                     }));
                 }
                 CloseTarget::Editor => queue_dirty(&mut pending, tab, active_pane, &project.editor),
@@ -321,9 +325,10 @@ impl EditorClose {
                     }
                 }
                 CloseTarget::Tab
+                | CloseTarget::AllProjects
                 | CloseTarget::Quit
                 | CloseTarget::QuitWithCode(_)
-                | CloseTarget::Restart => {
+                | CloseTarget::Restart | CloseTarget::Update => {
                     queue_dirty(&mut pending, tab, active_pane, &project.editor);
                     for (pane, editor) in project.editors().filter(|(id, _)| *id != active_pane) {
                         queue_dirty(&mut pending, tab, pane, editor);
@@ -546,7 +551,8 @@ impl Workspace {
             return;
         };
         let last = editor.buffers().len() == 1;
-        if editor.remove_buffer_tab(id, now) {
+        project.remember_closed_tab(pane, id);
+        if project.editor_by_id_mut(pane).unwrap().remove_buffer_tab(id, now) {
             if pane == active {
                 self.last_cursor_space = None;
             }

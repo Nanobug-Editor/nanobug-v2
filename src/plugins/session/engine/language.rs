@@ -381,6 +381,14 @@ impl Engine {
                 && doc.text.is_char_boundary(range.start)
                 && doc.text.is_char_boundary(range.end)
         };
+        let policy = crate::view::ViewPolicy(crate::view::ViewContext::Editor);
+        let request = self.lifecycle.wanted[key].view.as_ref();
+        if !policy.permits(crate::view::ViewCapability::SyntaxHighlight, request) {
+            features.highlights.clear();
+        }
+        if !policy.permits(crate::view::ViewCapability::Folding, request) {
+            features.folds.clear();
+        }
         validate_highlights(&mut features.highlights, &doc.text);
         features.folds.truncate(2048);
         features.folds.retain(|range| valid(*range));

@@ -9,30 +9,11 @@ use crate::{
         theme::{ACCENT, MUTED, SELECTION, TEXT},
     },
 };
-use std::ops::Range;
-
-fn rule(
-    frame: &mut Frame,
-    y: usize,
-    columns: Range<usize>,
-    spacing: &crate::ui::text::TextSpacing,
-) {
-    if !columns.is_empty() {
-        frame.label(
-            y,
-            columns.clone(),
-            &"─".repeat(columns.len()),
-            MUTED,
-            spacing,
-        );
-    }
-}
 
 impl ManagerView<'_> {
     fn list_actions(&self, layout: &ListLayout) -> Vec<ButtonSlot<BrowserAction>> {
-        let list = layout.list;
-        let y = list.y + list.h.saturating_sub(2);
-        let available = list.w.saturating_sub(4);
+        let area = layout.action_area();
+        let available = area.w;
         let mut zip = BrowserAction::Zip.shortcut();
         let mut commands = BrowserAction::Commands.shortcut();
         let width = |s: &GridShortcut<'_>| s.columns(self.spacing);
@@ -48,8 +29,8 @@ impl ManagerView<'_> {
             (BrowserAction::Zip, zip),
         ])
         .trailing(
-            list.x + 2..list.x + list.w.saturating_sub(2),
-            y..y + 1,
+            area.x..area.x + area.w,
+            area.y..area.y + area.h,
             1,
             self.spacing,
         )
@@ -61,16 +42,26 @@ impl ManagerView<'_> {
         layout: &ListLayout,
         rows: &VisibleRows<'_>,
     ) {
+        let area = layout.action_area();
+        // In a short pane keep the buttons and omit only the separator.
+        if area.y > layout.entries.y + layout.entries.h {
+            frame.label(
+                area.y - 1,
+                area.x..area.x + area.w,
+                &"─".repeat(area.w),
+                MUTED,
+                self.spacing,
+            );
+        }
+        if self.manager.prompt.is_some() {
+            layout
+                .prompt_actions(self.spacing)
+                .draw_buttons(frame, area.y, self.spacing);
+            return;
+        }
         let buttons = self.list_actions(layout);
         let Some(first) = buttons.first() else { return };
-        let left = layout.list.x + 2;
-        let right = layout.list.x + layout.list.w.saturating_sub(2);
-        rule(
-            frame,
-            first.row.saturating_sub(1),
-            left..right,
-            self.spacing,
-        );
+        let left = area.x;
         let count = (0..rows.len())
             .filter(|&i| rows[i].package.is_some())
             .count();
@@ -267,7 +258,11 @@ impl ManagerView<'_> {
         let review = self.reading_review();
         let focused = self.manager.detail.is_some() || review;
         if !review && (!layout.compact || !focused) && layout.list.contains(x, y) {
+            if layout.filter.bounds().contains(x, y) {
+                return Some(BrowserHit::Filter);
+            }
             if layout.pinned
+                && self.manager.prompt.is_none()
                 && let Some(action) = GridButtonRow::hit_at(&self.list_actions(&layout), x, y)
             {
                 return Some(BrowserHit::Action(action));

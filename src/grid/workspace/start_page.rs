@@ -1,6 +1,6 @@
 //! Route the launcher and recent-project picker to workspace actions.
 
-use super::{Workspace, editor_close::CloseTarget};
+use super::{Workspace, editor_close::CloseTarget, recent_projects::missing_project_roots};
 use crate::grid::{
     render::{GridLayer, Rect},
     windows::{
@@ -29,6 +29,33 @@ pub(super) struct StartPreview {
 }
 
 impl Workspace {
+    /// Reuse the launcher picker without leaving a new start page behind on Escape.
+    pub(super) fn open_recent_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker_operation_pending() {
+            return;
+        }
+        if self.projects.start().is_none() {
+            let index = self.projects.add_start();
+            self.select_tab(index, window, cx);
+            self.projects.start_mut().unwrap().temporary_picker = true;
+        }
+        self.start_action(StartAction::Projects, window, cx);
+    }
+
+    /// Both Escape and closing the last pane return to the surface that opened the picker.
+    fn close_project_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let other_tabs = self.projects.len() > 1;
+        let page = self.projects.start_mut().expect("visible project picker");
+        if page.temporary_picker && other_tabs {
+            self.request_close(CloseTarget::Tab, window, cx);
+        } else {
+            page.temporary_picker = false;
+            page.picker = None;
+            page.status.clear();
+        }
+        self.sync(window, cx);
+    }
+
     /// Open a fresh start tab in `window` and display it through `cx`.
     pub(super) fn open_start_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.projects.add_start();
@@ -123,8 +150,34 @@ impl Workspace {
         layers
     }
 
+    /// Check the full list once on entry. Leaving the picker cancels delivery.
+    fn sync_recent_paths(&mut self, cx: &mut Context<Self>) {
+        let Some(picker) = self.projects.start().and_then(|page| page.picker.as_ref()) else {
+            self.start_path_check = None;
+            return;
+        };
+        if self.start_path_check.is_some() {
+            return;
+        }
+        let roots = picker.roots();
+        let scan = cx
+            .background_executor()
+            .spawn(async move { missing_project_roots(roots) });
+        self.start_path_check = Some(cx.spawn(async move |view, cx| {
+            let missing = scan.await;
+            let _ = view.update(cx, |ws, cx| {
+                if let Some(picker) = ws.projects.start_mut().and_then(|p| p.picker.as_mut()) {
+                    picker.set_missing(missing);
+                    ws.refresh_start_page(cx);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
     /// Scan the visible selection off the UI thread, replacing stale preview requests.
     pub(super) fn sync_start_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_recent_paths(cx);
         let selected = self
             .projects
             .start()
@@ -236,7 +289,10 @@ impl Workspace {
                     root: root.to_path_buf(),
                 });
             }
-            ProjectPickerAction::Close => page.picker = None,
+            ProjectPickerAction::Close => {
+                self.close_project_picker(window, cx);
+                return true;
+            }
             ProjectPickerAction::Text => return false,
             ProjectPickerAction::Ignore => return true,
         }
@@ -341,8 +397,8 @@ impl Workspace {
         let metrics = StartPage::content_metrics(self.metrics);
         match picker.close_title_at(layout, position, metrics, &self.spacing) {
             ProjectPickerAction::Close => {
-                page.picker = None;
-                page.status.clear();
+                self.close_project_picker(window, cx);
+                return true;
             }
             ProjectPickerAction::Update => {}
             _ => return false,

@@ -8,6 +8,7 @@ use super::{
     session::{Options, View},
 };
 use nanobug_plugin_sdk::Permission;
+use crate::view::{ViewContext, ViewPolicy};
 use std::path::Path;
 
 /// Associate declared extensions with read-only buffers, including disabled providers.
@@ -21,7 +22,9 @@ pub fn bind_extensions(installed: &[Installed]) {
             .iter()
             .flat_map(|package| &package.release.manifest.modules)
             .filter(|module| module.provides.contains(&Provider::Preview))
-            .flat_map(|module| module.document_extensions.iter().cloned()),
+            .flat_map(|module| module.document_extensions.iter().filter(move |extension| {
+                ViewPolicy(ViewContext::Editor).accepts_surface(extension, module.view.as_ref())
+            }).cloned()),
     );
 }
 
@@ -47,6 +50,9 @@ pub fn supports_file_preview(
                     && module.provides.contains(&Provider::Preview)
                     && !module.document_extensions.is_empty()
                     && module.accepts_document(Some(path))
+                    && path.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
+                        ViewPolicy(ViewContext::Editor).accepts_surface(ext, module.view.as_ref())
+                    })
             })
     })
 }
@@ -122,6 +128,50 @@ mod tests {
         let mut record = installed();
         record.release.manifest.engines.nanobug = ">=99.0.0".parse().unwrap();
         assert!(!available(record));
+    }
+
+    #[test]
+    fn comparison_opt_in_is_scoped_to_its_exact_view_and_features() -> anyhow::Result<()> {
+        use crate::view::ViewContext::*;
+        let directory = tempfile::tempdir()?;
+        let mut record = installed();
+        let module = &mut record.release.manifest.modules[0];
+        module.document_extensions.insert("csv".into());
+        module.view = Some(serde_json::from_value(json!({
+            "contexts": ["diff"], "capabilities": ["compare_text", "split", "custom_scroll"]
+        }))?);
+        let csv = Path::new("report.CSV");
+        assert!(!supports_file_preview(std::slice::from_ref(&record), &HostCompatibility::current(false), csv));
+        let provider = SurfaceProvider {
+            store: Options::take(&mut vec![], directory.path())?.store()?,
+            release: Arc::new(record.release),
+            module: "preview".into(),
+            generation: 1,
+        };
+        assert!(provider.accepts_view(Diff, csv));
+        assert!(!provider.accepts_view(Merge, csv));
+        assert!(!provider.accepts_view(Editor, csv));
+        assert!(!provider.accepts_view(Embedded, csv));
+        assert!(!provider.accepts_view(Diff, Path::new("picture.png")));
+        assert_eq!(provider.snapshot_extensions().collect::<Vec<_>>(), ["csv"]);
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_preview_cannot_claim_text_comparisons() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut record = installed();
+        record.release.manifest.modules[0].document_extensions.insert("csv".into());
+        let provider = SurfaceProvider {
+            store: Options::take(&mut vec![], directory.path())?.store()?,
+            release: Arc::new(record.release),
+            module: "preview".into(),
+            generation: 1,
+        };
+        assert!(provider.accepts_snapshot(Path::new("report.csv")));
+        assert!(provider.snapshot_extensions().any(|ext| ext == "png"));
+        assert!(!provider.snapshot_extensions().any(|ext| ext == "csv"));
+        Ok(())
     }
 
     /// Startup reads the chosen profile, while an initialized empty view and pause stay definitive.

@@ -605,25 +605,21 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
-        let ctrl = key.modifiers.control
-            && !key.modifiers.shift
-            && !key.modifiers.alt
-            && !key.modifiers.platform
-            && !key.modifiers.function;
-        if ctrl
-            && matches!(key.key.as_str(), "e" | "z")
+        use nanobug::shortcuts::editor::completion::*;
+        let chord = crate::ui::keys::chord(key);
+        let ctrl = key.modifiers.control;
+        if matches!(chord.as_ref(), CANCEL | DISMISS)
             && (self.plugins.completion.is_some() || self.plugins.completion_delay.is_some())
         {
             self.dismiss_completion(cx);
             return true;
         }
-        let chord = (ctrl, key.modifiers.modified(), key.key.as_str());
-        let movement = match chord {
-            (true, _, "n") | (false, false, "down") => Some(1),
-            (true, _, "p") | (false, false, "up") => Some(-1),
+        let movement = match chord.as_ref() {
+            NEXT | DOWN => Some(1),
+            PREV | UP => Some(-1),
             _ => None,
         };
-        let accept = matches!(chord, (true, _, "y") | (false, false, "enter" | "tab"));
+        let accept = matches!(chord.as_ref(), CONFIRM | ACCEPT | TAB);
         if (accept || movement.is_some())
             && let Some((count, selected)) = self
                 .completion_menu(window)

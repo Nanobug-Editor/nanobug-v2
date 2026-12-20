@@ -46,6 +46,48 @@ mod highlight_tests {
     };
 
     #[test]
+    fn comparison_folds_survive_provider_and_builtin_refresh() {
+        let mut doc = Document::new("# Title\nfirst\nsecond\nthird\n# End\n");
+        doc.path = Some("example.md".into());
+        doc.set_view_folds(&[(0..3, true)]);
+        let original = doc.hidden_rows().to_vec();
+        assert!(!original.is_empty());
+        let mut buffer = Buffer::with_view(
+            Vim::new(doc.shared_view()),
+            nanobug::view::ViewContext::Diff,
+        );
+        assert!(buffer.vim.doc.hidden_rows().is_empty());
+        buffer.vim.doc.set_view_folds(&[(1..4, true)]);
+        let aligned = buffer.vim.doc.hidden_rows().to_vec();
+        assert_ne!(aligned, original);
+        buffer.set_presentation(Some((
+            Key {
+                namespace: "provider".into(),
+                instance: Instance { project: 1, module: "language".into() },
+            },
+            Arc::new(DocumentPresentation {
+                version: (buffer.vim.doc.opening, buffer.vim.doc.revision),
+                generation: 1,
+                features: DocumentFeatures {
+                    highlights: vec![Highlight {
+                        range: ByteRange { start: 0, end: 1 },
+                        kind: SyntaxKind::Keyword,
+                        modifiers: Default::default(),
+                    }],
+                    folds: vec![ByteRange { start: 0, end: 20 }],
+                    ..DocumentFeatures::default()
+                },
+            }),
+        )));
+        assert_eq!(buffer.highlights().len(), 1);
+        assert_eq!(buffer.vim.doc.hidden_rows(), aligned);
+        buffer.set_presentation(None);
+        buffer.refresh_markdown_folds();
+        assert_eq!(buffer.vim.doc.hidden_rows(), aligned);
+        assert_eq!(doc.hidden_rows(), original);
+    }
+
+    #[test]
     fn typing_keeps_untouched_colors_before_the_parser_replies() {
         let mut buffer = Buffer::new(Document::new("fn\nα\ntrue"));
         let opening = buffer.vim.doc.opening;
@@ -126,8 +168,12 @@ pub(super) struct LineSource<'a>(pub(super) &'a Vim);
 
 /// One open file and its retained viewport, displayed through the single editing area.
 pub(in crate::grid) struct Buffer {
+    /// Local to this viewport, never written through to a shared document.
+    pub(super) policy: nanobug::view::ViewPolicy,
     /// Stable identity retained when the buffer moves between tabs.
     pub(in crate::grid) id: u64,
+    /// Local to this view. Other splits of the same document have their own pin state.
+    pub(super) pinned: bool,
     /// Document and modal state.
     pub(in crate::grid) vim: Vim,
     /// Terminal screen and process when this buffer is backed by a PTY.
@@ -212,7 +258,17 @@ impl Buffer {
 
     /// Open a historical `doc` with the ordinary editor's read-only Vim navigation.
     pub(in crate::grid) fn read_only_document(doc: Document) -> Self {
-        Self::with_vim(Vim::read_only(doc))
+        Self::with_view(Vim::read_only(doc), nanobug::view::ViewContext::Preview)
+    }
+
+    /// An editable comparison source can coexist with a registered viewer for the same path.
+    pub(in crate::grid) fn matches_editor_path(&self, path: &std::path::Path) -> bool {
+        self.vim.doc.path.as_deref() == Some(path)
+            && !(self.policy.is_comparison() && nanobug::document::is_preview_path(path))
+    }
+
+    pub(in crate::grid) fn pinned(&self) -> bool {
+        self.pinned
     }
 
     /// Whether this buffer represents editable text that other panes can display.
@@ -308,7 +364,11 @@ impl Buffer {
             .path
             .clone()
             .filter(|_| self.vim.doc.is_file_surface())
-            .map(super::file_surface::FileSurface::new);
+            .map(|path| {
+                let mut surface = super::file_surface::FileSurface::new(path);
+                surface.set_context(self.policy.0);
+                surface
+            });
     }
 
     /// Start editing `doc` with a fresh Vim state and viewport.
@@ -318,6 +378,10 @@ impl Buffer {
 
     /// Put `vim` in a fresh viewport with a unique buffer identity.
     pub(super) fn with_vim(vim: Vim) -> Self {
+        Self::with_view(vim, nanobug::view::ViewContext::Editor)
+    }
+
+    pub(in crate::grid) fn with_view(vim: Vim, context: nanobug::view::ViewContext) -> Self {
         let vim = if vim.doc.is_file_surface() && !vim.is_read_only() {
             Vim::read_only(vim.doc)
         } else {
@@ -328,9 +392,15 @@ impl Buffer {
             .path
             .clone()
             .filter(|_| vim.doc.is_file_surface())
-            .map(super::file_surface::FileSurface::new);
+            .map(|path| {
+                let mut surface = super::file_surface::FileSurface::new(path);
+                surface.set_context(context);
+                surface
+            });
         let mut buffer = Self {
+            policy: nanobug::view::ViewPolicy(context),
             id: NEXT_BUFFER_ID.fetch_add(1, Ordering::Relaxed),
+            pinned: false,
             vim,
             terminal: None,
             file_surface,
@@ -355,8 +425,29 @@ impl Buffer {
             diagnostic_epoch: 0,
             language_profile: Arc::default(),
         };
-        buffer.refresh_markdown_folds();
+        if buffer.policy.is_comparison() {
+            // A shared view inherits the editor's current folds, but alignment owns these rows.
+            buffer.vim.doc.set_view_folds(&[]);
+        } else {
+            buffer.refresh_markdown_folds();
+        }
         buffer
+    }
+
+    pub(super) fn change_policy(&mut self, policy: nanobug::view::ViewPolicy) {
+        if self.policy == policy {
+            return;
+        }
+        self.policy = policy;
+        self.set_diagnostics(Vec::new());
+        self.set_presentation(None);
+        if let Some(surface) = &mut self.file_surface {
+            surface.set_context(policy.0);
+        }
+        self.wraps.get_mut().take();
+        self.markdown_fold_version = None;
+        self.vim.doc.set_view_folds(&[]);
+        self.refresh_markdown_folds();
     }
 
     /// Return the explicit language profile for this buffer, if one was chosen.
@@ -395,6 +486,9 @@ impl Buffer {
                 .map(|(key, data)| (key, data.generation));
         self.presentation = presentation;
         self.syntax_generation += 1;
+        if !self.policy.allows(nanobug::view::ViewCapability::Folding) {
+            return true;
+        }
         let provider_folds = self
             .presentation
             .as_ref()
@@ -415,6 +509,9 @@ impl Buffer {
 
     /// Apply folds from the current Markdown revision whenever no language provider owns them.
     pub(super) fn refresh_markdown_folds(&mut self) {
+        if !self.policy.allows(nanobug::view::ViewCapability::Folding) {
+            return;
+        }
         if self
             .presentation
             .as_ref()
@@ -572,6 +669,11 @@ impl Buffer {
         &mut self,
         incoming: Vec<Arc<DocumentDiagnostics>>,
     ) -> bool {
+        let incoming = if self.policy.allows(nanobug::view::ViewCapability::Diagnostics) {
+            incoming
+        } else {
+            Vec::new()
+        };
         let number = (!incoming.is_empty()).then(|| self.vim.doc.buffer_number());
         if self.diagnostic_buffer == number
             && self.diagnostics.len() == incoming.len()

@@ -18,8 +18,6 @@ use crate::ui::{
     icons::{Icon, IconCache},
     theme::style,
 };
-#[cfg(windows)]
-use gpui::WindowControlArea;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, CursorStyle, ElementInputHandler, Entity,
     InteractiveElement, IntoElement, MouseButton, NavigationDirection, ParentElement, Pixels,
@@ -494,6 +492,7 @@ impl Render for Workspace {
         {
             self.warn_file_change(error, window, cx);
         }
+        self.update_tab_close_hover(window.is_window_hovered().then(|| window.mouse_position()), cx);
         if !window.is_window_hovered() {
             self.set_controls_hover(None, cx);
         }
@@ -503,25 +502,14 @@ impl Render for Workspace {
             .size_full()
             .bg(rgba(style(cx).background()))
             .track_focus(&self.focus_handle)
+            .on_modifiers_changed(cx.listener(Self::activity_modifiers_changed))
             .on_key_down(cx.listener(Self::key_down))
-            .on_modifiers_changed(cx.listener(
-                |workspace, event: &gpui::ModifiersChangedEvent, window, cx| {
-                    if workspace
-                        .help
-                        .update_keyboard_modifiers(event.modifiers, window.is_window_active())
-                    {
-                        workspace
-                            .cursor
-                            .update(cx, |cursor, cx| cursor.activity(window, cx));
-                        workspace.repaint_help(ScrollInput::Advance, window, cx);
-                    }
-                },
-            ))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_exit(cx.listener(|workspace, _, _, cx| {
+                workspace.update_tab_close_hover(None, cx);
                 workspace.set_controls_hover(None, cx);
                 workspace.update_markdown_pointer(None, cx);
             }))
@@ -541,10 +529,39 @@ impl Render for Workspace {
                     .on_mouse_up(button, cx.listener(Self::plugin_canvas_up));
             }
         }
-        // Native panels replace the scene, exposing the existing window material between panes.
-        let native_panel = self.native_overlay().is_some() && self.plugin_surface_area().is_some();
-        let layers = if native_panel {
-            Some(if self.show_workspace_footer() {
+        let confirmation = self
+            .project_trust_area()
+            .or_else(|| self.editor_close_area())
+            .or_else(|| self.remove_recent_project_area());
+        let language_picker = self.language_picker_area();
+        let picker_prompt = self.manager_dialog_area().or_else(|| self.file_picker_prompt_area());
+        let document_results = self.document_results_area();
+        let plugin_popup = self.plugin_popup_area();
+        let dialog_area = plugin_popup
+            .or(document_results)
+            .or_else(|| self.help.is_open().then(|| self.help_layout()))
+            .or(confirmation)
+            .or(language_picker)
+            .or(picker_prompt);
+        let docked = self.docked_plugins() || self.settings.is_some();
+        // A dialog blocks input to native panes, but their layers still replace the editor.
+        let native_backdrop = if dialog_area.is_some()
+            && !docked
+            && self.file_picker.is_none()
+            && self.native_overlay().is_some()
+        {
+            self.plugin_scene_area()
+                .and_then(|area| self.native_panel_layers(area, cx))
+        } else {
+            None
+        };
+        let native_panel = native_backdrop.is_some()
+            || self.native_overlay().is_some() && self.plugin_surface_area().is_some();
+        let selector = self.settings.as_ref().and_then(|settings| {
+            settings.selector_layers(self.settings_area(), self.metrics)
+        });
+        let layers = if native_panel || docked {
+            let mut layers = if self.show_workspace_footer() {
                 vec![GridLayer {
                     panel: self.footer_panel.clone(),
                     bounds: self.footer_bounds(),
@@ -552,31 +569,38 @@ impl Render for Workspace {
                 }]
             } else {
                 Vec::new()
-            })
+            };
+            if let Some(settings) = &self.settings {
+                layers.extend(settings.layers(self.settings_area(), self.metrics));
+            }
+            if let Some(native) = native_backdrop {
+                layers.extend(native);
+            }
+            Some(layers)
         } else {
             self.file_picker_layers().or_else(|| self.grid_layers())
         };
-        let start_layout = (self.file_picker.is_none() && !native_panel)
+        let start_layout = (self.file_picker.is_none() && !native_panel && !docked)
             .then(|| self.start_layout())
             .flatten();
         let start = self.start_layers(start_layout);
         let shell_scene = self.publish_shell_scene(layers, start, cx);
         let layers = &shell_scene.layers;
         let start = &shell_scene.start;
-        let confirmation = self
-            .project_trust_area()
-            .or_else(|| self.editor_close_area())
-            .or_else(|| self.remove_recent_project_area());
-        let language_picker = self.language_picker_area();
-        let picker_prompt = self.file_picker_prompt_area();
-        let document_results = self.document_results_area();
-        let plugin_popup = self.plugin_popup_area();
         let command_window = self.command_window_area();
         let vim_menu = self.vim_menu_area();
-        let vim_menu_bounds = self.vim_menu.as_ref().map(|menu|
-            menu.menu.areas(self.vim_menu_viewport(), &self.spacing).into_iter()
-                .map(|area| area.pixels(self.metrics)).collect::<Vec<_>>()
-        ).unwrap_or_default();
+        let menu_metrics = self.vim_menu_metrics();
+        let vim_menu_bounds = self
+            .vim_menu
+            .as_ref()
+            .map(|menu| {
+                menu.menu
+                    .areas(self.vim_menu_viewport(), &self.spacing)
+                    .into_iter()
+                    .map(|area| area.pixels(menu_metrics))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         let small_modal = document_results
             .or(confirmation)
             .or(language_picker)
@@ -594,27 +618,14 @@ impl Render for Workspace {
             self.notification_layer(cx)
                 .or_else(|| self.file_picker_message_layer())
         };
-        let small_popup_bounds = small_popup.map(|area| area.pixels(self.metrics));
-        let settings_bounds = self
-            .settings
-            .as_ref()
-            .map(|_| self.settings_area().pixels(self.metrics));
-        let dialog_area = self
-            .settings
-            .as_ref()
-            .map(|_| self.settings_area())
-            .or(plugin_popup)
-            .or(document_results)
-            .or_else(|| self.help.is_open().then(|| self.help_layout()))
-            .or(confirmation)
-            .or(language_picker)
-            .or(picker_prompt);
+        let small_popup_bounds = small_popup.map(|area| area.pixels(menu_metrics));
         let corner_hint_bounds = sequence_hint
             .or(loading_hint)
             .map(|area| area.pixels(self.metrics));
-        let modal_bounds = small_popup_bounds.filter(|_| small_modal.is_some() && vim_menu_bounds.is_empty());
+        let modal_bounds =
+            small_popup_bounds.filter(|_| small_modal.is_some() && vim_menu_bounds.is_empty());
         let message_bounds = message.as_ref().map(|layer| layer.bounds);
-        let (completion_bounds, completion) = (!native_panel)
+        let (completion_bounds, completion) = (!native_panel && !docked)
             .then(|| self.completion_menu(window))
             .flatten()
             .map_or((None, None), |(mut menu, labels, selected)| {
@@ -635,20 +646,25 @@ impl Render for Workspace {
         let hover = if !native_panel
             && small_modal.is_none()
             && sequence_hint.is_none()
+            && !docked
             && plugin_popup.is_none()
         {
             self.definition_hover_popup(window, cx)
         } else {
             None
         };
-        let inline_popup_bounds =
-            completion_bounds.or_else(|| hover.as_ref().map(|popup| popup.bounds()));
-        let markdown = if self.file_picker.is_none() && !native_panel {
+        let inline_popup_bounds = selector
+            .as_ref()
+            .map(|(bounds, _)| *bounds)
+            .or(completion_bounds)
+            .or_else(|| hover.as_ref().map(|popup| popup.bounds()));
+        let hover_focused = hover.is_some() && self.hover_navigation().is_some();
+        let markdown = if self.file_picker.is_none() && !native_panel && !docked {
             self.prepare_markdown_previews(window, cx)
         } else {
             Vec::new()
         };
-        let file_surfaces = if self.file_picker.is_none() && !native_panel {
+        let file_surfaces = if self.file_picker.is_none() && !native_panel && !docked {
             self.prepare_file_surfaces(window, cx)
         } else if native_panel && self.file_picker.is_none() {
             let metrics = self.metrics;
@@ -656,7 +672,16 @@ impl Render for Workspace {
             let providers = self.preview_session_view();
             let scope = self.projects.active_project().map_or(0, |p| p.plugin_scope);
             self.native_overlay_mut()
-                .map(|panel| panel.snapshot_scenes(metrics, now, window.scale_factor(), &providers, scope, cx))
+                .map(|panel| {
+                    panel.snapshot_scenes(
+                        metrics,
+                        now,
+                        window.scale_factor(),
+                        &providers,
+                        scope,
+                        cx,
+                    )
+                })
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -673,9 +698,11 @@ impl Render for Workspace {
             );
             let tab_metrics = self.tab_metrics();
             let tabs = &self.tabs;
-            let show_tabs = !self.screen_fullscreen();
+            let show_tabs = self.show_project_caption();
             let mut revision = DefaultHasher::new();
-            tabs.backdrop_revision(cx).hash(&mut revision);
+            if show_tabs {
+                tabs.backdrop_revision(cx).hash(&mut revision);
+            }
             for (_, preview) in &markdown {
                 preview.backdrop_revision().hash(&mut revision);
             }
@@ -719,11 +746,7 @@ impl Render for Workspace {
             let body = GridLayer::scrolled(
                 &self.help.body,
                 self.help.body(area),
-                if self.help.keyboard_visible() {
-                    0.
-                } else {
-                    list.scroll.y().fraction()
-                },
+                list.scroll.y().fraction(),
                 HelpWindow::content_metrics(self.metrics),
             );
             let tab_targets = list.tab_targets(
@@ -734,23 +757,12 @@ impl Render for Workspace {
             );
             root = root
                 .child(self.help.panel.clone().cached(positioned(grid)))
-                .children(self.help.keyboard_element(area, self.metrics))
                 .children(layer_element(body, window, cx))
-                .child(
-                    div()
-                        .absolute()
-                        .left(grid.origin.x)
-                        .top(grid.origin.y)
-                        .w(grid.size.width)
-                        .h(px(self.metrics.lh))
-                        .opacity(0.5)
-                        .child(
-                            self.help
-                                .dim_title
-                                .clone()
-                                .cached(StyleRefinement::default().size_full()),
-                        ),
-                );
+                .children(list.rules(self.help.body(area), self.metrics, cx))
+                .child(self.help.filter_border(area, self.metrics, cx))
+                .child(self.help.footer.clone().cached(positioned(
+                    HelpWindow::footer_bounds(area, self.metrics),
+                )));
             let help_button = |bounds: Bounds<Pixels>| {
                 div()
                     .absolute()
@@ -779,20 +791,23 @@ impl Render for Workspace {
                     }),
                 ));
             }
-            if filtering {
+            {
                 let search = HelpWindow::search_bounds(area, self.metrics);
                 root = root.child(self.help.search.clone().cached(positioned(search)));
-                let [apply, cancel] = HelpWindow::search_buttons(area, self.metrics, &self.spacing);
-                for (id, bounds, cancel) in [
-                    ("help-search-apply", apply, false),
-                    ("help-search-cancel", cancel, true),
-                ] {
-                    root = root.child(help_button(bounds).id(id).on_click(cx.listener(
-                        move |workspace, _, window, cx| {
-                            workspace.finish_help_filter(cancel, window, cx);
-                            cx.stop_propagation();
-                        },
-                    )));
+                if filtering {
+                    let [apply, cancel] =
+                        HelpWindow::search_buttons(area, self.metrics, &self.spacing);
+                    for (id, bounds, cancel) in [
+                        ("help-search-apply", apply, false),
+                        ("help-search-cancel", cancel, true),
+                    ] {
+                        root = root.child(help_button(bounds).id(id).on_click(cx.listener(
+                            move |workspace, _, window, cx| {
+                                workspace.finish_help_filter(cancel, window, cx);
+                                cx.stop_propagation();
+                            },
+                        )));
+                    }
                 }
             }
         } else if dialog_area.is_some() {
@@ -813,7 +828,7 @@ impl Render for Workspace {
                 }
             }
         } else {
-            let preview = if !native_panel && self.file_picker.is_none() && layers.is_some() {
+            let preview = if !native_panel && !docked && self.file_picker.is_none() && layers.is_some() {
                 self.tree_name_preview_layer()
             } else {
                 None
@@ -832,17 +847,14 @@ impl Render for Workspace {
                     Bounds::from_corners(point(tree_edge, clip.top()), clip.bottom_right())
                 })
             });
-            let clip_popups = small_popup_bounds.is_some()
-                || message_bounds.is_some()
-                || settings_bounds.is_some();
+            let clip_popups = small_popup_bounds.is_some() || message_bounds.is_some();
             if clip_popups || preview_extension.is_some() {
                 let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
                 let popup_cuts = corner_hint_bounds
                     .into_iter()
                     .flat_map(|popup| self.leader_cutouts(popup, start_layout))
                     .chain(modal_bounds)
-                    .chain(vim_menu_bounds.iter().copied())
-                    .chain(settings_bounds);
+                    .chain(vim_menu_bounds.iter().copied());
                 let regions = visible_regions(viewport, popup_cuts.chain(message_bounds));
                 // Give each clip its own cached-view scope for the shared panels and cursor.
                 for (index, region) in regions.into_iter().enumerate() {
@@ -866,7 +878,7 @@ impl Render for Workspace {
                                     manager_drawn |= layer.panel.entity_id()
                                         == self.manager_body.entity_id()
                                         && !layer.bounds.is_empty();
-                                    if self.is_editor_text_panel(&layer.panel) {
+                                    if selector.is_some() || self.is_editor_text_panel(&layer.panel) {
                                         layer_around_popup(layer, inline_popup_bounds, window, cx)
                                     } else {
                                         layer_element(layer, window, cx)
@@ -904,6 +916,7 @@ impl Render for Workspace {
                             })
                         }));
                     if clip_popups
+                        && !hover_focused
                         && !self.small_modal_open()
                         && picker_prompt.is_none()
                         && document_results.is_none()
@@ -922,7 +935,6 @@ impl Render for Workspace {
                     let cuts = modal_bounds
                         .into_iter()
                         .chain(vim_menu_bounds.iter().copied())
-                        .chain(settings_bounds)
                         .chain(corner_hint_bounds)
                         .chain(inline_popup_bounds)
                         .chain(corner_hint_bounds.into_iter().flat_map(|popup| {
@@ -951,15 +963,20 @@ impl Render for Workspace {
                 if let Some(menu) = self.vim_menu.as_ref() {
                     root = root.children(
                         menu.menu
-                            .layers(self.vim_menu_viewport(), &self.spacing, self.metrics)
+                            .layers(self.vim_menu_viewport(), &self.spacing, menu_metrics)
                             .into_iter()
                             .enumerate()
                             .filter_map(|(index, layer)| {
                                 // A submenu can split the same retained panel into several clips.
                                 // Each clip needs its own GPUI view cache, just like native panes.
                                 layer_element(layer, window, cx).map(|element| {
-                                    div().id(("vim-menu-layer", index))
-                                        .absolute().left_0().top_0().size_full().child(element)
+                                    div()
+                                        .id(("vim-menu-layer", index))
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .size_full()
+                                        .child(element)
                                 })
                             }),
                     );
@@ -999,7 +1016,7 @@ impl Render for Workspace {
                                 manager_drawn |= layer.panel.entity_id()
                                     == self.manager_body.entity_id()
                                     && !layer.bounds.is_empty();
-                                if self.is_editor_text_panel(&layer.panel) {
+                                if selector.is_some() || self.is_editor_text_panel(&layer.panel) {
                                     layer_around_popup(layer, inline_popup_bounds, window, cx)
                                 } else {
                                     layer_element(layer, window, cx)
@@ -1027,18 +1044,22 @@ impl Render for Workspace {
             self.probe_after_frame(window, cx);
         }
         let tab_metrics = self.tab_metrics();
-        if dialog_area.is_none() && !self.screen_fullscreen() {
+        let show_project_caption = dialog_area.is_none() && self.show_project_caption();
+        if show_project_caption {
             root = root.child(self.tabs.element(tab_metrics, window, cx));
+            root = root.children(self.activity_element(cx));
         }
-        if (self.plugins.surface.key.is_some() || self.plugins.open)
-            && (corner_hint_bounds.is_some() || message_bounds.is_some())
+        if self.settings.is_none()
+            && (self.plugins.surface.key.is_some() || self.plugins.open)
+            && (corner_hint_bounds.is_some() || message_bounds.is_some() || !vim_menu_bounds.is_empty())
         {
             let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
             // Guest panes and the plugin manager keep passive warnings visible above their content.
             let cutouts = corner_hint_bounds
                 .into_iter()
                 .flat_map(|hint| self.leader_cutouts(hint, start_layout))
-                .chain(message_bounds);
+                .chain(message_bounds)
+                .chain(vim_menu_bounds.iter().copied());
             for (index, clip) in visible_regions(viewport, cutouts).into_iter().enumerate() {
                 if let Some(element) = self.plugin_element(window, cx) {
                     root = root.child(
@@ -1062,7 +1083,7 @@ impl Render for Workspace {
                     );
                 }
             }
-        } else if dialog_area.is_none() || self.plugins.open {
+        } else if self.settings.is_none() && (dialog_area.is_none() || self.plugins.open) {
             root = root.children(self.plugin_element(window, cx));
         }
         self.plugin_after_frame(window, cx);
@@ -1072,7 +1093,18 @@ impl Render for Workspace {
         if let Some(area) = sequence_hint {
             root = root.child(self.sequence_hint_element(area, cx));
         }
-        if self.settings.is_none()
+        if let Some(menu) = self.cursor_menu() {
+            if let Some(body) = menu.cursor_viewport() {
+                let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+                root = root.child(clipped_entity(
+                    self.cursor.clone(),
+                    viewport,
+                    body.area.pixels(menu_metrics),
+                    window,
+                ));
+            }
+        } else if self.settings.is_none()
+            && !hover_focused
             && (plugin_popup.is_some()
                 || confirmation.is_none()
                     && (language_picker.is_some()
@@ -1126,8 +1158,9 @@ impl Render for Workspace {
         }
         root = root.children(completion);
         if let Some(popup) = hover {
+            let nav = self.hover_navigation();
             self.popup_panel.update(cx, |panel, cx| {
-                panel.set(popup.footer_frame(&self.spacing), cx)
+                panel.set(popup.footer_frame(&self.spacing, self.metrics.lh, nav), cx)
             });
             root = root
                 .child(popup.chrome_element(self.metrics))
@@ -1137,30 +1170,25 @@ impl Render for Workspace {
                         .cached(positioned(popup.footer_bounds(self.metrics.lh))),
                 )
                 .child(popup.body_element(self.metrics.lh))
+                .children(nav.map(|_| {
+                    let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+                    clipped_entity(self.cursor.clone(), viewport, popup.bounds(), window)
+                }))
                 .child(self.definition_hover_links(popup, window, cx));
         }
-        #[cfg(windows)]
-        {
-            // Both tab groups participate in the native caption move loop.
-            root = root.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(self.native_caption_height())
-                    .window_control_area(WindowControlArea::Drag),
-            );
+        if !self.screen_fullscreen() {
+            root = root.child(self.caption_controls(show_project_caption, window, cx));
         }
         #[cfg(not(windows))]
         let shell_action_stamp = self.shell_stamp();
         #[cfg(not(windows))]
-        if !self.modal_open() && !self.screen_fullscreen() {
+        if self.caption_enabled() && show_project_caption {
             use super::tabs::CaptionTarget;
 
             root = root.children(
                 self.tabs
                     .click_targets(tab_metrics)
+                    .filter(|(target, _)| *target != CaptionTarget::Project(self.projects.selected))
                     .map(|(target, bounds)| {
                         let id = match target {
                             CaptionTarget::Project(index) => ("project-tab", index),
@@ -1236,10 +1264,11 @@ impl Render for Workspace {
         }
         // Place resize cursors above pane content, using exactly the mouse-down targets.
         // A captured drag keeps its axis cursor even after leaving the six-pixel strip.
-        if !self.modal_open() && !native_panel {
+        if self.settings.is_some() || !self.modal_open() && !native_panel {
             let captured = self.pane_resize.and_then(|resize| match resize {
                 PaneResize::Editor(divider, _) => Some(divider.axis),
                 PaneResize::Explorer(_) => self.explorer_divider().map(|(axis, _)| axis),
+                PaneResize::Settings(_) => Some(SplitAxis::Columns),
             });
             if let Some(axis) = captured {
                 root = root.child(
@@ -1259,16 +1288,20 @@ impl Render for Workspace {
                 ];
                 let mut dividers = self.editor_dividers();
                 dividers.extend(self.explorer_divider());
-                for (index, (axis, seam)) in dividers
+                for (axis, band) in dividers
                     .into_iter()
                     .enumerate()
+                    .map(|(index, (axis, seam))| {
+                        (axis, self.animated_divider_bounds(index, axis, seam))
+                    })
+                    .chain(
+                        self.settings_divider()
+                            .map(|(_, bounds)| (SplitAxis::Columns, bounds)),
+                    )
                     // Paint the first input match last at overlapping nested divider bands.
                     .rev()
                 {
-                    for bounds in visible_regions(
-                        self.animated_divider_bounds(index, axis, seam),
-                        cutouts.into_iter().flatten(),
-                    ) {
+                    for bounds in visible_regions(band, cutouts.into_iter().flatten()) {
                         root = root.child(
                             div()
                                 .absolute()
@@ -1282,39 +1315,17 @@ impl Render for Workspace {
                 }
             }
         }
-        if let Some(settings) = &self.settings {
-            let area = self.settings_area();
-            let bounds = area.pixels(self.metrics);
-            let selector = settings.selector_layers(area, self.metrics);
-            let selector_bounds = selector.as_ref().map(|(bounds, _)| *bounds);
-            let overlay = div()
-                .id("settings-overlay")
-                .absolute()
-                .left_0()
-                .top_0()
-                .size_full()
-                .occlude()
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-                .on_scroll(cx.listener(Self::scroll))
-                .children(
-                    settings
-                        .layers(area, self.metrics)
-                        .into_iter()
-                        .filter_map(|layer| layer_around_popup(layer, selector_bounds, window, cx)),
-                )
-                .children(
-                    selector
-                        .into_iter()
-                        .flat_map(|(_, layers)| layers)
-                        .filter_map(|layer| layer_element(layer, window, cx)),
-                );
+        if self.settings.is_some() {
+            if let Some((_, layers)) = selector {
+                root = root.children(layers.into_iter().filter_map(|layer| layer_element(layer, window, cx)));
+            }
             let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
-            root = root.child(overlay.child(clipped_entity(
+            root = root.child(clipped_entity(
                 self.cursor.clone(),
                 viewport,
-                bounds,
+                self.settings_area().pixels(self.metrics),
                 window,
-            )));
+            ));
         }
         let manager_bounds = self.animate_pane_bounds(
             PaneKey::Manager,

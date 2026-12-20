@@ -1,6 +1,8 @@
 //! Historical investigation through the installed ZIP and production native input path.
 #[path = "git_history_performance_test.rs"]
 mod performance;
+#[path = "git_diff_performance_test.rs"]
+mod diff_performance;
 
 use super::*;
 
@@ -91,8 +93,8 @@ fn native_git_history_filter_accepts_platform_character_keys() -> Result<()> {
         step(app, window, |workspace, native, cx| native_key(workspace, "F", native, cx))?;
         until(app, window, "filter form", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "query-message"))).await?;
         step(app, window, |workspace, native, cx| {
-            native_key(workspace, "tab", native, cx)?;
-            native_key(workspace, "tab", native, cx)?;
+            native_key(workspace, "ctrl-j", native, cx)?;
+            native_key(workspace, "ctrl-j", native, cx)?;
             native_key(workspace, "i", native, cx)
         })?;
         until(app, window, "date insert focus", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "query-after" && panel.accepts_text()))).await?;
@@ -413,9 +415,23 @@ impl Fixture {
             Ok(workspace.plugins.view.runtime_status[&self.namespace].completed)
         })?;
         applied.recv().await?.map_err(anyhow::Error::msg)?;
-        until(app, window, "history fixture settings", |workspace| Ok(workspace.plugins.view.runtime_status.get(&self.namespace)
-            .is_some_and(|status| status.completed > before && status.pending == 0))).await?;
-        step(app, window, |workspace, native, cx| { for key in ["space","g","g"] { native_key(workspace,key,native,cx)?; } Ok(()) })?;
+        // A completed invocation alone does not establish that the first-open trust
+        // dialog has released the keyboard. Observe both before sending Leader.
+        until(app, window, "history fixture settings and input readiness", |workspace| {
+            let view = &workspace.plugins.view;
+            Ok(view.project_execution.get(&workspace.projects.active().plugin_scope) == Some(&true)
+                && workspace.project_trust_area().is_none()
+                && view.modules.iter().any(|(key, state)| {
+                    key.namespace == self.namespace && state == &State::Ready
+                })
+                && view.runtime_status.get(&self.namespace)
+                    .is_some_and(|status| status.completed > before && status.pending == 0))
+        }).await?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "space", native, cx))?;
+        observe_leader_labels(app, window, &["g", "Git"]).await?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "g", native, cx))?;
+        observe_leader_labels(app, window, &["g"]).await?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "g", native, cx))?;
         until(app, window, "history fixture list", |workspace| Ok(rows(workspace).is_some_and(|rows| rows.iter().any(|row| row.id == self.ordinary)))).await?;
         // A real persisted profile can reopen in a detail pane instead of the fresh local list.
         step(app, window, |workspace, native, cx| native_key(workspace,"2",native,cx))?;
@@ -1204,7 +1220,7 @@ fn native_git_history_locates_revision_and_restores_query() -> Result<()> {
     })
 }
 
-/// GH05: authors are an OR group, dates use commit time in UTC, and conditions intersect.
+/// GH05: authors are an OR group, dates use local commit time, and conditions intersect.
 #[test]
 #[ignore = "requires Windows GPUI, matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
 fn native_git_history_combines_authors_and_commit_dates() -> Result<()> {
@@ -1221,6 +1237,12 @@ fn native_git_history_combines_authors_and_commit_dates() -> Result<()> {
         git(&fixture.project,&["tag",&format!("matrix-{index}"),&oid])?;
         if index<2 {expected.push(oid);}
     }
+    // Use the local timestamps shown by Git for the two inclusive endpoints.
+    let local_time = |id: &str| git(&fixture.project, &[
+        "show", "-s", "--date=format-local:%Y-%m-%d %H:%M:%S", "--format=%cd", id,
+    ]);
+    let after = local_time(&expected[0])?;
+    let before = local_time(&expected[1])?;
     run_native(fixture.project.clone(),options(&fixture.project,&fixture.profile)?,|_|{},async move |window,app|{
         fixture.open(app,window).await?;
         scope(app,window,"all").await?;
@@ -1228,7 +1250,7 @@ fn native_git_history_combines_authors_and_commit_dates() -> Result<()> {
         step(app,window,|workspace,native,cx|native_key(workspace,"F",native,cx))?;
         until(app,window,"combined filter fields",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
             panel.frame().panes.iter().any(|pane|pane.id=="query-authors")))).await?;
-        for (pane,text) in [("query-message","matrix"),("query-authors","Alice\nBob"),("query-after","2020-01-02 00:00:00"),("query-before","2020-01-02 00:00:01")] {
+        for (pane,text) in [("query-message","matrix"),("query-authors","Alice\nBob"),("query-after",after.as_str()),("query-before",before.as_str())] {
             until(app,window,"filter field focus",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.focus()==pane))).await?;
             step(app,window,|workspace,native,cx|{
                 native_key(workspace,"i",native,cx)?;
@@ -1237,13 +1259,16 @@ fn native_git_history_combines_authors_and_commit_dates() -> Result<()> {
             })?;
             until(app,window,"filter draft text",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
                 panel.frame().panes.iter().any(|item|matches!(&item.content,Content::Text{document} if item.id==pane&&document.text==text))))).await?;
-            if pane!="query-before" {step(app,window,|workspace,native,cx|native_key(workspace,"tab",native,cx))?;}
+            if pane!="query-before" {step(app,window,|workspace,native,cx|native_key(workspace,"ctrl-j",native,cx))?;}
         }
         step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
         until(app,window,"author/date intersection",|workspace|Ok(rows(workspace).is_some_and(|rows|rows.len()==2&&expected.iter().all(|id|rows.iter().any(|row|&row.id==id))))).await?;
         step(app,window,|workspace,_,_|{
             let published=rows(workspace).unwrap();
-            ensure!(published.iter().all(|row|row.columns[4].text.starts_with("2020-01-02 00:00:0")),"display must use the same UTC commit-time basis as filtering");
+            for (id, timestamp) in expected.iter().zip([&after, &before]) {
+                ensure!(published.iter().any(|row| &row.id == id && &row.columns[4].text == timestamp),
+                    "display and filter must use the same local commit time for {id}");
+            }
             Ok(())
         })?;
         Ok(())

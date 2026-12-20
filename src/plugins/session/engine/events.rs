@@ -296,11 +296,13 @@ impl Engine {
                 self.event(ResultEvent::Service(key, generation, result));
             }
             ResultEvent::Comparison(key,generation,handle,mut result,data) => {
-                let current=self.comparison_requests.get(&key).is_some_and(|(id,cancel)|*id==handle&&!cancel.cancelled())
-                    && self.lifecycle.runtimes.get(&key.namespace).is_some_and(|runtime|runtime.generation==generation)
-                    && self.lifecycle.wanted.contains_key(&key);
+                let current = self.lifecycle.runtimes.get(&key.namespace)
+                    .is_some_and(|runtime| runtime.generation == generation && runtime.worker.is_some())
+                    && self.lifecycle.wanted.contains_key(&key)
+                    && self.projects.get(&key.instance.project)
+                        .is_some_and(|project| self.trust.decision(&project.root) == Some(true))
+                    && self.comparison_previews.finish(&key, generation, handle, &result, data.as_ref());
                 if current {
-                    self.comparison_requests.remove(&key);
                     if let Some(data)=data {
                         let previous=self.view.comparison_bindings.iter().filter(|(_,grant)|grant.owner==key).map(|(id,_)|*id).collect::<Vec<_>>();
                         for id in previous.iter().take(previous.len().saturating_sub(3)) {self.view.comparison_bindings.remove(id);}
@@ -308,14 +310,20 @@ impl Engine {
                         // Retain recent grants, bounded globally as well as by owner. Existing native
                         // panes pin their shared sources independently until they close.
                         while self.view.comparison_bindings.len() > 1 && self.view.comparison_bindings.values()
-                            .map(|g| g.data.documents.iter().map(|d| d.text.len()).sum::<usize>()).sum::<usize>() > 192 * 1024 * 1024 {
+                            .map(|g| g.data.documents.iter().map(|d| d.text.len()).sum::<usize>()
+                                + g.data.files.iter().flatten().map(|(_, bytes)| bytes.len()).sum::<usize>()).sum::<usize>() > 192 * 1024 * 1024 {
                             let oldest = *self.view.comparison_bindings.keys().next().unwrap();
                             self.view.comparison_bindings.remove(&oldest);
                         }
                         self.changed=true;
                     }
-                } else {result.value=Err("比较请求已被新的文件选择替代".into());}
-                self.event(ResultEvent::Tool(key,generation,result));
+                    self.event(ResultEvent::Tool(key, generation, result));
+                } else {
+                    // Retire the exact continuation without reporting supersession as a failed tool.
+                    result.value = Err("比较请求已被新的文件选择替代".into());
+                    self.finish_tool_write(&key);
+                    self.event(ResultEvent::Service(key, generation, result));
+                }
             }
             ResultEvent::BackgroundToolStarted(key, tool, id, result) => {
                 self.background_tool_started(key, tool, id, result);

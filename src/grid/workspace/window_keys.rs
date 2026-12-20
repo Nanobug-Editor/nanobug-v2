@@ -434,6 +434,20 @@ const TAB_BINDINGS: &[Binding] = &[
     },
 ];
 
+/// Effective Ctrl+w leaves shared with the shortcut browser.
+pub(super) fn help_bindings()
+-> impl Iterator<Item = (&'static str, &'static [&'static str], &'static str)> {
+    use nanobug::shortcuts::vim::window::{PREFIX, TAB_PREFIX};
+    [(PREFIX, WINDOW_BINDINGS), (TAB_PREFIX, TAB_BINDINGS)]
+        .into_iter()
+        .flat_map(|(prefix, bindings)| {
+            bindings
+                .iter()
+                .filter(|b| b.action != WindowCommand::TabPrefix)
+                .map(move |b| (prefix, b.keys, b.caption))
+        })
+}
+
 /// Select the table that follows `sequence`.
 fn bindings(sequence: WindowSequence) -> &'static [Binding] {
     if sequence.tab {
@@ -442,6 +456,12 @@ fn bindings(sequence: WindowSequence) -> &'static [Binding] {
         WINDOW_BINDINGS
     }
 }
+
+/// Alternate control chords accepted after Ctrl+w, shared by dispatch and help.
+pub(super) const CONTROL_ALIASES: &[&str] = &[
+    "b", "f", "g", "h", "i", "j", "k", "l", "n", "o", "p", "q", "r", "s", "t", "v", "w", "x", "z",
+    "tab",
+];
 
 /// Translate native `key` into a literal, directional key, or Vim Ctrl alias.
 fn window_key(key: &Keystroke) -> Option<String> {
@@ -460,8 +480,7 @@ fn window_key(key: &Keystroke) -> Option<String> {
             return match key.key.as_str() {
                 "c" | "[" => Some("escape".into()),
                 "d" => Some("ctrl-d".into()),
-                "b" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "n" | "o" | "p" | "q" | "r"
-                | "s" | "t" | "v" | "w" | "x" | "z" | "tab" => Some(key.key.clone()),
+                raw if CONTROL_ALIASES.contains(&raw) => Some(key.key.clone()),
                 "6" | "^" => Some("^".into()),
                 "_" => Some("_".into()),
                 _ => None,
@@ -588,10 +607,10 @@ impl Workspace {
             continuations.insert(0, (digits, "vim_window.count", false));
         }
         let prefix = match (sequence.after, sequence.tab) {
-            (Some(count), true) => format!("Ctrl+w {count} g"),
-            (Some(count), false) => format!("Ctrl+w {count}"),
-            (None, true) => "Ctrl+w g".into(),
-            (None, false) => "Ctrl+w".into(),
+            (Some(count), true) => format!("{} {count} g", nanobug::shortcuts::vim::window::PREFIX),
+            (Some(count), false) => format!("{} {count}", nanobug::shortcuts::vim::window::PREFIX),
+            (None, true) => nanobug::shortcuts::vim::window::TAB_PREFIX.into(),
+            (None, false) => nanobug::shortcuts::vim::window::PREFIX.into(),
         };
         Some(SequenceHint {
             prefix,
@@ -617,13 +636,7 @@ impl Workspace {
             Some(PendingPrefix::Leader(_)) => return false,
             _ => {
                 let key = &event.keystroke;
-                if key.key != "w"
-                    || key.modifiers
-                        != (Modifiers {
-                            control: true,
-                            ..Modifiers::default()
-                        })
-                {
+                if crate::ui::keys::chord(key) != nanobug::shortcuts::vim::window::PREFIX {
                     return false;
                 }
                 let project = self.projects.active_mut();
@@ -899,10 +912,13 @@ impl Workspace {
             self.set_status(i18n::format("vim_g.missing_file", &[("path", &file)]));
             return;
         };
+        // A file jump without an address starts at line one, even if another pane
+        // already owns a modified view with a different cursor.
+        let destination = line.unwrap_or(1);
         self.open_editor_split_at(
             true,
             true,
-            SplitDocument::File(path, line),
+            SplitDocument::File(path, Some(destination)),
             None,
             window,
             cx,
@@ -1387,13 +1403,19 @@ mod tests {
                         ensure!(project.document_owner(opening) == Some((pane, 0)));
                         ensure!(project.editor.vim().doc.text.contains("fresh-second"));
                         ensure!(project.editor.vim().doc.modified());
+                        let retained_cursor = project.editor.vim().doc.cursor;
                         send(workspace, &["g", "t"])?;
                         ensure!(workspace.projects.active().active_editor_id() == original);
                         ensure!(workspace.projects.active().split_count() == 1);
 
                         send(workspace, &["ctrl-w", "ctrl-f"])?;
-                        let doc = &workspace.projects.active().editor.vim().doc;
+                        let project = workspace.projects.active();
+                        let doc = &project.editor.vim().doc;
+                        let retained = &project.editor_by_id(pane).unwrap().vim().doc;
                         ensure!(doc.location(doc.cursor).0 == 0);
+                        ensure!(doc.buffer_number() == retained.buffer_number());
+                        ensure!(doc.modified() && doc.text.contains("fresh-second"));
+                        ensure!(retained.cursor == retained_cursor);
                         send(workspace, &["ctrl-w", "c"])?;
                         send(workspace, &["j", "ctrl-w", "f"])?;
                         ensure!(workspace.projects.active().active_editor_id() == original);

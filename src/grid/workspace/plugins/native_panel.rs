@@ -122,7 +122,7 @@ mod tests {
             async move |handle, app| {
                 let _keep_project = temp;
                 app.update_window(handle.into(), |_, window, _| {
-                    window.resize(gpui::size(gpui::px(920.), gpui::px(580.)))
+                    window.resize(gpui::size(gpui::px(1360.), gpui::px(780.)))
                 })?;
                 // Win32 applies the client size on a later foreground message.
                 app.background_executor()
@@ -181,6 +181,38 @@ mod tests {
                         );
                     }
                 }
+                handle.update(app, |ws, window, cx| -> Result<()> {
+                    ws.open_shortcut_help(crate::grid::workspace::layout::Focus::Manager, window, cx);
+                    ensure!(ws.help.is_open() && ws.plugin_surface_area().is_none());
+                    Ok(())
+                })??;
+                let dialog = app.update_window(handle.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.render_to_image()
+                })??;
+                if let Some(output) = std::env::var_os("NANOBUG_DIALOG_CAPTURE") {
+                    let dir = std::path::PathBuf::from(output);
+                    std::fs::create_dir_all(&dir)?;
+                    dialog.save(dir.join("help-native-panel.png"))?;
+                }
+                // Both strips lie beside the dialog. The bottom right used to be covered
+                // by an opaque legacy surface, and the left showed the hidden file tree.
+                for x in [left, right - 1] {
+                    for y in top..bottom {
+                        ensure!(
+                            dialog.get_pixel(x, y) == material,
+                            "unexpected help backdrop at {x},{y}: {:?} instead of {material:?}",
+                            dialog.get_pixel(x, y)
+                        );
+                    }
+                }
+                let y = (top + bottom) / 2;
+                ensure!(
+                    (right..image.width() - 2).any(|x| {
+                        image.get_pixel(x, y) != material && dialog.get_pixel(x, y) != material
+                    }),
+                    "the native pane border disappeared behind shortcut help"
+                );
                 Ok(())
             },
         )
@@ -628,6 +660,15 @@ impl Workspace {
         if !area.contains(x, y) {
             return false;
         }
+        let delta = event.delta.pixel_delta(gpui::px(self.metrics.lh));
+        let metrics = self.metrics;
+        if self.native_overlay_mut().is_some_and(|panel| {
+            panel.wheel_surface(event.position, metrics, [delta.x.into(), delta.y.into()])
+        }) {
+            self.schedule_scroll(window, cx);
+            cx.notify();
+            return true;
+        }
         let pixels = event.delta.pixel_delta(gpui::px(self.metrics.cw));
         let horizontal = event.modifiers.shift || pixels.x != gpui::px(0.);
         let (rows, columns) = if horizontal {
@@ -717,6 +758,28 @@ impl Workspace {
         });
     }
 
+    /// Share the native window layout and footer clip with dialog backdrop capture.
+    /// Only foreground painting publishes hit targets and acknowledges guest frames.
+    pub(in crate::grid::workspace) fn native_panel_layers(
+        &mut self,
+        area: Rect,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<crate::grid::render::GridLayer>> {
+        let mut clip = area.pixels(self.metrics);
+        if self.show_workspace_footer() {
+            clip.size.height = (self.footer_bounds().top() - clip.top()).max(gpui::px(0.));
+        }
+        let mut layers = self.with_native_overlay(|panel, spacing, metrics, mappings, now| {
+            panel.layout(area);
+            panel.advance(spacing, ScrollInput::Advance, ScrollInput::Advance, now);
+            panel.layers(metrics, spacing, mappings, cx)
+        })?;
+        for layer in &mut layers {
+            layer.clip = Some(layer.clip.unwrap_or(layer.bounds).intersect(&clip));
+        }
+        Some(layers)
+    }
+
     /// Draw native components using their existing editor/list layers and theme material.
     pub(in crate::grid::workspace) fn native_plugin_element(
         &mut self,
@@ -754,17 +817,9 @@ impl Workspace {
             self.refresh_footer(cx);
         }
         let area = self.plugin_surface_area()?;
-        let mut clip = area.pixels(self.metrics);
-        if self.show_workspace_footer() {
-            clip.size.height = (self.footer_bounds().top() - clip.top()).max(gpui::px(0.));
-        }
         let scroll = self.native_cursor_scroll();
         let publication = self.plugins.surface.begin_publication_frame();
-        let layers = self.with_native_overlay(|panel, spacing, metrics, mappings, now| {
-            panel.layout(area);
-            panel.advance(spacing, ScrollInput::Advance, ScrollInput::Advance, now);
-            panel.layers(metrics, spacing, mappings, cx)
-        })?;
+        let layers = self.native_panel_layers(area, cx)?;
         let hits = self.plugins.surface.begin_native_hit_frame(area, self.metrics, &layers, cx);
         self.follow_native_cursor_scroll(scroll, cx);
         // New native layers must exist before the cursor selects its drawing/effect owner.
@@ -776,8 +831,7 @@ impl Workspace {
                 .left_0()
                 .top_0()
                 .size_full()
-                .children(layers.into_iter().enumerate().filter_map(|(index, mut layer)| {
-                    layer.clip = Some(layer.clip.unwrap_or(layer.bounds).intersect(&clip));
+                .children(layers.into_iter().enumerate().filter_map(|(index, layer)| {
                     let revision = layer.panel.read(cx).backdrop_revision();
                     // Filename previews split neighboring retained layers into independently cached strips.
                     super::super::view::layer_element(layer, window, cx).map(|element| {

@@ -41,7 +41,15 @@ impl Engine {
         let ServiceRequest { token, operation } = request;
         match operation {
             Service::CaptureComparison { tool,args,stdin,pair_pointer } => {
-                self.run_comparison_tool(key,generation,token,user_event,tool,args,stdin,pair_pointer);return;
+                self.run_comparison_tool(key, generation, token, user_event,
+                    nanobug_plugin_sdk::comparison::PreviewRequest {
+                        tool, args, stdin, pair_pointer, preload: vec![], seed: None, revalidate: false,
+                    }, false);
+                return;
+            }
+            Service::PreviewComparison { request } => {
+                self.run_comparison_tool(key, generation, token, user_event, request, true);
+                return;
             }
             Service::Workspace{request}=>{self.prepare_workspace_request(key,generation,token,user_event,request);return;}
             Service::BindProjectDocument { path } => {self.bind_project_document(key,generation,token,path);return;}
@@ -151,6 +159,7 @@ impl Engine {
                 return;
             }
             Service::ParseDocument { .. }
+            | Service::PreviewComparison { .. }
             | Service::CaptureComparison { .. }
             | Service::Workspace { .. }
             | Service::BindProjectDocument { .. }

@@ -122,6 +122,99 @@ fn plugin_readme_english_fallback_missing_and_localized() -> Result<()> {
 
 #[test]
 #[ignore = "requires Windows DirectWrite and DirectX"]
+fn plugin_wheel_follows_the_pointer_without_leaving_the_filter() -> Result<()> {
+    use gpui::{EntityInputHandler, ScrollDelta, ScrollEvent};
+
+    run_workspace(async |handle, app| {
+        let _locale = RestoreLocale(i18n::locale());
+        i18n::set_locale(Locale::SimplifiedChinese);
+        app.update(|app| {
+            handle.update(app, |ws, window, cx| -> Result<()> {
+                let mut view = fixture()?;
+                Arc::make_mut(&mut view.installed)
+                    .extend_from_slice(&manager_list_view()?.installed[3..]);
+                ws.plugins.view = Arc::new(view);
+                ws.plugins.open = true;
+                ws.sync(window, cx);
+                let area = ws.plugin_manager_area();
+                let layout = ws.plugin_manager_view().plugin_list_layout(area);
+                let state = ws.plugin_manager_view().browser_state(area);
+                ensure!(!layout.compact && state.document && state.count > state.height);
+                ensure!(layout.entries.h < ws.plugins.view.installed.len());
+                let metrics = ws.metrics;
+                let wheel = |x: usize, y: usize, rows: f32| ScrollEvent {
+                    position: metrics.at((area.x + x) as f32 + 0.5, (area.y + y) as f32 + 0.5),
+                    delta: ScrollDelta::Lines(point(0., -rows)),
+                    ..Default::default()
+                };
+                let left = |rows| wheel(layout.entries.x + 1, layout.entries.y, rows);
+                let right = |rows| wheel(layout.detail.x + 2, layout.detail.y + 2, rows);
+                let targets = |ws: &Workspace| {
+                    (
+                        ws.plugins.manager.list_scroll.y().target(),
+                        ws.plugins.manager.inspector.scroll.y().target(),
+                    )
+                };
+
+                press(ws, "/", window, cx)?;
+                ensure!(ws.plugin_commit("SQL", window, cx));
+                ws.replace_and_mark_text_in_range(None, "cha", Some(3..3), window, cx);
+                let caret = ws.plugin_caret();
+                ws.scroll(&left(0.5), window, cx);
+                ws.scroll(&right(0.5), window, cx);
+                ensure!(targets(ws) == (0, 0));
+                let field = layout.filter.text_area();
+                let mut over_filter = wheel(field.x, field.y, 0.);
+                over_filter.delta = ScrollDelta::Pixels(point(px(0.), px(-metrics.lh / 2.)));
+                ws.scroll(&over_filter, window, cx);
+                ensure!(targets(ws) == (1, 0));
+                ws.scroll(&right(0.5), window, cx);
+                ensure!(targets(ws) == (1, 1));
+                ws.scroll(&left(2.), window, cx);
+                ws.scroll(&right(3.), window, cx);
+                ensure!(targets(ws) == (3, 4));
+                ws.scroll(&left(-100.), window, cx);
+                ensure!(targets(ws) == (0, 4));
+                ws.scroll(&right(1000.), window, cx);
+                let last = state.count - state.height;
+                ensure!(targets(ws) == (0, last));
+                ws.scroll(&right(1.), window, cx);
+                ws.scroll(
+                    &wheel(layout.summary.x + 2, layout.summary.y + 1, -1.),
+                    window,
+                    cx,
+                );
+                ensure!(targets(ws) == (0, last));
+                ws.scroll(&right(-1000.), window, cx);
+                ws.scroll(&left(4.), window, cx);
+                ensure!(targets(ws) == (4, 0));
+                ensure!(
+                    ws.plugins.manager.source_selection() == 0
+                        && ws.plugins.manager.detail.is_none()
+                );
+                ensure!(ws.plugin_caret() == caret && ws.accepts_native_text());
+                ensure!(
+                    ws.plugins
+                        .manager
+                        .prompt
+                        .as_ref()
+                        .is_some_and(|input| input.value == "SQL")
+                );
+                ensure!(!ws.plugins.composition.is_empty() && ws.plugins.manager.search.is_empty());
+                press(ws, "escape", window, cx)?;
+                press(ws, "home", window, cx)?;
+                ensure!(!ws.accepts_native_text() && targets(ws) == (0, 0));
+                press(ws, "3", window, cx)?;
+                ws.scroll(&left(2.), window, cx);
+                ensure!(ws.plugins.manager.detail.is_some() && targets(ws) == (2, 0));
+                Ok(())
+            })
+        })?
+    })
+}
+
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
 fn plugin_multilingual_readme_browser() -> Result<()> {
     run_workspace(async |handle, cx| {
         let _locale = RestoreLocale(i18n::locale());

@@ -17,7 +17,8 @@ mod prompt;
 use crate::ui::components::grid_toast::MESSAGE_ICON_COLUMNS;
 pub(crate) use crate::ui::grid_geometry::Rect;
 pub(in crate::grid) use crate::ui::{components::grid_toast::MessageLevel, text::LabelStyle};
-pub(in crate::grid) use cursor::Cursor;
+pub(in crate::grid) use cursor::{Cursor, CursorContent};
+pub(in crate::grid) use panel::CursorText;
 pub(crate) use geometry::Metrics;
 pub(in crate::grid) use geometry::exposed_regions;
 pub(crate) use layer::GridLayer;
@@ -27,7 +28,8 @@ pub(in crate::grid) use pane_geometry::{
 };
 pub(in crate::grid) use panel::sample_waves;
 pub(crate) use panel::{CursorCell, Panel};
-pub(in crate::grid) use popup::{dashed_outline_element, dialog_backdrop, paint_dashed_outline};
+pub(in crate::grid) use popup::{dashed_outline_element, dialog_backdrop};
+pub(crate) use popup::paint_dashed_outline;
 pub(in crate::grid) use prompt::{PromptRow, SEARCH_ICON};
 
 use crate::ui::{
@@ -912,6 +914,25 @@ impl Frame {
         }
     }
 
+    /// Center fixed-grid cells in one extra column, continuing the row tint to both edges.
+    pub(in crate::grid) fn pad_grid_edges(&mut self) {
+        let unit = UNITS_PER_COLUMN as isize;
+        for row in &mut self.rows {
+            let n = row.cells.len();
+            let mut blank = Cell::default();
+            blank.paint.background = row.cells.last().map_or(0, |cell| cell.paint.background);
+            row.cells.insert(0, blank.clone());
+            row.cells.push(blank);
+            row.positions = std::iter::once(0)
+                .chain((0..=n).map(|i| i as isize * unit + unit / 2))
+                .chain(std::iter::once((n + 1) as isize * unit))
+                .collect();
+        }
+        for icon in &mut self.icons {
+            icon.offset_x += unit / 2;
+        }
+    }
+
     /// Inspect retained display style in grid-level rendering tests.
     #[cfg(test)]
     pub(in crate::grid) fn cell_paint_at(&self, row: usize, column: usize) -> CellPaint {
@@ -1291,6 +1312,13 @@ impl Frame {
                 .map_or(px(0.), |outline| outline.top_offset)
         } else {
             px(0.)
+        }
+    }
+
+    /// Leave the top stroke clear behind frame-local title bar actions.
+    pub(in crate::grid) fn outline_header_gap(&mut self, columns: Range<usize>) {
+        if let Some(outline) = self.outlines.last_mut() {
+            outline.top.push(columns);
         }
     }
 

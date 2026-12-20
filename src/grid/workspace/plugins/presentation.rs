@@ -53,24 +53,17 @@ impl Workspace {
     pub(in crate::grid::workspace) fn plugin_controls_frame(&self)->Option<crate::ui::update::HostPaint<crate::grid::windows::plugin_manager::Cleanup>> {
         self.plugins.open.then(||self.plugins.manager.begin_controls_frame()).flatten()
     }
-    /// Retain the embedded scene underneath a modal without exposing its input hit targets.
+    /// Only legacy grid and canvas surfaces have an opaque embedded panel.
     pub(in crate::grid::workspace) fn plugin_surface_backdrop(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<PluginSurfaceBackdrop> {
-        let key = self.plugins.surface.key.as_ref()?;
-        if Some(key.instance.project) != self.plugins.active {
+        if self.native_overlay().is_some() {
             return None;
         }
+        let area = self.plugin_scene_area()?;
         let surface = self.displayed_plugin_surface()?.clone();
-        let editor = self.layout.editor;
-        let height = editor.h.clamp(4, 10);
-        let area = Rect {
-            y: editor.y + editor.h.saturating_sub(height),
-            h: height,
-            ..editor
-        };
         let field = self.plugins.surface.build_layout(
             area,
             self.metrics,
@@ -138,14 +131,44 @@ impl Workspace {
             .then(|| self.plugin_manager_area())
     }
 
+    /// Ordinary package browsing occupies the pane grid. Keep operation dialogs modal.
+    pub(in crate::grid::workspace) fn docked_plugins(&self) -> bool {
+        let ui = &self.plugins;
+        ui.open
+            && !ui.has_operation_rows()
+            && !ui.manager.showing_commands()
+            && !ui.manager.help
+            && ui.manager.confirm_remove.is_none()
+            && ui.view.review.is_none()
+            && !ui.view.waiting_for_operations
+            && ui.manager.prompt.as_ref().is_none_or(|input| {
+                matches!(input.kind, Prompt::Search | Prompt::Development)
+            })
+    }
+
+    pub(in crate::grid::workspace) fn can_switch_activity(&self) -> bool {
+        !self.small_modal_open()
+            && !self.help.is_open()
+            && self.file_picker.is_none()
+            && self.file_changes.conflict.is_none()
+            && self.file_history.window.as_ref().is_none_or(|history| history.can_leave())
+            && (!self.plugins.open || self.docked_plugins() && !self.plugins.view.installing)
+    }
+
     /// Return the area of the modal plugin popup that uses the shared Gaussian backdrop.
     pub(in crate::grid::workspace) fn plugin_popup_area(&self) -> Option<Rect> {
-        (self.plugins.open && self.plugins.language.is_none() && self.plugins.outline.is_none())
+        (self.plugins.open
+            && !self.docked_plugins()
+            && self.plugins.language.is_none()
+            && self.plugins.outline.is_none())
             .then(|| self.plugin_manager_area())
     }
 
-    /// Use the same centered bounds for the plugin list, details and secondary dialogs.
+    /// Painting, hit testing, scrolling and the caret share the same allocation.
     pub(in crate::grid::workspace) fn plugin_manager_area(&self) -> Rect {
+        if self.docked_plugins() {
+            return self.layout.visible_region(self.layout.pane_area());
+        }
         let size = self.layout.viewport_size;
         ManagerWindow::area(
             Rect {
@@ -184,12 +207,16 @@ impl Workspace {
         let field = if self.plugins.manager_accepts_text()
             && self.plugin_manager_view().uses_plugin_list_layout()
         {
-            let footer = self.plugin_manager_view().plugin_list_layout(area).footer;
+            let filter = self
+                .plugin_manager_view()
+                .plugin_list_layout(area)
+                .filter
+                .text_area();
             Some(
                 Rect {
-                    x: area.x + footer.x,
-                    y: area.y + footer.y,
-                    ..footer
+                    x: area.x + filter.x,
+                    y: area.y + filter.y,
+                    ..filter
                 }
                 .pixels(self.metrics),
             )
@@ -340,7 +367,10 @@ impl Workspace {
     ) -> AnyElement {
         let view = self.plugin_manager_view();
         let overview = view.layout_overview(area, self.metrics, window, cx);
-        let (frame, body) = view.manager_frame(area);
+        let (mut frame, body) = view.manager_frame(area);
+        if self.docked_plugins() {
+            frame.align_pane_bottom(self.metrics);
+        }
         let inspector = view.inspector_layer(area).and_then(|(entries, body)| {
             let panel = &self.plugins.inspector_panel;
             panel.update(cx, |panel, cx| panel.set(body, cx));
@@ -473,7 +503,7 @@ impl Workspace {
                     && self.plugin_manager_view().uses_plugin_list_layout()))
     }
 
-    /// Consume the plugin dialog's wheel, revealing the selected entry within its own viewport.
+    /// Route browser wheels by pointer, leaving keyboard and text input focus untouched.
     pub(in crate::grid::workspace) fn wheel_plugin_list(
         &mut self,
         event: &gpui::ScrollEvent,
@@ -485,39 +515,26 @@ impl Workspace {
         }
         let area = self.plugin_manager_area();
         let view = self.plugin_manager_view();
-        let entries = view.entries_area(area);
         let (x, y) = self.metrics.cell(event.position);
-        let manager = &self.plugins.manager;
         if view.uses_plugin_list_layout() {
-            if !area.contains(x, y)
-                || manager.prompt.is_some()
-                || self.plugins.file_busy
-                || self.plugins.credential_waiting
+            if area.contains(x, y)
+                && !self.plugins.file_busy
+                && !self.plugins.credential_waiting
+                && let Some(target) = view.browser_wheel_target(area, x - area.x, y - area.y)
             {
-                return true;
-            }
-            let layout = view.plugin_list_layout(area);
-            let (x, y) = (x - area.x, y - area.y);
-            let right = layout.detail.contains(x, y)
-                && (!layout.compact || manager.detail.is_some() || view.reading_review());
-            let left = !right && entries.contains(x, y) && !view.reading_review();
-            if !left && !right {
-                return true;
-            }
-            let delta = self.take_wheel_rows(event).saturating_neg();
-            if delta != 0 {
-                if right {
-                    self.move_inspector(delta);
-                } else {
-                    let count = self.plugin_manager_view().source_rows().len();
-                    self.plugins.manager.focus_source();
-                    let manager = &mut self.plugins.manager;
-                    manager.selection = GridList::moved(manager.selection, delta, count);
+                let rows = match event.delta {
+                    gpui::ScrollDelta::Lines(delta) => -delta.y,
+                    gpui::ScrollDelta::Pixels(delta) => -f32::from(delta.y) / self.metrics.lh,
+                };
+                let now = self.scroll_epoch.elapsed().as_secs_f64();
+                if target.scroll(&mut self.plugins.manager, rows, now) {
+                    self.plugin_refresh(window, cx);
                 }
-                self.plugin_refresh(window, cx);
             }
             return true;
         }
+        let manager = &self.plugins.manager;
+        let entries = view.entries_area(area);
         if area.contains(x, y)
             && entries.contains(x - area.x, y - area.y)
             && !manager.help

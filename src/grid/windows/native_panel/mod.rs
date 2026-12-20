@@ -26,15 +26,28 @@ use gpui::{App, AppContext, Entity, Keystroke, Pixels, Point};
 use nanobug::{
     animation::scroll::ScrollInput,
     document::Document,
+    view::{ViewContext, ViewPolicy},
     vim::{InputMappings, Mode},
 };
 use nanobug_plugin_sdk::panel::MenuItem;
 use nanobug_plugin_sdk::panel::{Axis, Content, Layout, Panel, Size};
+use nanobug_plugin_sdk::panel::{KeyBinding, Pane};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
 };
+
+/// A title opts in only when the pane declares the marked key as its own focus action.
+/// Keep ordinary titles (including file names containing '&') literal.
+fn title_shortcut(pane: &Pane) -> Option<(GridShortcut<'_>, &KeyBinding)> {
+    let action = pane.on_focus.as_ref()?;
+    let shortcut = GridShortcut::localized(&pane.title);
+    let binding = pane.bindings.iter().find(|binding| {
+        &binding.action == action && shortcut.matches(&binding.key)
+    })?;
+    Some((shortcut, binding))
+}
 
 /// Semantic effects sent through the workspace adapter and current Session revision checks.
 pub(in crate::grid) enum Effect {
@@ -71,6 +84,7 @@ struct PaneState {
     fixed_graph_lanes: Option<usize>,
     /// Expanded history uses a bounded drawing projection; retained guest rows remain untouched.
     local_graph: Option<local_graph::Rows>,
+    context: ViewContext,
     editor: Option<EditorWindow>,
     document: Option<(String, u64)>,
     bound_handle: Option<u64>,
@@ -83,6 +97,8 @@ struct PaneState {
 
 /// One nested native border, retained separately from the interactive child panes.
 struct FrameArea {
+    /// Optional inline button pane painted directly on the top edge.
+    toolbar: Option<String>,
     /// Title from the corresponding declarative frame.
     title: String,
     /// Complete border allocation in workspace grid cells.
@@ -103,6 +119,7 @@ impl Default for PaneState {
             fixed_rows: None,
             fixed_graph_lanes: None,
             local_graph: None,
+            context: ViewContext::Embedded,
             editor: None,
             document: None,
             bound_handle: None,
@@ -378,6 +395,15 @@ impl NativePanel {
         }
         let mut stale_presentations = BTreeSet::new();
         let mut comparison_groups = BTreeSet::new();
+        // Resolve roles once per published frame, before any document or worker reply arrives.
+        let mut group_sizes = HashMap::<&str, usize>::new();
+        for pane in &frame.panes {
+            if let Content::Text { document } = &pane.content
+                && let Some(group) = document.presentation.scroll_group.as_deref()
+            {
+                *group_sizes.entry(group).or_default() += 1;
+            }
+        }
         let new_notice = frame.notice.as_ref().is_some_and(|notice| {
             self.frame
                 .notice
@@ -446,12 +472,18 @@ impl NativePanel {
                     state.published_selection = selected.clone();
                 }
                 Content::Text { document } => {
+                    let presentation = &document.presentation;
+                    let group_size = presentation.scroll_group.as_deref()
+                        .and_then(|group| group_sizes.get(group)).copied().unwrap_or(0);
+                    let context = ViewPolicy::for_panel(document, group_size).0;
+                    let context_changed = state.context != context;
+                    state.context = context;
                     if document.presentation.host_compare && let Some(group)=&document.presentation.scroll_group {
                         comparison_groups.insert(group.clone());
                     }
                     let identity = (document.id.clone(), document.revision);
                     let mut rejected = false;
-                    let replacement = (state.editor.is_none() && state.surface.is_none()) || state.bound_handle!=document.binding
+                    let replacement = (state.editor.is_none() && state.surface.is_none() && state.snapshot.is_none()) || state.bound_handle!=document.binding
                         || state.snapshot.is_some() && state.snapshot!=document.snapshot
                         || state.document.as_ref().is_none_or(|(id, revision)| {
                             id != &document.id
@@ -467,11 +499,9 @@ impl NativePanel {
                         let doc = Document::new(text);
                         state.bound_handle=None;
                         state.snapshot=None;
-                        state.editor = Some(if document.read_only || document.binding.is_some() {
-                            EditorWindow::read_only(doc)
-                        } else {
-                            EditorWindow::new(doc)
-                        });
+                        state.editor = Some(EditorWindow::for_view(
+                            doc, document.read_only || document.binding.is_some(), context,
+                        ));
                         if document.image.is_some(){state.editor=None;}
                     } else if document.draft
                         && state
@@ -484,7 +514,7 @@ impl NativePanel {
                             .is_some_and(|editor| editor.vim().doc.text != draft)
                     {
                         // A deliberate guest revision acknowledges a successful commit's cleared draft.
-                        state.editor = Some(EditorWindow::new(Document::new(draft)));
+                        state.editor = Some(EditorWindow::for_view(Document::new(draft), false, context));
                     } else if document.binding.is_none() && !document.draft
                         && !document.read_only
                         && state
@@ -515,7 +545,11 @@ impl NativePanel {
                     if !rejected {
                         state.document = Some(identity);
                     }
+                    if let Some(surface) = &mut state.surface {
+                        surface.set_context(context);
+                    }
                     if let Some(editor) = &mut state.editor {
+                        editor.set_view_context(context);
                         editor.set_normal_navigation(matches!(document.normal_mode, nanobug_plugin_sdk::panel::NormalMode::Navigation));
                     }
                     let presentation_matches = document.snapshot.is_none() && state.editor.as_ref().is_some_and(|editor| {
@@ -528,7 +562,7 @@ impl NativePanel {
                         }
                     }
                     if presentation_matches
-                        && !retained.contains(&pane.id)
+                        && (context_changed || !retained.contains(&pane.id))
                         && let Some(editor) = &mut state.editor
                     {
                         editor.set_native_presentation(document.presentation.clone());
@@ -689,7 +723,7 @@ impl NativePanel {
         self.lock_action(action);
     }
     /// Current local popup state, independent from asynchronous guest menu dismissal.
-    fn menu_open(&self) -> bool {
+    pub(in crate::grid) fn menu_open(&self) -> bool {
         if self.context_definition.is_some() { self.context_open() }
         else { self.frame.menu.is_some() && !self.menu_dismissed }
     }

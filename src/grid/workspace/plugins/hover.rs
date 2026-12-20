@@ -3,12 +3,16 @@
 use crate::ui::components::grid_view::GridView;
 
 use super::Workspace;
+use crate::grid::render::MessageLevel;
 use crate::grid::windows::editor::{
-    DefinitionHoverContent, DefinitionHoverPopup, MarkdownViewMode,
+    DefinitionHoverContent, DefinitionHoverPopup, HoverNavigation, MarkdownViewMode,
 };
+use crate::grid::workspace::keyboard::markdown_scroll_input;
 use crate::grid::workspace::layout::Focus;
-use gpui::{App, Context, ScrollEvent, Task, Window, px};
+use crate::grid::workspace::viewport::CursorSpace;
+use gpui::{App, Context, Keystroke, ScrollEvent, Task, Window, px};
 use nanobug::{
+    animation::scroll::ScrollInput,
     document::Document,
     i18n,
     plugins::{
@@ -19,9 +23,6 @@ use nanobug::{
 };
 use nanobug_plugin_sdk::{DiagnosticSeverity, PluginEvent};
 use std::{path::PathBuf, time::Duration};
-
-/// Number of editor rows moved by a single page key in the hover popup.
-const HOVER_SCROLL_ROWS: isize = 4;
 
 /// One hover request and the reply rendered beside the caret at that position.
 pub(super) struct DefinitionHover {
@@ -39,6 +40,9 @@ pub(super) struct DefinitionHover {
     scroll: GridView,
     /// Fractional wheel rows retained independently of the editor's wheel input.
     wheel_rows: f32,
+    /// First key of the popup's gg command, independent of editor prefixes.
+    pending_g: bool,
+    navigation: Option<HoverNavigation>,
     /// Owner of the request for this popup, or the publication displayed for a local diagnostic.
     source: PopupSource,
 }
@@ -108,23 +112,178 @@ impl Workspace {
         )
     }
 
-    /// Scroll the visible popup in `window` by one step in `direction` (-1 or 1).
-    /// Return whether the popup consumed the key, including at either boundary.
-    pub(in crate::grid::workspace) fn scroll_definition_hover(
+    pub(in crate::grid::workspace) fn hover_navigation(&self) -> Option<&HoverNavigation> {
+        let hover = self.current_definition_hover()?;
+        hover.content.as_ref()?;
+        hover.navigation.as_ref()
+    }
+
+    /// Retarget on local input and on dismissal without revealing or moving the document.
+    pub(in crate::grid::workspace) fn refresh_hover_cursor(
         &mut self,
-        direction: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hover_navigation().is_some()
+            || matches!(
+                self.last_cursor_space,
+                Some(CursorSpace::HoverBody | CursorSpace::HoverSearch)
+            )
+        {
+            self.cursor
+                .update(cx, |cursor, cx| cursor.activity(window, cx));
+            self.update_cursor(window, cx);
+        }
+    }
+
+    pub(in crate::grid::workspace) fn hover_navigation_mut(
+        &mut self,
+    ) -> Option<&mut HoverNavigation> {
+        self.current_definition_hover()?;
+        self.plugins.definition_hover.as_mut()?.navigation.as_mut()
+    }
+
+    /// While typing, let printable keys reach the native input handler, never the editor.
+    pub(in crate::grid::workspace) fn hover_search_key(
+        &mut self,
+        key: &Keystroke,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(popup) = self.definition_hover_popup(window, cx) else {
+        use nanobug::shortcuts::editor::scroll::*;
+        let Some(composition) = self
+            .hover_navigation()
+            .and_then(HoverNavigation::composition)
+        else {
             return false;
         };
-        self.request_definition_hover_scroll(
-            popup.scrolled_first_row(direction * HOVER_SCROLL_ROWS),
-            popup.last_first_row(),
-            window,
-            cx,
-        );
+        let chord = crate::ui::keys::chord(key);
+        if !composition.is_empty() && chord != CLOSE {
+            return true;
+        }
+        if matches!(chord.as_ref(), CLOSE | SUBMIT) {
+            if !self.definition_hover_key(key, false, window, cx) {
+                self.dismiss_definition_hover(cx);
+                self.sync_text_input(window, cx);
+            }
+        } else if chord == nanobug::shortcuts::editor::PROMPT_PASTE {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.hover_navigation_mut().unwrap().insert(&text);
+                cx.notify();
+            }
+        } else if self.hover_navigation_mut().unwrap().edit(key) {
+            cx.notify();
+        } else {
+            return true;
+        }
+        cx.stop_propagation();
+        true
+    }
+
+    /// Escape leaves one level at a time: search, focused documentation, then browsing.
+    pub(in crate::grid::workspace) fn definition_hover_key(
+        &mut self,
+        key: &Keystroke,
+        held: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use nanobug::shortcuts::editor::scroll::*;
+        let chord = crate::ui::keys::chord(key);
+        let token = chord.as_ref();
+        let Some(current) = self.current_definition_hover() else {
+            return false;
+        };
+        let definition = matches!(current.source, PopupSource::Definition { .. });
+        if definition && token == FOCUS {
+            // Remember the second K even when the provider is still loading.
+            let popup = self.definition_hover_popup(window, cx);
+            let hover = self.plugins.definition_hover.as_mut().unwrap();
+            hover.pending_g = false;
+            let nav = hover
+                .navigation
+                .get_or_insert_with(HoverNavigation::default);
+            if let Some(popup) = popup {
+                nav.follow_view(&popup, popup.scrolled_first_row(0), self.metrics.lh);
+            }
+            cx.notify();
+            return true;
+        }
+        if definition && token == QUIT {
+            self.dismiss_definition_hover(cx);
+            return true;
+        }
+        if token == CLOSE {
+            if held && definition {
+                return true;
+            }
+            let Some(nav) = &current.navigation else {
+                return false;
+            };
+            if nav.composition().is_none() {
+                // Leave the reply and its animated scroll position intact.
+                let hover = self.plugins.definition_hover.as_mut().unwrap();
+                hover.navigation = None;
+                hover.pending_g = false;
+                cx.notify();
+                return true;
+            }
+        }
+        let Some(popup) = self.definition_hover_popup(window, cx) else {
+            return current.content.is_none() && current.navigation.is_some();
+        };
+        let hover = self
+            .plugins
+            .definition_hover
+            .as_mut()
+            .expect("visible hover");
+        let previous_g = std::mem::take(&mut hover.pending_g);
+        let last = popup.last_first_row();
+        if token == GOTO && !previous_g {
+            hover.pending_g = true;
+            return true;
+        }
+        let command = if token == GOTO { FIRST } else { token };
+        if let Some(nav) = &mut hover.navigation {
+            if previous_g && token == LINK_SUFFIX {
+                if let Some(url) = nav
+                    .link(&popup)
+                    .and_then(crate::grid::workspace::markdown::external_markdown_url)
+                {
+                    cx.open_url(url.as_str());
+                }
+                return true;
+            }
+            if !matches!(
+                command,
+                PAGE_UP | PAGE_DOWN | BACK | FORWARD | HALF_UP | HALF_DOWN
+            ) {
+                let target = nav.command(&popup, command, self.metrics.lh);
+                if let Some(target) = target {
+                    hover.wheel_rows = 0.;
+                    self.request_definition_hover_scroll(target, last, window, cx);
+                }
+                if matches!(command, SEARCH | SUBMIT | CLOSE) {
+                    self.sync_text_input(window, cx);
+                }
+                cx.notify();
+                return true;
+            }
+        }
+        let target = if command == FIRST {
+            0
+        } else {
+            match markdown_scroll_input(key, popup.page_rows(self.metrics.lh)) {
+                Some(ScrollInput::Wheel(rows)) => popup.scrolled_first_row(rows),
+                Some(ScrollInput::Position(row)) => row.min(last),
+                _ => return matches!(hover.source, PopupSource::Definition { .. }),
+            }
+        };
+        hover.wheel_rows = 0.;
+        if let Some(nav) = &mut hover.navigation {
+            nav.follow_view(&popup, target, self.metrics.lh);
+        }
+        self.request_definition_hover_scroll(target, last, window, cx);
         true
     }
 
@@ -153,6 +312,9 @@ impl Workspace {
         hover.wheel_rows -= rows as f32;
         let last = popup.last_first_row();
         let target = popup.scrolled_first_row(rows);
+        if let Some(nav) = &mut hover.navigation {
+            nav.follow_view(&popup, target, row_height);
+        }
         if (target == 0 && hover.wheel_rows < 0.) || (target == last && hover.wheel_rows > 0.) {
             hover.wheel_rows = 0.;
         }
@@ -190,16 +352,26 @@ impl Workspace {
     }
 
     /// Move the current popup toward its target as part of the workspace's scroll frame.
-    pub(in crate::grid::workspace) fn advance_definition_hover_scroll(&mut self) {
+    pub(in crate::grid::workspace) fn advance_definition_hover_scroll(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.definition_hover_scroll_active() {
+            let popup = (self.last_cursor_space == Some(CursorSpace::HoverBody))
+                .then(|| self.definition_hover_popup(window, cx))
+                .flatten();
             let now = self.scroll_epoch.elapsed().as_secs_f64();
-            self.plugins
+            let hover = self
+                .plugins
                 .definition_hover
                 .as_mut()
-                .expect("active hover")
-                .scroll
-                .y_mut()
-                .advance(now);
+                .expect("active hover");
+            hover.scroll.y_mut().advance(now);
+            if let Some(popup) = popup {
+                let rows = self.plugins.definition_hover.as_ref().unwrap().scroll.y();
+                self.follow_cursor_scroll(rows, popup.scroll_delta(rows.position()), None, cx);
+            }
         }
     }
 
@@ -242,8 +414,12 @@ impl Workspace {
             .into_iter()
             .next()
         else {
-            self.set_status(i18n::text("editor.no_definition_details").into());
-            self.sync(window, cx);
+            self.show_notice(
+                MessageLevel::Warning,
+                i18n::text("editor.hover_unavailable").into(),
+                window,
+                cx,
+            );
             return;
         };
         let (opening, revision, caret, path) =
@@ -263,8 +439,12 @@ impl Workspace {
             .as_ref()
             .is_none_or(|session| session.send(action).is_err())
         {
-            self.set_status(i18n::text("editor.language_provider_failed").into());
-            self.sync(window, cx);
+            self.show_notice(
+                MessageLevel::Warning,
+                i18n::text("editor.language_provider_failed").into(),
+                window,
+                cx,
+            );
             return;
         }
         let task = cx.spawn_in(window, async move |workspace, cx| {
@@ -286,23 +466,43 @@ impl Workspace {
                             .runtime_status
                             .get(&key.namespace)
                             .is_some_and(|status| status.generation == generation);
-                    if let Some(text) = reply
-                        .and_then(Result::ok)
-                        .filter(|reply| {
-                            live && reply.generation == generation
-                                && reply.version == Some((opening, revision))
-                        })
-                        .and_then(|reply| reply.output.hover)
-                        .filter(|text| !text.trim().is_empty())
-                    {
-                        workspace.plugins.definition_hover.as_mut().unwrap().content =
-                            Some(DefinitionHoverContent::new(text));
-                        cx.notify();
-                    } else {
+                    if !live {
                         workspace.dismiss_definition_hover(cx);
-                        workspace.set_status(i18n::text("editor.no_definition_details").into());
-                        workspace.sync(window, cx);
+                        return;
                     }
+                    let message = match reply {
+                        Some(Ok(reply)) => {
+                            if reply.generation != generation
+                                || reply.version != Some((opening, revision))
+                            {
+                                workspace.dismiss_definition_hover(cx);
+                                return;
+                            }
+                            if let Some(text) =
+                                reply.output.hover.filter(|text| !text.trim().is_empty())
+                            {
+                                workspace.plugins.definition_hover.as_mut().unwrap().content =
+                                    Some(DefinitionHoverContent::new(text));
+                                workspace.refresh_hover_cursor(window, cx);
+                                cx.notify();
+                                return;
+                            }
+                            if reply.output.message.trim().is_empty() {
+                                i18n::text("editor.no_definition_details").into()
+                            } else {
+                                reply.output.message
+                            }
+                        }
+                        Some(Err(error))
+                            if workspace.plugins.view.analyzer_errors.contains_key(&key) =>
+                        {
+                            i18n::format("editor.hover_server_failed", &[("error", &error)])
+                        }
+                        Some(Err(error)) if !error.trim().is_empty() => error,
+                        _ => i18n::text("editor.language_provider_failed").into(),
+                    };
+                    workspace.dismiss_definition_hover(cx);
+                    workspace.show_notice(MessageLevel::Warning, message, window, cx);
                 })
             });
         });
@@ -316,6 +516,8 @@ impl Workspace {
             content: None,
             scroll: GridView::default(),
             wheel_rows: 0.,
+            pending_g: false,
+            navigation: None,
             source: PopupSource::Definition { _task: task },
         });
     }
@@ -364,6 +566,8 @@ impl Workspace {
             content: Some(DefinitionHoverContent::plain(text)),
             scroll: GridView::default(),
             wheel_rows: 0.,
+            pending_g: false,
+            navigation: None,
             source: PopupSource::Diagnostics(epoch),
         };
         self.plugins.definition_hover = Some(hover);

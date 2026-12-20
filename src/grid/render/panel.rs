@@ -354,11 +354,12 @@ pub struct CursorCell {
 }
 
 /// A cursor cell's shaped glyphs at their current window positions.
+#[derive(Clone, PartialEq)]
 pub struct CursorText {
     /// Font size used by the underlying prepared row.
-    font_size: Pixels,
+    pub(in crate::grid) font_size: Pixels,
     /// Native fonts, glyph IDs and baseline positions for this character.
-    glyphs: Vec<(FontId, GlyphId, Point<Pixels>)>,
+    pub(in crate::grid) glyphs: Vec<(FontId, GlyphId, Point<Pixels>)>,
 }
 
 impl CursorText {

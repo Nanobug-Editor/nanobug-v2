@@ -2,6 +2,7 @@
 
 use super::*;
 use gpui::ScrollDelta;
+use nanobug::shortcuts::editor as editor_keys;
 
 impl Workspace {
     /// Consume a Shift-wheel `event` over any visible editor's title, including empty title space.
@@ -12,7 +13,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !event.modifiers.shift || self.file_picker.is_some() || self.help.is_open() {
+        if !editor_keys::wheel_matches(editor_keys::TAB_SCROLL, event.modifiers.shift)
+            || self.file_picker.is_some()
+            || self.help.is_open()
+        {
             return false;
         }
         let Some(project) = self.projects.active_project() else {

@@ -14,7 +14,7 @@ use crate::{
         components::{grid_file_row::GridFileRow, grid_window::title_hit_columns},
         icons::Icon,
         ime::Composition,
-        text::TextSpacing,
+        text::{LabelStyle, TextSpacing},
         theme::{ACCENT, GOLD, MUTED, SELECTION, TEXT},
     },
 };
@@ -22,9 +22,10 @@ use gpui::{KeyDownEvent, Pixels, Point};
 use nanobug::{animation::scroll::ScrollInput, i18n};
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Range,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
 /// Vertical offsets of the filter, separator and first project row.
@@ -41,6 +42,16 @@ const FOLDER: Icon = Icon::new(
     include_bytes!("../../../../assets/icons/start/folder.svg"),
     1.,
 );
+/// Keep the same artwork and geometry as the normal folder at half opacity.
+static MISSING_FOLDER: LazyLock<Icon> = LazyLock::new(|| {
+    Icon::svg(
+        &include_str!("../../../../assets/icons/start/folder.svg").replacen(
+            "<path ",
+            r#"<path opacity="0.5" "#,
+            1,
+        ),
+    )
+});
 
 /// Borrowed directory scan result. None indicates a scan in progress for a selected project.
 pub(super) type PreviewRows<'a> = Option<Result<&'a [Entry], &'a str>>;
@@ -181,6 +192,8 @@ pub(in crate::grid) struct ProjectPicker {
     panes: ProjectPanes,
     /// Projects in history order.
     projects: Vec<ProjectChoice>,
+    /// Missing directories from the background check, independent of filtering and order.
+    missing: HashSet<PathBuf>,
     /// Indices of the projects satisfying the query, in history order.
     matches: Vec<usize>,
     /// Committed filter text.
@@ -201,7 +214,7 @@ pub(in crate::grid) struct ProjectPicker {
 }
 
 impl ProjectPicker {
-    /// Start with all recent project `roots` visible and the filter ready for input.
+    /// Start in list navigation with the first recent project selected, if any.
     pub(in crate::grid) fn new(roots: &[PathBuf]) -> Self {
         let mut names = HashMap::new();
         let mut projects: Vec<_> = roots
@@ -233,10 +246,11 @@ impl ProjectPicker {
             panes: ProjectPanes::Both,
             matches: (0..projects.len()).collect(),
             projects,
+            missing: HashSet::new(),
             query: String::new(),
             field: GridTextField::with_limit(usize::MAX),
             composition: Composition::default(),
-            filter_focused: true,
+            filter_focused: false,
             count: 0,
             selected: 0,
             list_scroll: GridView::default(),
@@ -244,10 +258,24 @@ impl ProjectPicker {
         }
     }
 
+    /// Snapshot the unfiltered directories for a background availability check.
+    pub(in crate::grid) fn roots(&self) -> Vec<PathBuf> {
+        self.projects
+            .iter()
+            .map(|entry| entry.root.clone())
+            .collect()
+    }
+
+    /// Update row appearance without changing the current selection or query.
+    pub(in crate::grid) fn set_missing(&mut self, missing: HashSet<PathBuf>) {
+        self.missing = missing;
+    }
+
     /// Load the latest `roots`, keeping the filter and selecting a nearby row if its project is gone.
     pub(in crate::grid) fn refresh_history(&mut self, roots: &[PathBuf]) {
         let mut refreshed = Self::new(roots);
         refreshed.panes = self.panes;
+        refreshed.missing = std::mem::take(&mut self.missing);
         refreshed.query = std::mem::take(&mut self.query);
         refreshed.field = std::mem::take(&mut self.field);
         refreshed.filter_focused = self.filter_focused;
@@ -664,22 +692,29 @@ impl ProjectPicker {
             } else {
                 TEXT
             };
-            frame.icon(1, row, FOLDER);
+            let (style, icon) = if self.missing.contains(&project.root) {
+                (LabelStyle::Dimmed, MISSING_FOLDER.clone())
+            } else {
+                (LabelStyle::Text, FOLDER)
+            };
+            frame.icon(1, row, icon);
             let name_width = if project.parent.is_some() {
                 (end.saturating_sub(LABEL_COLUMN - 1)) / 2
             } else {
                 end.saturating_sub(LABEL_COLUMN - 1)
             };
             let name = spacing.ellipsize(&project.name, name_width);
-            let after = frame.label(row, LABEL_COLUMN - 1..end, &name, color, spacing);
+            let after =
+                frame.styled_label(row, LABEL_COLUMN - 1..end, &name, color, spacing, style);
             if let Some(parent) = &project.parent {
                 let slot = after + 2..end;
-                frame.label(
+                frame.styled_label(
                     row,
                     slot.clone(),
                     &spacing.ellipsize(parent, slot.len()),
                     MUTED,
                     spacing,
+                    style,
                 );
             }
         }
@@ -691,6 +726,8 @@ impl ProjectPicker {
             &[("picker.hint_back", "Esc")]
         } else if self.filter_focused() {
             &[("start.browse_projects", "Esc")]
+        } else if self.query.is_empty() {
+            &[("picker.hint_filter", "/"), ("picker.hint_back", "Esc")]
         } else {
             &[("start.continue_filter", "/"), ("picker.hint_back", "Esc")]
         };
@@ -939,6 +976,32 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn missing_project_stays_selectable_and_dimmed_after_filtering() {
+        let roots = [PathBuf::from("first"), PathBuf::from("missing")];
+        let mut picker = ProjectPicker::new(&roots);
+        picker.set_missing(HashSet::from([roots[1].clone()]));
+        picker.focus_filter();
+        picker.commit_filter("miss");
+        picker.focus_list();
+        assert_eq!(picker.selected_root(), Some(roots[1].as_path()));
+        let spacing = spacing();
+        let mut actual = Frame::new(32, 1);
+        picker.draw_list(&mut actual, 32, 1, &spacing);
+        let mut expected = Frame::new(32, 1);
+        expected.tint(0, 0, 32, SELECTION);
+        expected.icon(1, 0, MISSING_FOLDER.clone());
+        expected.styled_label(
+            0,
+            LABEL_COLUMN - 1..32,
+            "missing",
+            ACCENT,
+            &spacing,
+            LabelStyle::Dimmed,
+        );
+        assert!(actual == expected);
+    }
+
     /// Rendering and preview-wheel targeting share the same pane after the one-column gap.
     #[test]
     fn project_layout_reserves_a_column_between_panes() {
@@ -969,6 +1032,7 @@ mod tests {
             |area: Rect| metrics.at(area.x as f32 + area.w as f32 / 2., area.y as f32 + 0.5);
         for close_list_first in [true, false] {
             let mut picker = ProjectPicker::new(&roots);
+            picker.focus_filter();
             let layout = picker.layout(90, 24);
             let first = if close_list_first {
                 layout.list_area()
@@ -1018,6 +1082,12 @@ mod tests {
         let width = layout.list_area().unwrap().w;
         let spacing = spacing();
         assert_eq!(picker.selected_root(), Some(roots[0].as_path()));
+        assert!(!picker.filter_focused());
+        assert_eq!(
+            picker.caret(layout, &spacing),
+            (PROJECT_CURSOR_COLUMN as f32, PROJECT_TOP)
+        );
+        assert_eq!(press(&mut picker, layout, "/"), ProjectPickerAction::Update);
         assert_eq!(
             picker.caret(layout, &spacing),
             (QUERY_COLUMN as f32, QUERY_ROW)
@@ -1080,6 +1150,7 @@ mod tests {
         let mut picker = ProjectPicker::new(&roots);
         let layout = picker.layout(90, 24);
         let spacing = spacing();
+        assert_eq!(press(&mut picker, layout, "/"), Update);
         for key in ["j", "k", "2", "down"] {
             assert_eq!(press(&mut picker, layout, key), Update);
         }
@@ -1113,16 +1184,16 @@ mod tests {
         let mut picker = ProjectPicker::new(&[]);
         let layout = picker.layout(90, 24);
         let spacing = spacing();
-        let filtering = picker.frame(layout, "", None, &spacing);
+        let browsing = picker.frame(layout, "", None, &spacing);
         let status = "Project unavailable";
         let feedback = picker.frame(layout, status, None, &spacing);
 
-        press(&mut picker, layout, "escape");
-        assert!(picker.frame(layout, "", None, &spacing) != filtering);
+        press(&mut picker, layout, "/");
+        assert!(picker.frame(layout, "", None, &spacing) != browsing);
         assert!(picker.frame(layout, status, None, &spacing) == feedback);
 
-        press(&mut picker, layout, "/");
-        assert!(picker.frame(layout, "", None, &spacing) == filtering);
+        press(&mut picker, layout, "escape");
+        assert!(picker.frame(layout, "", None, &spacing) == browsing);
     }
 
     /// Render mode-specific shortcut groups without cutting a label or its separator.
@@ -1131,6 +1202,7 @@ mod tests {
         let roots = [PathBuf::from("Team/project")];
         let mut picker = ProjectPicker::new(&roots);
         let spacing = spacing();
+        picker.focus_filter();
         let browse = i18n::text("start.browse_projects");
         let movement = i18n::text("picker.hint_move");
         let open = i18n::text("picker.hint_open");
@@ -1148,7 +1220,7 @@ mod tests {
         );
 
         picker.focus_list();
-        let filter = i18n::text("start.continue_filter");
+        let filter = i18n::text("picker.hint_filter");
         let back = i18n::text("picker.hint_back");
         let remove = i18n::text("start.hint_remove_entry");
         assert_eq!(
@@ -1169,6 +1241,8 @@ mod tests {
         ];
         let mut picker = ProjectPicker::new(&roots);
         let layout = picker.layout(90, 24);
+        assert_eq!(press(&mut picker, layout, "d"), ConfirmRemove);
+        assert_eq!(press(&mut picker, layout, "/"), Update);
         assert_eq!(press(&mut picker, layout, "d"), Update);
         assert_eq!(picker.query, "d");
         assert_eq!(press(&mut picker, layout, "escape"), Update);
@@ -1192,10 +1266,6 @@ mod tests {
         let mut picker = ProjectPicker::new(&roots);
         let layout = picker.layout(90, 24);
         let rows = layout.project_rows();
-        assert_eq!(
-            press(&mut picker, layout, "escape"),
-            ProjectPickerAction::Update
-        );
         for key in ["4", "0", "j"] {
             press(&mut picker, layout, key);
         }

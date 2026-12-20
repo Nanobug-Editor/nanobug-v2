@@ -1,30 +1,63 @@
 //! Route an editor's Vim menu across native keyboard, pointer and retained rendering.
 
 use super::{
-    Workspace,
+    CloseTarget, Workspace,
     layout::{FOOTER_ROWS, Focus},
+    viewport::CursorSpace,
 };
 use crate::grid::{
-    render::Rect,
-    windows::{editor::EditorWindow, vim_menu::VimMenu},
+    render::{Metrics, Rect},
+    windows::{editor::EditorWindow, vim_menu::{CaptionAction, VimMenu}},
 };
+use crate::ui::components::grid_menu::GridMenu;
 use gpui::{
     ClipboardItem, Context, KeyDownEvent, MouseDownEvent, Pixels, Point, ScrollEvent, Window, px,
 };
 use nanobug::{animation::scroll::ScrollInput, i18n};
 
 impl Workspace {
+    pub(super) fn recent_project_menu(&self) -> Option<&GridMenu> {
+        self.vim_menu.as_ref()
+            .filter(|menu| menu.caption_recent() == Some(true))
+            .map(|menu| &menu.menu)
+    }
+
+    /// The shared row cursor follows the menu's selection, independently of its anchor.
+    pub(super) fn cursor_menu(&self) -> Option<&GridMenu> {
+        self.vim_menu
+            .as_ref()
+            .filter(|menu| menu.manager.is_some() || menu.caption_recent() == Some(true))
+            .map(|menu| &menu.menu)
+    }
+
+    /// The menu outline is drawn through the center of its first column.
+    pub(super) fn vim_menu_metrics(&self) -> Metrics {
+        let mut metrics = self.metrics;
+        if self.recent_project_menu().is_some() {
+            metrics.origin.x = self.project_name_left() - px(metrics.cw / 2.);
+        }
+        metrics
+    }
+
     /// The grid viewport below the caption and above the status line.
     pub(super) fn vim_menu_viewport(&self) -> Rect {
-        let y = self.layout.editor.y.min(self.layout.visible_rows);
+        let top = if self.vim_menu.as_ref().is_some_and(|menu| menu.caption_recent().is_some() || menu.manager.is_some()) {
+            self.layout.pane_area().y
+        } else {
+            self.layout.editor.y
+        };
+        let y = top.min(self.layout.visible_rows);
         let bottom = self
             .layout
             .visible_rows
             .min(self.layout.rows.saturating_sub(FOOTER_ROWS));
+        // Reserve the caption offset even for a path wider than the remaining viewport.
+        let offset = self.vim_menu_metrics().origin.x - self.metrics.origin.x;
+        let columns = (f32::from(offset) / self.metrics.cw).ceil() as usize;
         Rect {
             x: 0,
             y,
-            w: self.layout.visible_cols,
+            w: self.layout.visible_cols.saturating_sub(columns),
             h: bottom.saturating_sub(y),
         }
     }
@@ -74,8 +107,7 @@ impl Workspace {
             return false;
         };
         let editor = &mut project.editor;
-        let include_vim=project.focus==Focus::Editor;
-        let Ok(menu) = VimMenu::with_commands(editor.vim(), editor.register(), path, anchor,commands,include_vim) else {
+        let Ok(menu) = VimMenu::with_commands(editor.vim(), editor.register(), path, anchor, commands) else {
             return false;
         };
         editor.stop_drag();
@@ -90,7 +122,7 @@ impl Workspace {
 
     /// Exclude start tabs, editor pages and unused caption space from the project menu.
     pub(super) fn context_project_tab(&self, position: Point<Pixels>) -> Option<usize> {
-        if self.modal_open() || self.screen_fullscreen() {
+        if self.modal_open() || !self.show_project_caption() {
             return None;
         }
         self.tabs
@@ -141,7 +173,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.is_some() {
+        if self.settings.is_some() || self.manager_dialog.is_some() {
             cx.stop_propagation();
             return;
         }
@@ -150,7 +182,8 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.project_context_menu(event.position, window, cx)
+        if self.open_pointer_tab_menu(event.position, window, cx)
+            || self.project_context_menu(event.position, window, cx)
             || self.native_plugin_context_click(event, window, cx)
         {
             cx.stop_propagation();
@@ -172,12 +205,10 @@ impl Workspace {
                 return;
             }
         }
-        if !self.modal_open() && self.layout.tree.contains(x,y) {
-            self.projects.active_mut().focus_pane(Focus::Manager);
-            if let Some(manager)=self.projects.active_mut().manager.as_mut(){
-                manager.press(&MouseDownEvent{click_count:1,..event.clone()},self.layout.tree,self.metrics,None,self.scroll_epoch.elapsed().as_secs_f64());
-            }
-            if self.show_vim_menu(vec!["PopUp".into()],(x,y),window,cx){cx.stop_propagation();return;}
+        if !self.modal_open() && crate::grid::windows::manager::ManagerWindow::body(self.layout.tree).contains(x, y) {
+            self.open_manager_menu(Some(event), window, cx);
+            cx.stop_propagation();
+            return;
         }
         if self.has_canvas_button_callbacks() {
             self.plugin_canvas_aux_down(event, window, cx);
@@ -193,6 +224,41 @@ impl Workspace {
     /// Enter the selected submenu or dispatch its action against the menu's original editor.
     fn activate_vim_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = &self.vim_menu else { return };
+        if let Some(tabs) = &menu.tabs {
+            let Some(item) = menu.menu.selected().filter(|item| item.enabled) else { return };
+            if let Some(action) = tabs.action(&item.id) {
+                let target = tabs.target;
+                self.vim_menu = None;
+                self.activate_tab_action(target, action, window, cx);
+            } else if self.vim_menu.as_mut().unwrap().menu.open_submenu() {
+                self.sync(window, cx);
+            }
+            return;
+        }
+        if let Some(manager) = &menu.manager
+            && let Some(action) = menu.menu.selected().and_then(|entry| manager.action(&entry.id))
+        {
+            self.activate_manager_action(action, window, cx);
+            return;
+        }
+        if let Some(action) = menu.selected_caption().cloned() {
+            self.vim_menu = None;
+            match action {
+                CaptionAction::Current(scope) => {
+                    if self.projects.active_project().is_some_and(|p| p.plugin_scope == scope) {
+                        self.request_close(CloseTarget::Tab, window, cx);
+                    }
+                }
+                CaptionAction::All => self.request_close(CloseTarget::AllProjects, window, cx),
+                CaptionAction::Update => self.activate_update(window, cx),
+                CaptionAction::Quit => self.request_close(CloseTarget::Quit, window, cx),
+                CaptionAction::Open(root) => self.open_project(&root, window, cx),
+            }
+            if !self.main_window_removing {
+                self.sync(window, cx);
+            }
+            return;
+        }
         if let Some(scope) = menu.trust_scope {
             self.vim_menu = None;
             if self
@@ -255,6 +321,13 @@ impl Workspace {
         let key = &event.keystroke;
         let mods = key.modifiers;
         let raw = key.key.as_str();
+        if !event.is_held && !mods.modified() && raw == "delete"
+            && let Some(action) = menu.manager.as_ref().and_then(|m| m.action("manager_menu.trash"))
+        {
+            self.held_close_key = Some(raw.into());
+            self.activate_manager_action(action, window, cx);
+            return;
+        }
         if (!mods.modified() && raw == "escape") || mods.control && !mods.alt && raw == "c" {
             self.held_close_key = Some(raw.into());
             if raw == "escape" && menu.menu.back() {
@@ -306,7 +379,8 @@ impl Workspace {
             }
             if matches!(raw, "enter" | "right" | "l") {
                 if !event.is_held
-                    && (raw == "enter" || menu.selected().is_some_and(|entry| entry.submenu))
+                    && (raw == "enter" || menu.menu.selected().is_some_and(|item|
+                        matches!(item.kind, nanobug_ui_model::menu::MenuKind::Submenu { .. })))
                 {
                     self.held_close_key = Some(raw.into());
                     self.activate_vim_menu(window, cx);
@@ -319,25 +393,35 @@ impl Workspace {
     /// Select the menu item pointed at by `point` in the currently painted, scrolling rows.
     fn point_at_vim_menu(&mut self, point: Point<Pixels>) -> bool {
         let viewport = self.vim_menu_viewport();
+        let metrics = self.vim_menu_metrics();
         self.vim_menu.as_mut().is_some_and(|menu| {
             menu.menu
-                .select_point(point, viewport, &self.spacing, self.metrics)
+                .select_point(point, viewport, &self.spacing, metrics)
         })
     }
 
     /// Hover over an item under `point`, keeping other editor pointer handling suspended.
-    pub(super) fn hover_vim_menu(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn hover_vim_menu(
+        &mut self,
+        point: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let viewport = self.vim_menu_viewport();
+        let metrics = self.vim_menu_metrics();
         let ticket = self.vim_menu.as_mut().and_then(|menu| {
             menu.menu.hover(
                 point,
                 viewport,
                 &self.spacing,
-                self.metrics,
+                metrics,
                 std::time::Instant::now(),
             )
         });
         self.refresh_vim_menu(cx);
+        if self.cursor_menu().is_some() {
+            self.update_cursor(window, cx);
+        }
         cx.notify();
         if let Some(ticket) = ticket {
             let task = cx.spawn(async move |workspace, cx| {
@@ -375,7 +459,7 @@ impl Workspace {
         } else if self.vim_menu.as_ref().is_none_or(|menu| {
             !menu
                 .menu
-                .contains(point, self.vim_menu_viewport(), &self.spacing, self.metrics)
+                .contains(point, self.vim_menu_viewport(), &self.spacing, self.vim_menu_metrics())
         }) {
             self.close_vim_menu(window, cx);
         }
@@ -389,6 +473,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let viewport = self.vim_menu_viewport();
+        let metrics = self.vim_menu_metrics();
         let delta = f32::from(event.delta.pixel_delta(px(self.metrics.lh)).y);
         let Some(rows) = self
             .vim_menu
@@ -400,7 +485,7 @@ impl Workspace {
                 -delta / self.metrics.lh,
                 viewport,
                 &self.spacing,
-                self.metrics,
+                metrics,
             )
         else {
             return;
@@ -417,8 +502,11 @@ impl Workspace {
     }
 
     /// Advance menu scroll from the shared frame loop with the row `input`.
-    pub(super) fn advance_vim_menu(&mut self, input: ScrollInput) {
+    pub(super) fn advance_vim_menu(&mut self, input: ScrollInput, cx: &mut Context<Self>) {
         let viewport = self.vim_menu_viewport();
+        let previous = self.cursor_menu()
+            .and_then(GridMenu::cursor_viewport)
+            .map(|body| body.scroll.position());
         if let Some(menu) = self.vim_menu.as_mut() {
             menu.menu.advance(
                 input,
@@ -427,13 +515,20 @@ impl Workspace {
                 self.scroll_epoch.elapsed().as_secs_f64(),
             );
         }
+        if self.last_cursor_space == Some(CursorSpace::Menu)
+            && let Some(previous) = previous
+            && let Some(body) = self.cursor_menu().and_then(GridMenu::cursor_viewport)
+        {
+            self.follow_cursor_scroll(body.scroll, body.scroll.position() - previous, None, cx);
+        }
     }
 
     /// Redraw the retained menu frames for the current position and geometry through `cx`.
     pub(super) fn refresh_vim_menu(&mut self, cx: &mut Context<Self>) {
         let viewport = self.vim_menu_viewport();
+        let metrics = self.vim_menu_metrics();
         if let Some(menu) = self.vim_menu.as_mut() {
-            menu.menu.refresh(viewport, &self.spacing, self.metrics, cx);
+            menu.menu.refresh(viewport, &self.spacing, metrics, cx);
         }
     }
 }
@@ -780,6 +875,7 @@ mod tests {
                         workspace
                             .metrics
                             .at(area.x as f32 + 2.5, area.y as f32 + 2.5),
+                        window,
                         cx,
                     );
                     ensure!(

@@ -162,7 +162,6 @@ impl ManagerWindow {
     }
 
     /// Select a visible `path`; leave the selection unchanged when it is absent.
-    #[cfg(test)]
     pub(in crate::grid) fn select_path(&mut self, path: &Path) -> bool {
         if let Some(index) = self
             .tree
@@ -177,12 +176,17 @@ impl ManagerWindow {
         }
     }
 
-    /// Reveal a fixture's path through the same expansion and refresh used by navigation.
-    #[cfg(test)]
+    /// Expand the parent chain of a newly created or renamed path inside this project.
     pub(in crate::grid) fn reveal_path(&mut self, path: &Path) -> anyhow::Result<bool> {
-        self.tree
-            .expanded
-            .extend(path.ancestors().skip(1).map(PathBuf::from));
+        if !path.starts_with(&self.tree.root) {
+            return Ok(false);
+        }
+        self.tree.expanded.extend(
+            path.ancestors()
+                .skip(1)
+                .take_while(|p| p.starts_with(&self.tree.root))
+                .map(PathBuf::from),
+        );
         self.refresh()?;
         Ok(self.select_path(path))
     }

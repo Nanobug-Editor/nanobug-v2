@@ -57,16 +57,9 @@ pub(in crate::grid) enum Detail {
     Cleanup,
 }
 
-/// Footer input and the state needed to commit or cancel its current operation.
+/// Input and the state needed to commit or cancel its current operation.
 pub(in crate::grid) enum Prompt {
-    Search {
-        /// Query applied before opening the footer.
-        original: String,
-        /// Selected row restored when cancelling.
-        selection: usize,
-        /// Scroll offset restored with the selection.
-        offset: usize,
-    },
+    Search,
     Development,
     DevSource {
         namespace: String,
@@ -96,7 +89,7 @@ pub(in crate::grid) enum Prompt {
     },
 }
 
-/// Plain footer text; credential prompts retain their secret separately in zeroizing storage.
+/// Plain prompt text; credential prompts retain their secret separately in zeroizing storage.
 pub(in crate::grid) struct Input {
     /// Selection in the editable single-line search or development path.
     pub(in crate::grid) field: crate::ui::components::grid_text_field::GridTextField,
@@ -133,6 +126,7 @@ pub(in crate::grid) struct ManagerWindow {
     pub(in crate::grid) offset: usize,
     /// Visual position of the entries between the fixed header and description.
     pub(in crate::grid) list_scroll: GridView,
+    source_wheel: inspector::PaneWheel,
     pub(in crate::grid) search: String,
     pub(in crate::grid) prompt: Option<Input>,
     pub(in crate::grid) help: bool,

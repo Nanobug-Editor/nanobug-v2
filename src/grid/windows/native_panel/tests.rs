@@ -70,6 +70,60 @@ fn cursor_metrics() -> Metrics {
     }
 }
 
+#[test]
+fn title_shortcuts_follow_clicks_and_respect_text_and_hidden_panes() {
+    let binding = json!({"key":"2","action":"section","argument":{"section":"branches"}});
+    let hidden = json!({"key":"4","action":"section","argument":{"section":"draft"}});
+    let mut frame: Panel = serde_json::from_value(json!({
+        "id":"sections","focus":"list","focus_revision":1,
+        "layout":{"type":"split","axis":"horizontal","children":[
+            {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"list"}},
+            {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"branches"}}
+        ]},
+        "panes":[
+            {"id":"list","title":"R&D","content":{"type":"list","rows":[]},"bindings":[binding,hidden]},
+            {"id":"branches","title":"本地分支(&2)","on_focus":"section",
+                "content":{"type":"list","rows":[]},"bindings":[binding,hidden]},
+            {"id":"draft","title":"Commit message(&4)","on_focus":"section","bindings":[binding,hidden],
+                "content":{"type":"text","document":{"id":"draft","draft":true}}}
+        ]
+    })).unwrap();
+    let metrics = cursor_metrics();
+    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    let area = Rect { w: 78, h: 16, ..Default::default() };
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(area);
+    assert!(title_shortcut(&frame.panes[0]).is_none());
+    assert_eq!(title_shortcut(&frame.panes[1]).unwrap().0.legend(), "2");
+    let key = |panel: &mut NativePanel, token: &'static str| {
+        panel.key(&Keystroke::parse(token).unwrap(), &spacing, Path::new("."), 0.)
+    };
+    let via_key = key(&mut panel, "2");
+    assert_eq!(panel.focus(), "branches");
+    let mut clicked = NativePanel::new(&frame, 1, "");
+    clicked.layout(area);
+    let border = clicked.pane_area("branches").unwrap();
+    let via_click = clicked.press(metrics.at((border.x + 3) as f32, 0.5), 1, metrics, &spacing, 0.);
+    assert_eq!(clicked.focus(), "branches");
+    for effects in [via_key, via_click] {
+        assert!(matches!(effects.as_slice(), [Effect::Action { pane, action, argument }]
+            if pane == "branches" && action == "section" && argument["pane"] == "branches"));
+    }
+    assert!(matches!(key(&mut panel, "4").as_slice(), [Effect::Action { argument, .. }]
+        if argument["section"] == "draft"));
+    frame.layout = Layout::Pane { id: "draft".into() };
+    frame.focus = Some("draft".into());
+    frame.focus_revision += 1;
+    frame.revision += 1;
+    panel.sync(&frame, 1, "");
+    panel.layout(area);
+    assert_eq!(panel.focus(), "draft");
+    key(&mut panel, "i");
+    assert!(!key(&mut panel, "2").iter().any(|effect| matches!(effect, Effect::Action { .. })));
+    assert_eq!(panel.focus(), "draft");
+    assert!(matches!(panel.text("2中文").as_slice(), [Effect::Draft(text)] if text == "2中文"));
+}
+
 /// Distinct versions of one filename remain isolated from live files and each other's colors.
 #[test]
 fn native_preview_syntax_tracks_each_live_text_revision_without_file_attachment() {
@@ -242,6 +296,54 @@ fn native_preview_syntax_tracks_each_live_text_revision_without_file_attachment(
         "retained state from removed panes is not requested"
     );
     assert!(panel.syntax_document("new").is_none());
+}
+
+/// Title actions use the same measured slots for pointer input and visual placement.
+#[test]
+fn frame_toolbar_reclaims_row_and_keeps_click_targets_in_header() {
+    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    let metrics = cursor_metrics();
+    let mut frame: Panel = serde_json::from_value(json!({
+        "id":"search","focus":"results","frame_toolbars":{"tools":1},
+        "layout":{"type":"frame","title":"Results","child":{"type":"split","axis":"vertical","children":[
+            {"size":{"type":"fixed","value":1},"node":{"type":"inline","id":"tools"}},
+            {"size":{"type":"flex","value":1},"node":{"type":"inline","id":"results"}}
+        ]}},
+        "panes":[
+            {"id":"tools","title":"","content":{"type":"buttons","items":[
+                {"label":"&Range","action":"range"},{"label":"&Filter·3","action":"filter"}]}},
+            {"id":"results","title":"","content":{"type":"list","rows":[]}}
+        ]
+    })).unwrap();
+    let area = Rect { x: 5, y: 3, w: 80, h: 12 };
+    frame.validate().unwrap();
+    let mut invalid = frame.clone();
+    invalid.frame_toolbars.insert("tools".into(), Some(2));
+    assert!(invalid.validate().is_err());
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(area);
+    let bar = panel.content_area("tools").unwrap();
+    assert_eq!(bar.y, area.y);
+    assert_eq!(panel.content_area("results").unwrap().h, 10);
+    let click = |col, row| metrics.at(col as f32 + 0.5, row as f32 + 0.5);
+    let x = bar.x + bar.w - 2;
+    let effects = panel.press(click(x, bar.y), 1, metrics, &spacing, 0.);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Action { action,.. } if action == "filter")));
+    let effects = panel.press(click(x - 10, bar.y), 1, metrics, &spacing, 0.);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Action { action,.. } if action == "range")));
+    assert_eq!(panel.focus(), "results");
+    assert!(panel.press(click(bar.x, bar.y), 1, metrics, &spacing, 0.).is_empty());
+    assert_eq!(panel.focus(), "results");
+    for key in ["ctrl-l", "ctrl-h", "ctrl-j", "ctrl-k"] {
+        panel.key(&Keystroke::parse(key).unwrap(), &spacing, Path::new("."), 0.);
+        assert_eq!(panel.focus(), "results", "{key} must skip the title toolbar");
+    }
+    panel.layout(Rect {w: 24, ..area});
+    assert_eq!(panel.content_area("tools").unwrap().y, area.y + 1);
+    frame.frame_toolbars.clear();
+    let mut plain = NativePanel::new(&frame, 1, "");
+    plain.layout(area);
+    assert_eq!(plain.content_area("results").unwrap().h, 9);
 }
 
 /// Standalone actions retain content margins while inline footers keep their full allocation.

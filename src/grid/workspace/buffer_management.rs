@@ -28,6 +28,8 @@ pub(super) enum BufferRange {
     Left,
     /// Close labels after the reference label.
     Right,
+    Saved,
+    All,
 }
 
 impl BufferRange {
@@ -39,11 +41,19 @@ impl BufferRange {
     ) -> impl Iterator<Item = usize> {
         let reference = editor.buffer_index(reference);
         (0..editor.buffers().len()).filter(move |&index| {
-            reference.is_some_and(|reference| match self {
-                Self::Others => index != reference,
-                Self::Left => index < reference,
-                Self::Right => index > reference,
-            })
+            let buffer = &editor.buffers()[index];
+            !buffer.pinned()
+                && reference.is_some_and(|reference| match self {
+                    Self::Others => index != reference,
+                    Self::Left => index < reference,
+                    Self::Right => index > reference,
+                    Self::Saved => {
+                        buffer.vim.doc.path.is_some()
+                            && !buffer.vim.doc.modified()
+                            && buffer.supports_file_view()
+                    }
+                    Self::All => true,
+                })
         })
     }
 }
@@ -111,9 +121,15 @@ impl Workspace {
         let id = project.editor.buffer().id;
         let target = match scope {
             BufferClose::Current => CloseTarget::Buffer(id),
-            BufferClose::Others => CloseTarget::BufferRange(id, BufferRange::Others),
-            BufferClose::Left => CloseTarget::BufferRange(id, BufferRange::Left),
-            BufferClose::Right => CloseTarget::BufferRange(id, BufferRange::Right),
+            BufferClose::Others => {
+                CloseTarget::BufferRange(project.active_editor_id(), id, BufferRange::Others)
+            }
+            BufferClose::Left => {
+                CloseTarget::BufferRange(project.active_editor_id(), id, BufferRange::Left)
+            }
+            BufferClose::Right => {
+                CloseTarget::BufferRange(project.active_editor_id(), id, BufferRange::Right)
+            }
             BufferClose::WithWindow if project.split_count() > 1 => {
                 CloseTarget::Split(project.active_editor_id())
             }
@@ -124,16 +140,37 @@ impl Workspace {
         self.sync(window, cx);
     }
 
-    /// Remove the labels in `range` after confirmation, keeping buffer `reference`.
-    pub(super) fn finish_close_buffer_range(&mut self, reference: u64, range: BufferRange) {
-        let editor = &mut self.projects.active_mut().editor;
+    /// Resolve the same owner and range as the confirmation dialog, without switching tabs.
+    pub(super) fn finish_close_buffer_range(
+        &mut self,
+        pane: usize,
+        reference: u64,
+        range: BufferRange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.scroll_epoch.elapsed().as_secs_f64();
+        let project = self.projects.active_mut();
+        let Some(editor) = project.editor_by_id(pane) else {
+            return;
+        };
         let ids = range
             .indices(editor, reference)
-            .map(|index| editor.buffers()[index].id)
+            .map(|i| editor.buffers()[i].id)
             .collect::<Vec<_>>();
-        let now = self.scroll_epoch.elapsed().as_secs_f64();
+        let empty = ids.len() == editor.buffers().len();
         for id in ids {
-            editor.remove_buffer_tab(id, now);
+            project.remember_closed_tab(pane, id);
+            project
+                .editor_by_id_mut(pane)
+                .unwrap()
+                .remove_buffer_tab(id, now);
+        }
+        if pane == project.active_editor_id() {
+            self.last_cursor_space = None;
+        }
+        if empty && project.split_count() > 1 {
+            self.finish_close_editor_split(pane, window, cx);
         }
     }
 }

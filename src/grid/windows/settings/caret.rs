@@ -50,7 +50,7 @@ impl Settings {
     }
 
     pub(in crate::grid) fn cursor_viewport(&self, area: Rect) -> CursorViewport<'_> {
-        let (tree, body) = view::pane_bounds(area);
+        let (tree, body) = self.split.pane_bounds(area);
         let (area, offset_y, panel, scroll) = match self.cursor_region() {
             CursorRegion::Tree => (tree, 0., &self.panels[1], &self.tree_scroll),
             CursorRegion::Form => (body, 0., &self.panels[2], &self.form_scroll),

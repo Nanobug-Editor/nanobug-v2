@@ -324,6 +324,9 @@ impl Workspace {
                 .unwrap_or_else(|_| Err(nanobug::i18n::text("plugin_feedback.command_stopped").into()));
             let _ = cx.update(|window, cx| {
                 workspace.update(cx, |workspace, cx| {
+                    if workspace.plugins.opening_activity.as_ref().is_some_and(|(id, ..)| *id == request) {
+                        workspace.plugins.opening_activity = None;
+                    }
                     if workspace.plugins.request_id != request {
                         return;
                     }

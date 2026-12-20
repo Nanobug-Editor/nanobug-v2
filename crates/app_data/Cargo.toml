@@ -1,0 +1,22 @@
+[package]
+name = "nanobug-app-data"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Application profiles, portable settings and durable application data"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3.27.0"
+toml_edit = { version = "0.22.27", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
+dirs = "5.0.1"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }

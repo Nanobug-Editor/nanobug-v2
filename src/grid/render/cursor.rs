@@ -1,5 +1,5 @@
 //! GPU cursor layer: a unified cursor silhouette, optional overlays and demand-driven frames.
-use super::{CursorCell, Panel};
+use super::{CursorCell, CursorText, Panel};
 use crate::ui::theme::{CURSOR_TEXT, ThemeComponent, style};
 use gpui::{
     Bounds, ContentMask, Context, Entity, IntoElement, PathBuilder, Pixels, Render, Styled, Task,
@@ -9,6 +9,13 @@ use nanobug::animation::cursor::{
     CubicSegment, CursorConfig, CursorMotion, Effect, Geometry, Target, Vec2, Wave,
 };
 use std::time::{Duration, Instant};
+
+/// The covered text comes from a retained grid panel or an already shaped text layout.
+#[derive(PartialEq)]
+pub(in crate::grid) enum CursorContent {
+    Cell(CursorCell),
+    Shaped(CursorText),
+}
 
 /// One global visual cursor; input and IME continue to use the shell's logical caret.
 pub struct Cursor {
@@ -29,7 +36,7 @@ pub struct Cursor {
     /// Inner bounds for the primary cursor during wheel-following motion.
     head_clip: Option<Bounds<Pixels>>,
     /// Character to recolor inside the animated block head.
-    text_cell: Option<CursorCell>,
+    content: Option<CursorContent>,
     /// Component supplying the caret colors at its current logical destination.
     theme_component: Option<ThemeComponent>,
 }
@@ -48,7 +55,7 @@ impl Cursor {
             body: None,
             clip: None,
             head_clip: None,
-            text_cell: None,
+            content: None,
             theme_component: None,
         }
     }
@@ -69,6 +76,11 @@ impl Cursor {
         let effect = self.motion.effect().next(reverse);
         self.select_effect(effect, window, cx);
         effect
+    }
+
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn destination(&self) -> Geometry {
+        self.motion.destination()
     }
 
     /// Read the live preset, including changes made with F6 since the window opened.
@@ -120,14 +132,14 @@ impl Cursor {
     }
 
     /// Associate effects with `body` and its `clip`, and constrain the head to `head_clip` while wheeling.
-    /// `text_cell` identifies the glyph that takes the theme's cursor text color.
+    /// `content` identifies the glyph that takes the theme's cursor text color.
     /// `changed` clears stale viewport effects through `cx` when the owning region changes.
     pub fn set_viewport(
         &mut self,
         body: Option<Entity<Panel>>,
         clip: Option<Bounds<Pixels>>,
         head_clip: Option<Bounds<Pixels>>,
-        text_cell: Option<CursorCell>,
+        content: Option<CursorContent>,
         changed: bool,
         cx: &mut Context<Self>,
     ) {
@@ -138,14 +150,10 @@ impl Cursor {
             self.motion.change_viewport();
             self.body = body;
         }
-        if self.clip != clip
-            || self.head_clip != head_clip
-            || self.text_cell != text_cell
-            || changed
-        {
+        if self.clip != clip || self.head_clip != head_clip || self.content != content || changed {
             self.clip = clip;
             self.head_clip = head_clip;
-            self.text_cell = text_cell;
+            self.content = content;
             cx.notify();
         }
     }
@@ -364,17 +372,22 @@ impl Render for Cursor {
             .collect();
         let visible = self.visible || self.motion.hiding();
         let text = self
-            .text_cell
+            .content
+            .as_ref()
             .filter(|_| self.visible && alpha > 0)
-            .zip(self.body.as_ref())
-            .and_then(|(cell, body)| {
+            .and_then(|content| {
                 let origin = scale_point(head.origin);
                 let bounds = Bounds::new(
                     point(px(origin.x), px(origin.y)),
                     size(px(head.size.x * scale), px(head.size.y * scale)),
                 )
                 .intersect(&self.clip?);
-                let text = body.read(cx).cursor_text(cell, window)?;
+                let text = match content {
+                    CursorContent::Cell(cell) => {
+                        self.body.as_ref()?.read(cx).cursor_text(*cell, window)?
+                    }
+                    CursorContent::Shaped(text) => text.clone(),
+                };
                 Some((text, bounds))
             });
         let text_alpha = (255. * opacity).clamp(0., 255.) as u32;

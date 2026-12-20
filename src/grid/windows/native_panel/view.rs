@@ -3,6 +3,30 @@ use super::*;
 use crate::grid::render::pane_border_offsets;
 use crate::ui::{components::grid_file_row::FileRowState, theme::ThemeComponent};
 
+fn paint_pane_border(
+    frame: &mut Frame,
+    pane: &Pane,
+    selected: bool,
+    modified: bool,
+    spacing: &TextSpacing,
+) {
+    let dirty_title;
+    let title = if modified {
+        dirty_title = format!("{} [+]", pane.title);
+        &dirty_title
+    } else {
+        &pane.title
+    };
+    if let Some((shortcut, _)) = title_shortcut(pane) {
+        let shortcut = if modified { GridShortcut::localized(title) } else { shortcut };
+        frame.border_with_title(selected, false, false, |frame, slot, color| {
+            shortcut.draw(frame, 0, slot, color, spacing)
+        });
+    } else {
+        frame.border(title, selected, false, spacing);
+    }
+}
+
 /// Overlay a bounded hint on empty host text, without altering drafts or IME composition.
 fn paint_placeholder(
     frame: &mut Frame,
@@ -70,6 +94,24 @@ impl NativePanel {
                 .read(cx)
                 .row_text(row),
         )
+    }
+
+    /// Observe a painted body without forcing a synchronous redraw or publishing a test frame.
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn presented_text_at(
+        &self,
+        pane: &str,
+        needle: &str,
+        cx: &App,
+    ) -> Option<std::time::Instant> {
+        let panel = self.panes.get(pane)?.layers.as_ref()?.text.read(cx);
+        panel.presented_contains(needle).then(|| panel.presented_at())?
+    }
+
+    /// Observe the actual title runs independently of the pane's scrolling body.
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn rendered_title_labels(&self, pane: &str, cx: &App) -> Option<Vec<String>> {
+        Some(self.panes.get(pane)?.layers.as_ref()?.chrome.read(cx).row_labels(0))
     }
 
     /// Fixed headings from the actual retained chrome layer, excluding scrolling row labels.
@@ -143,7 +185,28 @@ impl NativePanel {
             }
             let selected = !modal && focused_frame == Some(index);
             let mut chrome = Frame::new(area.w, area.h);
-            chrome.border(&container.title, selected, false, spacing);
+            if let Some(id) = &container.toolbar
+                && let Some(pane) = self.frame.panes.iter().find(|pane| pane.id == *id)
+                && let Content::Buttons { items } = &pane.content
+            {
+                let bar = self.areas[id];
+                let start = bar.x - area.x;
+                let slots = buttons(items).trailing(start..start + bar.w, 0..1, 1, spacing);
+                let first = slots.iter().find(|slot| !slot.columns.is_empty()).map(|slot| slot.columns.start);
+                chrome.border_with_title(selected, false, false, |frame, mut columns, color| {
+                    if let Some(x) = first { columns.end = x.saturating_sub(2).max(columns.start); }
+                    frame.label(0, columns, &container.title, color, spacing)
+                });
+                if let Some(x) = first {
+                    chrome.outline_header_gap(x - 1..start + bar.w + 1);
+                }
+                for slot in slots {
+                    let color = button_color(&self.frame, id, slot.action);
+                    chrome.button_enabled(0, &slot, color, spacing, !items[slot.action].disabled);
+                }
+            } else {
+                chrome.border(&container.title, selected, false, spacing);
+            }
             let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
             chrome.offset_pane_borders(top, bottom);
             let layer = &self.frame_layers[index];
@@ -170,6 +233,9 @@ impl NativePanel {
             });
         }
         for pane in &self.frame.panes {
+            if self.frames.iter().any(|frame| frame.toolbar.as_ref() == Some(&pane.id)) {
+                continue;
+            }
             let Some(area) = self
                 .areas
                 .get(&pane.id)
@@ -215,7 +281,7 @@ impl NativePanel {
                     frame.button_enabled(
                         slot.row,
                         &slot,
-                        TEXT,
+                        button_color(&self.frame, &pane.id, slot.action),
                         spacing,
                         !items[slot.action].disabled,
                     );
@@ -254,8 +320,9 @@ impl NativePanel {
                 }
                 frames.chrome = Frame::new(area.w, area.h);
                 // Shared documents own their dirty state; guest snapshot text cannot infer it.
-                let title=if matches!(&pane.content,Content::Text{document} if document.binding.is_some())&&editor.modified(){format!("{} [+]",pane.title)}else{pane.title.clone()};
-                frames.chrome.border(&title, selected, false, spacing);
+                let modified = matches!(&pane.content, Content::Text { document }
+                    if document.binding.is_some()) && editor.modified();
+                paint_pane_border(&mut frames.chrome, pane, selected, modified, spacing);
                 let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
                 frames.chrome.offset_pane_borders(top, bottom);
                 layers
@@ -289,16 +356,14 @@ impl NativePanel {
                     chrome.label(row, 1..area.w.saturating_sub(1), line, TEXT, spacing);
                 }
             } else if !inline && area.h == 1 {
-                chrome.styled_label(
-                    0,
-                    0..area.w,
-                    &pane.title,
-                    if selected { GOLD } else { TEXT },
-                    spacing,
-                    LabelStyle::Text,
-                );
+                let ink = if selected { GOLD } else { TEXT };
+                if let Some((shortcut, _)) = title_shortcut(pane) {
+                    shortcut.draw(&mut chrome, 0, 0..area.w, ink, spacing);
+                } else {
+                    chrome.styled_label(0, 0..area.w, &pane.title, ink, spacing, LabelStyle::Text);
+                }
             } else if !inline {
-                chrome.border(&pane.title, selected, false, spacing);
+                paint_pane_border(&mut chrome, pane, selected, false, spacing);
             }
             if (inline || area.h > 2)
                 && content.h > 0
@@ -575,6 +640,14 @@ impl NativePanel {
                 .update(cx, |panel, cx| panel.set_appearance(metrics, cx));
         }
         result
+    }
+}
+
+fn button_color(panel: &Panel, id: &str, index: usize) -> u32 {
+    if panel.frame_toolbars.get(id) == Some(&Some(index)) {
+        crate::ui::theme::ACCENT
+    } else {
+        TEXT
     }
 }
 

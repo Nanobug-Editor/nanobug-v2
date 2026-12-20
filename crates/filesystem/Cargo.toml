@@ -1,0 +1,26 @@
+[package]
+name = "nanobug-filesystem"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "File transfers, directory enumeration and bounded change monitoring"
+
+[dependencies]
+anyhow = "1"
+globset = "=0.4.18"
+nanobug-change-store = { path = "../change_store" }
+nanobug-i18n = { path = "../i18n" }
+notify = "=8.2.0"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+toml = "0.8.23"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1.1.5", features = ["fs"] }

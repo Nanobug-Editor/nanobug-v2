@@ -1,5 +1,7 @@
 //! Adapt existing Vim definitions to the shared cascading-menu component.
 
+pub(in crate::grid) mod tabs;
+use super::manager::ManagerMenu;
 use crate::{grid::render::Metrics, ui::components::grid_menu::GridMenu};
 use gpui::{App, Task};
 use nanobug::{
@@ -10,6 +12,17 @@ use nanobug_ui_model::menu::{
     MAX_MENU_DEPTH, MAX_MENU_ITEMS, MenuEntry as Item, MenuKind, MenuLevel, MenuTree,
 };
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Caption choices retain the project identity or path captured on opening.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::grid) enum CaptionAction {
+    Current(u64),
+    All,
+    Update,
+    Quit,
+    Open(PathBuf),
+}
 
 /// A declared plugin command bound to the project/file context captured when its menu opened.
 #[derive(Clone)]
@@ -24,6 +37,9 @@ pub(in crate::grid) struct PluginCommand {
 pub(in crate::grid) struct VimMenu {
     pub(in crate::grid) opening: u64,
     pub(in crate::grid) trust_scope: Option<u64>,
+    pub(in crate::grid) manager: Option<ManagerMenu>,
+    caption: Option<CaptionMenu>,
+    pub(in crate::grid) tabs: Option<tabs::TabMenu>,
     pub(in crate::grid) menu: GridMenu,
     /// At most one pending hover callback; replacing or dropping the menu cancels it.
     pub(in crate::grid) hover_task: Option<Task<()>>,
@@ -31,7 +47,82 @@ pub(in crate::grid) struct VimMenu {
     commands: BTreeMap<String, PluginCommand>,
 }
 
+struct CaptionMenu {
+    recent: bool,
+    actions: BTreeMap<String, CaptionAction>,
+}
+
 impl VimMenu {
+    pub(in crate::grid) fn caption_recent(&self) -> Option<bool> {
+        self.caption.as_ref().map(|menu| menu.recent)
+    }
+
+    pub(in crate::grid) fn caption(
+        anchor: (usize, usize),
+        current: Option<u64>,
+        has_projects: bool,
+        recent: Option<&[PathBuf]>,
+        update: Option<(String, bool)>,
+    ) -> Result<Self, String> {
+        let mut caption = BTreeMap::new();
+        let mut items = Vec::new();
+        let mut add = |label: String, mnemonic, choice: Option<CaptionAction>, tooltip| {
+            let id = format!("caption:{}", items.len());
+            let enabled = choice.is_some();
+            if let Some(choice) = choice {
+                caption.insert(id.clone(), choice);
+            }
+            items.push(Item {
+                id: id.clone(), label, mnemonic, enabled, tooltip,
+                kind: MenuKind::Action { action: id, argument: serde_json::Value::Null },
+                disabled_reason: None, icon: None, shortcut: None,
+            });
+        };
+        let title = if let Some(roots) = recent {
+            if roots.is_empty() {
+                add(i18n::text("caption.empty").into(), None, None, None);
+            }
+            for path in roots.iter().take(MAX_MENU_ITEMS) {
+                let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                let full = path.display().to_string();
+                add(name.into_owned(), None, Some(CaptionAction::Open(path.clone())), Some(full));
+            }
+            i18n::text("caption.recent")
+        } else {
+            for (key, action) in [
+                ("caption.current", current.map(CaptionAction::Current)),
+                ("caption.all", has_projects.then_some(CaptionAction::All)),
+            ] {
+                let (label, mnemonic) = crate::ui::components::grid_shortcut::GridShortcut::menu_parts(i18n::text(key));
+                add(label, mnemonic, action, None);
+            }
+            if let Some((text, enabled)) = update {
+                let (label, mnemonic) = crate::ui::components::grid_shortcut::GridShortcut::menu_parts(&text);
+                add(label, mnemonic, enabled.then_some(CaptionAction::Update), None);
+            }
+            let (label, mnemonic) = crate::ui::components::grid_shortcut::GridShortcut::menu_parts(i18n::text("caption.quit"));
+            add(label, mnemonic, Some(CaptionAction::Quit), None);
+            i18n::text("caption.menu")
+        };
+        let root = String::from("caption");
+        let tree = MenuTree {
+            levels: BTreeMap::from([(root.clone(), MenuLevel { title: title.into(), items })]),
+            root,
+        };
+        Ok(Self {
+            opening: 0, trust_scope: None, manager: None,
+            tabs: None,
+            caption: Some(CaptionMenu { recent: recent.is_some(), actions: caption }),
+            hover_task: None,
+            menu: GridMenu::new(tree, anchor, String::new())?,
+            entries: BTreeMap::new(), commands: BTreeMap::new(),
+        })
+    }
+
+    pub(in crate::grid) fn selected_caption(&self) -> Option<&CaptionAction> {
+        self.caption.as_ref()?.actions.get(&self.menu.selected()?.id)
+    }
+
     /// A project tab has a host-only menu, independent of editor and plugin bindings.
     pub(in crate::grid) fn project(
         scope: u64,
@@ -69,6 +160,9 @@ impl VimMenu {
         Ok(Self {
             opening: 0,
             trust_scope: Some(scope),
+            manager: None,
+            tabs: None,
+            caption: None,
             // The only row already shows its mnemonic and the equivalent Ex command.
             menu: GridMenu::new(tree, anchor, String::new())?,
             hover_task: None,
@@ -77,34 +171,88 @@ impl VimMenu {
         })
     }
 
+    /// Bind Explorer actions and contributed commands to one shared grid menu.
+    pub(in crate::grid) fn explorer(
+        manager: ManagerMenu,
+        mut items: Vec<Item>,
+        anchor: (usize, usize),
+        commands: Vec<PluginCommand>,
+    ) -> Result<Self, String> {
+        if !commands.is_empty() {
+            items.push(ManagerMenu::separator(items.len()));
+        }
+        let commands = Self::append_commands(&mut items, commands);
+        let root = String::from("explorer");
+        let level = MenuLevel {
+            title: i18n::text("manager_menu.title").into(),
+            items,
+        };
+        let tree = MenuTree {
+            levels: BTreeMap::from([(root.clone(), level)]),
+            root,
+        };
+        Ok(Self {
+            opening: 0,
+            tabs: None,
+            caption: None,
+            trust_scope: None,
+            manager: Some(manager),
+            hover_task: None,
+            menu: GridMenu::new(tree, anchor, String::new())?,
+            entries: BTreeMap::new(),
+            commands,
+        })
+    }
+
+    fn append_commands(
+        items: &mut Vec<Item>,
+        commands: Vec<PluginCommand>,
+    ) -> BTreeMap<String, PluginCommand> {
+        let mut bindings = BTreeMap::new();
+        let remaining = MAX_MENU_ITEMS.saturating_sub(items.len());
+        for (index, command) in commands.into_iter().take(remaining).enumerate() {
+            let id = format!("plugin:{index}");
+            items.push(Item {
+                id: id.clone(),
+                label: command.title.clone(),
+                kind: MenuKind::Action {
+                    action: id.clone(),
+                    argument: serde_json::Value::Null,
+                },
+                enabled: true,
+                disabled_reason: None,
+                icon: None,
+                shortcut: None,
+                mnemonic: None,
+                tooltip: None,
+            });
+            bindings.insert(id, command);
+        }
+        bindings
+    }
+
     /// Resolve the bounded hierarchy once; navigation afterwards stays inside the host.
-    pub(in crate::grid) fn new(
+    pub(in crate::grid) fn with_commands(
         vim: &Vim,
         register: &Register,
         path: Vec<String>,
         anchor: (usize, usize),
+        commands: Vec<PluginCommand>,
     ) -> Result<Self, String> {
-        Self::with_commands(vim,register,path,anchor,Vec::new(),true)
-    }
-
-    /// Extend the editor popup, or build an Explorer popup, using the same local menu renderer.
-    pub(in crate::grid) fn with_commands(vim:&Vim,register:&Register,path:Vec<String>,anchor:(usize,usize),commands:Vec<PluginCommand>,include_vim:bool)->Result<Self,String> {
         let root = serde_json::to_string(&path).expect("Vim menu path");
         let mut tree = MenuTree {
             root,
             levels: BTreeMap::new(),
         };
         let mut entries = BTreeMap::new();
-        if include_vim {Self::collect(vim, register, path, 1, &mut tree, &mut entries)?;}
-        let root=tree.root.clone();
-        let level=tree.levels.entry(root).or_insert_with(||MenuLevel{title:i18n::text("vim_menu.title").into(),items:vec![]});
-        let commands:BTreeMap<_,_>=commands.into_iter().enumerate().map(|(index,command)|(format!("plugin:{index}"),command)).collect();
-        for (id,command) in &commands {
-            level.items.push(Item{id:id.clone(),label:command.title.clone(),kind:MenuKind::Action{action:id.clone(),argument:serde_json::Value::Null},enabled:true,
-                disabled_reason:None,icon:None,shortcut:None,mnemonic:None,tooltip:None});
-        }
+        Self::collect(vim, register, path, 1, &mut tree, &mut entries)?;
+        let level = tree.levels.get_mut(&tree.root).expect("collected root");
+        let commands = Self::append_commands(&mut level.items, commands);
         Ok(Self {
             opening: vim.doc.opening,
+            manager: None,
+            tabs: None,
+            caption: None,
             trust_scope: None,
             hover_task: None,
             menu: GridMenu::new(tree, anchor, i18n::text("vim_menu.hint").into())?,

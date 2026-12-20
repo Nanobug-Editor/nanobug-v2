@@ -267,6 +267,12 @@ pub(super) fn divider_bounds(axis: SplitAxis, seam: Rect, metrics: Metrics) -> B
 }
 
 impl Workspace {
+    /// Both pointer capture and cursor placement use the same settings gap.
+    pub(super) fn settings_divider(&self) -> Option<(usize, Bounds<Pixels>)> {
+        let seam = self.settings.as_ref()?.divider(self.settings_area())?;
+        Some((seam.x, divider_bounds(SplitAxis::Columns, seam, self.metrics)))
+    }
+
     /// Return the Explorer/editor seam only while both panes accept pointer resizing.
     pub(super) fn explorer_divider(&self) -> Option<(SplitAxis, Rect)> {
         let project = self.projects.active_project()?;
@@ -319,7 +325,7 @@ impl Workspace {
         if self.screen_fullscreen() {
             return px(0.);
         }
-        let tab_bottom = self.tab_metrics().at(0., 1.).y;
+        let tab_bottom = self.caption_height();
         let limit = tab_bottom + px(CAPTION_EXTRA_Y);
         if self.projects.active_project().is_none() {
             return limit;
@@ -351,8 +357,11 @@ impl Workspace {
     /// Resolve `window` dimensions and the active project's split to the pane rectangles.
     pub(super) fn derive_layout(&self, window: &Window) -> Layout {
         let size = window.viewport_size();
-        let (visible_cols, grid_origin_x) =
-            horizontal_geometry(size.width, self.metrics.cw, PANE_INSET_X);
+        // Only the pane grid moves. Caption and status row keep the full client width.
+        let rail = px(self.activity_width());
+        let (visible_cols, inset) =
+            horizontal_geometry(size.width - rail, self.metrics.cw, PANE_INSET_X);
+        let grid_origin_x = super::activity::pane_origin(rail, inset);
         let (footer_cols, _) = horizontal_geometry(size.width, self.metrics.cw, OUTER_INSET_Y);
         let (mut rows, mut grid_origin_y, footer_top) =
             vertical_geometry(size.height, self.metrics.lh, self.metrics.font_size);

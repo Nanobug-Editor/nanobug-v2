@@ -462,8 +462,8 @@ pub struct View {
     pub guest_diagnostics: BTreeMap<(Key, u64), Arc<DocumentDiagnostics>>,
     /// Language server for each selected document, or a server started for the project.
     pub language_servers: BTreeMap<u64, LanguageServerStatus>,
-    /// Every native server still starting or indexing, keyed by its project/module instance.
-    /// Ready, failed and retired servers are absent; consumers select their project scope.
+    /// Servers still starting or indexing for the first time in this process generation.
+    /// Later background indexing updates the live phase without reopening the loading hint.
     pub language_server_loading: BTreeMap<Key, LanguageServerStatus>,
     /// Effective profile of each active profiled document, indexed by project opening.
     pub active_profiles: BTreeMap<u64, ActiveProfile>,
@@ -550,6 +550,7 @@ pub enum Action {
     FilesChanged { key: Key, generation: u64, revision: u64, root: PathBuf, batch: nanobug_plugin_sdk::files::Batch },
     /// Highlight caller-owned text with installed or built-in providers, even without a project.
     HighlightSyntax {
+        context: crate::view::ViewContext,
         project: Option<u64>,
         request: nanobug_plugin_sdk::syntax::SyntaxRequest,
         reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse>,
@@ -831,10 +832,21 @@ impl Session {
         request: nanobug_plugin_sdk::syntax::SyntaxRequest,
         reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse>,
     ) -> anyhow::Result<()> {
+        self.highlight_syntax_in(crate::view::ViewContext::Preview, project, request, reply)
+    }
+
+    /// Select providers for the host-owned view without exposing a context override to guests.
+    pub fn highlight_syntax_in(
+        &self,
+        context: crate::view::ViewContext,
+        project: Option<u64>,
+        request: nanobug_plugin_sdk::syntax::SyntaxRequest,
+        reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse>,
+    ) -> anyhow::Result<()> {
         use nanobug_plugin_sdk::syntax::{SyntaxResponse, SyntaxStatus};
         let busy = SyntaxResponse::empty(&request.document, SyntaxStatus::Busy);
         let on_busy = reply.clone();
-        match self.actions.try_send(Action::HighlightSyntax { project, request, reply }) {
+        match self.actions.try_send(Action::HighlightSyntax { context, project, request, reply }) {
             Ok(()) => self.wake.unpark(),
             Err(mpsc::TrySendError::Full(_)) => { let _ = on_busy.try_send(busy); }
             Err(mpsc::TrySendError::Disconnected(_)) => anyhow::bail!("Plugin manager is unavailable"),

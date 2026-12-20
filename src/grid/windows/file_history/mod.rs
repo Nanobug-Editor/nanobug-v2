@@ -1,6 +1,7 @@
 //! Local revision browsing on the same native grid surface as Git comparisons.
 
 mod interaction;
+mod previews;
 mod selection;
 mod view;
 
@@ -8,14 +9,14 @@ pub(in crate::grid) use interaction::{Query, Request};
 
 use super::native_panel::{Effect, NativePanel};
 use nanobug::file_history::HistoryEntry;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 /// A loaded comparison and the current bytes to validate again before restoration.
 pub(in crate::grid) struct Comparison {
     /// Retained historical revision being compared.
     pub entry: HistoryEntry,
     /// Exact historical bytes, including encoding markers and newline format.
-    pub bytes: Vec<u8>,
+    pub bytes: Arc<Vec<u8>>,
     /// Exact current buffer or disk bytes captured when the preview opened.
     pub current: Vec<u8>,
     /// Exact disk state at preview time; absence is distinct from an empty file.
@@ -37,7 +38,7 @@ impl Comparison {
     /// dirty `modified` status and the opening project's exact `buffer` number when loaded.
     pub(in crate::grid) fn new(
         entry: HistoryEntry,
-        bytes: Vec<u8>,
+        bytes: impl Into<Arc<Vec<u8>>>,
         current: Vec<u8>,
         disk: Option<Vec<u8>>,
         path: PathBuf,
@@ -46,7 +47,7 @@ impl Comparison {
     ) -> Self {
         Self {
             entry,
-            bytes,
+            bytes: bytes.into(),
             current,
             disk,
             path,
@@ -92,6 +93,8 @@ pub(in crate::grid) struct HistoryWindow {
     file_target: bool,
     /// Current query scope.
     scope: Scope,
+    /// Immutable, verified history objects. The live side is always read afresh.
+    previews: nanobug::comparison_service::PreviewCache<HistoryEntry, Vec<u8>>,
     /// Newest-first query results.
     entries: Vec<HistoryEntry>,
     /// Stable revision selection restored after closing nested detail.
@@ -139,6 +142,7 @@ impl HistoryWindow {
             directory,
             file_target,
             entries,
+            previews: nanobug::comparison_service::PreviewCache::new(8, 64 * 1024 * 1024),
             selected,
             scope,
             comparison: None,
@@ -171,6 +175,7 @@ impl HistoryWindow {
 
     /// Replace query results while retaining the selected identity whenever still available.
     pub(in crate::grid) fn set_entries(&mut self, entries: Vec<HistoryEntry>) {
+        self.previews.retain(|_| false);
         self.entries = entries;
         if self.selected_entry().is_none() {
             self.selected = self.entries.first().map(|entry| entry.id.clone());

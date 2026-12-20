@@ -21,7 +21,6 @@ mod presentation;
 mod project_session;
 mod result_list;
 mod session;
-pub(in crate::grid) mod shortcuts;
 mod signs;
 mod transactions;
 mod undo_file;
@@ -35,7 +34,7 @@ pub(in crate::grid) use command_window::CommandWindow;
 pub(in crate::grid) use completion::CompletionMenu;
 pub(in crate::grid) use directory::DirectorySlot;
 pub(in crate::grid) use header::HeaderTarget;
-pub(in crate::grid) use hover::{DefinitionHoverContent, DefinitionHoverPopup};
+pub(in crate::grid) use hover::{DefinitionHoverContent, DefinitionHoverPopup, HoverNavigation};
 pub(in crate::grid) use input::EditResult;
 pub(in crate::grid) use markdown::{MarkdownCache, MarkdownPreview, MarkdownViewMode};
 pub(in crate::grid::windows) use markdown::{MarkdownSnippet, PreviewLayout};
@@ -48,6 +47,7 @@ use crate::ui::ime::Composition;
 use gpui::{Pixels, Point};
 use nanobug::{
     document::Document,
+    view::{ViewCapability, ViewContext, ViewPolicy},
     vim::{JumpHistory, Register, Vim},
 };
 
@@ -65,6 +65,7 @@ pub(in crate::grid) struct EditorWindow {
     header_wheel: f32,
     /// Smooth title placement, independent of the document viewport.
     header_motion: std::cell::RefCell<header::HeaderMotion>,
+    tab_close_buttons: std::cell::Cell<bool>,
     /// Stable ID of the last buffer displayed before the current one.
     alternate: Option<u64>,
     /// Previous name retained by :file without adding a visible buffer label.
@@ -108,7 +109,33 @@ impl EditorWindow {
 
     /// Display `doc` with the normal editor's read-only Vim operations.
     pub(in crate::grid) fn read_only(doc: Document) -> Self {
-        Self::with_buffer(Buffer::with_vim(Vim::read_only(doc)))
+        Self::for_view(doc, true, ViewContext::Preview)
+    }
+
+    /// Resolve the host-selected viewport before a buffer installs any automatic layout.
+    pub(in crate::grid) fn for_view(doc: Document, read_only: bool, context: ViewContext) -> Self {
+        let vim = if read_only { Vim::read_only(doc) } else { Vim::new(doc) };
+        Self::with_buffer(Buffer::with_view(vim, context))
+    }
+
+    pub(in crate::grid) fn view_policy(&self) -> ViewPolicy {
+        let policy = self.buffer().policy;
+        if !policy.is_comparison() && self.has_comparison_view() {
+            ViewPolicy(ViewContext::Diff)
+        } else {
+            policy
+        }
+    }
+
+    /// A retained pane may change roles without replacing its draft, caret or undo tree.
+    pub(in crate::grid) fn set_view_context(&mut self, context: ViewContext) {
+        let policy = ViewPolicy(context);
+        if self.buffer().policy != policy {
+            self.set_preview_syntax(None);
+            self.native_presentation = None;
+            self.projection_generation += 1;
+            self.buffers[self.active].change_policy(policy);
+        }
     }
 
     /// Display an Ex listing with the styles of its retained messages.
@@ -133,6 +160,7 @@ impl EditorWindow {
             header_viewport: Default::default(),
             header_wheel: 0.,
             header_motion: Default::default(),
+            tab_close_buttons: std::cell::Cell::new(true),
             alternate: None,
             alternate_path: None,
             directory: DirectorySlot::default(),

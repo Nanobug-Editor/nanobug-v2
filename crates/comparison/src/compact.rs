@@ -67,6 +67,12 @@ impl CompactComparison {
         result
     }
 
+    /// Heap storage retained by the compact index, including spare vector capacity.
+    pub fn retained_bytes(&self) -> usize {
+        self.spans.capacity() * std::mem::size_of::<ComparisonSpan>()
+            + self.changes.capacity() * std::mem::size_of::<Change>()
+    }
+
     /// Total aligned row count before folding, including view-only spacers.
     pub fn row_count(&self) -> usize {
         self.rows

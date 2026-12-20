@@ -184,17 +184,31 @@ fn installed_git_plugin_commits_selection_and_clears_only_successful_draft() {
     session.send(Action::SetProjectExecution(1, true)).unwrap();
     let key = Key { namespace, instance: Instance { project: 1, module: "git".into() } };
     wait(&session, |view| view.modules.get(&key) == Some(&State::Ready) && view.project_execution.get(&1) == Some(&true));
-    session.send(Action::Invoke { key: key.clone(), event: PluginEvent::Command { id: "open".into(), argument: Value::Null }, reply: None, timeout: Duration::from_secs(2) }).unwrap();
-    panel(&session, &key, |panel| panel.panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.current))));
+    let activate = |id: &str| session.send(Action::Invoke {
+        key: key.clone(), event: PluginEvent::Command { id: id.into(), argument: Value::Null },
+        reply: None, timeout: Duration::from_secs(2),
+    }).unwrap();
+    activate("commit-files");
+    panel(&session, &key, |panel| panel.activity_command.as_deref() == Some("commit-files")
+        && panel.focus.as_deref() == Some("work-files")
+        && panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
+            Content::List { rows, .. } if rows.iter().any(|row| row.id == "unstaged:chosen.txt"))));
     session.send(Action::SetDraft(key.clone(), "只提交所选文件".into())).unwrap();
-    action(&session, &key, "local", "section", json!({"section":"commit"}));
-    // The working tree baseline is also present while history is visible. Wait for its visible
-    // commit controls, rather than accepting that hidden baseline before the section action.
     let view = panel(&session, &key, |panel| panel.panes.iter().any(|pane| pane.id == "commit-buttons"));
     let native = view.surfaces[&key].frame.panel.as_ref().unwrap();
     assert!(native.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && item.disabled))));
     action(&session, &key, "work-files", "check-file", json!({"id":"unstaged:chosen.txt"}));
     panel(&session, &key, |panel| panel.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && !item.disabled))));
+    activate("open");
+    panel(&session, &key, |panel| panel.activity_command.as_deref() == Some("open")
+        && panel.panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content,
+            Content::List { rows, .. } if !rows.is_empty())));
+    activate("commit-files");
+    let view = panel(&session, &key, |panel| panel.activity_command.as_deref() == Some("commit-files")
+        && panel.focus.as_deref() == Some("commit")
+        && panel.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items }
+            if items.iter().any(|item| item.action == "commit" && !item.disabled))));
+    assert_eq!(view.surfaces[&key].draft, "只提交所选文件");
     action(&session, &key, "commit-buttons", "commit", Value::Null);
     wait(&session, |view| view.surfaces.get(&key).is_some_and(|surface| surface.draft.is_empty()));
     assert_eq!(git(&project.root, &["show", "HEAD:chosen.txt"]), "changed");

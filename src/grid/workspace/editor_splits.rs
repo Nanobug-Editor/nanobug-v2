@@ -526,6 +526,10 @@ impl EditorSplits {
         true
     }
 
+    pub(super) fn can_split(&self, pane: PaneId, axis: SplitAxis, area: Rect) -> bool {
+        self.rect(pane, area).is_some_and(|rect| axis.length(rect) >= 2 * axis.minimum() + axis.gap())
+    }
+
     /// Divide the active pane within `area` along `axis` and focus the new pane.
     /// `new_first` chooses the left/top side for `new_id`.
     pub(super) fn split(
@@ -535,10 +539,7 @@ impl EditorSplits {
         new_first: bool,
         area: Rect,
     ) -> bool {
-        let Some(current) = self.rect(self.active, area) else {
-            return false;
-        };
-        if axis.length(current) < 2 * axis.minimum() + axis.gap() || self.root.contains(new_id) {
+        if !self.can_split(self.active, axis, area) || self.root.contains(new_id) {
             return false;
         }
         self.root.insert(self.active, new_id, axis, new_first);
@@ -771,41 +772,11 @@ impl EditorSplits {
     ) -> Option<PaneId> {
         let rectangles = self.rects(area);
         let current = rectangles.iter().find(|(id, _)| *id == pane)?.1;
-        let candidate = |(id, rect): (PaneId, Rect)| {
-            let (gap, first, second) = match (dx.signum(), dy.signum()) {
-                (-1, 0) => (
-                    current.x.checked_sub(rect.x + rect.w),
-                    (current.y, current.h),
-                    (rect.y, rect.h),
-                ),
-                (1, 0) => (
-                    rect.x.checked_sub(current.x + current.w),
-                    (current.y, current.h),
-                    (rect.y, rect.h),
-                ),
-                (0, -1) => (
-                    current.y.checked_sub(rect.y + rect.h),
-                    (current.x, current.w),
-                    (rect.x, rect.w),
-                ),
-                (0, 1) => (
-                    rect.y.checked_sub(current.y + current.h),
-                    (current.x, current.w),
-                    (rect.x, rect.w),
-                ),
-                _ => return None,
-            };
-            if first.0 >= second.0 + second.1 || second.0 >= first.0 + first.1 {
-                return None;
-            }
-            let center_distance = (2 * first.0 + first.1).abs_diff(2 * second.0 + second.1);
-            Some((gap?, center_distance, id))
-        };
         rectangles
             .into_iter()
-            .filter_map(candidate)
+            .filter_map(|(id, rect)| Some((current.neighbor_score(rect, dx, dy)?, id)))
             .min()
-            .map(|(_, _, id)| id)
+            .map(|(_, id)| id)
     }
 
     /// Grow the active editor by `delta` cells along `axis`. Negative values shrink it.

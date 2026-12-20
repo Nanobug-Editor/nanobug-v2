@@ -1,0 +1,15 @@
+[package]
+name = "nanobug-file-history"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Local file revisions, snapshots and durable operation history"
+
+[dependencies]
+anyhow = "1"
+nanobug-filesystem = { path = "../filesystem" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }

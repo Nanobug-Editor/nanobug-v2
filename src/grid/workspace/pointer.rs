@@ -8,23 +8,25 @@ mod tests;
 use super::{
     Workspace,
     editor_splits::{DividerHit, PaneId, SplitAxis},
-    layout::{Focus, ShellWindow, near_corner_controls, pane_border_offsets},
+    layout::{Focus, ShellWindow, pane_border_offsets},
     layout_motion::PaneKey,
 };
 use crate::grid::render::Rect;
 use crate::grid::windows::editor::{EditorWindow, HeaderTarget, MarkdownPreview};
-use crate::grid::windows::help::HelpCommand;
 use gpui::{
     Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ScrollEvent, Window, px,
 };
 use nanobug::animation::scroll::ScrollInput;
+use nanobug::shortcuts::editor as editor_keys;
 
 /// Divider that owns a pointer resize until the left button is released.
 #[derive(Clone, Copy)]
 pub(super) enum PaneResize {
     /// Explorer divider and the signed correction from the pressed cell to its seam.
     Explorer(isize),
+    /// Settings tree/form divider, independent of the active project's Explorer width.
+    Settings(isize),
     /// Split divider and the signed correction along its resize axis.
     Editor(DividerHit, isize),
 }
@@ -135,13 +137,9 @@ impl Workspace {
             .map(|link| (painted.document.0, link))
     }
 
-    /// Detect hover over the shortcut popup's close control at the window-local `position`.
-    pub(super) fn corner_controls_at(&self, position: Point<Pixels>) -> Option<ShellWindow> {
-        (!self.small_modal_open()
-            && self.help.is_open()
-            && !self.help.is_editor_help()
-            && near_corner_controls(self.help_layout(), false, self.metrics, position))
-        .then_some(ShellWindow::ShortcutHelp)
+    /// No modal currently offers pointer close controls.
+    pub(super) fn corner_controls_at(&self, _position: Point<Pixels>) -> Option<ShellWindow> {
+        None
     }
 
     /// Update the corner controls through `cx` when the hovered `target` changes.
@@ -188,7 +186,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(windows)]
+        if self.system_control_at(event.position) {
+            return;
+        }
         if self.press_project_trust(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.manager_dialog.is_some() {
+            self.press_manager_dialog(event, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -203,7 +210,16 @@ impl Workspace {
             return;
         }
         if self.settings.is_some() {
-            self.click_settings(event.position, window, cx);
+            if event.button == MouseButton::Left
+                && let Some((column, bounds)) = self.settings_divider()
+                && bounds.contains(&event.position)
+            {
+                let correction = column as isize - self.metrics.cell(event.position).0 as isize;
+                self.pane_resize = Some(PaneResize::Settings(correction));
+                cx.notify();
+            } else if !self.activity_down(event.position, cx) {
+                self.click_settings(event.position, window, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -212,8 +228,17 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if (self.builtin_native_open() || self.native_overlay().is_some_and(|panel| panel.context_open()))
-            && self.native_plugin_click(event, window, cx) {
+        // The history layout starts at column zero. Hit-test the rail before cell conversion.
+        if self.file_history.window.is_some() && self.activity_down(event.position, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if (self.builtin_native_open()
+            || self
+                .native_overlay()
+                .is_some_and(|panel| panel.context_open()))
+            && self.native_plugin_click(event, window, cx)
+        {
             cx.stop_propagation();
             return;
         }
@@ -236,6 +261,7 @@ impl Workspace {
         self.markdown_pointer.pressed = None;
         self.pane_resize = None;
         self.dismiss_definition_hover(cx);
+        self.refresh_hover_cursor(window, cx);
         if let Some((menu, ..)) = self.completion_menu(window)
             && let Some(index) = menu.hit(event.position, self.metrics)
         {
@@ -244,6 +270,10 @@ impl Workspace {
             return;
         }
         self.dismiss_completion(cx);
+        if self.activity_down(event.position, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.plugin_click(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -329,6 +359,11 @@ impl Workspace {
         let (x, y) = self.metrics.cell(event.position);
         if let Some((pane, target)) = self.editor_header_target(event.position) {
             match target {
+                HeaderTarget::Close(id) => {
+                    if event.click_count == 1 {
+                        self.close_editor_title(pane, id, window, cx);
+                    }
+                }
                 HeaderTarget::Buffer(id) | HeaderTarget::Overflow(id) => {
                     if !self.focus_editor_pane(pane, window, cx) {
                         self.finish_editor_input(window, cx);
@@ -359,7 +394,10 @@ impl Workspace {
             project.focus_pane(Focus::Manager);
             let manager = project.manager.as_mut().expect("visible Explorer");
             if let Some(selection) = manager.press(
-                &MouseDownEvent { position: physical_position, ..event.clone() },
+                &MouseDownEvent {
+                    position: physical_position,
+                    ..event.clone()
+                },
                 self.layout.tree,
                 self.metrics,
                 first_click,
@@ -439,12 +477,15 @@ impl Workspace {
     }
 
     /// Identify the editor title at pane-mapped `position`, following its painted border offsets.
-    fn editor_header_target(&self, position: Point<Pixels>) -> Option<(PaneId, HeaderTarget)> {
+    pub(super) fn editor_header_target(&self, position: Point<Pixels>) -> Option<(PaneId, HeaderTarget)> {
         let project = self.projects.active_project()?;
         let panes = self.workspace_pane_areas();
         self.editor_rects().into_iter().find_map(|(pane, area)| {
             let top = pane_border_offsets(area, &panes, self.metrics).0;
             let position = position - gpui::point(px(0.), top);
+            if !EditorWindow::grid_window(area).title().pixels(self.metrics).contains(&position) {
+                return None;
+            }
             project
                 .editor_by_id(pane)?
                 .header(area, &self.spacing, self.layout.visible_cols)
@@ -471,6 +512,7 @@ impl Workspace {
             return;
         }
         self.dismiss_definition_hover(cx);
+        self.refresh_hover_cursor(window, cx);
         self.dismiss_completion(cx);
         if !self.modal_open()
             && self.projects.active_project().is_some_and(|project| {
@@ -501,30 +543,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.plugin_popup_area().is_some() {
+        if self.plugin_popup_area().is_some() || self.docked_plugins() {
             return self.middle_close_plugin_title(position, window, cx);
         }
         if self.help.is_open() {
-            let Some(scope) = self.help.scope_at(
-                self.help_layout(),
-                self.metrics,
-                &self.spacing,
-                self.hovered_controls == Some(ShellWindow::ShortcutHelp),
-                position,
-            ) else {
-                return false;
-            };
-            match self
-                .help
-                .close_scope(scope, self.scroll_epoch.elapsed().as_secs_f64())
-            {
-                HelpCommand::Close => {
-                    self.close_grid_window(ShellWindow::ShortcutHelp, window, cx);
-                    self.sync(window, cx);
-                }
-                HelpCommand::Update(input) => self.repaint_help(input, window, cx),
-                _ => {}
-            }
             return true;
         }
         let popup_title = |area| {
@@ -534,7 +556,9 @@ impl Workspace {
         };
         if let Some(area) = self.project_trust_area() {
             let hit = popup_title(area);
-            if hit { self.cancel_project_trust(window, cx); }
+            if hit {
+                self.cancel_project_trust(window, cx);
+            }
             return hit;
         }
         if let Some(area) = self.editor_close_area() {
@@ -628,8 +652,26 @@ impl Workspace {
     fn editor_title_at(&self, position: Point<Pixels>) -> Option<(PaneId, u64)> {
         let (pane, target) = self.editor_header_target(position)?;
         match target {
-            HeaderTarget::Buffer(id) => Some((pane, id)),
+            HeaderTarget::Buffer(id) | HeaderTarget::Close(id) => Some((pane, id)),
             HeaderTarget::Overflow(_) => None,
+        }
+    }
+
+    /// Use the same clipped, animated target as a left click.
+    pub(super) fn update_tab_close_hover(&mut self, position: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let target = position.and_then(|position| {
+            if !self.appearance.tab_close_buttons || self.modal_open() || self.pane_resize.is_some() {
+                return None;
+            }
+            let (pane, HeaderTarget::Close(id)) = self.editor_header_target(position)? else {
+                return None;
+            };
+            Some((pane, id))
+        });
+        if self.hovered_tab_close != target {
+            self.hovered_tab_close = target;
+            self.refresh_panels(cx);
+            cx.notify();
         }
     }
 
@@ -640,15 +682,25 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drag_file_surface(event, cx) {
+        self.update_tab_close_hover(Some(event.position), cx);
+        if self.activity_move(event, cx) || self.drag_file_surface(event, cx) {
             cx.stop_propagation();
             return;
         }
         if self.settings.is_some() {
+            if let Some(PaneResize::Settings(correction)) = self.pane_resize {
+                if event.dragging() {
+                    self.resize_settings(event.position, correction, window, cx);
+                } else {
+                    self.pane_resize = None;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }
             return;
         }
         if self.vim_menu.is_some() {
-            self.hover_vim_menu(event.position, cx);
+            self.hover_vim_menu(event.position, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -758,6 +810,22 @@ impl Workspace {
         self.sync(window, cx);
     }
 
+    fn resize_settings(
+        &mut self,
+        position: Point<Pixels>,
+        correction: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let area = self.settings_area();
+        let column = self.metrics.cell(position).0.saturating_add_signed(correction);
+        if let Some(settings) = &mut self.settings
+            && settings.move_divider(area, column)
+        {
+            self.repaint_settings(window, cx);
+        }
+    }
+
     /// End pointer resizing/selection, including releases outside the native client bounds.
     pub(super) fn mouse_up(
         &mut self,
@@ -765,11 +833,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.activity_up(event.position, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.settings.is_some() {
+            if let Some(PaneResize::Settings(correction)) = self.pane_resize.take() {
+                self.resize_settings(event.position, correction, window, cx);
+                cx.notify();
+                cx.stop_propagation();
+            }
             return;
         }
         if let Some(history) = &mut self.command_window {
             history.editor.stop_drag();
+            #[cfg(windows)]
+            if self.system_control_at(event.position) {
+                return;
+            }
             cx.stop_propagation();
             return;
         }
@@ -835,7 +916,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.settings.is_some() {
-            self.wheel_settings(event, window, cx);
+            if !self.activity_wheel(event, window, cx) {
+                self.wheel_settings(event, window, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -849,7 +932,8 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.wheel_completion_list(event, window, cx)
+        if self.activity_wheel(event, window, cx)
+            || self.wheel_completion_list(event, window, cx)
             || self.wheel_plugin_list(event, window, cx)
         {
             cx.stop_propagation();
@@ -885,7 +969,8 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        let horizontal = event.modifiers.shift || (delta.x != px(0.) && delta.y == px(0.));
+        let horizontal = editor_keys::wheel_matches(editor_keys::HORIZONTAL, event.modifiers.shift)
+            || (delta.x != px(0.) && delta.y == px(0.));
         let preview_delta = event.delta.pixel_delta(px(self.metrics.lh)).y;
         if self.wheel_markdown_preview(event.position, preview_delta, horizontal, window, cx) {
             cx.stop_propagation();

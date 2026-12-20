@@ -165,6 +165,9 @@ mod tests {
             .unwrap()
             .save(&path)?;
         assert_eq!(AppearanceSettings::load(&path)?.zoom, 1.);
+        assert!(AppearanceSettings::load(&path)?.tab_close_buttons);
+        settings::save_ui_value(&path, "tab_close_buttons", Value::from(false))?;
+        assert!(!AppearanceSettings::load(&path)?.tab_close_buttons);
         Ok(())
     }
 
@@ -199,6 +202,7 @@ impl AppearanceSettings {
     pub(crate) fn load(path: &Path) -> Result<Self> {
         let mut appearance = Self::default();
         settings::read_ui(path, |ui| {
+            appearance.tab_close_buttons = ui.get("tab_close_buttons").and_then(Item::as_bool).unwrap_or(true);
             for change in [
                 ui.get("theme")
                     .and_then(Item::as_str)

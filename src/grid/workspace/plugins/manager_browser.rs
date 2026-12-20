@@ -145,8 +145,13 @@ impl Workspace {
             }
             "/" => {
                 if !held {
-                    self.plugins.manager.focus_source();
                     self.plugins.manager.open_search();
+                }
+            }
+            "escape" if !manager.search.is_empty() => {
+                if !held {
+                    self.plugins.manager.focus_source();
+                    self.plugins.manager.apply_search(String::new());
                 }
             }
             "b" if self.plugins.view.development => {
@@ -183,6 +188,7 @@ impl Workspace {
         use BrowserAction::*;
         match hit {
             BrowserHit::Blocked => {}
+            BrowserHit::Filter => self.plugins.manager.open_search(),
             BrowserHit::Source(index) => {
                 self.plugins.manager.focus_source();
                 self.plugins.manager.detail_page = Detail::Overview;

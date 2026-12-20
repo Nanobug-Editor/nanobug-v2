@@ -9,14 +9,12 @@ description = "Native character-grid editor with Vim-style modal editing"
 plugin-probe = ["dep:nanobug-probe-wire"]
 
 [dependencies]
+base64 = "0.22.1"
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 anyhow = "1"
 async-channel = "2.5"
-notify = "=8.2.0"
-globset = "=0.4.18"
 nanobug-probe-wire = { path = "experiments/plugin-probe/wire", optional = true }
 dirs = "5.0.1"
-encoding_rs = "=0.8.42"
 ego-tree = "0.11"
 gpui = { version = "=0.3.0", default-features = false }
 html5ever = "0.40"
@@ -37,7 +35,6 @@ open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 unicode-linebreak = "0.1.5"
 unicode-script = "0.5"
 unicode-segmentation = "1.12"
-spellbook = "0.4.2"
 unicode-width = "0.2"
 url = "2.5.8"
 ureq = { version = "=3.4.2", default-features = false, features = ["rustls"] }
@@ -53,9 +50,17 @@ trash = "5.3.0"
 regex = "1"
 nanobug-plugin-sdk = { path = "plugins/sdk" }
 nanobug-plugin-wire = { path = "plugins/wire" }
+nanobug-animation = { path = "crates/animation" }
+nanobug-app-data = { path = "crates/app_data" }
 nanobug-comparison = { path = "crates/comparison" }
-nanobug-change-store = { path = "crates/change_store" }
+nanobug-document = { path = "crates/document" }
+nanobug-file-history = { path = "crates/file_history" }
+nanobug-filesystem = { path = "crates/filesystem" }
+nanobug-i18n = { path = "crates/i18n" }
+nanobug-shortcuts = { path = "crates/shortcuts" }
+nanobug-syntax = { path = "crates/syntax" }
 nanobug-ui-model = { path = "crates/ui_model" }
+nanobug-vim = { path = "crates/vim" }
 zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
@@ -67,15 +72,12 @@ gpui_windows = { package = "gpui_platform_windows", version = "=0.3.0", default-
 keyring-core = "=1.0.1"
 raw-window-handle = "0.6.2"
 windows-sys = { version = "0.61.2", features = [
-    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_Security",
-    "Win32_Security_Authorization",
     "Win32_System_Environment",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
-    "Win32_System_IO",
     "Win32_System_ProcessStatus",
     "Win32_System_LibraryLoader",
     "Win32_UI_Input_Ime",
@@ -140,8 +142,16 @@ debug = 0
 strip = true
 
 [workspace]
-members = ["experiments/plugin-probe", "experiments/plugin-probe/wire", "plugins/runtime", "plugins/sdk", "plugins/wire", "plugins/bundled/languages", "crates/comparison", "crates/ui_model", "crates/change_store"]
-default-members = ["."]
+members = [
+    "crates/*",
+    "experiments/plugin-probe",
+    "experiments/plugin-probe/wire",
+    "plugins/runtime",
+    "plugins/sdk",
+    "plugins/wire",
+    "plugins/bundled/languages",
+]
+default-members = [".", "crates/*"]
 exclude = ["vendor/gpui_renderer_d3d11", "vendor/gpui_platform_linux", "vendor/gpui_platform_windows"]
 
 [patch.crates-io]

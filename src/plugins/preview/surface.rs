@@ -3,9 +3,10 @@ use super::super::{
     package::{InstallStore, Release},
     pipe::runtime_path,
 };
+use crate::view::{ViewContext, ViewGrant, ViewPolicy};
 use anyhow::{Context, Result, ensure};
-use nanobug_plugin_wire::{receive, send};
-use nanobug_plugin_sdk::{preview::{Frame, MAX_CONTROL, MAX_EVENTS, MAX_SOURCE, Update}};
+use nanobug_plugin_sdk::preview::{Frame, MAX_CONTROL, MAX_EVENTS, MAX_SOURCE, Update};
+use nanobug_plugin_wire::{SurfaceInput, receive, send};
 use std::{
     io::{BufReader, Read, Write},
     path::Path,
@@ -22,19 +23,54 @@ pub struct SurfaceProvider {
 }
 
 impl SurfaceProvider {
+    /// Only advertise formats that this module can actually display in a comparison.
+    pub(crate) fn snapshot_extensions(&self) -> impl Iterator<Item = &String> {
+        self.release
+            .manifest
+            .modules
+            .iter()
+            .filter(|m| m.id == self.module)
+            .flat_map(|m| {
+                m.document_extensions.iter().filter(move |ext| {
+                    ViewPolicy(ViewContext::Diff).accepts_surface(ext, m.view.as_ref())
+                })
+            })
+    }
+
     /// Apply the same manifest filter to embedded snapshots and opened files.
     pub fn accepts_snapshot(&self, path: &Path) -> bool {
+        self.accepts_view(ViewContext::Embedded, path)
+    }
+
+    pub fn accepts_view(&self, context: ViewContext, path: &Path) -> bool {
         self.release.manifest.modules.iter().any(|m| {
             m.id == self.module
                 && path
                     .extension()
                     .and_then(|ext| ext.to_str())
-                    .is_some_and(|format| m.document_filetypes.contains(format))
+                    .is_some_and(|format| {
+                        (m.document_filetypes.contains(format)
+                            || m.document_extensions.contains(&format.to_ascii_lowercase()))
+                            && ViewPolicy(context).accepts_surface(format, m.view.as_ref())
+                    })
         })
     }
 
-    /// Start an import-free instance of the exact package that owns the current grant.
+    /// Existing non-view-aware callers may only open a legacy provider.
     pub fn connect(&self) -> Result<SurfaceClient> {
+        self.start(None)
+    }
+
+    /// Recheck the exact binding on the worker before accessing the source or starting WASM.
+    pub fn connect_for(&self, context: ViewContext, path: &Path) -> Result<SurfaceClient> {
+        ensure!(
+            self.accepts_view(context, path),
+            "preview not granted for this view"
+        );
+        self.start(Some((context, path)))
+    }
+
+    fn start(&self, binding: Option<(ViewContext, &Path)>) -> Result<SurfaceClient> {
         let module = self
             .release
             .manifest
@@ -42,6 +78,17 @@ impl SurfaceProvider {
             .iter()
             .find(|m| m.id == self.module)
             .context("missing surface module")?;
+        let view = match &module.view {
+            None => None,
+            Some(request) => {
+                let (context, _) = binding.context("preview requires a view context")?;
+                Some(
+                    ViewPolicy(context)
+                        .negotiate(request)
+                        .context("no compatible view capabilities")?,
+                )
+            }
+        };
         let wasm = self.store.verified_asset(
             &self.release,
             module.wasm.as_deref().context("missing surface program")?,
@@ -68,6 +115,8 @@ impl SurfaceProvider {
             input,
             output,
             initial: true,
+            view,
+            extension: binding.and_then(|(_, path)| path.extension()?.to_str().map(str::to_owned)),
         })
     }
 }
@@ -78,6 +127,8 @@ pub struct SurfaceClient {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     initial: bool,
+    view: Option<ViewGrant>,
+    extension: Option<String>,
 }
 
 impl SurfaceClient {
@@ -93,14 +144,29 @@ impl SurfaceClient {
         );
         update.source_len = source.map(<[u8]>::len);
         ensure!(
+            self.extension
+                .as_ref()
+                .is_none_or(|ext| ext == &update.extension),
+            "preview extension changed during binding"
+        );
+        ensure!(
             update.source_len.unwrap_or_default() <= MAX_SOURCE,
             "preview exceeds 128 MiB"
         );
+        ensure!(update.events.len() <= MAX_EVENTS, "preview input limit");
+        let retained = update.retained;
+        let request = match &self.view {
+            Some(view) => SurfaceInput::Negotiated {
+                view: view.clone(),
+                update,
+            },
+            None => SurfaceInput::Legacy(update),
+        };
         ensure!(
-            update.events.len() <= MAX_EVENTS && serde_json::to_vec(&update)?.len() <= MAX_CONTROL,
+            serde_json::to_vec(&request)?.len() <= MAX_CONTROL,
             "preview input limit"
         );
-        send(&mut self.input, &update)?;
+        send(&mut self.input, &request)?;
         if let Some(data) = source {
             self.input.write_all(data)?;
             self.input.flush()?;
@@ -111,7 +177,7 @@ impl SurfaceClient {
             .map_err(anyhow::Error::msg)?;
         ensure!(frame.valid(), "invalid preview drawing");
         let mut layers = Vec::new();
-        if Some(frame.texture) != update.retained {
+        if Some(frame.texture) != retained {
             let len = frame
                 .texture
                 .layer_bytes()

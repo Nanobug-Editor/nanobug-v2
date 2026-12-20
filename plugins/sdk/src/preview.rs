@@ -1,4 +1,6 @@
 //! Read-only file surfaces. The guest owns the drawing and the host clips it to the pane.
+#[cfg(any(test, target_arch = "wasm32"))]
+use crate::view::ViewGrant;
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_arch = "wasm32")]
@@ -53,6 +55,25 @@ pub struct Update {
     pub retained: Option<Texture>,
     /// Some only on initial delivery, including empty files.
     pub source_len: Option<usize>,
+}
+
+/// Decode both guest input formats without exposing transport details to plugin authors.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SurfaceInput {
+    Negotiated { view: ViewGrant, update: Update },
+    Legacy(Update),
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl SurfaceInput {
+    fn into_parts(self) -> (Update, Option<ViewGrant>) {
+        match self {
+            Self::Negotiated { update, view } => (update, Some(view)),
+            Self::Legacy(update) => (update, None),
+        }
+    }
 }
 
 /// The guest assigns a stable id to each immutable set of straight-alpha BGRA layers.
@@ -119,6 +140,12 @@ pub struct Drawing {
 #[macro_export]
 macro_rules! export_preview {
     ($handler:path) => {
+        $crate::export_preview!(@render |update, bytes, _| $handler(update, bytes));
+    };
+    ($handler:path, with_view) => {
+        $crate::export_preview!(@render $handler);
+    };
+    (@render $handler:expr) => {
         #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         pub extern "C" fn nb_surface_alloc(len: u32) -> u32 {
@@ -135,6 +162,40 @@ macro_rules! export_preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn negotiated_preview_preserves_legacy_update_wire_shape() {
+        use crate::view::{ViewCapability, ViewContext};
+        let update = Update {
+            viewport: [40., 20.],
+            dpi: 1.,
+            now: 0.,
+            locale: "en".into(),
+            extension: "csv".into(),
+            embedded: true,
+            events: vec![],
+            state: String::new(),
+            retained: None,
+            source_len: Some(0),
+        };
+        let legacy = serde_json::to_vec(&update).unwrap();
+        let input = serde_json::from_slice::<SurfaceInput>(&legacy).unwrap();
+        let (decoded, grant) = input.into_parts();
+        assert_eq!(serde_json::to_vec(&decoded).unwrap(), legacy);
+        assert!(grant.is_none());
+        let view = ViewGrant {
+            context: ViewContext::Diff,
+            capabilities: [ViewCapability::CompareText].into(),
+        };
+        let wire =
+            serde_json::to_vec(&serde_json::json!({ "view": view, "update": update })).unwrap();
+        let (decoded, grant) = serde_json::from_slice::<SurfaceInput>(&wire)
+            .unwrap()
+            .into_parts();
+        assert_eq!(decoded.source_len, Some(0));
+        assert_eq!(grant, Some(view));
+        assert!(serde_json::from_slice::<Update>(&wire).is_err());
+    }
+
     #[test]
     fn reject_invalid_dimensions_layers_and_overbudget_textures() {
         for (size, layers) in [

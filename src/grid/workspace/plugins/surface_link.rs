@@ -17,11 +17,22 @@ impl Workspace {
     }
 
     pub(in crate::grid::workspace) fn plugin_surface_area(&self) -> Option<Rect> {
-        if self.builtin_native_open() && !self.modal_open() {
+        if self.modal_open() {
+            return None;
+        }
+        self.plugin_scene_area()
+    }
+
+    /// Keep the underlying scene's geometry while a dialog owns input.
+    pub(in crate::grid::workspace) fn plugin_scene_area(&self) -> Option<Rect> {
+        if self.file_changes.conflict.is_some() {
             return Some(self.layout.pane_area());
         }
+        if self.file_history.window.is_some() {
+            return Some(self.layout.visible_region(self.layout.pane_area()));
+        }
         let key = self.plugins.surface.key.as_ref()?;
-        if Some(key.instance.project) != self.plugins.active || self.modal_open() {
+        if Some(key.instance.project) != self.plugins.active {
             return None;
         }
         if self

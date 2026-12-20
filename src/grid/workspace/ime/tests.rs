@@ -85,7 +85,7 @@ fn native_expression_register_restores_input_and_commits_chinese() -> Result<()>
 #[test]
 #[ignore = "requires the Windows DirectWrite and DirectX renderer"]
 fn native_project_and_file_filters_restore_chinese_input_after_list_commands() -> Result<()> {
-    use crate::grid::windows::{file_picker::PromptKind, start::ProjectPicker};
+    use crate::grid::windows::file_picker::PromptKind;
 
     let temp = tempfile::tempdir()?;
     let project = temp.path().join("项目甲");
@@ -108,11 +108,32 @@ fn native_project_and_file_filters_restore_chinese_input_after_list_commands() -
             let _keep_temp = temp;
             app.update(|app| {
                 handle.update(app, |ws, window, cx| -> Result<()> {
+                    let roots = [project.canonicalize()?, other.canonicalize()?];
+                    ws.recent_projects.roots = roots.to_vec();
+                    for key in ["space", "p", "r"] {
+                        press(ws, key, window, cx)?;
+                    }
+                    ensure!(!ws.accepts_text_input(window, cx));
+                    ensure!(
+                        ws.projects
+                            .start()
+                            .unwrap()
+                            .picker
+                            .as_ref()
+                            .unwrap()
+                            .selected()
+                            == Some(0)
+                    );
+                    press(ws, "escape", window, cx)?;
+                    ensure!(ws.projects.len() == 1 && ws.projects.active().root == roots[0]);
+                    for key in ["space", "p", "r", "enter"] {
+                        press(ws, key, window, cx)?;
+                    }
+                    ensure!(ws.projects.len() == 1 && ws.projects.active().root == roots[0]);
                     ws.open_start_tab(window, cx);
-                    let roots = [project, other];
-                    ws.projects.start_mut().unwrap().picker =
-                        Some(Box::new(ProjectPicker::new(&roots)));
-                    ws.sync(window, cx);
+                    press(ws, "p", window, cx)?;
+                    ensure!(!ws.accepts_text_input(window, cx));
+                    press(ws, "/", window, cx)?;
                     ensure!(ws.accepts_text_input(window, cx));
                     ws.replace_and_mark_text_in_range(None, "xiang", Some(5..5), window, cx);
                     ensure!(ws.marked_text_range(window, cx) == Some(0..5));

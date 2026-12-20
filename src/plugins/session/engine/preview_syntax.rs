@@ -1,5 +1,6 @@
 //! Unified, bounded syntax-only execution for host views and plugin-supplied virtual documents.
 use super::*;
+use crate::view::{ViewCapability, ViewContext, ViewPolicy};
 use crate::plugins::{
     package::Provider,
     session::{DocumentSyntax, PreviewSyntaxError},
@@ -38,7 +39,7 @@ struct ProviderInput {
 
 /// Completion adapters all share provider resolution, scheduling and result validation.
 pub(super) enum Answer {
-    Public(async_channel::Sender<SyntaxResponse>),
+    Public(async_channel::Sender<SyntaxResponse>, ViewContext),
     Preview(
         async_channel::Sender<Result<Option<DocumentSyntax>, PreviewSyntaxError>>,
         PathBuf,
@@ -48,9 +49,18 @@ pub(super) enum Answer {
     Editor(mpsc::Sender<ResultEvent>, builtin_syntax::Stamp),
 }
 impl Answer {
+    fn policy(&self) -> ViewPolicy {
+        ViewPolicy(match self {
+            Self::Public(_, context) => *context,
+            Self::Preview(..) => ViewContext::Preview,
+            Self::Editor(..) => ViewContext::Editor,
+            Self::Service(..) | Self::Awaited(..) => ViewContext::Embedded,
+        })
+    }
+
     fn is_closed(&self) -> bool {
         match self {
-            Self::Public(r) => r.is_closed(),
+            Self::Public(r, _) => r.is_closed(),
             Self::Preview(r, _) => r.is_closed(),
             _ => false,
         }
@@ -73,7 +83,7 @@ impl Answer {
                 let value = serde_json::to_value(response).map_err(|e| e.to_string());
                 let _ = finish.send(ResultEvent::LanguageService(pending, value));
             }
-            Self::Public(reply) => {
+            Self::Public(reply, _) => {
                 let _ = reply.try_send(response);
             }
             Self::Preview(reply, path) => {
@@ -131,6 +141,7 @@ impl Engine {
             return;
         }
         let mut providers = Vec::new();
+        let policy = reply.policy();
         if self.enabled {
             for (namespace, record) in &self.records {
                 if !record.enabled
@@ -146,6 +157,7 @@ impl Engine {
                 for module in &record.release.manifest.modules {
                     let explicit = module.provides.contains(&Provider::Syntax);
                     if !(explicit || module.provides.contains(&Provider::Document))
+                        || !policy.permits(ViewCapability::SyntaxHighlight, module.view.as_ref())
                         || (!markdown::matches(&request)
                             && !module.accepts_filetype(
                                 request.document.path.as_deref(),

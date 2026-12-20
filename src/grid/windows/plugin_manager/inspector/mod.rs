@@ -1,7 +1,9 @@
 //! The two panes share a source selection but own independent viewports.
 mod overview;
 mod render;
+mod scroll;
 mod summary;
+pub(super) use scroll::PaneWheel;
 
 use super::{
     Detail, ManagerView, ManagerWindow, Page,
@@ -26,6 +28,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(in crate::grid) struct Inspector {
     pub(in crate::grid) scroll: GridView,
+    wheel: PaneWheel,
     pub(in crate::grid) review: Option<u64>,
     overview: overview::Overview,
     pub(super) modules: rows::modules::Disclosure,
@@ -65,6 +68,7 @@ impl BrowserAction {
 }
 
 pub(in crate::grid) enum BrowserHit {
+    Filter,
     Action(BrowserAction),
     Detail(Detail),
     Row(usize),
@@ -141,6 +145,7 @@ impl ManagerWindow {
             self.selection = selected;
         }
         if self.offset != self.list_scroll.y().target() {
+            self.source_wheel = PaneWheel::default();
             self.list_scroll.y_mut().follow(
                 self.offset as f32,
                 source_count.saturating_sub(source_height),
@@ -148,35 +153,30 @@ impl ManagerWindow {
                 now,
             );
         }
-        GridList::follow(
+        self.source_wheel.advance(
             &mut self.list_scroll,
             source_count,
             source_height,
-            selected,
+            Some(selected),
             now,
         );
         self.offset = self.list_scroll.y().target();
         if self.inspector.owner != owner {
             self.inspector.owner = owner;
+            self.inspector.wheel = PaneWheel::default();
             self.inspector.scroll.y_mut().snap(0, now);
         }
-        if document {
-            self.inspector.scroll.y_mut().track_rows(
-                ScrollInput::Advance,
-                None,
-                height,
-                count,
-                now,
-            );
+        let row = if document {
+            None
+        } else if self.detail.is_some() {
+            self.selection = self.selection.min(count.saturating_sub(1));
+            Some(self.selection)
         } else {
-            let selected = if self.detail.is_some() {
-                self.selection = self.selection.min(count.saturating_sub(1));
-                self.selection
-            } else {
-                0
-            };
-            GridList::follow(&mut self.inspector.scroll, count, height, selected, now);
-        }
+            Some(0)
+        };
+        self.inspector
+            .wheel
+            .advance(&mut self.inspector.scroll, count, height, row, now);
     }
 }
 
@@ -191,6 +191,7 @@ pub(in crate::grid) struct BrowserState {
 
 impl BrowserState {
     pub(in crate::grid) fn move_by(&self, manager: &mut ManagerWindow, delta: isize, now: f64) {
+        manager.inspector.wheel = PaneWheel::default();
         if self.document {
             let axis = manager.inspector.scroll.y_mut();
             let target = axis

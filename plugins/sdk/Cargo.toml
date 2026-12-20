@@ -38,3 +38,7 @@ crate-type = ["cdylib"]
 [[example]]
 name = "ui-canvas"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "view-preview"
+crate-type = ["cdylib"]

@@ -3,8 +3,25 @@
 use super::*;
 use crate::grid::workspace::native_test;
 use anyhow::{Context as _, Result, ensure};
-use gpui::{Context, EntityInputHandler, KeyDownEvent, Keystroke, Window};
+use gpui::{AppContext, AsyncApp, Context, EntityInputHandler, KeyDownEvent, Keystroke, Window, WindowHandle, px};
 use nanobug::{file_history::HistorySource, i18n, plugins::session::Options, vim::Mode};
+
+/// Hidden windows need a native size event before the activity bar and history have visible cells.
+async fn prepare_layout(handle: WindowHandle<Workspace>, app: &mut AsyncApp) -> Result<()> {
+    app.update_window(handle.into(), |_, window, _| {
+        window.resize(gpui::size(px(1000.), px(650.)));
+    })?;
+    for _ in 0..50 {
+        app.background_executor().timer(std::time::Duration::from_millis(10)).await;
+        if handle.update(app, |ws, window, cx| {
+            ws.update_layout(window, cx);
+            window.viewport_size().width > px(800.) && ws.activity_bounds().is_some()
+        })? {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("history window did not receive its native size")
+}
 
 /// Opening history follows the current pane each time, even when other panes target different files.
 #[test]
@@ -12,8 +29,6 @@ use nanobug::{file_history::HistorySource, i18n, plugins::session::Options, vim:
 fn native_file_history_shortcut_follows_focused_file_or_manager_selection() -> Result<()> {
     use crate::grid::windows::file_history::Query;
     use crate::grid::workspace::layout::Focus;
-    use gpui::{AppContext, px};
-    use std::time::Duration;
 
     let temporary = tempfile::tempdir()?;
     let project = temporary.path().join("project");
@@ -43,16 +58,9 @@ fn native_file_history_shortcut_follows_focused_file_or_manager_selection() -> R
         move |workspace| workspace.file_history.store = Some(store),
         async move |handle, app| {
             let _keep_temporary = temporary;
-            // Hidden native windows need a size notification before opening real editor splits.
-            app.update_window(handle.into(), |_, window, _| {
-                window.resize(gpui::size(px(1000.), px(650.)));
-            })?;
-            app.background_executor()
-                .timer(Duration::from_millis(40))
-                .await;
+            prepare_layout(handle, app).await?;
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| -> Result<()> {
-                    ensure!(window.viewport_size().width > px(800.), "native geometry is ready");
                     workspace.open(editor_file.clone(), window, cx);
                     let first_pane = workspace.projects.active().active_editor_id();
                     ensure!(workspace.projects.active_mut().manager.as_mut().context("manager")?
@@ -212,6 +220,7 @@ fn native_file_history_retains_list_and_targets_own_project_buffer() -> Result<(
         },
         async move |handle, app| {
             let _keep_temporary = temporary;
+            prepare_layout(handle, app).await?;
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| -> Result<()> {
                     workspace.open(file.clone(), window, cx);
@@ -287,7 +296,7 @@ fn native_file_history_retains_list_and_targets_own_project_buffer() -> Result<(
                         workspace.projects.active().editor.vim().doc.buffer_number()
                             == second_buffer
                     );
-                    ensure!(workspace.projects.active().editor.vim().doc.file_bytes() == restored);
+                    ensure!(workspace.projects.active().editor.vim().doc.file_bytes() == *restored);
                     ensure!(
                         workspace
                             .projects
@@ -320,7 +329,7 @@ fn native_file_history_retains_list_and_targets_own_project_buffer() -> Result<(
                     press(workspace, "r", window, cx)?;
                     press(workspace, "y", window, cx)?;
                     ensure!(workspace.file_history.window.is_none());
-                    ensure!(std::fs::read(&file)? == deleted_version);
+                    ensure!(std::fs::read(&file)? == *deleted_version);
                     ensure!(
                         workspace.projects.active().editor.vim().doc.buffer_number()
                             == second_buffer
@@ -454,6 +463,7 @@ fn native_file_history_routes_search_restore_and_back_without_a_plugin() -> Resu
         },
         async move |handle, app| {
             let _keep_temporary = temporary;
+            prepare_layout(handle, app).await?;
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| -> Result<()> {
                     press(workspace, "space", window, cx)?;
@@ -520,7 +530,7 @@ fn native_file_history_routes_search_restore_and_back_without_a_plugin() -> Resu
                         !workspace.plugins.owns_input(),
                         "history incorrectly requires plugin ownership"
                     );
-                    ensure!(workspace.plugin_surface_area() == Some(workspace.layout.pane_area()));
+                    ensure!(workspace.plugin_surface_area() == Some(workspace.layout.visible_region(workspace.layout.pane_area())));
                     ensure!(
                         !workspace.accepts_text_input(window, cx),
                         "list browsing must disable IME"
@@ -589,7 +599,12 @@ fn native_file_history_routes_search_restore_and_back_without_a_plugin() -> Resu
                         "native history input reached the covered document"
                     );
 
+                    ensure!(workspace.can_switch_activity());
+                    workspace.click_activity_for_test(1, window, cx)?;
+                    ensure!(workspace.file_history.window.as_ref().is_some_and(|history| history.comparison().is_some()));
                     press(workspace, "r", window, cx)?;
+                    ensure!(!workspace.can_switch_activity());
+                    workspace.click_activity_for_test(0, window, cx)?;
                     ensure!(
                         workspace
                             .file_history
@@ -696,6 +711,7 @@ fn native_file_history_routes_search_restore_and_back_without_a_plugin() -> Resu
                         workspace.accepts_text_input(window, cx),
                         "checkpoint input did not enable IME"
                     );
+                    ensure!(!workspace.can_switch_activity());
                     workspace.replace_and_mark_text_in_range(None, "ming", Some(4..4), window, cx);
                     workspace.replace_text_in_range(None, "命名版本", window, cx);
                     press(workspace, "escape", window, cx)?;

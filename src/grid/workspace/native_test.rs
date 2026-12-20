@@ -1,13 +1,36 @@
 //! Open an offscreen native Workspace for tests using Windows DirectWrite and DirectX.
 
-use super::{Workspace, plugins::TrustPrompt, projects::WorkspaceTabs};
+use super::{Workspace, plugins::TrustPrompt, projects::WorkspaceTabs, viewport::CursorSpace};
 use crate::ui::icons::IconCache;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AppContext, Application, AsyncApp, Bounds, WindowBounds, WindowHandle, WindowOptions, px, size,
 };
 use nanobug::plugins::session::Options;
 use std::{borrow::Cow, cell::RefCell, path::PathBuf, rc::Rc};
+
+/// Check the shared cursor's actual pixel target against the menu's scrolled selection.
+pub(super) fn check_menu_cursor(
+    ws: &Workspace,
+    cx: &gpui::App,
+    expected: usize,
+) -> Result<Bounds<gpui::Pixels>> {
+    let metrics = ws.vim_menu_metrics();
+    let menu = ws.cursor_menu().context("cursor menu")?;
+    let (body, row, offset) = menu
+        .row_position(ws.vim_menu_viewport(), &ws.spacing)
+        .context("selection")?;
+    ensure!(row == expected && ws.last_cursor_space == Some(CursorSpace::Menu));
+    let body = body.pixels(metrics);
+    let cursor = ws.cursor.read(cx).destination();
+    ensure!((cursor.origin.x - f32::from(body.left())).abs() < 0.01);
+    ensure!(
+        (cursor.origin.y - f32::from(body.top()) - (row as f32 - offset) * metrics.lh).abs() < 0.01
+    );
+    ensure!((cursor.size.x - metrics.cw / 2.).abs() < 0.01);
+    ensure!(ws.caret().4 && !ws.accepts_native_text());
+    Ok(body)
+}
 
 /// Install the actual externally built guest into this test's isolated ordinary profile.
 pub(super) fn preview_profile(root: &std::path::Path) -> Result<Options> {

@@ -1,8 +1,17 @@
 # Nanobug 插件 SDK
 
-当前原生面板契约为 `native-panel-2026-12-08-1`：新增宿主完整大文件快照和紧凑行区间，保留共享本地文档、保存后仓库工具、目录选择／打开项目及有界服务续发。菜单使用 `Panel.context_menu` 固定目标；宿主和插件复用公共 `GridMenu`。旧契约继续兼容，详见[原生面板](../../docs/ui_components/native_panel.md)。
+当前原生面板契约为 `native-panel-2026-12-19-1`。插件可通过 `Panel.frame_toolbars` 将按钮栏放进窗口顶边并强调生效项。旧契约仍支持完整大文件快照、紧凑行区间、共享本地文档和上下文菜单。同一模块可用多个 `[[commands]].activity_icon` 注册不同入口，发布面板时用 `Panel.activity_command` 标明当前命令 ID。可用图标包含 `branch`、`commit` 和 `file_check`。使用完整 `Panel` 结构体字面量的调用方请补充 `frame_toolbars: Default::default()` 和 `activity_command: None`。详见[原生面板](../../docs/ui_components/native_panel.md)。
 
 大文件使用 `Service::CaptureComparison { tool, args, stdin, pair_pointer }`。在工具输出的 JSON 中，`pair_pointer` 指向独立的 `CaptureInput { left, right }` 值。宿主取走两份原文并计算全局差异，用 `CaptureResult { handle, runs }` 替换该值。其他元数据由插件解释。工具及项目执行权限与普通调用一致。使用 `TextDocument.snapshot` 引用左右来源。已有文本可以调用 `comparison::two_way_async`。见 [Comparison](../../docs/ui_components/comparison.md)。
+
+### 缓存和预读只读比较
+
+`Service::PreviewComparison { request: comparison::PreviewRequest }` 复用上述工具和结果格式，适用于无副作用的比较读取。宿主先核对原生工具与项目授权，再按版本复用完整快照。应用、暂存或提交改动仍须重新检查实时版本。不可复用的请求保留 `CaptureComparison`。
+
+- `stdin` 标识目标，`preload` 为至多四份同格式输入，按距离从近到远排列。每份不超过 256 KiB。同一请求的工具、参数和 `pair_pointer` 相同。预读设置 `SPECULATIVE_ENV=1`，工具只能读取，不能弹窗、写文件或执行外部过滤器。失败的预读在实际选中时可重试。
+- 不可变版本将完整来源标识放进 `stdin`，设置 `revalidate: false`。可变来源设置 `revalidate: true`，每次选中都重新调用工具。完整响应顶层的 `comparison_version` 用 1 到 128 个可见 ASCII 字节标识两侧内容及相关元数据。宿主会在下次调用前设置 `IF_VERSION_ENV`。重新验证相符后可仅返回 `{"comparison_unchanged":"原标识"}`，缺失或不符时返回完整新来源。
+- 首个文件已随列表一起送达时，传入 `seed: Some(PreviewSeed { handle, metadata })`。使用本实例收到的授权句柄，`metadata` 为该文件单独请求的响应，在 `pair_pointer` 处填 `null`。服务返回 `{"seeded":true}` 或 `{"seeded":false}`，不重新读取文件。普通读取传 `seed: None`，每次使用返回的新句柄。
+- 工具看到 `TEXT_FRAME_ENV=1` 时可用 `CaptureInput::write_frame(writer, &metadata)` 发送纯文本。元数据中的比较位置须为 `null`。SDK 写入长度、元数据和两段原始 UTF-8，省去大文本的 JSON 转义。未协商或包含文件预览时仍发送完整 JSON。环境变量常量由 `nanobug_plugin_sdk::comparison` 导出。
 
 原生面板 `native-panel-2026-12-05-4` 的 `Panel.metadata_actions` 声明仅需导航上下文的动作。宿主保留焦点、文档身份／版本、选中行范围，省略完整正文；键盘、按钮、菜单使用同一规则，文本变更通知不受影响。关闭等动作应声明此策略，避免每次按键重传大文件。详见 [原生面板](../../docs/ui_components/native_panel.md)。
 
@@ -114,6 +123,18 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - 常规设置由清单声明。自定义设置界面使用 `settings_ui` 模块与 `StageSettings` 准备草稿，按宿主设置页的 Apply 后生效。共享项目设置保存到 `.nb/plugins.json`，仅本机的项目设置保存在当前配置环境。
 - 模块在 `Open` 或 `SettingsChanged` 无法使用已保存设置时，返回 `Output.settings_error` 说明原因。宿主保留已保存的值，并在设置页提供重试和恢复旧值的入口。
 - 命令清单可通过 `contexts` 指定 `editor_normal`、`editor_visual` 和 `explorer`。省略时在这些位置都可用，输入文字和输入法时暂停插件快捷键。用户映射随当前本机配置环境保存。
+- 在 `nanobug-plugin.toml` 中声明 `context_menu = true` 和 `contexts = ["explorer"]`，即可在文件管理器的右键菜单和 `m` 菜单末尾添加命令。只显示已启用插件中已就绪模块的命令。空白处没有选中项，因此不显示这些命令。
+
+  ```toml
+  [[commands]]
+  id = "inspect_selection"
+  module = "main"
+  title = "Inspect selection"
+  contexts = ["explorer"]
+  context_menu = true
+  ```
+
+  默认沿用插件命令的授权和项目信任检查。获得 `ReadProject` 授权时，命令参数中的 `context` 包含 `source = "explorer"`、项目根目录 `project`、打开菜单时的绝对路径数组 `paths` 和单文件标记 `single_file`。未授权时参数为 `null`。文件内容仍须通过已授权的文件接口读取。
 - 设置等价改名时可用 `renamed_from` 指出同类型的旧键。宿主读取旧值，保存新键需先在设置页准备修改再按 Apply。旧键和无法转换的值会保留，值类型或保存范围发生变化时在设置页提示。
 - 工具和凭据等操作使用 `Output.services`，回调通过 `ServiceResult` 返回。工具需要插件安装权限和项目执行许可。可选协作只访问对方已声明且已经就绪的服务。
 - 普通 `ServiceResult` 使用 60M 有界业务预算，普通交互事件保持 6M。大文档原生面板的数据回调按实际输入字节分配预算（每字节 128 fuel，至少 60M、最多 1.2B），仍使用原模块实例和队列，不重试工具操作。全文首次发布，后续交互使用同版本 `retain_content` 引用。
@@ -178,6 +199,36 @@ fn adapt(input: Value) -> Value {
 ### 由插件解析格式化配置
 
 `profiles::FormatterResolver` 在清单中声明可读取的文件名及选项到固定参数的映射。`Request::Formatter` 给出项目相对目录、上次请求的文件和不透明状态。用 `FormatterResolution::Read` 请求下一个文件，`Ready` 选择一个选项或沿用原参数，`Error` 报告解析失败。此入口需要 `read_project` 及已有的格式化授权。宿主负责路径和额度校验，插件负责文件格式和继承顺序。详见[协议与示例](../../docs/plugin_language_profiles.md#全文格式化)。
+
+## 视图上下文与能力协商
+
+宿主为每个窗格确定 `view::ViewContext`。同一文件可以同时处于不同上下文。插件声明能处理的场景和所需能力，宿主先检查安装状态、权限、模块类型和文件匹配，再取请求与当前场景允许能力的交集。声明本身不会授予文件读写、项目执行或其他模块权限。
+
+| 上下文 | 用途 | 可申请的视图能力 |
+| --- | --- | --- |
+| `editor` | 普通编辑区 | 语法高亮、诊断、分栏、软换行、折叠、自定义滚动、媒体预览、文本替代视图 |
+| `preview` | 独立只读预览 | 语法高亮、软换行、折叠、媒体预览、文本替代视图 |
+| `embedded` | 面板内嵌内容 | 与独立预览相同 |
+| `diff`、`merge` | 双栏差异、三栏合并 | 语法高亮、按需诊断、媒体预览、明确声明的只读文本比较视图 |
+
+例如，一个 CSV 模块可以在编辑器中显示表格，并支持只读差异快照。在已声明 `read_document` 的清单中加入以下模块。
+
+```toml
+[[modules]]
+id = "table"
+wasm = "table.wasm"
+provides = ["preview"]
+document_extensions = ["csv"]
+[modules.view]
+contexts = ["editor", "diff"]
+capabilities = ["replace_text", "compare_text"]
+```
+
+使用 `nanobug_plugin_sdk::export_preview!(render, with_view)`，回调的第三个参数为 `Option<view::ViewGrant>`。此例在普通编辑区获得 `replace_text`，在差异快照中获得 `compare_text`。合并不匹配，保留源码。省略整个 `[modules.view]` 时沿用旧版 `Update` 和双参数回调，普通文本查看器不会自动接管比较。宿主保留的媒体格式使用 `file_preview`，旧版图片插件仍可查看快照。可编辑的本地比较源始终保留文本和保存链路。
+
+语法、文档和诊断模块也可用同一声明限定 `syntax_highlight`、`folding`、`diagnostics`。宿主在请求和应用结果时校验上下文。比较视图统一管理行对齐和滚动，不向提供者开放 `split`、`soft_wrap`、`folding` 或 `custom_scroll`。能力只限制已有接口的使用范围。
+
+可用 `cargo build --release -p nanobug-plugin-sdk --target wasm32-unknown-unknown --example view-preview` 构建[协商示例](examples/view-preview.rs)，随后执行 `cargo test -p nanobug-plugin-runtime --test session -- negotiated_surface_grant_crosses_the_installed_wasm_worker --ignored` 验证实际加载与绘制。
 
 ## 编辑区文件预览
 

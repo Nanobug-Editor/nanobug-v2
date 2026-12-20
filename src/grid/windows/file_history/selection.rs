@@ -83,7 +83,7 @@ mod tests {
             .unwrap();
         Ok(Comparison::new(
             entry,
-            snapshot.into(),
+            snapshot.to_vec(),
             current.into(),
             Some(current.into()),
             path,

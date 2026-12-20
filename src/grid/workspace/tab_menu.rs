@@ -1,0 +1,172 @@
+//! File-tab context menus are scoped to a project, a pane and a retained buffer identity.
+mod actions;
+mod history;
+#[cfg(test)]
+mod tests;
+
+use super::{
+    Workspace, buffer_management::BufferRange, editor_splits::SplitAxis, layout::Focus,
+    projects::Project,
+};
+use crate::grid::windows::{
+    editor::{Buffer, HeaderTarget},
+    vim_menu::{
+        VimMenu,
+        tabs::{TabAction, TabOptions, TabTarget},
+    },
+};
+use gpui::{Context, Pixels, Point, Window};
+pub(super) use history::ClosedTab;
+use nanobug::i18n;
+
+fn caption(buffer: &Buffer) -> String {
+    if buffer.terminal().is_some() {
+        return i18n::text("terminal.title").into();
+    }
+    buffer
+        .vim
+        .doc
+        .path
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .map(|name| name.to_string_lossy().replace(['\r', '\n', '\t'], " "))
+        .unwrap_or_else(|| i18n::text("editor.untitled").into())
+}
+
+impl Project {
+    /// Revalidate before an action, including when a native save picker returns.
+    fn tab_index(&self, target: TabTarget) -> Option<usize> {
+        if target.scope != self.plugin_scope || !self.splits().ids().contains(&target.pane) {
+            return None;
+        }
+        self.editor_by_id(target.pane)?.buffer_index(target.buffer)
+    }
+
+    fn tab_options(
+        &self,
+        target: TabTarget,
+        area: crate::grid::render::Rect,
+    ) -> Option<TabOptions> {
+        let index = self.tab_index(target)?;
+        let editor = self.editor_by_id(target.pane)?;
+        let buffer = &editor.buffers()[index];
+        let path = buffer
+            .vim
+            .doc
+            .path
+            .as_deref()
+            .filter(|_| buffer.terminal().is_none());
+        let exists = path.is_some_and(|path| path.is_file());
+        let relative = path.is_some_and(|path| path.starts_with(&self.root));
+        let can_split = buffer.supports_file_view() || buffer.terminal().is_some();
+        let available = |range: BufferRange| range.indices(editor, target.buffer).next().is_some();
+        Some(TabOptions {
+            title: caption(buffer),
+            save: buffer.supports_shared_view() && !buffer.vim.file_read_only(),
+            save_as: buffer.supports_shared_view(),
+            path: path.is_some(),
+            relative,
+            reveal: exists && relative && self.manager.is_some(),
+            system: exists,
+            columns: can_split
+                && self
+                    .splits()
+                    .can_split(target.pane, SplitAxis::Columns, area),
+            rows: can_split && self.splits().can_split(target.pane, SplitAxis::Rows, area),
+            destinations: self
+                .page_editors()
+                .filter(|(id, _)| *id != target.pane && can_split)
+                .map(|(id, other)| (id, caption(other.buffer())))
+                .collect(),
+            pinned: buffer.pinned(),
+            left: available(BufferRange::Left),
+            right: available(BufferRange::Right),
+            saved: available(BufferRange::Saved),
+            all: available(BufferRange::All),
+            reopen: !self.closed_tabs.is_empty(),
+        })
+    }
+}
+
+impl Workspace {
+    pub(super) fn open_active_tab_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.modal_open() || self.plugins.owns_input() || self.builtin_native_open() {
+            return false;
+        }
+        let Some(project) = self
+            .projects
+            .active_project()
+            .filter(|p| p.focus == Focus::Editor && p.hidden_pane != Some(Focus::Editor))
+        else {
+            return false;
+        };
+        let pane = project.active_editor_id();
+        let editor = &project.editor;
+        let buffer = editor.buffer().id;
+        let area = self.active_editor_area();
+        // A manual title scroll can leave the selected tab outside the viewport.
+        editor.reset_header_browse();
+        let anchor = editor
+            .header(area, &self.spacing, self.layout.visible_cols)
+            .tab_anchor(buffer)
+            .unwrap_or((area.x + 1, area.y + 1));
+        self.show_tab_menu(pane, buffer, anchor, window, cx)
+    }
+
+    pub(super) fn open_pointer_tab_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.modal_open() || self.plugins.owns_input() || self.builtin_native_open() {
+            return false;
+        }
+        let Some((pane, HeaderTarget::Buffer(buffer) | HeaderTarget::Close(buffer))) =
+            self.editor_header_target(position)
+        else {
+            return false;
+        };
+        self.show_tab_menu(pane, buffer, self.metrics.cell(position), window, cx)
+    }
+
+    fn show_tab_menu(
+        &mut self,
+        pane: usize,
+        buffer: u64,
+        anchor: (usize, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(project) = self.projects.active_project() else {
+            return false;
+        };
+        let target = TabTarget {
+            scope: project.plugin_scope,
+            pane,
+            buffer,
+        };
+        let Some(options) = project.tab_options(target, self.visible_editor_region()) else {
+            return false;
+        };
+        let menu = match VimMenu::editor_tabs(target, anchor, options) {
+            Ok(menu) => menu,
+            Err(error) => {
+                self.warn_file_change(error, window, cx);
+                return true;
+            }
+        };
+        self.prefix = None;
+        self.projects.active_mut().editor.stop_drag();
+        self.dismiss_completion(cx);
+        self.dismiss_definition_hover(cx);
+        self.dismiss_sequence_hint(cx);
+        self.vim_menu = Some(menu);
+        self.sync(window, cx);
+        true
+    }
+}

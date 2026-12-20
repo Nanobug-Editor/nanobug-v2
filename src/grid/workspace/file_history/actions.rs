@@ -112,7 +112,7 @@ impl Workspace {
         })();
         match result {
             Ok(history) => {
-                self.close_plugin_surface();
+                self.dismiss_activity_surface();
                 self.plugins.open = false;
                 self.command_window = None;
                 self.vim_menu = None;
@@ -190,13 +190,14 @@ impl Workspace {
                         entry.size <= nanobug::document::MAX_FILE_BYTES as u64,
                         i18n::text("document.file_too_large")
                     );
-                    let bytes = store.read(&entry)?;
+                    let bytes = history.load_snapshot(&store, &entry)?;
                     checked_text(&bytes)?;
-                    checked_text(&current)?;
+                    let current_text = checked_text(&current)?;
                     let disk = disk_bytes(&path)?;
                     history.show_comparison(Comparison::new(
                         entry, bytes, current, disk, path, modified, buffer,
                     ));
+                    history.preload_versions(Arc::clone(&store), current_text);
                 }
                 Request::Restore => {
                     let detail = history

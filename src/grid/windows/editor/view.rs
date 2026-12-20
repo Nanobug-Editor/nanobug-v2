@@ -101,6 +101,16 @@ impl EditorWindow {
         }
     }
 
+    /// Reserve a cell for two half-column margins around the left gutter.
+    pub(super) fn inset_source_body(&self, area: Rect) -> Rect {
+        let mut body = self.source_body(area);
+        if self.native_presentation.is_none() && body.w > self.gutter(body.w).width + 1 {
+            body.x += 1;
+            body.w -= 1;
+        }
+        body
+    }
+
     /// Return the text viewport within `area`, accounting for the gutter, divider gap and view height.
     pub(in crate::grid) fn text_area(&self, area: Rect) -> Rect {
         if self.is_file_surface() {
@@ -109,7 +119,7 @@ impl EditorWindow {
         if self.terminal().is_some() {
             return Self::terminal_viewport(area).cells;
         }
-        let body = self.source_body(area);
+        let body = self.inset_source_body(area);
         let gutter = self.gutter(body.w).width;
         let width = body.w - gutter;
         let padding = if self.markdown_view_mode() == Some(super::MarkdownViewMode::Split) {
@@ -146,14 +156,14 @@ impl EditorWindow {
 
     /// 行号和命中测试共用左右槽的位置，文字横向滚动不会移动此槽。
     pub(super) fn gutter_area(&self, area: Rect) -> Rect {
-        let source = self.source_body(area);
+        let source = self.inset_source_body(area);
         let text = self.text_area(area);
-        let width = self.gutter(source.w).width;
+        let width = self.gutter(source.w).width + (source.x - self.source_body(area).x);
         Rect {
             x: if self.right_gutter() {
                 source.x + source.w - width
             } else {
-                source.x
+                self.source_body(area).x
             },
             y: text.y,
             w: width,
@@ -173,6 +183,16 @@ impl EditorWindow {
         visible_cols: usize,
         mappings: &InputMappings,
     ) -> EditorLayers<Frame> {
+        self.frames_with_tab_hover(context, visible_cols, mappings, None)
+    }
+
+    pub(in crate::grid) fn frames_with_tab_hover(
+        &self,
+        context: WindowFrame<'_>,
+        visible_cols: usize,
+        mappings: &InputMappings,
+        hovered_close: Option<u64>,
+    ) -> EditorLayers<Frame> {
         let window = Self::grid_window(context.area);
         let mut edit = Frame::grid_window(
             window,
@@ -180,7 +200,7 @@ impl EditorWindow {
             context.selected,
             |frame, _, _| {
                 self.header(context.area, context.spacing, visible_cols)
-                    .paint(frame, context.spacing)
+                    .paint(frame, context.spacing, hovered_close)
             },
         );
         if self.is_file_surface() && context.area.h > 2 && context.area.w > 2 {
@@ -270,7 +290,7 @@ impl EditorWindow {
         let tabstop = vim.doc.tabstop();
         let substitution = vim.substitution_match();
         let body = self.text_area(context.area);
-        let source = self.source_body(context.area);
+        let source = self.inset_source_body(context.area);
         let gutter = self.gutter(source.w);
         let number_width = gutter.number.len();
         // Comparison panes reuse the fold reserve as one cell of padding on either side.
@@ -677,6 +697,9 @@ impl EditorWindow {
             );
         }
 
+        if source.x > self.source_body(context.area).x {
+            numbers.pad_grid_edges();
+        }
         (numbers, text)
     }
 }

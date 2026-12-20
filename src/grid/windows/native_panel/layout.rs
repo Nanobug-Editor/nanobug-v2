@@ -314,13 +314,34 @@ impl NativePanel {
                     output.insert(id.clone(), area);
                 }
                 Layout::Frame { title, child } => {
+                    // Keep the declared one-row layout on tiny frames. Otherwise the
+                    // flexible child receives the whole interior, including its header.
+                    let mut content = child.as_ref();
+                    let mut toolbar = None;
+                    if area.w >= 30 && area.h >= 2
+                        && let Layout::Split { axis: Axis::Vertical, children } = content
+                        && let [bar, body] = children.as_slice()
+                        && bar.size == Size::Fixed(1) && matches!(body.size, Size::Flex(_))
+                        && let Layout::Inline { id } = &bar.node
+                        && panel.frame_toolbars.contains_key(id)
+                    {
+                        let slot = area.border_title_columns(None);
+                        let start = slot.start + 10;
+                        output.insert(id.clone(), Rect {
+                            x: area.x + start, y: area.y, w: slot.end - start, h: 1,
+                        });
+                        inline.insert(id.clone());
+                        toolbar = Some(id.clone());
+                        content = &body.node;
+                    }
                     frames.push(FrameArea {
+                        toolbar,
                         title: title.clone(),
                         area,
                     });
                     // Border strokes sit at cell centers, leaving half-cell side clearance.
                     visit(
-                        child,
+                        content,
                         inset(area, 1, 1),
                         panel,
                         output,

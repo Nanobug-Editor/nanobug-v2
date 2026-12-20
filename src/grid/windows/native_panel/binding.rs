@@ -7,6 +7,18 @@ impl NativePanel {
     pub(in crate::grid) fn pane_text(&self, pane: &str) -> Option<&str> {
         self.panes.get(pane)?.editor.as_ref().map(|editor| editor.vim().doc.text.as_str())
     }
+    #[cfg(test)]
+    pub(in crate::grid) fn preview_state(&self, pane: &str) -> Option<&str> {
+        let surface = self.panes.get(pane)?.surface.as_ref()?;
+        surface.raster()?;
+        Some(surface.preview_state())
+    }
+
+    #[cfg(test)]
+    pub(in crate::grid) fn preview_events(&self, pane: &str) -> &[nanobug_plugin_sdk::preview::Event] {
+        self.panes[pane].surface.as_ref().unwrap().queued()
+    }
+
     /// Only the workspace may resolve these generation-scoped grants against Session state.
     pub(in crate::grid) fn snapshot_bindings(&self)->Vec<(String,nanobug_plugin_sdk::panel::ComparisonSnapshot)>{
         self.frame.panes.iter().filter_map(|pane|match &pane.content{
@@ -20,11 +32,38 @@ impl NativePanel {
     pub(in crate::grid) fn bind_snapshot(&mut self,pane:&str,snapshot:nanobug_plugin_sdk::panel::ComparisonSnapshot,data:&nanobug::comparison_service::Captured){
         if snapshot.side>1 || self.has_snapshot(pane,snapshot){return;}
         let Some(state)=self.panes.get_mut(pane)else{return};
-        state.editor=Some(EditorWindow::read_only(data.documents[snapshot.side as usize].shared_view()));
+        if data.files.iter().any(Option::is_some) {
+            let side = snapshot.side as usize;
+            state.snapshot = Some(snapshot);
+            state.reveal_pending = false;
+            state.surface = data.files[side].as_ref().map(|(extension, bytes)| {
+                let mut surface = super::super::editor::file_surface::FileSurface::shared_snapshot(bytes.clone(), extension);
+                surface.set_context(state.context);
+                surface
+            });
+            // A mixed file/text pair has no shared line projection or writable hunks.
+            state.editor = (state.surface.is_none() && !data.documents[side].text.is_empty())
+                .then(|| EditorWindow::for_view(data.documents[side].shared_view(), true, state.context));
+            if let Some(Content::Text { document }) = self.frame.panes.iter_mut()
+                .find(|entry| entry.id == pane).map(|entry| &mut entry.content)
+            {
+                if let Some(group) = document.presentation.scroll_group.take() {
+                    self.hunks.remove(&group);
+                    self.fold_groups.remove(&group);
+                }
+                document.presentation.marks.clear();
+                document.presentation.unchanged_folding = None;
+            }
+            return;
+        }
+        state.editor = Some(EditorWindow::for_view(
+            data.documents[snapshot.side as usize].shared_view(), true, state.context,
+        ));
         state.snapshot=Some(snapshot);state.reveal_pending=true;
         let Some(Content::Text{document})=self.frame.panes.iter_mut().find(|entry|entry.id==pane).map(|entry|&mut entry.content)else{return};
         let Some(group)=document.presentation.scroll_group.clone()else{return};
         let mut view=nanobug_plugin_sdk::comparison::compact_presentations(&data.prepared.alignment,&group)[snapshot.side as usize].clone();
+        view.gutter=document.presentation.gutter;
         view.unchanged_folding=document.presentation.unchanged_folding.clone();
         view.annotations=document.presentation.annotations.clone();
         document.presentation=view.clone();state.editor.as_mut().unwrap().set_native_presentation(view);
@@ -63,28 +102,45 @@ impl NativePanel {
 
     /// A guest-provided text revision never replaces this shared document's text or undo tree.
     pub(in crate::grid) fn bind_document(&mut self,pane:&str,handle:u64,doc:Option<Document>){
-        let read_only=self.frame.panes.iter().find(|entry|entry.id==pane).is_none_or(|pane|!matches!(&pane.content,Content::Text{document} if !document.read_only));
+        let Some(Content::Text { document }) = self.frame.panes.iter()
+            .find(|entry| entry.id == pane).map(|entry| &entry.content)
+        else { return };
+        let presentation = &document.presentation;
         let Some(state)=self.panes.get_mut(pane)else{return};
         let mut changed=false;
         match doc {
             Some(doc)=>{
                 if state.bound_handle!=Some(handle){
                     let position=state.editor.as_ref().map(|editor|(editor.vim().doc.location(editor.vim().doc.cursor),editor.buffer().scroll.y().target(),editor.buffer().scroll.x().target()));
-                    state.editor=Some(if read_only {EditorWindow::read_only(doc)}else{EditorWindow::new(doc)});state.bound_handle=Some(handle);changed=true;
-                    if let (Some(editor),Some((caret,top,left)))=(&mut state.editor,position){editor.restore_native_view(caret,top,left,0);}
+                    let mut editor = EditorWindow::for_view(doc, document.read_only, state.context);
+                    // Keep the comparison layout while the host computes rows for the new document.
+                    // Never reuse alignment or marks from the previous binding.
+                    if presentation.scroll_group.is_some() {
+                        editor.set_native_presentation(nanobug_plugin_sdk::panel::TextPresentation {
+                            scroll_group: presentation.scroll_group.clone(),
+                            gutter: presentation.gutter,
+                            ..Default::default()
+                        });
+                    }
+                    if let Some((caret, top, left)) = position {
+                        editor.restore_native_view(caret, top, left, 0);
+                    }
+                    state.editor = Some(editor);
+                    state.bound_handle = Some(handle);
+                    changed = true;
                 }else if let Some(editor)=state.editor.as_mut(){
                     let revision=editor.vim().doc.revision;editor.refresh_shared_documents();changed=editor.vim().doc.revision!=revision;
                 }
             }
             None=>{
-                if state.bound_handle.take().is_some(){state.editor=Some(EditorWindow::read_only(Document::new("")));}
+                if state.bound_handle.take().is_some() {
+                    state.editor = Some(EditorWindow::for_view(Document::new(""), true, state.context));
+                }
                 self.error=Some("共享文档授权已失效，请重新打开比较。".into());
             }
         }
-        if changed {
-            if let Some(Content::Text{document})=self.frame.panes.iter().find(|entry|entry.id==pane).map(|entry|&entry.content){
-                if let Some(group)=document.presentation.scroll_group.clone(){self.realign_comparison_group(&group);}
-            }
+        if changed && let Some(group) = presentation.scroll_group.clone() {
+            self.realign_comparison_group(&group);
         }
     }
 }
@@ -104,11 +160,16 @@ mod tests {
             ComparisonPane::new("old","Parent",TextDocument{id:"old".into(),read_only:true,snapshot:Some(ComparisonSnapshot{handle:7,side:1}),..Default::default()}),"diff")
             .with_unchanged_folding("Alt+z",3);
         let mut frame=Panel{id:"captured".into(),focus:Some("new".into()),panes:comparison.panes,layout:comparison.layout,..Default::default()};
+        if let Content::Text { document } = &mut frame.panes[0].content {
+            document.presentation.gutter = nanobug_plugin_sdk::panel::GutterSide::Left;
+        }
         frame.validate().unwrap();
         let mut panel=NativePanel::new(&frame,1,"");
         panel.layout(Rect{w:140,h:45,..Default::default()});
         for side in 0..2 { panel.bind_snapshot(if side==0{"new"}else{"old"},ComparisonSnapshot{handle:7,side},&captured); }
         assert_eq!(panel.editor().unwrap().vim().doc.text,after);
+        assert!(matches!(&panel.frame.panes[0].content, Content::Text { document }
+            if document.presentation.gutter == nanobug_plugin_sdk::panel::GutterSide::Left));
         // Metadata-only updates must still work while the host owns the source/projection.
         if let Content::Text{document}=&mut frame.panes[0].content {
             document.reveal_line=Some(199999);document.reveal_revision=99;

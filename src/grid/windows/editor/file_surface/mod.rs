@@ -5,6 +5,7 @@ mod worker;
 
 use gpui::{App, Bounds, Pixels, RenderImage};
 use nanobug::plugins::preview::SurfaceProvider;
+use nanobug::view::ViewContext;
 use nanobug_plugin_sdk::preview::{Event, MAX_EVENTS, Update};
 pub(in crate::grid) use render::SurfaceScene;
 use std::{
@@ -61,9 +62,24 @@ impl FileSurface {
 
     /// A panel snapshot has no filesystem access, even if its display name looks like a path.
     pub(in crate::grid) fn snapshot(bytes: Vec<u8>, extension: &str) -> Self {
+        Self::shared_snapshot(Arc::new(bytes), extension)
+    }
+
+    /// Pin an immutable captured version, without copying a large file during UI publication.
+    pub(in crate::grid) fn shared_snapshot(bytes: Arc<Vec<u8>>, extension: &str) -> Self {
         let mut view = Self::new(PathBuf::from("snapshot").with_extension(extension));
-        view.source.snapshot = Some(Arc::new(bytes));
+        view.source.snapshot = Some(bytes);
+        view.source.context = ViewContext::Embedded;
         view
+    }
+
+    /// A context change invalidates both retained pixels and outstanding guest calls.
+    pub(in crate::grid) fn set_context(&mut self, context: ViewContext) {
+        if self.source.context != context {
+            self.reset();
+            self.source.context = context;
+            self.provider = None;
+        }
     }
 
     /// Bind a snapshot only to an enabled provider within the panel's project.
@@ -78,7 +94,7 @@ impl FileSurface {
             .find(|(key, p)| {
                 key.instance.project == project
                     && view.modules.get(*key) == Some(&nanobug::plugins::session::State::Ready)
-                    && p.accepts_snapshot(&self.source.path)
+                    && p.accepts_view(self.source.context, &self.source.path)
             })
             .map(|(_, p)| p.clone());
         self.configure(provider);
@@ -108,17 +124,22 @@ impl FileSurface {
         let mut next = Self::new(self.source.path.clone());
         next.provider = self.provider.clone();
         next.source.snapshot = self.source.snapshot.clone();
+        next.source.context = self.source.context;
         *self = next;
     }
 
     pub(in crate::grid) fn configure(&mut self, provider: Option<Arc<SurfaceProvider>>) {
-        match (&self.provider, &provider) {
-            (Some(a), Some(b)) if Arc::ptr_eq(a, b) => return,
-            (None, None) => return,
-            (None, Some(_)) => {}
-            _ => self.reset(),
+        // set_context and source replacement drop the old binding, so unchanged providers
+        // can reuse the negotiated result without rescanning manifests on every paint.
+        if let (Some(a), Some(b)) = (&self.provider, &provider)
+            && Arc::ptr_eq(a, b)
+        {
+            return;
         }
-        self.provider = provider;
+        if self.provider.is_some() {
+            self.reset();
+        }
+        self.provider = provider.filter(|p| p.accepts_view(self.source.context, &self.source.path));
     }
 
     /// Consume one diagnostic per generation through the owning workspace's GridToast.
@@ -302,6 +323,10 @@ impl FileSurface {
     pub(in crate::grid) fn queued(&self) -> &[Event] {
         &self.events
     }
+    #[cfg(test)]
+    pub(in crate::grid) fn preview_state(&self) -> &str {
+        &self.state
+    }
     pub(in crate::grid) fn raster(&self) -> Option<Arc<RenderImage>> {
         self.last.as_ref().map(|p| p.texture.clone())
     }
@@ -310,6 +335,27 @@ impl FileSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_context_drops_gestures_state_and_late_answers_but_keeps_the_bytes() {
+        let mut surface = FileSurface::snapshot(vec![1, 2, 3], "csv");
+        let lease = surface.source.lease();
+        let (tx, rx) = async_channel::bounded(1);
+        surface.pending = Some(rx);
+        surface.state = "old".into();
+        surface.press([4., 5.]);
+        surface.set_context(ViewContext::Diff);
+        assert!(tx.is_closed());
+        assert!(surface.state.is_empty() && surface.events.is_empty());
+        assert!(!Arc::ptr_eq(&lease, &surface.source.lease()));
+        assert_eq!(surface.source.snapshot.as_deref().unwrap(), &[1, 2, 3]);
+        surface.state = "active".into();
+        surface.set_context(ViewContext::Diff);
+        assert_eq!(surface.state, "active");
+        assert_eq!(surface.shared_view().source.context, ViewContext::Diff);
+        surface.invalidate();
+        assert_eq!(surface.source.context, ViewContext::Diff);
+    }
 
     #[test]
     fn splits_drop_hidden_workers_and_never_transfer_state_across_providers() {

@@ -8,25 +8,26 @@ use crate::ui::components::grid_dialog::GridDialog;
 use crate::ui::components::grid_tab_bar::TitleTabs;
 use crate::{
     grid::{
-        render::{CursorCell, Frame, Metrics, PromptRow, Rect, SEARCH_ICON},
+        render::{Frame, Metrics, PromptRow, Rect, SEARCH_ICON},
         windows::WindowFrame,
     },
     ui::{
         text::{LabelStyle, TextSpacing, UNITS_PER_COLUMN},
-        theme::{ACCENT, GOLD, MUTED, SELECTION, TEXT},
+        theme::{ACCENT, GOLD, MUTED, SELECTION, TEXT, style},
     },
 };
 
-use gpui::{AnyElement, Bounds, Pixels, Point, point, px, size};
-use nanobug::i18n;
+use gpui::{App, Bounds, Pixels, Styled, div, point, px, rgb, size};
+use nanobug::{
+    i18n,
+    vim::{HighlightAttributes, HighlightStyle},
+};
 use std::ops::Range;
 
 /// One grid row per horizontal border.
 const BORDER_ROWS: usize = 2;
 /// Lower the content to give the title space above the first full-height selection.
 const CONTENT_OFFSET_Y: f32 = 4.;
-/// Extra offset for the bottom gap between the search glyphs and their row edge.
-const SEARCH_OFFSET_Y: f32 = 2.;
 /// First text column after the search icon.
 const SEARCH_TEXT_COLUMN: usize = 2;
 
@@ -36,22 +37,46 @@ pub(in crate::grid) struct HelpFrames {
     pub chrome: Frame,
     /// Clipped shortcut rows.
     pub body: Frame,
-    /// Empty retained layer; title opacity is applied within `chrome` for shared border measurement.
-    pub dim_title: Frame,
+    /// Fixed shortcut hints with independent vertical alignment.
+    pub footer: Frame,
     /// Search icon, query and buttons while the filter prompt is active.
     pub search: Option<Frame>,
 }
 
 impl HelpList {
+    /// Thin rules follow the same fractional scroll offset as the text.
+    pub(in crate::grid) fn rules(
+        &self,
+        body: Rect,
+        metrics: Metrics,
+        cx: &App,
+    ) -> impl Iterator<Item = gpui::Div> + '_ {
+        let bounds = body.pixels(HelpWindow::content_metrics(metrics));
+        let color = rgb(style(cx).foreground(TEXT)).opacity(0.12);
+        self.separators(body.h).map(move |offset| {
+            div()
+                .absolute()
+                .left(bounds.origin.x + px(metrics.cw))
+                .top(bounds.origin.y + px((offset * metrics.lh).floor()))
+                .w(px(((body.w as f32 - 2.) * metrics.cw).max(0.)))
+                .h(px(1.))
+                .bg(color)
+        })
+    }
+
     /// Fit the localized titles and separator into `slot` using their measured `spacing`.
-    fn titles(&self, slot: Range<usize>, spacing: &TextSpacing) -> TitleTabs<2> {
-        let window = self.has_scope(Scope::Window).then(|| self.window_title());
-        let global = self
-            .has_scope(Scope::Global)
-            .then(|| i18n::text("help.global_title"));
+    fn titles(&self, slot: Range<usize>, spacing: &TextSpacing) -> TitleTabs<3> {
         TitleTabs::new(
             slot,
-            [window.unwrap_or_default(), global.unwrap_or_default()],
+            [
+                if self.has_vim() {
+                    i18n::text("help.vim_title")
+                } else {
+                    ""
+                },
+                self.window_title(),
+                i18n::text("help.global_title"),
+            ],
             false,
             spacing,
         )
@@ -65,15 +90,15 @@ impl HelpList {
         metrics: Metrics,
         spacing: &TextSpacing,
         controls_hovered: bool,
-    ) -> [(Scope, Bounds<Pixels>); 2] {
+    ) -> [(Scope, Bounds<Pixels>); 3] {
         let controls = if controls_hovered {
             area.corner_controls(false)
         } else {
             None
         };
         let titles = self.titles(area.border_title_columns(controls.as_ref()), spacing);
-        [Scope::Window, Scope::Global].map(|scope| {
-            let slot = titles.hit_columns(usize::from(scope == Scope::Global));
+        [Scope::Vim, Scope::Window, Scope::Global].map(|scope| {
+            let slot = titles.hit_columns(scope as usize);
             let bounds = Rect {
                 x: area.x + slot.start,
                 y: area.y,
@@ -87,37 +112,12 @@ impl HelpList {
 }
 
 impl HelpWindow {
-    /// Find the visible help title at `position` using the same layout as the border.
-    pub(in crate::grid) fn scope_at(
-        &self,
-        area: Rect,
-        metrics: Metrics,
-        spacing: &TextSpacing,
-        controls_hovered: bool,
-        position: Point<Pixels>,
-    ) -> Option<Scope> {
-        self.list
-            .as_ref()?
-            .tab_targets(area, metrics, spacing, controls_hovered)
-            .into_iter()
-            .find_map(|(scope, bounds)| {
-                (!bounds.is_empty() && bounds.contains(&position)).then_some(scope)
-            })
-    }
-
     /// Center the popup in `cols` by `rows` at the same size in browsing and search.
     pub(in crate::grid) fn layout(&self, cols: usize, rows: usize) -> Rect {
-        let Some(list) = &self.list else {
+        if !self.is_open() {
             return Rect::default();
-        };
-        let (width, height) = if self.keyboard.is_some() {
-            (
-                super::keyboard::KEYBOARD_COLUMNS,
-                super::keyboard::KEYBOARD_BODY_ROWS,
-            )
-        } else {
-            (74, list.capacity())
-        };
+        }
+        let (width, height) = (98, 30);
         let w = cols.saturating_sub(4).min(width);
         let h = rows.saturating_sub(4).min(height + BORDER_ROWS);
         GridDialog::new(Rect {
@@ -128,15 +128,13 @@ impl HelpWindow {
         .centered(w, h)
     }
 
-    /// Shortcut viewport inside `area`; clip its final row while search occupies that space.
+    /// Shortcut viewport inside `area`; between the fixed filter and footer.
     pub(in crate::grid) fn body(&self, area: Rect) -> Rect {
         Rect {
             x: area.x + 1,
-            y: area.y + 1,
+            y: area.y + 3,
             w: area.w.saturating_sub(2),
-            h: area
-                .h
-                .saturating_sub(BORDER_ROWS + usize::from(self.is_filtering())),
+            h: area.h.saturating_sub(BORDER_ROWS + 3),
         }
     }
 
@@ -146,21 +144,53 @@ impl HelpWindow {
         metrics
     }
 
+    /// Match the definition popup's 1/8-row gap between footer and visible outline.
+    /// The grid outline runs through the center of the last cell.
+    pub(in crate::grid) fn footer_bounds(area: Rect, metrics: Metrics) -> Bounds<Pixels> {
+        let grid = area.pixels(metrics);
+        let bottom = grid.bottom() - px(metrics.lh * 0.5);
+        Bounds::new(
+            point(grid.left(), bottom - px(metrics.lh * 1.125)),
+            size(grid.size.width, px(metrics.lh)),
+        )
+    }
+
     /// Place the single search row inside `area` in workspace grid cells.
     fn search_area(area: Rect) -> Rect {
         Rect {
             x: area.x + 2,
-            y: area.y + area.h.saturating_sub(2),
+            y: area.y + 1,
             w: area.w.saturating_sub(4),
             h: 1,
         }
     }
 
-    /// Place the search row within `area` using `metrics` and the footer's optical offset.
+    /// Place the search row within `area` centered between the title and list.
     pub(in crate::grid) fn search_bounds(area: Rect, metrics: Metrics) -> Bounds<Pixels> {
         let mut bounds = Self::search_area(area).pixels(Self::content_metrics(metrics));
-        bounds.origin.y += px(SEARCH_OFFSET_Y);
+        bounds.origin.y += px(metrics.lh * 0.5);
         bounds
+    }
+
+    /// Keep the filter outline fixed while the body scrolls.
+    pub(in crate::grid) fn filter_border(
+        &self,
+        area: Rect,
+        metrics: Metrics,
+        cx: &App,
+    ) -> gpui::Div {
+        let bar = Self::search_bounds(area, metrics);
+        let focused = self.is_filtering();
+        let color = style(cx).foreground(if focused { ACCENT } else { MUTED });
+        div()
+            .absolute()
+            .left(bar.origin.x - px(metrics.cw * 0.75))
+            .top(bar.origin.y - px(metrics.lh * 0.22))
+            .w(bar.size.width + px(metrics.cw * 1.5))
+            .h(bar.size.height + px(metrics.lh * 0.44))
+            .border_1()
+            .rounded(px(5.))
+            .border_color(rgb(color).opacity(if focused { 0.9 } else { 0.55 }))
     }
 
     /// Return the Apply and Cancel hit boxes in `area`, using `metrics` and measured `spacing`.
@@ -179,45 +209,16 @@ impl HelpWindow {
         })
     }
 
-    /// Paint the keycaps and example outline when the editor shortcut tab is visible.
-    pub(in crate::grid) fn keyboard_element(
-        &self,
-        area: Rect,
-        metrics: Metrics,
-    ) -> Option<AnyElement> {
-        self.keyboard
-            .as_ref()
-            .filter(|_| self.keyboard_visible())
-            .map(|keyboard| keyboard.element(self.body(area), Self::content_metrics(metrics)))
-    }
-
-    /// Locate the first binding character when the keyboard tab is visible in `area`.
-    pub(in crate::grid) fn keyboard_caret(
-        &self,
-        area: Rect,
-        metrics: Metrics,
-    ) -> Option<CursorCell> {
-        if !self.keyboard_visible() {
-            return None;
-        }
-        super::keyboard::Keyboard::caret(self.body(area), Self::content_metrics(metrics))
-    }
-
-    /// Build the border, title and example text or scrollable list for `context`.
+    /// Draw the shortcut list and fixed controls.
     pub(in crate::grid) fn frames(&self, context: WindowFrame<'_>) -> Option<HelpFrames> {
         let list = self.list.as_ref()?;
         let area = context.area;
         let body = self.body(area);
         let spacing = context.spacing;
-        let rows =
-            if let Some(keyboard) = self.keyboard.as_ref().filter(|_| self.keyboard_visible()) {
-                keyboard.frame(body, spacing)
-            } else {
-                list_frame(list, body, spacing)
-            };
-
-        let dim_title = Frame::new(area.w, 1);
-        let global = list.scope() == Scope::Global;
+        let rows = list_frame(list, body, spacing);
+        let mut footer = Frame::new(area.w, 1);
+        footer.hide_theme_background();
+        let active = list.scope() as usize;
         let chrome = Frame::with_title(
             area,
             context.selected,
@@ -236,7 +237,7 @@ impl HelpWindow {
                             LabelStyle::Dimmed,
                         );
                     }
-                    let style = if index == usize::from(global) {
+                    let style = if index == active {
                         LabelStyle::Text
                     } else {
                         LabelStyle::Dimmed
@@ -246,13 +247,28 @@ impl HelpWindow {
                 end.unwrap_or(start)
             },
         );
+        if area.h >= 4 {
+            let hint = if list.is_filtering() {
+                "help.filter_hint"
+            } else if area.w < 72 {
+                "help.short_hint"
+            } else {
+                "help.hint"
+            };
+            footer.styled_label(
+                0,
+                2..area.w.saturating_sub(2),
+                i18n::text(hint),
+                TEXT,
+                spacing,
+                LabelStyle::Dimmed,
+            );
+        }
         Some(HelpFrames {
             chrome,
             body: rows,
-            dim_title,
-            search: list
-                .is_filtering()
-                .then(|| self.search_frame(area, list, spacing)),
+            footer,
+            search: Some(self.search_frame(area, list, spacing)),
         })
     }
 
@@ -274,7 +290,9 @@ impl HelpWindow {
         } else {
             frame.label(0, slots.input.clone(), &query, TEXT, spacing);
         }
-        slots.draw_buttons(&mut frame, 0, spacing);
+        if list.is_filtering() {
+            slots.draw_buttons(&mut frame, 0, spacing);
+        }
         frame
     }
 
@@ -327,25 +345,65 @@ fn list_frame(list: &HelpList, body: Rect, spacing: &TextSpacing) -> Frame {
             spacing,
         );
     }
-    for (row, (key, description)) in list.rows.iter().skip(first).take(body.h + 1).enumerate() {
-        let selected = first + row == list.selected;
+    for (row, (key, description)) in list.lines.iter().skip(first).take(body.h + 1).enumerate() {
+        let Some(entry) = list.binding_at(first + row) else {
+            continue;
+        };
+        let (keys, detail) = &list.rows[entry];
+        let selected = list.selected_lines().contains(&(first + row));
         if selected {
             rows.tint(row, 0, body.w, SELECTION);
         }
-        rows.label(
+        rows.highlighted_label(
             row,
-            1..21,
-            key,
+            1..list.split.saturating_sub(1),
+            &keys[key.clone()],
             if selected { ACCENT } else { GOLD },
             spacing,
+            |byte| separator_style(keys, key.start + byte),
         );
         rows.label(
             row,
-            22..body.w.saturating_sub(1),
-            description,
+            list.split..body.w.saturating_sub(1),
+            &detail[description.clone()],
             if selected { ACCENT } else { TEXT },
             spacing,
         );
     }
     rows
+}
+
+/// Check the original label so a wrapped separator still has both surrounding spaces.
+fn separator_style(keys: &str, byte: usize) -> Option<HighlightStyle> {
+    (keys.as_bytes().get(byte.checked_sub(1)?..byte + 2) == Some(b" / ")).then_some(
+        HighlightStyle {
+            foreground: Some(0xffffff),
+            attributes: HighlightAttributes {
+                dim: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn dim_only_separators_in_shortcut_labels() {
+    for key in ["/", "Ctrl+/", "/ / ?", "h / j / k / l", "← / →"] {
+        let marked: Vec<_> = key
+            .match_indices('/')
+            .filter_map(|(byte, _)| {
+                let style = separator_style(key, byte)?;
+                assert_eq!(style.foreground, Some(0xffffff));
+                assert!(style.attributes.dim);
+                Some(byte)
+            })
+            .collect();
+        assert_eq!(
+            marked,
+            key.match_indices(" / ")
+                .map(|(i, _)| i + 1)
+                .collect::<Vec<_>>()
+        );
+    }
 }

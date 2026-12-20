@@ -3,22 +3,27 @@ use super::*;
 use nanobug_plugin_sdk::syntax::{SyntaxRequest, SyntaxResponse, SyntaxStatus};
 
 fn highlight(editor: &Session, path: &str, text: &str) -> SyntaxResponse {
+    highlight_in(editor, nanobug_plugin_sdk::view::ViewContext::Preview, path, text)
+}
+
+fn highlight_in(
+    editor: &Session, context: nanobug_plugin_sdk::view::ViewContext, path: &str, text: &str,
+) -> SyntaxResponse {
     let (reply, result) = async_channel::bounded(1);
-    editor
-        .highlight_syntax(
-            None,
-            SyntaxRequest {
-                document: DocumentSnapshot {
-                    path: Some(path.into()),
-                    opening: 100,
-                    revision: 1,
-                    text: text.into(),
-                },
-                filetype: None,
-            },
-            reply,
-        )
-        .unwrap();
+    let request = SyntaxRequest {
+        document: DocumentSnapshot {
+            path: Some(path.into()),
+            opening: 100,
+            revision: 1,
+            text: text.into(),
+        },
+        filetype: None,
+    };
+    if context == nanobug_plugin_sdk::view::ViewContext::Preview {
+        editor.highlight_syntax(None, request, reply).unwrap();
+    } else {
+        editor.highlight_syntax_in(context, None, request, reply).unwrap();
+    }
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         if let Ok(result) = result.try_recv() {
@@ -26,6 +31,31 @@ fn highlight(editor: &Session, path: &str, text: &str) -> SyntaxResponse {
         }
         assert!(Instant::now() < deadline, "syntax reply timed out");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn syntax_provider_scope_and_cache_follow_the_host_view_context() {
+    use nanobug_plugin_sdk::view::ViewContext::*;
+    let temp = tempfile::tempdir().unwrap();
+    let editor = session(&temp.path().join("profile"), false);
+    let path = temp.path().join("scoped.zip");
+    let manifest = "name='Scoped Syntax'\nid='scoped-syntax'\nversion='1.0.0'\npermissions=['read_document']\n\
+        [engines]\nnanobug='^0.1.1'\n[[modules]]\nid='workspace'\nwasm='main.wasm'\n\
+        provides=['syntax']\ndocument_extensions=['nbx']\n\
+        [modules.view]\ncontexts=['diff']\ncapabilities=['syntax_highlight']\n";
+    bundle_guest(&path, manifest, "false",
+        r#"{"document_features":{"highlights":[{"range":{"start":0,"end":5},"kind":"keyword"}],"folds":[],"symbols":[]}}"#,
+        false);
+    let namespace = install(&editor, path, "1.0.0");
+    for context in [Preview, Diff, Merge, Embedded, Editor, Diff] {
+        let response = highlight_in(&editor, context, "source.nbx", "hello");
+        if context == Diff {
+            assert_eq!(response.provider, Some(format!("{namespace}:workspace")));
+            assert_eq!(response.highlights.len(), 1);
+        } else {
+            assert_eq!(response.status, SyntaxStatus::Unavailable, "{context:?}");
+        }
     }
 }
 

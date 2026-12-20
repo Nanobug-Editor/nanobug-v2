@@ -286,7 +286,8 @@ impl Workspace {
             return Some(receiver);
         }
         let document = panel.syntax_document(&stamp.pane)?;
-        if let Err(error) = self.plugins.session.as_ref()?.highlight_syntax(
+        if let Err(error) = self.plugins.session.as_ref()?.highlight_syntax_in(
+            stamp.context,
             Some(source.owner.project()),
             SyntaxRequest {
                 document: document.as_ref().clone(),

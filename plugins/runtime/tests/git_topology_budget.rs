@@ -177,9 +177,12 @@ impl Worker {
                     _ => None,
                 });
                 if ordinary {
+                    // The context menu has its own action payload, independent of list length.
+                    let menu_bytes = panel.context_menu.as_ref()
+                        .map(serde_json::to_vec).transpose()?.map_or(0, |data| data.len());
                     ensure!(
-                        self.last_wire_bytes < 16 * 1024,
-                        "ordinary publication sent {} bytes instead of a compact reference",
+                        menu_bytes < 16 * 1024 && self.last_wire_bytes.saturating_sub(menu_bytes) < 16 * 1024,
+                        "ordinary publication sent {} bytes (menu: {menu_bytes}) instead of a compact reference",
                         self.last_wire_bytes
                     );
                 }
@@ -577,58 +580,37 @@ fn real_git_thousand_commit_topology_keeps_interactive_fuel_budget() -> Result<(
     )?;
     let commits = commits(1_000);
     let mut worker = Worker::start()?;
-    worker.open(wasm)?;
+    let opening = worker.open(wasm)?;
+    worker.seed_repository(&opening)?;
     let requested = worker.ui(
         "enter-reference",
         json!({"pane":"local","id":"refs/heads/main"}),
     )?;
-    let mut token = history_request(&requested, "refs/heads/main", 0)?;
+    let initial = requested.services.first().context("initial history delta")?;
+    let Service::RunToolInput { stdin, .. } = &initial.operation else {
+        bail!("expected initial history request");
+    };
+    let operation = &serde_json::from_str::<Value>(stdin)?["operation"];
+    ensure!(
+        operation["kind"] == "history_delta" && operation["reference"] == "refs/heads/main",
+        "unexpected initial history request: {operation}"
+    );
+    let mut token = initial.token;
     let started = std::time::Instant::now();
     for page in 0..10 {
         let end = (page + 1) * 100;
-        let reply = if page == 9 {
-            json!({"kind":"history_preview", "commits":commits[page * 100..end],
-            "more":false, "history_error":null, "diff":null, "diff_error":null, "detail":{
-                "commit":commits[899], "parent":0, "files":[]
-            }})
+        let batch = &commits[page * 100..end];
+        let reply = if page == 0 {
+            let entries = batch.iter().map(|commit| json!({
+                "oid":commit["oid"], "parents":commit["parents"], "references":commit["references"]
+            })).collect::<Vec<_>>();
+            json!({"kind":"history_delta","entries":entries,"commits":batch,"more":true})
         } else {
-            json!({"kind":"history", "commits":commits[page * 100..end],"more":true})
+            json!({"kind":"history","commits":batch,"more":end < commits.len()})
         };
         let loaded = worker.service(token, reply)?;
         assert_history(&loaded, end)?;
-        if page == 8 {
-            // Expanding the last loaded row fetches three real neighbors and republishes the hidden
-            // baseline on a data callback, keeping the subsequent Escape within ordinary fuel.
-            let more = worker.ui("open-commit", json!({"pane":"history","id":oid(end - 1)}))?;
-            ensure!(
-                list(&more, "history-summary")?.0[0].id == oid(end - 1),
-                "page-boundary expansion lost its selected commit"
-            );
-            token = history_request(&more, &oid(0), end)?;
-        } else if page == 9 {
-            ensure!(
-                list(&loaded, "history-next")?
-                    .0
-                    .iter()
-                    .map(|row| row.id.clone())
-                    .eq((900..903).map(oid)),
-                "expanded footer must show the next three list rows"
-            );
-            ensure!(
-                loaded.services.is_empty(),
-                "combined reply must not chain a tool call"
-            );
-            ensure!(
-                list(&loaded, "history-summary")?.0[0].id == oid(899),
-                "combined detail changed the expanded commit"
-            );
-            let returned = worker.ui("escape", json!({"pane":"history-summary"}))?;
-            assert_history(&returned, commits.len())?;
-            ensure!(
-                list(&returned, "history")?.1 == Some(oid(899).as_str()),
-                "return after automatic pagination lost selection"
-            );
-        } else if end < commits.len() {
+        if end < commits.len() {
             let more = worker.ui("more-history", json!({"pane":"history"}))?;
             assert_history(&more, end)?;
             token = history_request(&more, &oid(0), end)?;
@@ -646,15 +628,14 @@ fn real_git_thousand_commit_topology_keeps_interactive_fuel_budget() -> Result<(
         list(&selected, "history")?.1 == Some(selected_id.as_str()),
         "selection was lost"
     );
-    let selected_graph = serde_json::to_value(list(&selected, "history")?.0[997].graph.as_ref())?;
 
     let menu = worker.ui("menu", json!({"pane":"history","id":selected_id}))?;
     assert_history(&menu, commits.len())?;
-    ensure!(panel(&menu)?.menu.is_some(), "menu did not open");
+    ensure!(panel(&menu)?.context_menu.is_some(), "menu did not open");
     let escaped = worker.ui("escape", json!({"pane":"history"}))?;
     assert_history(&escaped, commits.len())?;
     ensure!(
-        panel(&escaped)?.menu.is_none() && !panel(&escaped)?.closed,
+        panel(&escaped)?.context_menu.is_none() && !panel(&escaped)?.closed,
         "Escape did not dismiss only the menu"
     );
 
@@ -664,18 +645,9 @@ fn real_git_thousand_commit_topology_keeps_interactive_fuel_budget() -> Result<(
         summary.len() == 1 && summary[0].id == selected_id,
         "detail summary changed commit"
     );
-    ensure!(
-        serde_json::to_value(summary[0].graph.as_ref())? == selected_graph,
-        "summary changed graph lanes"
-    );
-    ensure!(
-        list(&detail, "history-next")?
-            .0
-            .iter()
-            .map(|row| row.id.clone())
-            .eq((998..1_000).map(oid)),
-        "the final partial footer must contain only the two remaining commits"
-    );
+    ensure!(summary[0].graph.is_none(), "summary should release the graph column");
+    ensure!(panel(&detail)?.panes.iter().all(|pane| pane.id != "history-next"),
+        "detail should release all footer rows");
     let returned = worker.ui("escape", json!({"pane":"history-summary"}))?;
     assert_history(&returned, commits.len())?;
     ensure!(
@@ -689,8 +661,8 @@ fn real_git_thousand_commit_topology_keeps_interactive_fuel_budget() -> Result<(
         panel(&local)?.focus.as_deref() == Some("local"),
         "Escape did not return to the branch pane"
     );
-    let closed = worker.ui("escape", json!({"pane":"local"}))?;
-    ensure!(panel(&closed)?.closed, "second Escape did not close Git");
+    let closed = worker.ui("close", json!({"pane":"local"}))?;
+    ensure!(panel(&closed)?.closed, "close did not dismiss Git");
     ensure!(
         worker.last_wire_bytes < 16 * 1024,
         "closing serialized hidden history"
@@ -711,26 +683,20 @@ fn real_git_thousand_commit_topology_keeps_interactive_fuel_budget() -> Result<(
         worker.last_history_rows.unwrap_or(0) == 0,
         "reopening serialized all history before its data callback"
     );
-    let service = reopened
-        .services
-        .first()
-        .context("reopen snapshot request")?;
+    let service = reopened.services.first().context("reopen history check")?;
     let Service::RunToolInput { stdin, .. } = &service.operation else {
-        bail!("reopening did not request a helper snapshot");
+        bail!("reopening did not request a history check");
     };
     let request: Value = serde_json::from_str(stdin)?;
+    let operation = &request["operation"];
     ensure!(
-        request["operation"]["kind"] == "snapshot",
-        "unexpected reopen request"
+        operation["kind"] == "check" && operation["tip"] == oid(0),
+        "unexpected reopen request: {operation}"
     );
     let restored = worker.service(
         service.token,
-        json!({"kind":"snapshot","snapshot":{
-            "root":"C:/fixture","head":oid(0),"branch":"main",
-            "references":[{"name":"refs/heads/main","display":"main","kind":"local",
-                "oid":oid(0),"upstream":null,"current":true}],
-            "files":[],"remotes":[],"upstream":null,"merge":null,
-        }}),
+        json!({"kind":"checked", "fingerprint":operation["snapshot_fingerprint"],
+            "snapshot":null, "commits":null, "more":false, "history_error":null}),
     )?;
     ensure!(
         worker.last_history_rows == Some(commits.len()),

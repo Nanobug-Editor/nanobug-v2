@@ -139,7 +139,7 @@ impl Settings {
         if self.editor.is_some() {
             let count = self.choices().len();
             let step = self
-                .selector_layout(view::pane_bounds(area).1)
+                .selector_layout(self.split.pane_bounds(area).1)
                 .map_or(1, |menu| menu.rows.h);
             if let Some(Editor::List { cursor, .. }) = &mut self.editor {
                 match raw {
@@ -239,6 +239,18 @@ impl Settings {
                 .saturating_add_signed(delta)
                 .min(self.forms[self.page].page.fields.len().saturating_sub(1));
         }
+    }
+
+    /// Reveal a settings page requested by a contextual action.
+    pub(in crate::grid) fn focus_page(&mut self, key: &str) {
+        let Some(index) = self.forms.iter().position(|f| f.page.id == key) else { return };
+        let Some(id) = self.nodes.iter().position(|node| node.page == Some(index)) else { return };
+        let mut parent = self.nodes[id].parent;
+        while let Some(node) = parent {
+            self.set_expanded(node, true);
+            parent = self.nodes[node].parent;
+        }
+        self.activate_node(id);
     }
 
     fn select_node(&mut self, id: usize) {
@@ -423,7 +435,7 @@ impl Settings {
         }
     }
 
-    /// Hit-test the same measured rows and footer slots used to draw the dialog.
+    /// Hit-test the same measured rows and footer slots used to draw the settings panes.
     pub(in crate::grid) fn click(
         &mut self,
         point: Point<Pixels>,
@@ -435,7 +447,7 @@ impl Settings {
         if !area.contains(col, row) {
             return None;
         }
-        let layout = view::Layout::new(area, spacing);
+        let layout = self.split.layout(area, spacing);
         if let Some(menu) = self.selector_layout(layout.body)
             && menu.contains(point, metrics)
         {
@@ -447,7 +459,9 @@ impl Settings {
             }
             return None;
         }
-        if let Some(button) = GridButtonRow::hit_at(&layout.buttons, col - area.x, row - area.y) {
+        if layout.form.contains(col, row)
+            && let Some(button) = GridButtonRow::hit_at(&layout.buttons, col - layout.form.x, row - layout.form.y)
+        {
             return self.press(button);
         }
         if layout.tree.contains(col, row) {
@@ -556,7 +570,7 @@ impl Settings {
         now: f64,
     ) {
         let (col, row) = metrics.cell(point);
-        let (tree, body) = view::pane_bounds(area);
+        let (tree, body) = self.split.pane_bounds(area);
         let (side, height, count) = if let Some(menu) = self.selector_layout(body)
             && menu.contains(point, metrics)
         {
@@ -596,7 +610,7 @@ impl Settings {
 
     /// Keep the focused row in view after navigation, advancing the selector within its own clip.
     pub(in crate::grid) fn advance(&mut self, area: Rect, now: f64) {
-        let (tree, body) = view::pane_bounds(area);
+        let (tree, body) = self.split.pane_bounds(area);
         let tree_at = self.visible.position(self.tree_row).unwrap_or(0);
         let body_rows = self.body_rows();
         let form_at = body_rows

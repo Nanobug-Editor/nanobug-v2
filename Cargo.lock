@@ -4012,12 +4012,11 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "async-channel",
+ "base64 0.22.1",
  "dirs 5.0.1",
  "ego-tree",
  "embed-resource",
- "encoding_rs",
  "futures-channel",
- "globset",
  "gpui",
  "gpui_platform",
  "gpui_platform_apple",
@@ -4031,13 +4030,20 @@ dependencies = [
  "lyon_algorithms",
  "lyon_path",
  "lyon_tessellation",
- "nanobug-change-store",
+ "nanobug-animation",
+ "nanobug-app-data",
  "nanobug-comparison",
+ "nanobug-document",
+ "nanobug-file-history",
+ "nanobug-filesystem",
+ "nanobug-i18n",
  "nanobug-plugin-sdk",
  "nanobug-plugin-wire",
  "nanobug-probe-wire",
+ "nanobug-shortcuts",
+ "nanobug-syntax",
  "nanobug-ui-model",
- "notify",
+ "nanobug-vim",
  "objc2-core-foundation",
  "objc2-core-video",
  "open",
@@ -4058,7 +4064,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "smallvec",
- "spellbook",
  "syn 2.0.119",
  "tempfile",
  "time",
@@ -4076,6 +4081,30 @@ dependencies = [
  "zbus 5.19.0",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "nanobug-animation"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nanobug-i18n",
+ "nanobug-plugin-sdk",
+ "serde",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "nanobug-app-data"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs 5.0.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml_edit 0.22.27",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4128,6 +4157,63 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "similar",
+]
+
+[[package]]
+name = "nanobug-document"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nanobug-file-history",
+ "nanobug-filesystem",
+ "nanobug-i18n",
+ "nanobug-plugin-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
+name = "nanobug-file-history"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nanobug-filesystem",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
+name = "nanobug-filesystem"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "globset",
+ "nanobug-change-store",
+ "nanobug-i18n",
+ "notify",
+ "rustix",
+ "serde",
+ "sha2 0.10.9",
+ "tempfile",
+ "toml 0.8.23",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nanobug-i18n"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nanobug-app-data",
+ "tempfile",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -4190,6 +4276,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanobug-shortcuts"
+version = "0.1.0"
+
+[[package]]
+name = "nanobug-syntax"
+version = "0.1.0"
+dependencies = [
+ "nanobug-plugin-sdk",
+ "pulldown-cmark",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nanobug-ui-model"
 version = "0.1.0"
 dependencies = [
@@ -4197,6 +4298,31 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "nanobug-vim"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "encoding_rs",
+ "nanobug-animation",
+ "nanobug-app-data",
+ "nanobug-document",
+ "nanobug-i18n",
+ "nanobug-plugin-sdk",
+ "nanobug-shortcuts",
+ "nanobug-syntax",
+ "regex",
+ "serde",
+ "serde_json",
+ "spellbook",
+ "tempfile",
+ "toml 0.8.23",
+ "toml_edit 0.22.27",
+ "unicode-segmentation",
+ "unicode-width",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

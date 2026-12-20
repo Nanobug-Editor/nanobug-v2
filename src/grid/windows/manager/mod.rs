@@ -1,16 +1,19 @@
 //! File-manager navigation and interaction around shared filesystem transfers.
 
 mod commands;
+mod dialog;
 mod input;
+mod menu;
 mod pointer;
 mod session;
-pub(in crate::grid) mod shortcuts;
 mod tree;
 mod publication;
 mod view;
 mod observation;
 
 pub(in crate::grid) use input::ManagerCommand;
+pub(in crate::grid) use dialog::{ManagerDialog, FileRequest};
+pub(in crate::grid) use menu::{ManagerAction, ManagerMenu};
 use nanobug::filesystem::{FileTransfers, TransferKind};
 pub(in crate::grid) use session::ExplorerSnapshot;
 

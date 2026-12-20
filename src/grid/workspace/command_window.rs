@@ -3,6 +3,7 @@
 use super::{Workspace, keyboard::hint_page_direction, layout::Focus, viewport::CursorSpace};
 use crate::grid::{render::Rect, windows::editor::CommandWindow};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Modifiers, ScrollEvent, Window, px};
+use nanobug::shortcuts::editor as editor_keys;
 use nanobug::{
     animation::scroll::ScrollInput,
     i18n,
@@ -36,7 +37,7 @@ impl Workspace {
             .as_ref()?
             .window_prefix
             .then(|| SequenceHint {
-                prefix: "Ctrl+w".into(),
+                prefix: nanobug::shortcuts::vim::window::PREFIX.into(),
                 group: "vim_window.group",
                 continuations: vec![("c q", "vim_window.close", false)],
             })
@@ -159,16 +160,16 @@ impl Workspace {
         let vim = history.editor.vim();
         let mode = vim.mode;
         let plain = modifiers == Modifiers::default();
-        let control = modifiers
-            == (Modifiers {
-                control: true,
-                ..Modifiers::default()
-            });
+        use nanobug::shortcuts::vim::{history_edit as history_key, prompt, window as window_key};
+        let chord = crate::ui::keys::chord(key);
         let preedit = !history.editor.composition().is_empty();
         if history.window_prefix {
             if !event.is_held {
                 history.window_prefix = false;
-                if plain && matches!(raw, "c" | "q") {
+                if matches!(
+                    chord.as_ref(),
+                    history_key::CLOSE_KEY | history_key::QUIT_KEY
+                ) {
                     self.held_close_key = Some(raw.into());
                     self.finish_command_window(Resume::Cancel, window, cx);
                 } else {
@@ -177,14 +178,17 @@ impl Workspace {
             }
             return true;
         }
-        if control && raw == "w" && mode == Mode::Normal && !vim.awaiting_key() {
+        if chord == window_key::PREFIX && mode == Mode::Normal && !vim.awaiting_key() {
             history.window_prefix = true;
             return true;
         }
         if !preedit
             && !vim.awaiting_key()
             && !matches!(mode, Mode::Command | Mode::Search)
-            && (plain && raw == "enter" || control && matches!(raw, "j" | "m"))
+            && matches!(
+                chord.as_ref(),
+                history_key::RUN | prompt::NEWLINE | prompt::RETURN
+            )
         {
             if !event.is_held {
                 self.held_close_key = Some(raw.into());
@@ -192,7 +196,7 @@ impl Workspace {
             }
             return true;
         }
-        if control && raw == "c" {
+        if chord == history_key::RETURN {
             if !event.is_held {
                 self.held_close_key = Some(raw.into());
                 self.finish_command_window(Resume::Prompt, window, cx);
@@ -318,7 +322,8 @@ impl Workspace {
             return;
         }
         let delta = event.delta.pixel_delta(px(self.metrics.lh));
-        let horizontal = event.modifiers.shift || delta.x != px(0.) && delta.y == px(0.);
+        let horizontal = editor_keys::wheel_matches(editor_keys::HORIZONTAL, event.modifiers.shift)
+            || delta.x != px(0.) && delta.y == px(0.);
         let (rows, columns) = if horizontal {
             let pixels = if delta.x == px(0.) { delta.y } else { delta.x };
             let columns = history

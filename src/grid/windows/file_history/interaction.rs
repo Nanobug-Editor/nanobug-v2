@@ -40,6 +40,11 @@ pub(in crate::grid) enum Request {
 }
 
 impl HistoryWindow {
+    /// Browsing and comparison are docked views. Only a nested prompt or menu owns input.
+    pub(in crate::grid) fn can_leave(&self) -> bool {
+        !self.confirming && self.label_prompt.is_none() && !self.menu && !self.panel.menu_open()
+    }
+
     /// Translate native `action` and `argument` into local navigation or a checked I/O request.
     pub(in crate::grid) fn handle_action(
         &mut self,
@@ -236,7 +241,7 @@ impl HistoryWindow {
             detail.replacement = Some(if let Some(selection) = &selection {
                 detail.selected_bytes(selection.clone())?
             } else {
-                detail.bytes.clone()
+                (*detail.bytes).clone()
             });
             detail.selection = selection;
             self.confirming = true;

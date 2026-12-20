@@ -299,6 +299,21 @@ fn closing_selects_the_neighbor_then_a_start_page() {
     assert!(!projects.close_tab());
 }
 
+#[test]
+fn recent_picker_reuses_an_open_project_in_place() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut tabs = projects_in(directory.path());
+    let root = tabs.project(1).root.clone();
+    let picker = tabs.add_start();
+    assert!(tabs.select(picker));
+    tabs.start_mut().unwrap().temporary_picker = true;
+    tabs.replace_start_with_project(root);
+    assert_eq!(tabs.len(), 3);
+    assert_eq!(tabs.selected, 1);
+    assert_eq!(tabs.active().name(), "second");
+    assert_eq!(tabs.project(2).name(), "third");
+}
+
 /// Closing a start tab returns to the most recent tab and preserves its draft.
 #[test]
 fn start_page_close_returns_to_the_most_recent_tab() {

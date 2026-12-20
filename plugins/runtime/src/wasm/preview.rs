@@ -1,8 +1,8 @@
 //! A source-scoped WASM lane. Files and texture layers never enter the JSON message queue.
 use super::{Guest, compile};
 use anyhow::{Context, Result, ensure};
-use nanobug_plugin_wire::{receive, send};
-use nanobug_plugin_sdk::{preview::{Frame, MAX_CONTROL, MAX_EVENTS, MAX_SOURCE, Update}};
+use nanobug_plugin_sdk::preview::{Frame, MAX_CONTROL, MAX_EVENTS, MAX_SOURCE};
+use nanobug_plugin_wire::{SurfaceInput, receive, send};
 use std::{
     io::{BufRead, Write},
     path::Path,
@@ -23,9 +23,9 @@ pub(crate) fn serve(
     let module = compile(engine, path)?;
     let mut guest = Guest::new(engine, &module, 60_000_000, MEMORY)?;
     let mut first = true;
-    while let Some(update) = receive::<Update>(&mut input)? {
+    while let Some(update) = receive::<SurfaceInput>(&mut input)? {
         ensure!(
-            first == update.source_len.is_some(),
+            first == update.update().source_len.is_some(),
             "invalid source lifetime"
         );
         first = false;
@@ -52,8 +52,13 @@ pub(crate) fn serve(
 }
 
 /// Validate all guest ranges before sending a header or exposing any part of a failed frame.
-fn draw(guest: &mut Guest, update: &Update, input: &mut impl BufRead) -> Result<(Frame, Vec<u32>)> {
-    let control = serde_json::to_vec(update)?;
+fn draw(
+    guest: &mut Guest,
+    request: &SurfaceInput,
+    input: &mut impl BufRead,
+) -> Result<(Frame, Vec<u32>)> {
+    let update = request.update();
+    let control = serde_json::to_vec(request)?;
     ensure!(
         control.len() <= MAX_CONTROL && update.events.len() <= MAX_EVENTS,
         "preview control limit"

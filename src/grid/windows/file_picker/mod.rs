@@ -8,7 +8,6 @@ pub(crate) use preview::{FilePreviewProvider, PluginPreview, PreviewHighlighter,
 pub(in crate::grid) use preview::{Preview, SyntaxColors};
 pub(in crate::grid) use view::PickerLayout;
 
-use super::{Shortcut, ShortcutKeys::Fixed};
 use crate::ui::components::grid_file_row::{display_path, file_name};
 use crate::ui::components::grid_text_field::GridTextField;
 use crate::ui::components::grid_view::GridView;
@@ -22,59 +21,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-
-/// Bindings for browsing files to open in the workspace.
-pub(in crate::grid) const SHORTCUTS: &[Shortcut] = &shortcuts("picker.open_help");
-
-/// Bindings for choosing a file for the caller.
-pub(in crate::grid) const CHOOSE_SHORTCUTS: &[Shortcut] = &shortcuts("picker.choose_help");
-
-/// Share picker help rows with the localized `enter` description for the current action.
-const fn shortcuts(enter: &'static str) -> [Shortcut; 15] {
-    [
-        (Fixed("h / l  ← / →"), "picker.browse"),
-        (Fixed("j / k  ↓ / ↑"), "picker.move"),
-        (Fixed("gg / G"), "picker.ends"),
-        (Fixed("g  gh  gd  g Space"), "picker.goto_help"),
-        (Fixed("f"), "picker.filter_help"),
-        (Fixed("/"), "picker.search_help"),
-        (Fixed("n / N"), "picker.search_navigation_help"),
-        (Fixed("Enter"), enter),
-        (Fixed("O"), "picker.external_help"),
-        (Fixed("J / K"), "picker.preview_scroll"),
-        (Fixed("s"), "picker.mark_help"),
-        (Fixed("y / c  x  v / p"), "picker.transfer_help"),
-        (Fixed("a  r  d / D"), "picker.mutation_help"),
-        (Fixed("<leader>q / Esc"), "picker.close_help"),
-        (Fixed("Esc"), "picker.cancel_help"),
-    ]
-}
-
-/// Help for the read-only text pane in the workspace browser.
-pub(in crate::grid) const TEXT_PREVIEW_SHORTCUTS: &[Shortcut] =
-    &text_preview_shortcuts("editor_shortcuts.open");
-
-/// Help for the read-only text pane while choosing a file.
-pub(in crate::grid) const CHOOSE_PREVIEW_SHORTCUTS: &[Shortcut] =
-    &text_preview_shortcuts("picker.preview_locate_help");
-
-/// Share Vim bindings with the localized `open` description for the preview's :e command.
-const fn text_preview_shortcuts(open: &'static str) -> [Shortcut; 12] {
-    [
-        (Fixed("Esc / :q"), "picker.preview_back_help"),
-        (Fixed("h j k l / arrows"), "editor_shortcuts.move"),
-        (Fixed("w b e  0 ^ $"), "editor_shortcuts.word_motion"),
-        (Fixed("gg / G / 3G"), "editor_shortcuts.line_jump"),
-        (Fixed("PageUp / PageDown"), "editor_shortcuts.page"),
-        (Fixed("Ctrl+d/u  zt/zz/zb"), "editor_shortcuts.page"),
-        (Fixed("v / V / Ctrl+v"), "picker.preview_select_help"),
-        (Fixed("y / yy / yiw"), "picker.preview_yank_help"),
-        (Fixed("/ ?  n N  * #"), "picker.preview_search_help"),
-        (Fixed("m  '  `  Ctrl+o/i"), "picker.preview_marks_help"),
-        (Fixed("q / @ / Q"), "picker.preview_macro_help"),
-        (Fixed(":e"), open),
-    ]
-}
 
 /// One listed filesystem entry with the kind used for browsing and display.
 #[derive(Clone,PartialEq,Eq)]

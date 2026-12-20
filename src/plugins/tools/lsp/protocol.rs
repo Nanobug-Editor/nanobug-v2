@@ -7,7 +7,7 @@ use nanobug_plugin_wire::{Reply, Request as WireRequest};
 
 pub(super) struct Protocol {
     previous: Option<String>,
-    module: Option<PathBuf>,
+    module: Option<AdapterModule>,
     worker: Option<Worker>,
     next: u64,
 }
@@ -21,7 +21,7 @@ impl Protocol {
             next: 0,
         }
     }
-    pub(super) fn bind(&mut self, module: PathBuf) {
+    pub(super) fn bind(&mut self, module: AdapterModule) {
         self.module = Some(module);
     }
     pub(super) fn adapt(&mut self, input: AdapterInput) -> Result<Value> {
@@ -33,14 +33,15 @@ impl Protocol {
                 self.module.is_some() || self.previous.is_some(),
                 "Missing language adapter"
             );
-            self.worker = Some(Worker::start("language-adapter", None)?);
+            let cache = self.module.as_ref().and_then(|m| m.cache.as_deref());
+            self.worker = Some(Worker::start("language-adapter", cache)?);
         }
         let worker = self.worker.as_ref().unwrap();
         self.next += 1;
         let id = self.next;
         worker.post(WireRequest::Adapt {
             id,
-            wasm: self.module.clone(),
+            wasm: self.module.as_ref().map(|m| m.wasm.clone()),
             previous: self.previous.clone(),
             value,
         })?;

@@ -110,6 +110,22 @@ pub(super) struct NativePresentation {
     pub(super) marks: Vec<LineMark>,
 }
 
+/// Horizontal input measured after advancing the projected rows for this frame.
+pub(in crate::grid) struct NativeColumns {
+    input: ScrollInput,
+    caret: Option<Range<usize>>,
+    width: usize,
+    extent: Option<usize>,
+}
+
+impl NativeColumns {
+    /// Compare overflow in grid columns, allowing panes with different text widths.
+    pub(in crate::grid) fn include_peer(&mut self, peer: Self) {
+        let overflow = peer.extent.unwrap_or(0).saturating_sub(peer.width);
+        self.extent = Some(self.extent.unwrap_or(0).max(self.width.saturating_add(overflow)));
+    }
+}
+
 impl EditorWindow {
     /// Coarse display buckets amortize viewport syntax requests; folded gaps keep physical context.
     pub(in crate::grid) fn comparison_syntax_ranges(&self) -> Vec<Range<usize>> {
@@ -166,17 +182,14 @@ impl EditorWindow {
         }
         let doc = &self.buffers[self.active].vim.doc;
         let hidden = if fold_unchanged { doc.hidden_rows().to_vec() } else { Vec::new() };
-        let active = presentation.soft_wrap
-            || !presentation.rows.is_empty()
-            || !presentation.row_spans.is_empty()
-            || !presentation.marks.is_empty()
-            || presentation.scroll_group.is_some()
+        let policy = self.buffer().policy.for_presentation(&presentation);
+        let comparison = policy.is_comparison();
+        let soft_wrap = presentation.soft_wrap && policy.allows(nanobug::view::ViewCapability::SoftWrap);
+        let active = soft_wrap || comparison
             || !matches!(presentation.gutter, GutterSide::Left);
         // A resolved plugin publication may repeat full text/presentation for a checkbox update.
         // Preserve the projection identity so native scrolling and paint caches remain reusable.
         let previous = self.native_presentation.take();
-        let comparison = !presentation.rows.is_empty() || !presentation.row_spans.is_empty() || !presentation.marks.is_empty() || presentation.scroll_group.is_some();
-        let soft_wrap = presentation.soft_wrap && presentation.rows.is_empty() && presentation.row_spans.is_empty() && presentation.scroll_group.is_none();
         let same_base = previous.as_ref().is_some_and(|view| view.base_rows.as_ref() == presentation.rows && view.base_spans.as_ref()==presentation.row_spans);
         let same = previous.as_ref().is_some_and(|view| active && same_base
             && view.gutter == presentation.gutter && view.soft_wrap == soft_wrap
@@ -282,9 +295,26 @@ impl EditorWindow {
             })
     }
 
-    /// Follow the comparison owner's display-row motion without changing horizontal scroll or caret.
+    /// A snapshot may still be waiting for its native projection.
+    pub(in crate::grid) fn has_comparison_view(&self) -> bool {
+        self.native_presentation.as_ref().is_some_and(|view| view.comparison)
+            && !self.is_file_surface()
+    }
+
+    /// Follow the owner's display-row motion without moving the source caret.
     pub(in crate::grid) fn synchronize_comparison_scroll(&mut self, source: &GridScroll) {
         self.buffers[self.active].scroll.y_mut().synchronize(source);
+    }
+
+    /// Adopt the owner's full horizontal spring, including its target and reversal state.
+    pub(in crate::grid) fn synchronize_comparison_columns(&mut self, source: &GridScroll) {
+        self.buffers[self.active].scroll.x_mut().synchronize(source);
+    }
+
+    /// Apply the horizontal input once, after the paired view has contributed its overflow.
+    pub(in crate::grid) fn track_native_columns(&mut self, columns: NativeColumns, now: f64) -> f32 {
+        let NativeColumns { input, caret, width, extent } = columns;
+        self.buffers[self.active].scroll.x_mut().track_columns(input, caret, width, extent, now)
     }
 
     /// 在显示行上推进共享滚动模型；显式滚动允许越过没有源字符的空占位。
@@ -296,6 +326,25 @@ impl EditorWindow {
         inputs: [ScrollInput; 2],
         now: f64,
     ) -> (bool, f32, f32) {
+        let cells = |view: &Self| {
+            let scroll = &view.buffer().scroll;
+            (scroll.y().first_cell(), scroll.x().first_cell())
+        };
+        let before = cells(self);
+        let (row_delta, columns) = self.prepare_native_view(text, focused, spacing, inputs, now);
+        let column_delta = self.track_native_columns(columns, now);
+        (before != cells(self), row_delta, column_delta)
+    }
+
+    /// Measure only projected viewport rows. A pair resolves one shared column range afterwards.
+    pub(in crate::grid) fn prepare_native_view(
+        &mut self,
+        text: Rect,
+        focused: bool,
+        spacing: &TextSpacing,
+        inputs: [ScrollInput; 2],
+        now: f64,
+    ) -> (f32, NativeColumns) {
         let [row_input, column_input] = inputs;
         let projection = self
             .native_presentation
@@ -310,10 +359,7 @@ impl EditorWindow {
             ""
         };
         let buffer = &mut self.buffers[self.active];
-        let before = (
-            buffer.scroll.y().first_cell(),
-            buffer.scroll.x().first_cell(),
-        );
+        buffer.scroll.set_scroll_x(crate::ui::components::grid_view::ScrollMode::Auto, now);
         let map = VisualRows::projected(&buffer.vim.doc, projection.clone());
         let mut line = buffer.cursor_row();
         let mapped = map.first_row(line);
@@ -373,16 +419,7 @@ impl EditorWindow {
         } else {
             extent
         };
-        let column_delta =
-            buffer
-                .scroll
-                .x_mut()
-                .track_columns(column_input, caret, text.w, extent, now);
-        let after = (
-            buffer.scroll.y().first_cell(),
-            buffer.scroll.x().first_cell(),
-        );
-        (before != after, row_delta, column_delta)
+        (row_delta, NativeColumns { input: column_input, caret, width: text.w, extent })
     }
 }
 
@@ -589,6 +626,24 @@ mod tests {
             assert_eq!(editor.text_area(area).w, old_width);
             assert!(editor.gutter_area(area).w > 0);
         }
+    }
+
+    #[test]
+    fn marked_source_rejects_layout_overrides_before_alignment() {
+        let mut doc = Document::new("# Title\na very long line in a tiny diff pane");
+        doc.path = Some("article.md".into());
+        let mut editor = EditorWindow::new(doc);
+        assert!(editor.markdown_view_mode().is_some());
+        editor.set_native_presentation(TextPresentation {
+            soft_wrap: true,
+            marks: vec![LineMark { start: 1, end: 2, kind: ChangeKind::Modified }],
+            ..Default::default()
+        });
+        assert!(!editor.wraps_source());
+        assert!(editor.markdown_view_mode().is_none());
+        editor.set_native_presentation(TextPresentation::default());
+        assert!(editor.markdown_view_mode().is_some());
+        assert!(editor.wraps_source());
     }
 
     /// Even a directly supplied incompatible hint cannot wrap projected diff rows.

@@ -28,6 +28,10 @@ mod working_navigation;
 #[path = "git_history_test.rs"]
 mod history;
 
+// Default order in a fresh profile, after Files and Plugins.
+const COMMIT_ACTIVITY: usize = 3;
+const GIT_ACTIVITY: usize = 4;
+
 /// Deliver only the requested action. Session subscriptions, reconciliation and repaint must
 /// progress through production callbacks, never through a test's pre-action data pull.
 fn step<T>(
@@ -36,6 +40,226 @@ fn step<T>(
     action: impl FnOnce(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>) -> Result<T>,
 ) -> Result<T> {
     app.update(|app| window.update(app, action))?
+}
+
+/// Verify the installed manifest through the same pointer path as the built-in activities.
+#[test]
+#[ignore = "requires Windows GPUI, matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
+fn native_git_activity_opens_installed_panel() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("project");
+    let profile = temp.path().join("profile");
+    fs::create_dir(&project)?;
+    fixture_git(&project, &["init", "-b", "main"])?;
+    fixture_git(
+        &project,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "first",
+        ],
+    )?;
+    let store = InstallStore::new(profile.clone());
+    let archive = PathBuf::from(
+        std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("NANOBUG_GIT_PLUGIN_ZIP")?,
+    );
+    let prepared = store.prepare(&archive)?;
+    let grants = prepared.release.manifest.permissions.clone();
+    let installed = store.install(prepared, &grants)?;
+    let namespace = installed.release.manifest.identity().namespace();
+    let executable = std::env::split_paths(&std::env::var_os("PATH").context("PATH")?)
+        .map(|directory| directory.join("git.exe"))
+        .find(|path| path.is_file())
+        .context("installed Git executable")?;
+    run_native(
+        project.clone(),
+        options(&project, &profile)?,
+        |_| {},
+        async move |window, app| {
+            until(app, window, "activity layout", |ws| {
+                Ok(ws.layout.pane_area().w >= 80)
+            })
+            .await?;
+            until(app, window, "Git activity", |ws| {
+                Ok(ws
+                    .plugins
+                    .view
+                    .modules
+                    .iter()
+                    .any(|(key, state)| key.namespace == namespace && state == &State::Ready))
+            })
+            .await?;
+            let (reply, applied) = async_channel::bounded(1);
+            step(app, window, |ws, _, _| {
+                let session = ws.plugins.session.as_ref().context("session")?;
+                session.send(Action::SetProjectExecution(
+                    ws.projects.active().plugin_scope,
+                    true,
+                ))?;
+                session.send(Action::WriteSettings(
+                    SettingsWrite::Manifest {
+                        namespace: namespace.clone(),
+                        digest: installed.release.digest.clone(),
+                        scope: ConfigScope::AllProjects,
+                        owner_was_absent: true,
+                        fields: vec![SettingPatch {
+                            id: "git-path".into(),
+                            before: BTreeMap::new(),
+                            after: BTreeMap::from([("git-path".into(), json!(executable))]),
+                            restore_snapshot: false,
+                        }],
+                    },
+                    reply,
+                ))?;
+                Ok(())
+            })?;
+            applied.recv().await?.map_err(anyhow::Error::msg)?;
+            until(app, window, "project execution", |ws| {
+                Ok(ws
+                    .plugins
+                    .view
+                    .project_execution
+                    .get(&ws.projects.active().plugin_scope)
+                    == Some(&true))
+            })
+            .await?;
+            step(app, window, |ws, native, cx| {
+                ws.click_activity_for_test(2, native, cx)?;
+                ensure!(ws.docked_plugins() && ws.plugin_popup_area().is_none());
+                ensure!(
+                    ws.plugin_manager_area() == ws.layout.visible_region(ws.layout.pane_area())
+                );
+                let list = ws
+                    .plugin_manager_view()
+                    .plugin_list_layout(ws.plugin_manager_area());
+                ensure!(!list.compact && list.detail.x > list.entries.x + list.entries.w);
+                native_key(ws, "/", native, cx)?;
+                ensure!(ws.accepts_text_input(native, cx));
+                ws.replace_and_mark_text_in_range(None, "cha", Some(3..3), native, cx);
+                native_key(ws, "alt-g", native, cx)?;
+                ensure!(ws.docked_plugins() && ws.marked_text_range(native, cx).is_some());
+                ws.click_activity_for_test(0, native, cx)?;
+                ensure!(
+                    !ws.accepts_text_input(native, cx)
+                        && ws.marked_text_range(native, cx).is_none()
+                );
+                ws.click_activity_for_test(2, native, cx)?;
+                native_key(ws, "/", native, cx)?;
+                ws.replace_and_mark_text_in_range(None, "cha", Some(3..3), native, cx);
+                ws.replace_text_in_range(None, "查", native, cx);
+                ensure!(ws.plugins.manager.search.is_empty());
+                ensure!(ws.plugins.manager.prompt.as_ref().is_some_and(|p| p.value == "查"));
+                native_key(ws, "enter", native, cx)?;
+                ensure!(ws.plugins.manager.search == "查" && !ws.accepts_text_input(native, cx));
+                native_key(ws, "escape", native, cx)?;
+                ensure!(ws.plugins.open && ws.plugins.manager.search.is_empty());
+                ws.click_activity_for_test(GIT_ACTIVITY, native, cx)?;
+                ensure!(!ws.plugins.open);
+                let opening = ws.plugins.request_id;
+                ws.click_activity_for_test(GIT_ACTIVITY, native, cx)?;
+                ensure!(ws.plugins.request_id == opening, "second click queued a second toggle");
+                Ok(())
+            })?;
+            until(app,window,"Git native panel from activity",|ws| Ok(
+                ws.plugins.surface.key.as_ref().is_some_and(|key| key.namespace == namespace)
+                && ws.plugins.surface.native().is_some_and(|panel|
+                    panel.frame().panes.iter().any(|pane| pane.id == "local" &&
+                        matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.current))))
+            )).await?;
+            for (key, section) in [("1", "tags"), ("3", "remote"), ("2", "local"), ("4", "commit"), ("2", "local")] {
+                step(app, window, |ws, native, cx| native_key(ws, key, native, cx))?;
+                until(app, window, "Git title mnemonic", |ws| Ok(
+                    verify_sidebar_windows(ws, section).is_ok()
+                        && ws.plugins.view.runtime_status.values().all(|status| status.pending == 0)
+                )).await?;
+                observe_native_hit_frame(app, window).await?;
+                step(app, window, |ws, _, cx| {
+                    let panel = ws.plugins.surface.native().context("section panel")?;
+                    let labels = panel.rendered_title_labels(section, cx).context("section title")?;
+                    ensure!(labels.last().is_some_and(|label| label == key)
+                        && !labels.concat().contains(['&', '[', ']']), "unexpected title {labels:?}");
+                    Ok(())
+                })?;
+            }
+            step(app, window, |ws, native, cx| {
+                let request = ws.plugins.request_id;
+                let key = ws.plugins.surface.key.clone();
+                let focus = ws.plugins.surface.native().context("Git panel")?.focus().to_owned();
+                ws.click_activity_for_test(GIT_ACTIVITY, native, cx)?;
+                ensure!(
+                    ws.plugins.request_id == request,
+                    "selected activity invoked the command again"
+                );
+                ensure!(ws.plugins.surface.key == key && !ws.plugins.open);
+                let panel = ws.plugins.surface.native().context("Git panel after second click")?;
+                ensure!(panel.focus() == focus);
+                for via in [0, 2, 5, 0] {
+                    ws.click_activity_for_test(via, native, cx)?;
+                    match via {
+                        0 => ensure!(ws.plugins.surface.key.is_none() && ws.layout.tree.w > 0),
+                        2 => ensure!(ws.docked_plugins()),
+                        5 => ensure!(ws.settings.is_some()),
+                        _ => unreachable!(),
+                    }
+                    ws.click_activity_for_test(GIT_ACTIVITY, native, cx)?;
+                    ensure!(
+                        ws.plugins.request_id == request,
+                        "returning from activity {via} toggled an already open Git panel"
+                    );
+                    ensure!(ws.plugins.surface.key == key && !ws.plugins.open && ws.settings.is_none());
+                    let panel = ws.plugins.surface.native().context("Git after switching back")?;
+                    ensure!(ws.plugins.surface.focused && panel.focus() == focus);
+                }
+                Ok(())
+            })?;
+            for (index, command, other, section, shortcut) in [
+                (COMMIT_ACTIVITY, "commit-files", "open", "commit", None),
+                (GIT_ACTIVITY, "open", "commit-files", "local", None),
+                (COMMIT_ACTIVITY, "commit-files", "open", "commit", Some("alt-c")),
+                (GIT_ACTIVITY, "open", "commit-files", "local", Some("alt-g")),
+            ] {
+                step(app, window, |ws, native, cx| {
+                    if let Some(key) = shortcut {
+                        native_key(ws, key, native, cx)?;
+                    } else {
+                        ws.click_activity_for_test(index, native, cx)?;
+                    }
+                    let request = ws.plugins.request_id;
+                    ws.click_activity_for_test(index, native, cx)?;
+                    ensure!(ws.plugins.request_id == request, "duplicate activity request");
+                    Ok(())
+                })?;
+                until(app, window, command, |ws| Ok(
+                    verify_sidebar_windows(ws, section).is_ok()
+                    && ws.plugins.surface.key.as_ref().is_some_and(|key|
+                        ws.plugin_activity_selected(key, command) && !ws.plugin_activity_selected(key, other))
+                    && ws.plugins.view.runtime_status.values().all(|runtime| runtime.pending == 0)
+                )).await?;
+                step(app, window, |ws, native, cx| {
+                    let request = ws.plugins.request_id;
+                    ws.click_activity_for_test(index, native, cx)?;
+                    ensure!(ws.plugins.request_id == request);
+                    verify_sidebar_windows(ws, section)
+                })?;
+            }
+            step(app, window, |ws, native, cx| {
+                let request = ws.plugins.request_id;
+                native_key(ws, "alt-p", native, cx)?;
+                ensure!(ws.docked_plugins());
+                native_key(ws, "alt-g", native, cx)?;
+                native_key(ws, "alt-g", native, cx)?;
+                ensure!(!ws.docked_plugins() && ws.plugins.request_id == request);
+                verify_sidebar_windows(ws, "local")?;
+                ws.click_activity_for_test(0, native, cx)?;
+                ws.verify_activity_drag(native, cx)
+            })
+        },
+    )
 }
 
 /// Exercise the actual installed WASM, leader input, native windows and project draft store.
@@ -291,8 +515,8 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                         .plugins
                         .surface
                         .native()
-                        .is_some_and(|panel| panel.focus() != "local"),
-                    "Tab must reach the native panel after its focus is restored"
+                        .is_some_and(|panel| panel.focus() == "local"),
+                    "Tab must leave the restored Git focus unchanged"
                 );
                 native_key(workspace, "shift-tab", native, cx)?;
                 ensure!(
@@ -301,11 +525,11 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                         .surface
                         .native()
                         .is_some_and(|panel| panel.focus() == "local"),
-                    "Shift-Tab must return to the local branch list"
+                    "Shift-Tab must leave the local branch focused"
                 );
                 Ok(())
             })?;
-            // Compact panes now have focusable rows, so Tab/Shift-Tab also enqueue section changes.
+
             observe_publication(app, window, "sidebar focus changes settled", |workspace| {
                 workspace.plugins.surface.native().is_some_and(|panel|
                     panel.focus() == "local" && panel.frame().focus.as_deref() == Some("local"))
@@ -486,7 +710,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             );
             step(app, window, verify_native_cursor_effect_keys)?;
             step(app, window, |workspace, native, cx| {
-                native_key(workspace, "tab", native, cx)
+                native_key(workspace, "ctrl-l", native, cx)
             })?;
             step(app, window, |workspace, _, _| {
                 let panel = workspace
@@ -498,7 +722,10 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     panel.focus() == "old"
                         && panel
                             .editor()
-                            .is_some_and(|editor| editor.vim().doc.text.is_empty())
+                            .is_some_and(|editor| editor.vim().doc.text.is_empty()),
+                    "expected empty parent, focus={} text length={:?} old={:?} new={:?}",
+                    panel.focus(), panel.editor().map(|editor|editor.vim().doc.text.len()),
+                    panel.pane_area("old"), panel.pane_area("new")
                 );
                 ensure!(
                     workspace.plugin_caret().is_some_and(|caret| !caret.4),
@@ -507,7 +734,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 Ok(())
             })?;
             step(app, window, |workspace, native, cx| {
-                native_key(workspace, "shift-tab", native, cx)
+                native_key(workspace, "ctrl-h", native, cx)
             })?;
             step(app, window, |workspace, native, cx| {
                 let panel = workspace.plugins.surface.native().unwrap();
@@ -515,8 +742,8 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 let editor = panel.editor().context("diff editor")?;
                 ensure!(
                     editor.text_area(area).x
-                        == crate::grid::windows::editor::EditorWindow::body(area).x,
-                    "left comparison gutter must face inward"
+                        > crate::grid::windows::editor::EditorWindow::body(area).x,
+                    "left comparison gutter must precede the text"
                 );
                 native_key(workspace, "i", native, cx)?;
                 ensure!(
@@ -605,7 +832,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 );
                 Ok(())
             })?;
-            // The second and third bottom rows use their own native hit regions, not the first row's.
+            // Expand a commit with at least three successors and double click its summary to return.
             let tail = step(app, window, |workspace, _, _| {
                 let panel = workspace.plugins.surface.native().context("restored history")?;
                 let rows = panel.frame().panes.iter().find_map(|pane| {
@@ -616,88 +843,37 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 ensure!(rows.len() >= 4);
                 Ok(rows.slice(rows.len() - 4..).iter().map(|row| row.id.clone()).collect::<Vec<_>>())
             })?;
-            for (up, footer_index) in [(3, 1), (2, 2)] {
-                // Each selection publishes a new action revision. Await it before the next input;
-                // this flow checks footer layout/hit regions, not simultaneous navigation traffic.
-                for next in (0..up).rev() {
-                    step(app, window, |workspace, native, cx| native_key(workspace, "k", native, cx))?;
-                    observe_list_selection(app, window, "history", &tail[next]).await?;
-                }
-                until(app, window, "three-row footer history selection", |workspace| {
-                    Ok(workspace.plugins.surface.native().is_some_and(|panel| {
-                        panel.list_navigation("history").is_some_and(|navigation| {
-                            navigation.0.as_deref() == Some(tail[0].as_str())
-                        })
-                    }))
-                }).await?;
-                step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
-                until(app, window, "three adjacent history rows", |workspace| {
-                    Ok(workspace.plugins.surface.native().is_some_and(|panel| {
-                        panel.focus() == "files" && panel.frame().panes.iter().any(|pane| {
-                            pane.id == "history-next" && matches!(&pane.content, Content::List { rows, .. }
-                                if rows.iter().map(|row| &row.id).eq(tail[1..].iter()))
-                        }) && panel.frame().panes.iter().any(|pane| {
-                            pane.id == "message" && matches!(&pane.content, Content::Text { document }
-                                if document.id == format!("message:{}", tail[0]))
-                        })
-                    }))
-                }).await?;
-                step(app, window, |workspace, _, _| verify_nested_history(workspace, history_before.1))?;
-                step(app, window, |workspace, native, cx| {
-                    let next = workspace.plugins.surface.native().context("expanded history")?
-                        .pane_area("history-next").context("next history rows")?;
-                    workspace.mouse_down(&MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: workspace.metrics.at(next.x as f32 + 6.5, next.y as f32 + footer_index as f32 + 0.5),
-                        click_count: 1,
-                        ..Default::default()
-                    }, native, cx);
-                    Ok(())
-                })?;
-                let selected = &tail[footer_index + 1];
-                until(app, window, "single click selects without replacing details", |workspace| {
-                    Ok(workspace.plugins.surface.native().is_some_and(|panel| {
-                        panel.focus() == "history-next"
-                            && panel.list_navigation("history-next").is_some_and(|navigation| {
-                                navigation.0.as_deref() == Some(selected.as_str())
-                            })
-                            && panel.frame().panes.iter().any(|pane| {
-                                pane.id == "history-summary" && matches!(&pane.content, Content::List { rows, .. }
-                                    if rows.len() == 1 && rows[0].id == tail[0])
-                            })
-                    }))
-                }).await?;
-                step(app, window, |workspace, native, cx| {
-                    let next = workspace.plugins.surface.native().context("selected adjacent commit")?
-                        .pane_area("history-next").context("next history rows")?;
-                    workspace.mouse_down(&MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: workspace.metrics.at(next.x as f32 + 6.5, next.y as f32 + footer_index as f32 + 0.5),
-                        click_count: 2,
-                        ..Default::default()
-                    }, native, cx);
-                    Ok(())
-                })?;
-                until(app, window, "double-clicked adjacent commit", |workspace| {
-                    Ok(workspace.plugins.surface.native().is_some_and(|panel| {
-                        panel.focus() == "files" && panel.frame().panes.iter().any(|pane| {
-                            pane.id == "history-summary" && matches!(&pane.content, Content::List { rows, .. }
-                                if rows.len() == 1 && &rows[0].id == selected)
-                        }) && panel.frame().panes.iter().any(|pane| {
-                            pane.id == "message" && matches!(&pane.content, Content::Text { document }
-                                if document.id == format!("message:{selected}"))
-                        }) && panel.pane_area("history-next").is_some() == (footer_index < 2)
-                    }))
-                }).await?;
-                step(app, window, |workspace, _, _| verify_nested_history(workspace, history_before.1))?;
-                step(app, window, |workspace, native, cx| native_key(workspace, "escape", native, cx))?;
-                until(app, window, "return from adjacent commit", |workspace| {
-                    Ok(workspace.plugins.surface.native().is_some_and(|panel| {
-                        panel.focus() == "history" && panel.list_navigation("history")
-                            .is_some_and(|navigation| navigation.0.as_deref() == Some(selected.as_str()))
-                    }))
-                }).await?;
+            for next in (0..3).rev() {
+                step(app, window, |workspace, native, cx| native_key(workspace, "k", native, cx))?;
+                observe_list_selection(app, window, "history", &tail[next]).await?;
             }
+            step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
+            until(app, window, "single commit summary", |workspace| {
+                Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+                    panel.focus() == "files" && panel.frame().panes.iter().any(|pane| {
+                        pane.id == "history-summary" && matches!(&pane.content, Content::List { rows, .. }
+                            if rows.len() == 1 && rows[0].id == tail[0] && rows[0].graph.is_none())
+                    })
+                }))
+            }).await?;
+            step(app, window, |workspace, native, cx| {
+                verify_nested_history(workspace, history_before.1)?;
+                let summary = workspace.plugins.surface.native().context("detail")?
+                    .pane_area("history-summary").context("summary")?;
+                workspace.mouse_down(&MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: workspace.metrics.at(summary.x as f32 + 6.5, summary.y as f32 + 1.5),
+                    click_count: 2,
+                    ..Default::default()
+                }, native, cx);
+                Ok(())
+            })?;
+            until(app, window, "return from summary", |workspace| {
+                Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+                    panel.focus() == "history" && panel.list_navigation("history")
+                        .is_some_and(|navigation| navigation.0.as_deref() == Some(tail[0].as_str()))
+                }))
+            }).await?;
             step(app, window, |workspace, native, cx| {
                 workspace.key_down(
                     &KeyDownEvent {
@@ -719,11 +895,11 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             })
             .await?;
             step(app, window, |workspace, native, cx| {
-                click_collapsed_section(workspace, "commit", true, native, cx)
+                workspace.click_activity_for_test(COMMIT_ACTIVITY, native, cx)
             })?;
+            return_to_commit_message(app, window).await?;
             until(app, window, "native commit message", |workspace| {
                 Ok(workspace.plugins.surface.native().is_some_and(|panel| {
-                    // Local focus precedes the guest layout reply; wait for the expanded draft.
                     panel.focus() == "commit"
                         && panel.frame().focus.as_deref() == Some("commit")
                         && panel.editor().is_some()
@@ -793,26 +969,12 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                         .context("draft sidebar panel")?
                         .frame()
                         .focus_revision;
-                    click_collapsed_section(workspace, section, false, native, cx)?;
-                    if section == "commit" {
-                        let editor = workspace
-                            .plugins
-                            .surface
-                            .native()
-                            .unwrap()
-                            .editor()
-                            .unwrap();
-                        ensure!(
-                            editor.vim().doc.cursor == draft_cursor,
-                            "clicking a collapsed draft title must preserve its text cursor"
-                        );
-                    }
+                    workspace.click_activity_for_test(if section == "local" { GIT_ACTIVITY } else { COMMIT_ACTIVITY }, native, cx)?;
                     Ok(focus_revision)
                 })?;
+                if section == "commit" { return_to_commit_message(app, window).await?; }
                 until(app, window, "draft sidebar restored", |workspace| {
                     Ok(workspace.plugins.surface.native().is_some_and(|panel| {
-                        // Focus changes locally on click; await the guest acknowledgement before
-                        // sending another revision-bound action such as Escape.
                         panel.focus() == section
                             && panel.frame().focus.as_deref() == Some(section)
                             && panel.frame().focus_revision > focus_revision
@@ -827,6 +989,9 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 .await?;
             }
             step(app, window, |workspace, native, cx| {
+                let editor = workspace.plugins.surface.native().context("commit panel")?
+                    .editor().context("commit message")?;
+                ensure!(editor.vim().doc.cursor == draft_cursor, "switching activities lost the draft cursor");
                 native_key(workspace, "q", native, cx)
             })?;
             until(app, window, "Git panel closed", |workspace| {
@@ -911,6 +1076,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             step(app, window, |workspace, native, cx| {
                 native_key(workspace, "4", native, cx)
             })?;
+            return_to_commit_message(app, window).await?;
             until(app, window, "durable native draft", |workspace| {
                 Ok(workspace
                     .plugins
@@ -923,7 +1089,15 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             until(app, window, "working file rows", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if pane.id == "work-files" && rows.iter().any(|row| row.id == "unstaged:test.txt")))))).await?;
             observe_file_row(app, window, "work-files", "unstaged:test.txt").await?;
             step(app, window, |workspace, native, cx| {
-                focus_with_tabs(workspace, "work-files", "tab", native, cx)?;
+                ensure!(workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == "commit"));
+                for (key, expected) in [
+                    ("ctrl-l", "new"), ("ctrl-h", "work-files"),
+                    ("ctrl-l", "new"), ("ctrl-h", "work-files"),
+                ] {
+                    native_key(workspace, key, native, cx)?;
+                    let panel = workspace.plugins.surface.native().context("commit panel")?;
+                    ensure!(panel.focus() == expected, "{key} reached {} instead of {expected}", panel.focus());
+                }
                 ensure!(workspace.plugins.surface.native().and_then(|panel| panel.list_navigation("work-files"))
                     .is_some_and(|navigation| navigation.0.as_deref() == Some("unstaged:test.txt")),
                     "entering commit mode must select the first changed file automatically");
@@ -957,14 +1131,15 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     "working comparison must reserve one grid column between sibling windows"
                 );
                 ensure!(
-                    files.y == new.y && new.y == old.y && files.h == new.h && new.h == old.h,
+                    files.y == new.y && new.y == old.y && new.h == old.h
+                        && files.h + panel.pane_area("commit").context("draft area")?.h == new.h,
                     "working comparison panes must retain aligned top and bottom edges"
                 );
                 Ok(())
             })?;
             let work_cursor = observe_native_cursor(app, window, "new", false).await?;
             step(app, window, |workspace, native, cx| {
-                native_key(workspace, "tab", native, cx)
+                native_key(workspace, "ctrl-l", native, cx)
             })?;
             let old_cursor = observe_native_cursor(app, window, "old", false).await?;
             ensure!(
@@ -972,7 +1147,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                 "comparison sides must not share cursor effects"
             );
             step(app, window, |workspace, native, cx| {
-                native_key(workspace, "shift-tab", native, cx)
+                native_key(workspace, "ctrl-h", native, cx)
             })?;
             step(app, window, |workspace, native, cx| {
                 native_key(workspace, "j", native, cx)?;
@@ -1000,10 +1175,12 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             until(app, window, "partial selection enables commit", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && !item.disabled))) && panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if rows.iter().enumerate().any(|(index, row)| row.id == "unstaged:test.txt" && panel.frame().row(&pane.id, index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Mixed))))))).await?;
             observe_file_row(app, window, "work-files", "unstaged:test.txt").await?;
             step(app, window, |workspace, native, cx| {
+                // Escape leaves the visual line selection. Return to the sidebar.
                 native_key(workspace, "escape", native, cx)?;
-                focus_with_tabs(workspace, "commit-buttons", "shift-tab", native, cx)?;
-                native_key(workspace, "c", native, cx)
+                native_key(workspace, "ctrl-h", native, cx)
             })?;
+            cross_commit_draft(app, window, "commit-buttons", "ctrl-j").await?;
+            step(app, window, |workspace, native, cx| native_key(workspace, "c", native, cx))?;
             until(app, window, "selected commit clears draft", |workspace| {
                 Ok(workspace.plugins.view.surfaces.values().any(|surface| {
                     surface.draft.is_empty() && surface.frame.panel.as_ref().is_some_and(|panel| {
@@ -1014,18 +1191,17 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             fs::write(staged_project.join("test.txt"), "staged content\n")?;
             fixture_git(&staged_project, &["add", "test.txt"])?;
             fs::write(staged_project.join("test.txt"), "working content\n")?;
-            step(app, window, |workspace, native, cx| {
-                focus_with_tabs(workspace, "work-files", "tab", native, cx)?;
-                native_key(workspace, "r", native, cx)
-            })?;
+            cross_commit_draft(app, window, "work-files", "ctrl-k").await?;
+            step(app, window, |workspace, native, cx| native_key(workspace, "r", native, cx))?;
             until(app, window, "independent staged row", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. } if pane.id == "work-files" && rows.iter().any(|row| row.id == "staged:test.txt")))))).await?;
             observe_file_row(app, window, "work-files", "staged:test.txt").await?;
             step(app, window, |workspace, native, cx| {
-                for key in ["home", "j", "enter"] {
+                for key in ["home", "j"] {
                     native_key(workspace, key, native, cx)?;
                 }
                 Ok(())
             })?;
+            enter_work_preview(app, window, "unstaged:test.txt").await?;
             until(app, window, "unstaged native comparison", |workspace| {
                 Ok(workspace.plugins.surface.native().is_some_and(|panel| {
                     panel.focus() == "new"
@@ -1036,7 +1212,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             })
             .await?;
             step(app, window, |workspace, native, cx| {
-                native_key(workspace, "tab", native, cx)?;
+                native_key(workspace, "ctrl-l", native, cx)?;
                 ensure!(
                     workspace
                         .plugins
@@ -1050,12 +1226,13 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                         .text
                         == "staged content\n"
                 );
-                focus_with_tabs(workspace, "work-files", "shift-tab", native, cx)?;
-                for key in ["home", "j", "j", "j", "enter"] {
+                focus_with_ctrl_keys(workspace, "work-files", "ctrl-h", native, cx)?;
+                for key in ["home", "j", "j", "j"] {
                     native_key(workspace, key, native, cx)?;
                 }
                 Ok(())
             })?;
+            enter_work_preview(app, window, "staged:test.txt").await?;
             until(
                 app,
                 window,
@@ -1071,7 +1248,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             )
             .await?;
             step(app, window, |workspace, native, cx| {
-                native_key(workspace, "tab", native, cx)?;
+                native_key(workspace, "ctrl-l", native, cx)?;
                 ensure!(
                     workspace
                         .plugins
@@ -1259,12 +1436,12 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             })?;
             until(app, window, "merge native text acknowledged", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::Text { document } if pane.id == "merge-result" && document.text == "手动合并"))))).await?;
             step(app, window, |workspace, native, cx| {
-                focus_with_tabs(workspace, "merge-actions", "shift-tab", native, cx)?;
+                focus_with_ctrl_keys(workspace, "merge-actions", "ctrl-j", native, cx)?;
                 native_key(workspace, "a", native, cx)
             })?;
             until(app, window, "resolved merge can finish", |workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if pane.id == "merge-actions" && items.iter().any(|item| item.action == "merge-finish" && !item.disabled)))))).await?;
             step(app, window, |workspace, native, cx| {
-                focus_with_tabs(workspace, "merge-actions", "tab", native, cx)?;
+                focus_with_ctrl_keys(workspace, "merge-actions", "ctrl-j", native, cx)?;
                 native_key(workspace, "f", native, cx)
             })?;
             until(
@@ -1296,6 +1473,12 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
     );
     ensure!(!project.join(".git/MERGE_HEAD").exists());
     navigation::verify_reference_and_deleted_file(&project, &profile)?;
+    if let Some(archive) = std::env::var_os("NANOBUG_IMAGE_PLUGIN_ZIP") {
+        let package = store.prepare(std::path::Path::new(&archive))?;
+        let grants = package.release.manifest.permissions.clone();
+        store.install(package, &grants)?;
+        navigation::verify_image_snapshot(&project, &profile)?;
+    }
     Ok(())
 }
 
@@ -1822,17 +2005,48 @@ async fn observe_history_header(
     }
 }
 
-/// The selected sidebar owns the remaining height; other panes retain four content rows.
+/// With no files marked the commit activity starts on the list. Escape moves to its draft.
+async fn return_to_commit_message(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+) -> Result<()> {
+    until(app, window, "pending files above commit message", |ws| Ok(
+        ws.plugins.surface.native().is_some_and(|panel| panel.focus() == "work-files")
+            && verify_sidebar_windows(ws, "commit").is_ok()
+    )).await?;
+    step(app, window, |ws, native, cx| native_key(ws, "escape", native, cx))
+}
+
+/// Verify only the visible sidebar of the selected activity, including the draft footer.
 fn verify_sidebar_windows(workspace: &Workspace, expanded: &str) -> Result<()> {
     let panel = workspace
         .plugins
         .surface
         .native()
         .context("native sidebar")?;
-    let compact_rows = 3 * 6 + if expanded != "commit" && panel.pane_area("commit-buttons").is_some() { 2 } else { 0 };
+    if expanded == "commit" {
+        ensure!(panel.frame().activity_command.as_deref() == Some("commit-files"));
+        ensure!(["tags", "local", "remote", "history"].iter().all(|id| panel.pane_area(id).is_none()));
+        let files = panel.pane_area("work-files").context("pending files")?;
+        let area = panel.pane_area("commit").context("commit message")?;
+        ensure!(files.x == area.x && files.w == area.w && files.y + files.h == area.y);
+        let footer = panel.pane_area("commit-buttons").context("commit buttons")?;
+        ensure!(footer.x > area.x && footer.x + footer.w < area.x + area.w
+            && footer.y > area.y && footer.y + footer.h < area.y + area.h,
+            "commit buttons must be inside their owning border");
+        if panel.focus() == "commit" {
+            let viewport = panel.cursor_viewport(workspace.metrics).context("draft viewport")?;
+            ensure!(viewport.area.y + viewport.area.h <= footer.y,
+                "draft scrolling and caret must exclude the fixed buttons");
+        }
+        return Ok(());
+    }
+    ensure!(panel.frame().activity_command.as_deref() == Some("open"));
+    ensure!(["commit", "work-files", "commit-buttons"].iter().all(|id| panel.pane_area(id).is_none()));
+    let compact_rows = 2 * 6;
     let remaining = workspace.plugin_surface_area().context("sidebar outer area")?.h.saturating_sub(compact_rows);
     let mut previous: Option<crate::grid::render::Rect> = None;
-    for id in ["tags", "local", "remote", "commit"] {
+    for id in ["tags", "local", "remote"] {
         let area = panel
             .pane_area(id)
             .with_context(|| format!("sidebar {id}"))?;
@@ -1845,16 +2059,6 @@ fn verify_sidebar_windows(workspace: &Workspace, expanded: &str) -> Result<()> {
         previous = Some(area);
         let body = crate::grid::windows::editor::EditorWindow::body(
             panel.editor_area(id).context("sidebar content area")?);
-        if id == "commit" && let Some(footer) = panel.pane_area("commit-buttons") {
-            ensure!(footer.x > area.x && footer.x + footer.w < area.x + area.w
-                && footer.y > area.y && footer.y + footer.h < area.y + area.h,
-                "commit buttons must be inside their owning border");
-            if panel.focus() == "commit" {
-                let viewport = panel.cursor_viewport(workspace.metrics).context("draft viewport")?;
-                ensure!(viewport.area.y + viewport.area.h <= footer.y,
-                    "draft scrolling and caret must exclude the fixed buttons");
-            }
-        }
         if id == expanded {
             ensure!(area.h == remaining && body.h > 0,
                 "expanded {id} must use the remaining {remaining} rows: {area:?}");
@@ -1904,7 +2108,7 @@ fn click_collapsed_section(
     Ok(())
 }
 
-/// Details stay right of the topology and above up to three bottom rows within half-cell side padding.
+/// Details occupy the history frame below the summary, including the former graph and footer.
 fn verify_nested_history(
     workspace: &Workspace,
     previous_outer: crate::grid::render::Rect,
@@ -1935,20 +2139,8 @@ fn verify_nested_history(
     ensure!(summary.h == 2 && summary.y == summary_top, "history summary {summary:?}, expected top {summary_top}");
     ensure!(summary.x == outer.x + 1 && summary.w + 2 == outer.w,
         "history content must sit half a cell from the border centerlines");
-    let next = panel.pane_area("history-next");
-    if let Some(next) = next {
-        let count = panel.frame().panes.iter().find_map(|pane| {
-            if pane.id == "history-next" && let Content::List { rows, .. } = &pane.content {
-                Some(rows.len())
-            } else { None }
-        }).context("footer row count")?;
-        ensure!((1..=3).contains(&count));
-        ensure!(next.h == count.min(outer.h.saturating_sub(2 + summary.h))
-            && next.x == summary.x && next.w == summary.w
-            && next.y + next.h == outer.y + outer.h - 1,
-            "the following commits must occupy their actual aligned rows at the history window bottom");
-    }
-    let detail_bottom = next.map_or(outer.y + outer.h - 1, |next| next.y);
+    ensure!(panel.pane_area("history-next").is_none());
+    let detail_bottom = outer.y + outer.h - 1;
     let area = |id| {
         panel
             .pane_area(id)
@@ -1971,13 +2163,13 @@ fn verify_nested_history(
     }
     ensure!(files.x == message.x && files.w == message.w && files.y + files.h == message.y);
     ensure!(
-        files.x > summary.x
+        files.x == summary.x
             && files.y == summary.y + summary.h
             && files.y == new.y
             && files.x + files.w + 1 == new.x
             && message.y + message.h == new.y + new.h
             && new.y + new.h == detail_bottom,
-        "details must leave topology space on the left and meet the next history row below"
+        "details must reach the left and bottom edges of the history content"
     );
     ensure!(
         new.y == old.y
@@ -1993,26 +2185,64 @@ fn verify_nested_history(
     Ok(())
 }
 
+/// Move twice without waiting between keys. The draft's delayed on_focus reply must
+/// preserve the second move before the next action captures the published revision.
+async fn cross_commit_draft(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+    destination: &str,
+    key: &'static str,
+) -> Result<()> {
+    let revision = step(app, window, |workspace, native, cx| {
+        let revision = workspace.plugins.surface.native().context("sidebar")?.frame().focus_revision;
+        for expected in ["commit", destination] {
+            native_key(workspace, key, native, cx)?;
+            let panel = workspace.plugins.surface.native().context("commit sidebar")?;
+            ensure!(panel.focus() == expected, "{key} reached {} instead of {expected}", panel.focus());
+        }
+        Ok(revision)
+    })?;
+    until(app, window, "sidebar focus after draft reply", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel|
+            panel.focus() == destination && panel.frame().focus_revision > revision))
+    }).await
+}
+
+/// Activate the selected file once the plugin has published its preview for this row.
+async fn enter_work_preview(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+    row: &str,
+) -> Result<()> {
+    until(app, window, "selected working file preview", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+            panel.focus() == "work-files"
+                && panel.frame().panes.iter().any(|pane| pane.id == "work-files"
+                    && matches!(&pane.content, Content::List { selected, .. } if selected.as_deref() == Some(row)))
+                && panel.frame().panes.iter().any(|pane| pane.id == "new"
+                    && matches!(&pane.content, Content::Text { document } if document.snapshot.is_some() || !document.text.is_empty()))
+        }) && workspace.plugins.view.runtime_status.values().all(|runtime| runtime.pending == 0))
+    }).await?;
+    step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))
+}
+
 /// Navigate visible native panes with their normal key sequence without mutating focus state.
-fn focus_with_tabs(
+fn focus_with_ctrl_keys(
     workspace: &mut Workspace,
     pane: &str,
     key: &'static str,
     native: &mut gpui::Window,
     cx: &mut gpui::Context<Workspace>,
 ) -> Result<()> {
-    for _ in 0..24 {
-        if workspace
-            .plugins
-            .surface
-            .native()
-            .is_some_and(|panel| panel.focus() == pane)
-        {
+    for _ in 0..2 {
+        if workspace.plugins.surface.native().is_some_and(|panel| panel.focus() == pane) {
             return Ok(());
         }
         native_key(workspace, key, native, cx)?;
     }
-    anyhow::bail!("Tab navigation did not reach {pane}")
+    let current = workspace.plugins.surface.native().context("native panel")?.focus();
+    ensure!(current == pane, "{key} reached {current} instead of {pane}");
+    Ok(())
 }
 
 /// Select a published menu command using the native menu's ordinary j/Enter keys.

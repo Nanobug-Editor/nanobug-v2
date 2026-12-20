@@ -32,6 +32,8 @@ const MODIFIED: &str = " [+]";
 pub(in crate::grid) enum HeaderTarget {
     /// A file label, identified by its stable buffer ID.
     Buffer(u64),
+    /// Close this buffer without first activating its tab.
+    Close(u64),
     /// A buffer overflow indicator that jumps to the adjacent hidden buffer.
     Overflow(u64),
 }
@@ -48,12 +50,14 @@ struct Entry {
     active: bool,
     /// Whether the file should display a modified marker.
     modified: bool,
+    close: bool,
 }
 
 impl Entry {
     /// Measure the complete label, including the icon and marker when present.
     fn width(&self, spacing: &TextSpacing) -> usize {
         spacing.columns(&self.label)
+            + usize::from(self.close) * 2
             + usize::from(self.icon.is_some()) * ICON_COLUMNS
             + usize::from(self.modified) * spacing.columns(MODIFIED)
     }
@@ -82,6 +86,8 @@ struct Segment {
     animated_origin: Option<isize>,
     /// Adjacent caption exposed only partially, still counted by its overflow indicator.
     partial: bool,
+    /// Column of the close glyph relative to the unclipped caption.
+    close_column: Option<usize>,
 }
 
 /// Editor header geometry for one grid rectangle.
@@ -108,6 +114,35 @@ pub(super) struct HeaderViewport {
 }
 
 impl EditorWindow {
+    /// Keep a contiguous pinned prefix and preserve both active and alternate identities.
+    pub(in crate::grid) fn set_tab_pinned(&mut self, id: u64, pinned: bool) {
+        let Some(index) = self.buffer_index(id) else {
+            return;
+        };
+        if self.buffers[index].pinned == pinned {
+            return;
+        }
+        let active = self.buffer().id;
+        let mut buffer = self.buffers.remove(index);
+        buffer.pinned = pinned;
+        let boundary = self.buffers.partition_point(|buffer| buffer.pinned());
+        self.buffers.insert(boundary, buffer);
+        self.active = self.buffer_index(active).unwrap();
+        self.reset_header_browse();
+    }
+
+    pub(in crate::grid) fn reset_header_browse(&self) {
+        self.header_viewport.set(None);
+        self.header_motion.borrow_mut().clear();
+    }
+
+    pub(in crate::grid) fn set_tab_close_buttons(&self, show: bool) {
+        if self.tab_close_buttons.replace(show) != show {
+            self.header_viewport.set(None);
+            self.header_motion.borrow_mut().clear();
+        }
+    }
+
     /// Fit the active page's file labels to the editor border in `area`.
     /// Measure labels with `spacing` and clip to the `visible_cols` edge.
     pub(in crate::grid) fn header(
@@ -147,6 +182,9 @@ impl EditorWindow {
             } else if buffer.vim.is_help() && path.is_none() {
                 label = i18n::text("vim_g.help_title").into();
             }
+            if buffer.pinned() {
+                label.insert_str(0, "◆ ");
+            }
             if doc.disk_missing() {
                 label.push_str(i18n::text("file_sync.missing_marker"));
             } else if doc.has_disk_conflict() {
@@ -159,6 +197,7 @@ impl EditorWindow {
                 icon: buffer.terminal.is_none().then_some(icon),
                 active: buffer.id == active,
                 modified: doc.modified(),
+                close: self.tab_close_buttons.get(),
             }
         });
         let buffers = fit_buffers(buffers, columns, spacing, &self.header_viewport);
@@ -229,6 +268,21 @@ impl EditorWindow {
 }
 
 impl EditorHeader {
+    /// Anchor keyboard menus to the visible caption even during fractional scrolling.
+    pub(in crate::grid) fn tab_anchor(&self, id: u64) -> Option<(usize, usize)> {
+        self.buffers.iter().find_map(|item| {
+            let (HeaderTarget::Buffer(buffer), _) = item.hit.as_ref()? else {
+                return None;
+            };
+            (*buffer == id && !item.units().is_empty()).then(|| {
+                (
+                    self.title.x + item.units().start / UNITS_PER_COLUMN,
+                    self.title.y + 1,
+                )
+            })
+        })
+    }
+
     /// Hit the entire symmetric title strip, including its padding and unused space, at `position`.
     pub(in crate::grid) fn contains_position(
         &self,
@@ -306,12 +360,28 @@ impl EditorHeader {
                     .clone()
                     .unwrap_or(columns.start * UNITS_PER_COLUMN..columns.end * UNITS_PER_COLUMN)
             };
+            if let (HeaderTarget::Buffer(id), Some(column)) = (target, item.close_column) {
+                let start = item.content_origin() + (column * UNITS_PER_COLUMN) as isize;
+                let end = start + UNITS_PER_COLUMN as isize;
+                let visible = item.units();
+                if start >= visible.start as isize
+                    && end <= visible.end as isize
+                    && (start as f32..end as f32).contains(&position)
+                {
+                    return Some(HeaderTarget::Close(*id));
+                }
+            }
             (position >= hit.start as f32 && position < hit.end as f32).then_some(*target)
         })
     }
 
     /// Draw the fitted labels into `frame` using `spacing`, returning the end column for the border gap.
-    pub(super) fn paint(&self, frame: &mut Frame, spacing: &TextSpacing) -> Option<usize> {
+    pub(super) fn paint(
+        &self,
+        frame: &mut Frame,
+        spacing: &TextSpacing,
+        hovered_close: Option<u64>,
+    ) -> Option<usize> {
         // Keep the standard border-title offset stable while the first caption is moving.
         if let Some(start) = self.buffers.iter().map(|item| item.columns.start).min() {
             frame.label(0, start..start + 1, " ", TEXT, spacing);
@@ -328,6 +398,15 @@ impl EditorHeader {
                 continue;
             }
             let mut origin = item.content_origin();
+            if let Some(column) = item.close_column {
+                let x = origin + (column * UNITS_PER_COLUMN) as isize;
+                if x >= units.start as isize && x + UNITS_PER_COLUMN as isize <= units.end as isize
+                {
+                    let hovered = matches!(&item.hit, Some((HeaderTarget::Buffer(id), _)) if Some(*id) == hovered_close);
+                    let color = if hovered { 0xe81123 } else { MUTED };
+                    frame.clipped_label(0, x, units.clone(), "×", color, spacing);
+                }
+            }
             if let Some(icon) = item.icon {
                 if origin < units.end as isize
                     && origin + (ICON_COLUMNS * UNITS_PER_COLUMN) as isize > units.start as isize
@@ -337,6 +416,14 @@ impl EditorHeader {
                 origin += (ICON_COLUMNS * UNITS_PER_COLUMN) as isize;
             }
             let color = if item.active { ACCENT } else { TEXT };
+            if let Some((HeaderTarget::Overflow(_), _)) = &item.hit {
+                let split = item.label.find('←').unwrap_or(" →".len());
+                let (first, second) = item.label.split_at(split);
+                frame.clipped_label(0, origin, units.clone(), first, color, spacing);
+                let advance = spacing.cells(first).last().unwrap().end + UNITS_PER_COLUMN / 2;
+                frame.clipped_label(0, origin + advance as isize, units, second, color, spacing);
+                continue;
+            }
             frame.clipped_label(0, origin, units, &item.label, color, spacing);
         }
         self.buffers.iter().map(|item| item.columns.end).max()
@@ -396,7 +483,8 @@ fn fit_buffers(
             if count == 0 {
                 0
             } else {
-                spacing.columns(&format!("{count}←… "))
+                (spacing.cells(&format!("{count}← ")).last().unwrap().end + UNITS_PER_COLUMN / 2)
+                    .div_ceil(UNITS_PER_COLUMN)
             }
         },
     );
@@ -413,24 +501,30 @@ fn fit_buffers(
         .into_iter()
         .map(|slot| {
             let columns = slot.columns;
+            let mut close_column = None;
             let (label, target, icon, active) = match slot.kind {
                 TabKind::Gap => (String::new(), None, None, false),
                 TabKind::Before { count, target } => (
-                    format!("{count}←… "),
+                    format!("{count}← "),
                     Some(HeaderTarget::Overflow(entries[target].id)),
                     None,
                     false,
                 ),
                 TabKind::After { count, target } => (
-                    format!(" …→{count}"),
+                    format!(" →{count}"),
                     Some(HeaderTarget::Overflow(entries[target].id)),
                     None,
                     false,
                 ),
                 TabKind::Tab(index) => {
                     let item = &entries[index];
-                    let icon = item.icon.filter(|_| columns.len() > ICON_COLUMNS);
-                    let width = columns.len() - usize::from(icon.is_some()) * ICON_COLUMNS;
+                    let mut width = columns.len();
+                    if item.close && width >= 3 {
+                        close_column = Some(width - 1);
+                        width -= 2;
+                    }
+                    let icon = item.icon.filter(|_| width > ICON_COLUMNS);
+                    let width = width - usize::from(icon.is_some()) * ICON_COLUMNS;
                     let marker_width = spacing.columns(MODIFIED);
                     let marker = item.modified && width > marker_width;
                     let mut label = spacing
@@ -462,6 +556,7 @@ fn fit_buffers(
                 separator_after,
                 animated_origin: None,
                 partial: false,
+                close_column,
             }
         })
         .collect();
@@ -480,9 +575,9 @@ mod tests {
         TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.)
     }
 
-    /// Overflow counters occupy symmetric edges and use standard arrows and a single ellipsis.
+    /// Overflow counters occupy symmetric edges and use arrows without ellipses.
     #[test]
-    fn buffer_title_overflow_uses_symmetric_edges_and_continuation_dots() {
+    fn buffer_title_overflow_uses_symmetric_edges_without_ellipses() {
         let mut editor = EditorWindow::new(nanobug::document::Document::new(""));
         for index in 0..15 {
             let mut doc = nanobug::document::Document::new("");
@@ -499,8 +594,8 @@ mod tests {
         let header = editor.header(area, &spacing(), 120);
         let left = header.buffers.first().unwrap();
         let right = header.buffers.last().unwrap();
-        assert!(left.label.ends_with("←… "), "{}", left.label);
-        assert!(right.label.starts_with(" …→"), "{}", right.label);
+        assert!(left.label.ends_with("← "), "{}", left.label);
+        assert!(right.label.starts_with(" →"), "{}", right.label);
         let shift = BORDER_TITLE_SHIFT as f32 / UNITS_PER_COLUMN as f32;
         let inset = left.columns.start as f32 + shift - LABEL_HIT_PADDING as f32;
         let end = right.columns.end as f32 + shift + LABEL_HIT_PADDING as f32;
@@ -515,6 +610,7 @@ mod tests {
             icon: Some(EntryIcon::for_path(Path::new(name), false, false)),
             active,
             modified: false,
+            close: false,
         }
     }
 
@@ -573,8 +669,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(header.buffers[0].label, "1←… ");
-        assert_eq!(header.buffers.last().unwrap().label, " …→1");
+        assert_eq!(header.buffers[0].label, "1← ");
+        assert_eq!(header.buffers.last().unwrap().label, " →1");
         // Choosing a partially exposed title promotes it into the full navigation range.
         let mut entries = [
             buffer(1, "left-buffer-name.rs", false),
@@ -788,7 +884,7 @@ mod tests {
         let area = Rect {
             x: 0,
             y: 0,
-            w: 85,
+            w: 93,
             h: 10,
         };
         let metrics = Metrics {
@@ -871,7 +967,7 @@ mod tests {
             .iter()
             .map(|item| item.label.as_str())
             .collect();
-        assert_eq!(labels, ["2←… ", "active.…", " …→1"]);
+        assert_eq!(labels, ["2← ", "active.…", " →1"]);
         assert_eq!(header.target_at(8, 7), Some(HeaderTarget::Overflow(2)));
         assert_eq!(header.target_at(10, 7), Some(HeaderTarget::Overflow(2)));
         assert_eq!(header.target_at(15, 7), Some(HeaderTarget::Buffer(3)));
@@ -986,6 +1082,65 @@ mod tests {
         assert!(items[0].active);
     }
 
+    #[test]
+    fn close_buttons_follow_buffer_identity_and_can_be_hidden() {
+        use nanobug::document::Document;
+        let mut editor = EditorWindow::new(Document::new(""));
+        editor.retain_document(Document::new("second"));
+        let area = Rect {
+            x: 3,
+            y: 2,
+            w: 120,
+            h: 8,
+        };
+        let spacing = spacing();
+        let header = editor.header(area, &spacing, 130);
+        let paint = |hover| {
+            let mut frame = Frame::viewport(area.w, 1, 0);
+            header.paint(&mut frame, &spacing, hover);
+            frame
+        };
+        let resting = paint(None);
+        let mut previous = None;
+        let mut count = 0;
+        for item in &header.buffers {
+            let Some((HeaderTarget::Buffer(id), _)) = item.hit else {
+                continue;
+            };
+            count += 1;
+            let hovered = paint(Some(id));
+            assert!(hovered != resting);
+            assert!(previous.as_ref() != Some(&hovered));
+            previous = Some(hovered);
+            let x = area.x + item.columns.end - 1;
+            assert_eq!(header.target_at(x, area.y), Some(HeaderTarget::Close(id)));
+            assert_eq!(
+                header.target_at(x - 1, area.y),
+                Some(HeaderTarget::Buffer(id))
+            );
+        }
+        assert_eq!(count, 2);
+        assert!(paint(None) == resting);
+        editor.set_tab_close_buttons(false);
+        let hidden = editor.header(area, &spacing, 130);
+        assert!(
+            hidden
+                .buffers
+                .iter()
+                .all(|item| item.close_column.is_none())
+        );
+        assert_eq!(
+            hidden.buffers[0].columns.len() + 2,
+            header.buffers[0].columns.len()
+        );
+        editor.set_tab_close_buttons(true);
+        assert!(
+            editor.header(area, &spacing, 130).buffers[0]
+                .close_column
+                .is_some()
+        );
+    }
+
     /// The file list uses the full visible part of its editor border.
     #[test]
     fn file_list_uses_the_full_visible_editor_border() {
@@ -1004,7 +1159,7 @@ mod tests {
         assert_eq!(header.buffers[0].columns.end, 21);
         assert_eq!(
             header.target_at(36, 4),
-            Some(HeaderTarget::Buffer(editor.buffer().id))
+            Some(HeaderTarget::Close(editor.buffer().id))
         );
         assert_eq!(
             header.target_at(37, 4),

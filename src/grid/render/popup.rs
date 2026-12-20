@@ -92,7 +92,7 @@ pub(in crate::grid) fn dashed_outline_element(
 
 /// Paint equal-length dashes around rounded `bounds` using the palette from `cx`.
 /// `title_gap` optionally interrupts the top edge of the path drawn in `window`.
-pub(in crate::grid) fn paint_dashed_outline(
+pub(crate) fn paint_dashed_outline(
     bounds: Bounds<Pixels>,
     title_gap: Option<Range<Pixels>>,
     window: &mut Window,

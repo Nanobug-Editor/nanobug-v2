@@ -57,7 +57,7 @@ fn range_close_queues_only_its_own_labels() {
         (BufferRange::Right, vec![right]),
         (BufferRange::Others, vec![0, right]),
     ] {
-        let target = CloseTarget::BufferRange(reference, range);
+        let target = CloseTarget::BufferRange(projects.active().active_editor_id(), reference, range);
         let mut close = EditorClose::new(&projects, target).unwrap();
         assert_eq!(
             close
@@ -77,6 +77,35 @@ fn range_close_queues_only_its_own_labels() {
                 .all(|buffer| buffer.vim.doc.modified())
         );
     }
+}
+
+#[test]
+fn background_tab_range_excludes_pins_and_other_panes() {
+    use super::super::editor_splits::SplitAxis;
+    let directory = tempfile::tempdir().unwrap();
+    let mut projects = WorkspaceTabs::new(vec![directory.path().to_path_buf()]);
+    let pane = projects.active().active_editor_id();
+    edit_active(&mut projects);
+    let editor = &mut projects.active_mut().editor;
+    let pinned = editor.buffer().id;
+    editor.set_tab_pinned(pinned, true);
+    let index = editor.retain_document(Document::new("edit"));
+    let id = editor.buffers()[index].id;
+    editor.select_buffer(id, 0.);
+    edit_active(&mut projects);
+    let path = directory.path().join("saved.txt");
+    fs::write(&path, "saved").unwrap();
+    let saved = projects.active_mut().editor.retain_document(Document::open(&path).unwrap());
+    assert_eq!(BufferRange::Saved.indices(&projects.active().editor, id).collect::<Vec<_>>(), [saved]);
+    assert!(projects.active_mut().open_split(SplitAxis::Columns, false, SplitDocument::Empty,
+        Rect { w:100,h:36,..Default::default() },0.).unwrap());
+    edit_active(&mut projects);
+    let target = CloseTarget::BufferRange(pane, pinned, BufferRange::All);
+    let mut close = EditorClose::new(&projects, target).unwrap();
+    assert_eq!(close.pending,[PendingBuffer::pane(0,pane,index)]);
+    assert!(close.resolve(Choice::Cancel,None,&mut projects));
+    assert!(projects.active().editor.modified());
+    assert!(projects.active().editor_by_id(pane).unwrap().buffers()[0].vim.doc.modified());
 }
 
 /// A counted close resolves the addressed split without changing its sibling's draft.
@@ -546,6 +575,16 @@ fn quitting_from_start_prompts_for_inactive_projects_and_defers_discards() {
     let start = tabs.add_start();
     assert!(tabs.select(start));
     assert!(EditorClose::new(&tabs, CloseTarget::Tab).is_none());
+
+    let mut all = EditorClose::new(&tabs, CloseTarget::AllProjects).unwrap();
+    assert_eq!(all.pending.len(), 2);
+    let mut update = EditorClose::new(&tabs, CloseTarget::Update).unwrap();
+    assert_eq!(update.pending, all.pending);
+    assert!(update.resolve(Choice::Cancel, None, &mut tabs));
+    assert!(tabs.indexed().all(|(_, p)| p.editor.modified()));
+    assert!(!all.resolve(Choice::Discard, None, &mut tabs));
+    assert!(all.resolve(Choice::Cancel, None, &mut tabs));
+    assert!(tabs.indexed().all(|(_, p)| p.editor.modified()));
 
     let mut close = EditorClose::new(&tabs, CloseTarget::Quit).unwrap();
     assert_eq!(

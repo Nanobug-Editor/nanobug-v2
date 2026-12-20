@@ -1,7 +1,7 @@
 //! Coordinate viewport scrolling, frame invalidation and the logical/animated cursor positions.
 
 use crate::grid::{
-    render::{CursorCell, Rect},
+    render::{CursorCell, CursorContent, Rect},
     windows::{
         editor::{EditorWindow, MarkdownViewMode},
         help::HelpWindow,
@@ -13,7 +13,7 @@ use crate::grid::{
 
 use super::{Workspace, language::language_list_bounds, layout::Focus};
 use crate::ui::{text::UNITS_PER_COLUMN, theme::ThemeComponent};
-use gpui::{Bounds, Context, Window, px, size};
+use gpui::{Context, Window};
 use nanobug::{
     animation::{
         cursor::{Geometry, Vec2},
@@ -25,6 +25,8 @@ use nanobug::{
 /// Coordinate space owning the logical caret, used to rebase cursor animation during scrolling.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CursorSpace {
+    /// Scrolling rows of a menu that owns the shared cursor.
+    Menu,
     /// Tree, form or floating selector in the settings overlay.
     Settings(CursorRegion),
     /// Start page menu, selected project row or project filter.
@@ -33,6 +35,9 @@ pub(super) enum CursorSpace {
     Manager,
     /// One document viewport, identified by its buffer index.
     Document(usize),
+    /// Shaped Markdown and the fixed search field in a focused definition popup.
+    HoverBody,
+    HoverSearch,
     /// Fixed command/search row.
     CommandLine,
     /// Editable command-line history viewport.
@@ -41,8 +46,6 @@ pub(super) enum CursorSpace {
     CommandWindowPrompt,
     /// Shortcut-help list viewport.
     HelpList,
-    /// First character of the binding in the editor keyboard's description.
-    HelpKeyboard,
     /// Fixed description filter prompt.
     HelpFilter,
     /// Fixed language choices in the lower-right popup.
@@ -71,6 +74,25 @@ pub(super) enum CursorSpace {
 impl Workspace {
     /// Resolve the logical caret's position and width in visual grid columns, plus its input state.
     pub(super) fn caret(&self) -> (f32, f32, f32, bool, bool) {
+        if let Some((dialog, area)) = self.manager_dialog.as_ref().zip(self.manager_dialog_area()) {
+            return dialog.caret(area, &self.spacing);
+        }
+        if let Some(menu) = self.cursor_menu() {
+            let Some((body, selected, scroll)) =
+                menu.row_position(self.vim_menu_viewport(), &self.spacing)
+            else {
+                return (0., 0., 1., false, false);
+            };
+            let left = body.pixels(self.vim_menu_metrics()).left();
+            let row = selected as f32 - scroll;
+            return (
+                f32::from(left - self.metrics.origin.x) / self.metrics.cw,
+                body.y as f32 + row,
+                1.,
+                false,
+                body.w > 0 && row >= -0.001 && row + 1. <= body.h as f32 + 0.001,
+            );
+        }
         if let Some(settings) = &self.settings {
             let insert = settings.accepts_text();
             return settings
@@ -92,18 +114,6 @@ impl Workspace {
         }
         if let Some(list) = &self.help.list {
             let area = self.help_layout();
-            if self.help.keyboard_visible() {
-                let Some(cell) = self.help.keyboard_caret(area, self.metrics) else {
-                    return (0., 0., 1., false, false);
-                };
-                return (
-                    f32::from(cell.origin.x - self.metrics.origin.x) / self.metrics.cw,
-                    f32::from(cell.origin.y - self.metrics.origin.y) / self.metrics.lh,
-                    1.,
-                    false,
-                    true,
-                );
-            }
             if let Some((x, y)) = self.help.filter_caret(area, &self.spacing, self.metrics) {
                 return (x, y, 1., true, true);
             }
@@ -112,13 +122,15 @@ impl Workspace {
                 .pixels(HelpWindow::content_metrics(self.metrics))
                 .origin;
             let top = f32::from(origin.y - self.metrics.origin.y) / self.metrics.lh;
-            let row = list.selected as f32 - list.scroll.y().position();
+            let row = list.selected_line() as f32 - list.scroll.y().position();
             return (
                 body.x as f32,
                 top + row,
                 1.,
                 false,
-                list.selected < list.len() && row >= 0. && row + 1. <= body.h as f32 + 0.001,
+                !list.selected_lines().is_empty()
+                    && row + list.selected_lines().len() as f32 > 0.
+                    && row < body.h as f32,
             );
         }
         if let Some((x, y)) = self.language_caret() {
@@ -170,9 +182,8 @@ impl Workspace {
                 )
                 .last()
                 .map_or(0, |cell| cell.end);
-            let (x, y) = self.footer_caret_position(
-                slot.start as f32 + units as f32 / UNITS_PER_COLUMN as f32,
-            );
+            let (x, y) = self
+                .footer_caret_position(slot.start as f32 + units as f32 / UNITS_PER_COLUMN as f32);
             return (x, y, 1., true, true);
         }
         project
@@ -182,6 +193,12 @@ impl Workspace {
 
     /// Coordinate system that should move with a scrolling viewport.
     pub(super) fn cursor_space(&self) -> CursorSpace {
+        if self.manager_dialog.is_some() {
+            return CursorSpace::FilePickerInput;
+        }
+        if self.cursor_menu().is_some() {
+            return CursorSpace::Menu;
+        }
         if let Some(settings) = &self.settings {
             return CursorSpace::Settings(settings.cursor_region());
         }
@@ -218,8 +235,6 @@ impl Workspace {
         }
         if self.help.is_filtering() {
             CursorSpace::HelpFilter
-        } else if self.help.keyboard_visible() {
-            CursorSpace::HelpKeyboard
         } else if self.help.is_open() {
             CursorSpace::HelpList
         } else if self.language_selection.is_some() {
@@ -238,6 +253,8 @@ impl Workspace {
             }
         } else if let Some(page) = self.projects.start() {
             CursorSpace::Start(page.cursor_focus())
+        } else if let Some(nav) = self.hover_navigation() {
+            if nav.composition().is_some() { CursorSpace::HoverSearch } else { CursorSpace::HoverBody }
         } else if self.projects.active().focus == Focus::Manager {
             CursorSpace::Manager
         } else if matches!(
@@ -362,12 +379,14 @@ impl Workspace {
                     })
                 }
                 CursorSpace::Settings(_)
+                | CursorSpace::Menu
+                | CursorSpace::HoverBody
+                | CursorSpace::HoverSearch
                 | CursorSpace::Start(_)
                 | CursorSpace::CommandLine
                 | CursorSpace::CommandWindow
                 | CursorSpace::CommandWindowPrompt
                 | CursorSpace::HelpList
-                | CursorSpace::HelpKeyboard
                 | CursorSpace::HelpFilter
                 | CursorSpace::FilePicker
                 | CursorSpace::FilePickerInput
@@ -467,15 +486,13 @@ impl Workspace {
     /// Apply popup scroll `input` and rebase its list caret through `cx`.
     /// Return whether retained rows or selection changed.
     fn advance_help_scrolling(&mut self, input: ScrollInput, cx: &mut Context<Self>) -> bool {
-        if self.help.keyboard_visible() {
-            return false;
-        }
-        let height = self.help.body(self.help_layout()).h;
+        let body = self.help.body(self.help_layout());
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         let Some(list) = &mut self.help.list else {
             return false;
         };
-        let (changed, delta) = list.track(input, height, now);
+        list.reflow(body.w, &self.spacing);
+        let (changed, delta) = list.track(input, body.h, now);
         if self.last_cursor_space == Some(CursorSpace::HelpList)
             && let Some(list) = &self.help.list
             && !list.is_filtering()
@@ -492,6 +509,16 @@ impl Workspace {
         self.update_canvas_text_layout(window);
         let (x, y, width, insert, visible) = self.caret();
         let space = self.cursor_space();
+        let hover = self.hover_navigation().and_then(|nav| {
+            let popup = self.definition_hover_popup(window, cx)?;
+            let bounds = nav.caret(&popup, self.metrics, &self.spacing)?;
+            let clip = if space == CursorSpace::HoverSearch {
+                popup.footer_bounds(self.metrics.lh)
+            } else {
+                popup.body_bounds()
+            };
+            Some((bounds, clip, nav.cursor_text(&popup, self.metrics.lh)))
+        });
         let native_viewport = self
             .native_overlay()
             .and_then(|panel| panel.cursor_viewport(self.metrics))
@@ -529,13 +556,12 @@ impl Workspace {
             None
         };
         let metrics = start.map_or(self.metrics, |_| StartPage::content_metrics(self.metrics));
-        let keyboard_caret = (space == CursorSpace::HelpKeyboard)
-            .then(|| self.help.keyboard_caret(self.help_layout(), self.metrics))
-            .flatten();
         let start_caret = start
             .zip(self.projects.start())
             .map(|(layout, page)| page.caret(layout, metrics, &self.spacing));
-        let (target, width, insert, visible) = if let Some((cell, width)) = start_caret {
+        let (target, width, insert, visible) = if let Some((bounds, _, _)) = &hover {
+            (bounds.origin, f32::from(bounds.size.width) / metrics.cw, space == CursorSpace::HoverSearch, true)
+        } else if let Some((cell, width)) = start_caret {
             (
                 cell.origin,
                 width,
@@ -543,7 +569,7 @@ impl Workspace {
                 !self.small_modal_open() && space != CursorSpace::Start(StartFocus::Preview),
             )
         } else {
-            let target = keyboard_caret.map_or_else(|| metrics.at(x, y), |cell| cell.origin);
+            let target = metrics.at(x, y);
             (target, width, insert, visible)
         };
         let target = target + translation;
@@ -553,6 +579,12 @@ impl Workspace {
             self.metrics
         };
         let viewport = match space {
+            CursorSpace::Menu => {
+                clip_metrics = self.vim_menu_metrics();
+                self.cursor_menu()
+                    .and_then(|menu| menu.cursor_viewport())
+                    .map(|body| (body.panel, body.area, body.scroll, body.rows, 0.))
+            }
             CursorSpace::Manager => self.projects.active().manager.as_ref().map(|manager| {
                 (
                     &self.manager_body,
@@ -615,7 +647,7 @@ impl Workspace {
                     &self.help.body,
                     self.help.body(self.help_layout()),
                     list.scroll.y(),
-                    list.len(),
+                    list.line_count(),
                     0.,
                 )
             }),
@@ -631,10 +663,11 @@ impl Workspace {
                 })
             }),
             CursorSpace::Settings(_)
+            | CursorSpace::HoverBody
+            | CursorSpace::HoverSearch
             | CursorSpace::Start(_)
             | CursorSpace::CommandLine
             | CursorSpace::CommandWindowPrompt
-            | CursorSpace::HelpKeyboard
             | CursorSpace::HelpFilter
             | CursorSpace::FilePicker
             | CursorSpace::FilePickerInput
@@ -657,6 +690,7 @@ impl Workspace {
             || matches!(
                 space,
                 CursorSpace::Settings(_)
+                    | CursorSpace::Menu
                     | CursorSpace::Manager
                     | CursorSpace::HelpList
                     | CursorSpace::LanguageList
@@ -667,21 +701,21 @@ impl Workspace {
         {
             painted_width *= 0.5;
         } else if visible {
-            text_cell = keyboard_caret
-                .or(start_caret.map(|(cell, _)| cell))
-                .or_else(|| {
-                    viewport.map(|(_, rect, scroll, _, displacement)| {
-                        // Undo the panel's inset and scroll offsets to find its retained glyph.
-                        CursorCell {
-                            row: (y - rect.y as f32 + scroll.fraction()).round() as usize,
-                            column: x - rect.x as f32 + displacement,
-                            origin: target,
-                        }
-                    })
-                });
+            text_cell = start_caret.map(|(cell, _)| cell).or_else(|| {
+                viewport.map(|(_, rect, scroll, _, displacement)| {
+                    // Undo the panel's inset and scroll offsets to find its retained glyph.
+                    CursorCell {
+                        row: (y - rect.y as f32 + scroll.fraction()).round() as usize,
+                        column: x - rect.x as f32 + displacement,
+                        origin: target,
+                    }
+                })
+            });
         }
         // The popup owns the cursor even while its animation crosses from the previous pane.
-        let (body, clip, head_clip) = if let Some(settings) = &self.settings {
+        let (body, clip, head_clip) = if let Some((_, clip, _)) = &hover {
+            (None, Some(*clip), Some(*clip))
+        } else if let Some(settings) = &self.settings {
             let viewport = settings.cursor_viewport(self.settings_area());
             // Apply the focused pane's clip during scrolling; focus moves can cross its border.
             (
@@ -695,6 +729,8 @@ impl Workspace {
                 Some(layout.area().pixels(metrics)),
                 None,
             )
+        } else if let Some(area) = self.manager_dialog_area() {
+            (Some(self.popup_panel.clone()), Some(area.pixels(metrics)), None)
         } else if let Some(session) = &self.file_picker
             && matches!(
                 space,
@@ -731,13 +767,6 @@ impl Workspace {
                 Some(bounds),
                 Some(bounds),
             )
-        } else if let Some(cell) = keyboard_caret {
-            // Clip the binding glyph to its cell while the cursor travels to it.
-            let glyph_clip = Some(Bounds::new(
-                cell.origin,
-                size(px(metrics.cw), px(metrics.lh)),
-            ));
-            (Some(self.help.body.clone()), glyph_clip, None)
         } else if space == CursorSpace::HelpFilter {
             let clip = Some(self.help_layout().pixels(self.metrics));
             (None, clip, clip)
@@ -803,8 +832,13 @@ impl Workspace {
                 })
         } else {
             viewport.map_or((None, None, None), |(panel, rect, scroll, rows, _)| {
-                let (above, below) = scroll.wheel_row_insets(rect.h, rows);
-                let head_clip = (above + below > 0 || space == CursorSpace::HelpList).then(|| {
+                let list = matches!(space, CursorSpace::HelpList | CursorSpace::Menu);
+                let (above, below) = if list {
+                    (0, 0)
+                } else {
+                    scroll.wheel_row_insets(rect.h, rows)
+                };
+                let head_clip = (above + below > 0 || list).then(|| {
                     Rect {
                         y: rect.y + above,
                         h: rect.h - above - below,
@@ -841,7 +875,16 @@ impl Workspace {
             let scale = window.scale_factor();
             painted_width = painted_width.min((ink * scale).ceil() / scale);
         }
-        let height = if space == CursorSpace::PluginInput {
+        let height = if let Some((bounds, _, _)) = &hover {
+            f32::from(bounds.size.height)
+        } else if space == CursorSpace::HelpList {
+            metrics.lh
+                * self
+                    .help
+                    .list
+                    .as_ref()
+                    .map_or(1, |list| list.selected_lines().len().max(1)) as f32
+        } else if space == CursorSpace::PluginInput {
             self.canvas_input_caret_bounds()
                 .map_or(metrics.lh, |bounds| f32::from(bounds.size.height))
         } else {
@@ -853,10 +896,17 @@ impl Workspace {
             painted_width,
             height,
         );
+        let content = match hover {
+            Some((_, _, text)) => text.map(CursorContent::Shaped),
+            None => text_cell.map(CursorContent::Cell),
+        };
         self.cursor.update(cx, |cursor, cx| {
             cursor.translate_layout(pane_delta, cx);
             let component = match space {
                 CursorSpace::Document(_)
+                | CursorSpace::Menu
+                | CursorSpace::HoverBody
+                | CursorSpace::HoverSearch
                 | CursorSpace::FilePreviewText
                 | CursorSpace::CommandWindow => Some(ThemeComponent::Editor),
                 CursorSpace::Manager => Some(ThemeComponent::ExplorerTree),
@@ -871,7 +921,7 @@ impl Workspace {
                 _ => None,
             };
             cursor.set_theme_component(component, cx);
-            cursor.set_viewport(body, clip, head_clip, text_cell, space_changed, cx);
+            cursor.set_viewport(body, clip, head_clip, content, space_changed, cx);
             cursor.set(
                 geometry,
                 visible && !self.sleep_hides_caret(),
@@ -918,7 +968,7 @@ impl Workspace {
         if self.settings.is_some() {
             self.advance_settings(cx);
         } else if self.vim_menu.is_some() {
-            self.advance_vim_menu(ScrollInput::Reveal);
+            self.advance_vim_menu(ScrollInput::Reveal, cx);
         } else if self.command_window.is_some() {
             self.advance_command_window(inputs, cx);
         } else if self.help.is_open() {
@@ -977,14 +1027,15 @@ impl Workspace {
         self.layout_motion
             .advance(self.scroll_epoch.elapsed().as_secs_f64());
         self.sync_pane_translations(cx);
-        self.advance_definition_hover_scroll();
+        self.advance_definition_hover_scroll(window, cx);
+        self.advance_activity(ScrollInput::Advance);
         if self.native_overlay().is_some() && !self.modal_open() {
             self.advance_native_plugin(ScrollInput::Advance, ScrollInput::Advance, cx);
         } else if self.settings.is_some() {
             self.advance_settings(cx);
             self.refresh_settings(cx);
         } else if self.vim_menu.is_some() {
-            self.advance_vim_menu(inputs[1]);
+            self.advance_vim_menu(inputs[1], cx);
             self.refresh_vim_menu(cx);
         } else if self.command_window.is_some() {
             if self.advance_command_window(inputs, cx) {
@@ -1051,7 +1102,9 @@ impl Workspace {
             false
         };
         if self.scroll_scheduled.pending()
-            || !(self.terminal_frame_pending || active
+            || !(self.activity.scrolling() && self.activity_width() > 0.
+                || self.terminal_frame_pending
+                || active
                 || self.layout_motion.is_active()
                 || self.file_surfaces_animating()
                 || (self.completion_scrolling() && self.completion_menu(window).is_some())

@@ -60,7 +60,7 @@ pub(super) fn settled(session: &Session, key: &Key, after: u64, require_rows: bo
 /// Retained history names its old reference until the branch's atomic replacement is accepted.
 fn switching(layout: &Layout) -> bool {
     match layout {
-        Layout::Frame { title, child } => title.contains(" · refs/") || switching(child),
+        Layout::Frame { title, child } => title.starts_with("提交历史 · ") || switching(child),
         Layout::Split { children, .. } => children.iter().any(|child| switching(&child.node)),
         _ => false,
     }

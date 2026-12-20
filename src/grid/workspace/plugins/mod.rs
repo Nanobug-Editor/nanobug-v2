@@ -151,6 +151,8 @@ pub(super) struct PluginCoordinator {
     pending_project_surface: Option<SurfaceSnapshot>,
     /// Command-requested panel owner and old publication, preventing passive focus theft.
     pending_native_open: Option<(nanobug::plugins::session::Key, u64)>,
+    /// Request, owner and command of an activity awaiting its first response.
+    opening_activity: Option<(u64, nanobug::plugins::session::Key, String)>,
     /// Suppress repeated delivery while the supervisor receives the operation acknowledgement.
     handled_open_files: std::collections::BTreeSet<(nanobug::plugins::session::Key, u64, u64)>,
     /// Browsing state before close confirmation temporarily borrows the plugin manager.
@@ -231,6 +233,7 @@ impl PluginCoordinator {
             project_windows_scope: None,
             pending_project_surface: None,
             pending_native_open: None,
+            opening_activity: None,
             handled_open_files: std::collections::BTreeSet::new(),
             closing_project_windows: None,
             snapshots: BTreeMap::new(),

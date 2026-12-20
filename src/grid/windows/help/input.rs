@@ -21,10 +21,8 @@ pub(in crate::grid) enum HelpCommand {
     Text,
     /// Commit clipboard text to the filter.
     Paste,
-    /// Leave the filter prompt, restoring the previous query if `cancel` is true.
+    /// Leave the filter prompt, clearing the query if `cancel` is true.
     FinishFilter { cancel: bool },
-    /// Run a physical chord through the workspace's command bindings.
-    DispatchChord,
     /// Consume a key without changing the view.
     Ignore,
 }
@@ -37,54 +35,19 @@ impl HelpWindow {
         height: usize,
         now: f64,
     ) -> HelpCommand {
-        if let Some(scope) = scope_key(&event.keystroke) {
-            return if self.select_scope(scope, now) {
-                HelpCommand::Update(ScrollInput::Advance)
-            } else {
-                HelpCommand::Ignore
-            };
-        }
-        if self.keyboard_visible()
-            && let Some(keyboard) = &mut self.keyboard
-        {
-            return keyboard.key(event);
-        }
         self.list.as_mut().map_or(HelpCommand::Ignore, |list| {
             list.key(event, height, now, !self.composition.is_empty())
         })
     }
 
-    /// Switch to `scope` at `now`, ending text input before exposing the keyboard.
+    /// Keep the query across both shortcut catalogs.
     pub(in crate::grid) fn select_scope(&mut self, scope: Scope, now: f64) -> bool {
-        self.cancel_keyboard_modifier_tap();
-        let Some(list) = &mut self.list else {
-            return false;
-        };
-        if scope == Scope::Window && self.keyboard.is_some() && list.has_scope(scope) {
-            self.composition.clear();
-            list.finish_filter(false, now);
-        }
-        list.select_scope(scope, now)
+        self.list
+            .as_mut()
+            .is_some_and(|list| list.select_scope(scope, now))
     }
 
-    /// Dismiss one shortcut catalog at `now`, clearing the filter input if the keyboard takes over.
-    pub(in crate::grid) fn close_scope(&mut self, scope: Scope, now: f64) -> HelpCommand {
-        let Some(list) = &mut self.list else {
-            return HelpCommand::Ignore;
-        };
-        let command = list.close_scope(scope, now);
-        if matches!(command, HelpCommand::Update(_))
-            && list.scope() == Scope::Window
-            && let Some(keyboard) = &mut self.keyboard
-        {
-            keyboard.cancel_modifier_tap();
-            self.composition.clear();
-            list.finish_filter(false, now);
-        }
-        command
-    }
-
-    /// End search at animation time `now`; restore the old query when `cancel` is true.
+    /// End search at animation time `now`; clear the query when `cancel` is true.
     /// Return whether a prompt was open and needs repainting.
     pub(in crate::grid) fn finish_filter(&mut self, cancel: bool, now: f64) -> bool {
         let Some(list) = self.list.as_mut().filter(|list| list.is_filtering()) else {
@@ -113,22 +76,17 @@ impl HelpWindow {
         if !body.contains(x, y) || !self.composition.is_empty() {
             return false;
         }
-        if self.keyboard_visible()
-            && let Some(keyboard) = &mut self.keyboard
-        {
-            return keyboard.press(body, metrics, position);
-        }
         let Some(list) = &mut self.list else {
             return false;
         };
         list.cancel_navigation();
         let local = f32::from(position.y - metrics.origin.y) / metrics.lh - body.y as f32;
         let row = (local + list.scroll.y().position()).floor() as usize;
-        if row >= list.len() {
+        let Some(entry) = list.binding_at(row) else {
             return false;
-        }
+        };
         list.finish_filter(false, now);
-        list.selected = row;
+        list.selected = entry;
         list.scroll
             .y_mut()
             .snap(row.saturating_sub(y - body.y), now);
@@ -151,7 +109,8 @@ impl HelpList {
         let raw = key.key.as_str();
         let modifiers = key.modifiers;
         let modified = modifiers.alt || modifiers.platform || modifiers.function;
-        if let Some(scope) = scope_key(key) {
+        if let Some(right) = scope_key(key) {
+            let scope = self.adjacent(right);
             return if self.select_scope(scope, now) {
                 Update(ScrollInput::Advance)
             } else {
@@ -198,7 +157,11 @@ impl HelpList {
         let pending_g = self.pending_g.take();
         let rows = count.max(1) as isize;
         match printable {
-            "escape" if !modifiers.shift => Close,
+            "q" if !modifiers.shift && !event.is_held => Close,
+            "escape" if !modifiers.shift => {
+                self.finish_filter(true, now);
+                Update(ScrollInput::Advance)
+            }
             "/" => {
                 self.start_filter();
                 Update(ScrollInput::Advance)
@@ -219,8 +182,13 @@ impl HelpList {
             })),
             "j" | "down" => Update(self.move_selection(rows)),
             "k" | "up" => Update(self.move_selection(-rows)),
-            "pageup" => Update(self.move_selection(-(height as isize))),
-            "pagedown" => Update(self.move_selection(height as isize)),
+            "pageup" => {
+                Update(self.select_row(self.entry_at(self.selected_line().saturating_sub(height))))
+            }
+            "pagedown" => {
+                let target = self.entry_at(self.selected_line().saturating_add(height));
+                Update(self.select_row(target.max(self.selected + 1)))
+            }
             "n" | "N" => Update(self.repeat_search(printable == "N")),
             _ => Ignore,
         }
@@ -228,7 +196,7 @@ impl HelpList {
 }
 
 /// Match either page-switch alias for `key` without treating other Ctrl chords as navigation.
-fn scope_key(key: &Keystroke) -> Option<Scope> {
+fn scope_key(key: &Keystroke) -> Option<bool> {
     let modifiers = key.modifiers;
     if !modifiers.control
         || modifiers.alt
@@ -239,8 +207,8 @@ fn scope_key(key: &Keystroke) -> Option<Scope> {
         return None;
     }
     match key.key.as_str() {
-        "h" | "left" => Some(Scope::Window),
-        "l" | "right" => Some(Scope::Global),
+        "h" | "left" => Some(false),
+        "l" | "right" => Some(true),
         _ => None,
     }
 }

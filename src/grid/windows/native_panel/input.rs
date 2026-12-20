@@ -1,6 +1,51 @@
 //! Native Vim, tree, button and menu input with semantic guest callbacks.
 use super::*;
 impl NativePanel {
+    /// Tab cycles in reading order. Directional keys stop at the edge of the layout.
+    fn focus_target(&self, token: &str) -> Option<String> {
+        let visible = self.areas.iter()
+            .filter(|(_, area)| area.w > 0 && area.h > 0)
+            // A toolbar painted in a frame title is not a separate focus stop.
+            .filter(|(id, _)| !self.frames.iter().any(|frame| frame.toolbar.as_ref() == Some(*id)));
+        let (dx, dy) = match token {
+            "Ctrl+h" => (-1, 0),
+            "Ctrl+l" => (1, 0),
+            "Ctrl+j" => (0, 1),
+            "Ctrl+k" => (0, -1),
+            "Tab" | "Shift+Tab" => {
+                let mut panes = visible.collect::<Vec<_>>();
+                if panes.is_empty() {
+                    return None;
+                }
+                panes.sort_by_key(|(_, area)| (area.x, area.y));
+                let index = panes.iter().position(|(id, _)| *id == &self.focus).unwrap_or(0);
+                let next = if token == "Shift+Tab" {
+                    (index + panes.len() - 1) % panes.len()
+                } else {
+                    (index + 1) % panes.len()
+                };
+                return Some(panes[next].0.clone());
+            }
+            _ => return None,
+        };
+
+        // The footer is inset inside its owner's frame. Give it a separate vertical span.
+        let bounds = |id: &str, mut rect: Rect| {
+            if dy != 0
+                && let Some(footer) = self.footers.get(id).and_then(|id| self.areas.get(id))
+                && footer.w > 0 && footer.h > 0
+            {
+                rect.h = footer.y.saturating_sub(rect.y);
+            }
+            rect
+        };
+        let current = bounds(&self.focus, *self.areas.get(&self.focus)?);
+        visible
+            .filter_map(|(id, &rect)| Some((current.neighbor_score(bounds(id, rect), dx, dy)?, id)))
+            .min()
+            .map(|(_, id)| id.clone())
+    }
+
     /// Local focus moves independently from the guest's selected accordion section.
     fn focus_pane(&mut self, id: String) -> Vec<Effect> {
         if self.focus == id {
@@ -172,6 +217,13 @@ impl NativePanel {
                     Mode::Normal | Mode::Visual | Mode::VisualLine
                 )
             });
+        // A pane can opt out of default navigation without a guest round trip.
+        if normal && self.frame.panes.iter().find(|pane| pane.id == self.focus)
+            .is_some_and(|pane| pane.bindings.iter().any(|binding|
+                binding.action == "@ignore" && binding.key == token))
+        {
+            return Vec::new();
+        }
         // Match ordinary editor resizing only in browsing/Normal mode, before Vim consumes arrows.
         if self.editor().is_none_or(|editor| editor.vim().mode == Mode::Normal)
             && key.modifiers.control && !key.modifiers.shift && !key.modifiers.alt
@@ -190,34 +242,18 @@ impl NativePanel {
                 "Tab" | "Shift+Tab" | "Ctrl+h" | "Ctrl+l" | "Ctrl+j" | "Ctrl+k"
             )
         {
-            let mut panes = self
-                .areas
-                .iter()
-                .filter(|(_, area)| area.w > 0 && area.h > 0)
-                .collect::<Vec<_>>();
-            panes.sort_by_key(|(_, area)| (area.x, area.y));
-            let index = panes
-                .iter()
-                .position(|(id, _)| *id == &self.focus)
-                .unwrap_or(0);
-            if !panes.is_empty() {
-                let previous = matches!(token.as_str(), "Shift+Tab" | "Ctrl+h" | "Ctrl+k");
-                let next = if previous {
-                    (index + panes.len() - 1) % panes.len()
-                } else {
-                    (index + 1) % panes.len()
-                };
-                let destination = panes[next].0.clone();
-                if matches!(token.as_str(), "Ctrl+h" | "Ctrl+l") {
-                    self.transfer_comparison_caret(&destination, spacing);
-                }
-                return self.focus_pane(destination);
+            let Some(destination) = self.focus_target(&token) else {
+                return Vec::new();
+            };
+            if matches!(token.as_str(), "Ctrl+h" | "Ctrl+l") {
+                self.transfer_comparison_caret(&destination, spacing);
             }
+            return self.focus_pane(destination);
         }
         let Some(pane) = self.frame.panes.iter().find(|pane| pane.id == self.focus) else {
             return Vec::new();
         };
-        if normal
+        if normal && self.panes.get(&pane.id).is_some_and(|state| state.editor.is_some())
             && let Content::Text { document } = &pane.content
             && !document.presentation.marks.is_empty()
         {
@@ -271,7 +307,27 @@ impl NativePanel {
             }
         }
         if normal {
-            if let Some(binding) = pane.bindings.iter().find(|binding| binding.key == token) {
+            let mut binding = pane.bindings.iter().find(|binding| binding.key == token);
+            // Only the source's declared bindings participate. Do not capture Vim counts
+            // or case-fold unrelated commands such as s/S.
+            if token.len() == 1
+                && let Some(candidate) = binding.or_else(|| {
+                    pane.bindings.iter().find(|b| b.key.eq_ignore_ascii_case(&token))
+                })
+                && let Some(target) = self.frame.panes.iter().find(|target| {
+                    title_shortcut(target).is_some_and(|(key, declared)| {
+                        key.matches(&token) && declared == candidate
+                    })
+                })
+            {
+                if self.areas.get(&target.id).is_some_and(|area| area.w > 0 && area.h > 0) {
+                    return self.focus_pane(target.id.clone());
+                }
+                // A retained pane in another layout must first be shown by the guest.
+                self.local_focus = None;
+                binding = Some(candidate);
+            }
+            if let Some(binding) = binding {
                 if binding.action=="@comparison-append" {self.apply_nearest_hunk(true);return Vec::new();}
                 return vec![Effect::Action {
                     pane: pane.id.clone(),
@@ -283,6 +339,12 @@ impl NativePanel {
         let area = self.editor_area(&self.focus).unwrap_or_default();
         let body = self.body_area(&self.focus).unwrap_or_default();
         if locked && token != "Escape" {
+            return Vec::new();
+        }
+        if token != "Escape" && !key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform
+            && let Some(surface) = self.panes.get_mut(&self.focus).and_then(|state| state.surface.as_mut())
+        {
+            surface.key(normal_character(key).as_deref().unwrap_or(&key.key));
             return Vec::new();
         }
         if let Some(editor) = self
@@ -534,7 +596,12 @@ impl NativePanel {
         };
         let area = self.pane_area(&id).unwrap();
         let editor_area = self.editor_area(&id).unwrap_or(area);
-        let mut effects = self.focus_pane(id.clone());
+        // Clicking the stroke beside a title action must not steal focus from the list.
+        let mut effects = if self.frame.frame_toolbars.contains_key(&id) {
+            Vec::new()
+        } else {
+            self.focus_pane(id.clone())
+        };
         let body = self.body_area(&id).unwrap_or_default();
         let pane = self.frame.panes.iter().find(|pane| pane.id == id).unwrap();
         if let Content::Buttons { items } = &pane.content {
@@ -555,7 +622,15 @@ impl NativePanel {
         if area.h <= 2 && !self.inline.contains(&id) {
             return effects;
         }
+        let bounds = self.content_area(&id).map(|area| area.pixels(metrics));
         let state = self.panes.get_mut(&id).unwrap();
+        if let Some(surface) = &mut state.surface {
+            if let Some(bounds) = bounds.filter(|b| b.contains(&position) && surface.matches_painted_bounds(*b)) {
+                let local = position - bounds.origin;
+                surface.press([local.x.into(), local.y.into()]);
+            }
+            return effects;
+        }
         if body.contains(x, y)
             && let Some(editor) = &mut state.editor
         {

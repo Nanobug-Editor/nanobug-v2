@@ -128,7 +128,8 @@ impl Workspace {
         self.settings_writing = false;
         let quit = std::mem::take(&mut self.close_after_settings);
         if tx.failures.is_empty() && tx.action != Action::Apply {
-            self.settings = None;
+            self.settings_tree_width = self.settings.take().and_then(|s| s.preferred_tree_width());
+            self.pane_resize = None;
             self.plugins.settings_sources.clear();
             if quit {
                 self.request_close(CloseTarget::Quit, window, cx);

@@ -162,7 +162,8 @@ struct Engine {
     builtin_syntax: builtin_syntax::State,
     tool_io: Pool,
     tool_writes: BTreeMap<Key, usize>,
-    comparison_requests: BTreeMap<Key, (u64, crate::comparison_service::Cancellation)>,
+    comparison_previews: comparison_capture::Previews,
+
     close_drains: BTreeMap<Option<u64>, tool_control::CloseDrain>,
     backgrounds: BTreeMap<(Key, String), tool_control::BackgroundJob>,
     tool_review: Option<(u64, String)>,
@@ -205,6 +206,7 @@ pub(super) fn run(
                 Ok(action) => engine.action(action),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    engine.comparison_previews.retain(|_, _| false);
                     for cancelled in engine.project_flags.values() {
                         cancelled.store(true, Ordering::Release);
                     }
@@ -272,7 +274,8 @@ impl Engine {
             builtin_syntax: Default::default(),
             tool_io: Pool::new(2, 8),
             tool_writes: BTreeMap::new(),
-            comparison_requests: BTreeMap::new(),
+            comparison_previews: Default::default(),
+
             close_drains: BTreeMap::new(),
             backgrounds: BTreeMap::new(),
             tool_review: None,

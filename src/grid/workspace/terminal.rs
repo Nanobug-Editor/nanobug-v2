@@ -7,14 +7,14 @@ use crate::grid::windows::{
     terminal::{KeyResult, Terminal},
 };
 use alacritty_terminal::event::Event;
-use gpui::{ClipboardItem, Context, KeyDownEvent, Modifiers, Window};
+use gpui::{ClipboardItem, Context, KeyDownEvent, Window};
 use nanobug::{
     i18n,
     vim::{Action, Mode, PendingMappingHint, RegisterKind, SequenceHint, TerminalStroke},
 };
 use std::path::PathBuf;
 use unicode_segmentation::UnicodeSegmentation;
-#[cfg(all(test,windows))]
+#[cfg(all(test, windows))]
 mod frame_tests;
 
 #[cfg(all(test, windows))]
@@ -40,8 +40,19 @@ impl Workspace {
                 return;
             }
         }
-        let area = EditorWindow::terminal_viewport(self.active_editor_area()).cells;
         let directory = self.ex_current_dir().to_owned();
+        self.open_terminal_in(directory, command, window, cx);
+    }
+
+    /// Start a shell at a captured directory without changing the project's working directory.
+    pub(super) fn open_terminal_in(
+        &mut self,
+        directory: PathBuf,
+        command: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let area = EditorWindow::terminal_viewport(self.active_editor_area()).cells;
         let number = match self.start_terminal_session(directory, command, area, window, cx) {
             Ok(number) => number,
             Err(error) => {
@@ -103,11 +114,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
-        let control = Modifiers {
-            control: true,
-            ..Default::default()
-        };
-        if key.key != "/" || key.modifiers != control || self.prefix.is_some() || self.modal_open()
+        if crate::ui::keys::chord(key) != nanobug::shortcuts::global::TERMINAL
+            || self.prefix.is_some()
+            || self.modal_open()
         {
             return false;
         }
@@ -925,6 +934,9 @@ mod tests {
             "terminal Normal mode uses the workspace leader"
         );
         press(workspace, "escape", window, cx)?;
+        ensure!(workspace.help.is_open(), "Escape keeps shortcut help open");
+        press(workspace, "q", window, cx)?;
+        ensure!(!workspace.help.is_open(), "q closes shortcut help");
         for key in ["space", "p", "a"] {
             press(workspace, key, window, cx)?;
         }

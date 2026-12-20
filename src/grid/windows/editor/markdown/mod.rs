@@ -150,6 +150,8 @@ impl MarkdownCache {
 
 /// Parsed Markdown for an embedded documentation panel, with its latest native layout.
 pub(in crate::grid) struct MarkdownSnippet {
+    /// Heading presentation is fixed for the lifetime of this snippet and its cache.
+    mode: render::LayoutMode,
     /// Original provider text available for panel sizing.
     text: String,
     /// Parsed document blocks reused when the panel resizes.
@@ -191,6 +193,7 @@ impl MarkdownSnippet {
             });
         }
         Self {
+            mode: render::LayoutMode::Standard,
             parsed: parser::Markdown {
                 blocks: vec![LocatedBlock {
                     block: Block::Paragraph(AlignedText {
@@ -211,9 +214,18 @@ impl MarkdownSnippet {
     /// Parse the provider's Markdown `text` once and defer shaping until the panel is fitted.
     pub(in crate::grid) fn new(text: String) -> Self {
         Self {
+            mode: render::LayoutMode::Standard,
             parsed: parser::parse(&text),
             text,
             layout: RefCell::new(None),
+        }
+    }
+
+    /// Definitions use body-sized headings in the limited space beside the caret.
+    pub(super) fn definition(text: String) -> Self {
+        Self {
+            mode: render::LayoutMode::Definition,
+            ..Self::new(text)
         }
     }
 
@@ -255,6 +267,7 @@ impl MarkdownSnippet {
         }
         let layout = Rc::new(PreviewLayout::snippet(
             &self.parsed,
+            self.mode,
             width,
             font_size,
             theme,
@@ -370,7 +383,7 @@ mod tests {
         assert_eq!(source.x + source.w + 2, preview.x);
         assert_eq!(preview.x + preview.w, area.x + area.w - 1);
         let narrow = Rect { w: 12, ..area };
-        assert_eq!(editor.text_area(narrow).w, 3);
+        assert_eq!(editor.text_area(narrow).w, 2);
         assert!(editor.set_markdown_view_mode(MarkdownViewMode::Edit));
         let other = EditorWindow::new(editor.vim().doc.fork());
         assert_eq!(other.markdown_view_mode(), Some(MarkdownViewMode::Split));
@@ -390,9 +403,9 @@ impl EditorWindow {
         self.buffers[self.active].prepare_markdown_source(cx)
     }
 
-    /// Identify Markdown from the active file extension and return its window-local mode.
+    /// Comparison panes own the full source viewport, even for editable Markdown files.
     pub(in crate::grid) fn markdown_view_mode(&self) -> Option<MarkdownViewMode> {
-        if self.vim().is_read_only() {
+        if self.vim().is_read_only() || !self.view_policy().allows(nanobug::view::ViewCapability::Split) {
             return None;
         }
         is_markdown(self.vim().doc.path.as_deref()?).then_some(self.buffer().markdown.mode)
@@ -546,11 +559,16 @@ impl EditorWindow {
 
     /// Scroll the active preview using logical pixels after its layout has been prepared.
     pub(in crate::grid) fn track_markdown_preview(&mut self, input: ScrollInput, now: f64) {
+        if !self.view_policy().allows(nanobug::view::ViewCapability::CustomScroll) {
+            return;
+        }
         let buffer = &mut self.buffers[self.active];
         let view = &mut buffer.markdown;
         let target = match input {
             ScrollInput::Wheel(pixels) => view.scroll.y().target().saturating_add_signed(pixels),
-            ScrollInput::Position(top) | ScrollInput::PositionWithTail(top) => top,
+            ScrollInput::Position(top)
+            | ScrollInput::PositionWithTail(top)
+            | ScrollInput::Follow(top) => top,
             ScrollInput::Advance | ScrollInput::Reveal => view.scroll.y().target(),
         };
         let target = target.min(view.maximum);

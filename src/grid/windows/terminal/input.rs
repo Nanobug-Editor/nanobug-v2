@@ -10,6 +10,7 @@ use alacritty_terminal::{
     vi_mode::{ViModeCursor, ViMotion},
 };
 use gpui::{Keystroke, Modifiers};
+use nanobug::shortcuts::global::terminal as cmd;
 use nanobug::vim::{RegisterKind, SequenceHint};
 
 /// Result of handling a native terminal key.
@@ -43,11 +44,11 @@ impl Terminal {
     pub(in crate::grid) fn sequence_hint(&self) -> Option<SequenceHint> {
         if self.escape && self.accepts_text() {
             Some(SequenceHint {
-                prefix: "Ctrl+\\".into(),
+                prefix: cmd::PREFIX.into(),
                 group: "terminal.group",
                 continuations: vec![
-                    ("Ctrl+n", "terminal.normal_key", false),
-                    ("Ctrl+o", "terminal.once_key", false),
+                    (cmd::REVIEW_KEY, "terminal.normal_key", false),
+                    (cmd::ONCE_KEY, "terminal.once_key", false),
                 ],
             })
         } else if self.goto {
@@ -112,34 +113,27 @@ impl Terminal {
 
     /// Handle the editor's mode switches and send other input keys to the child.
     fn input_key(&mut self, key: &Keystroke) -> KeyResult {
-        if key.key == "escape" && key.modifiers == Modifiers::default() {
+        let chord = crate::ui::keys::chord(key);
+        if chord == cmd::REVIEW {
             self.enter_normal();
             return KeyResult::Consume;
         }
-        let ctrl = key.modifiers
-            == (Modifiers {
-                control: true,
-                ..Modifiers::default()
-            });
         if std::mem::take(&mut self.escape) {
-            if ctrl && matches!(key.key.as_str(), "n" | "o") {
+            if matches!(chord.as_ref(), cmd::REVIEW_KEY | cmd::ONCE_KEY) {
                 self.enter_normal();
-                self.once = key.key == "o";
+                self.once = chord == cmd::ONCE_KEY;
                 return KeyResult::Consume;
             }
-        } else if ctrl && key.key == "\\" {
+        } else if chord == cmd::PREFIX {
             self.escape = true;
             return KeyResult::Consume;
         }
-        if key.key == "v"
-            && key.modifiers
-                == (Modifiers {
-                    control: true,
-                    shift: true,
-                    ..Modifiers::default()
-                })
-        {
+        if chord == cmd::PASTE {
             return KeyResult::Paste;
+        }
+        if chord == cmd::SEND_ESCAPE {
+            self.write(vec![0x1b]);
+            return KeyResult::Consume;
         }
         let mode = *self.session.screen.lock().mode();
         if let Some(bytes) = vt_key(key, mode) {
@@ -192,7 +186,10 @@ impl Terminal {
             {
                 return KeyResult::Search { key, count };
             }
-            if matches!(ch.as_deref(), Some("i" | "I" | "a" | "A")) {
+            if matches!(
+                ch.as_deref(),
+                Some(cmd::INSERT | cmd::INSERT_UPPER | cmd::APPEND | cmd::APPEND_UPPER)
+            ) {
                 if self.exited() {
                     return KeyResult::Close;
                 }

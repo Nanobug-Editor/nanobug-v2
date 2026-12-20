@@ -157,6 +157,18 @@ impl Workspace {
         self.notifications.file_owner = Some(owner);
     }
 
+    pub(super) fn manager_notice(
+        &mut self,
+        scope: u64,
+        level: MessageLevel,
+        message: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_notice(level, message, window, cx);
+        self.notifications.file_owner = Some(FileWarningOwner::Manager(scope));
+    }
+
     /// Show a local-history failure without modifying content or taking keyboard focus.
     pub(super) fn warn_file_history(&mut self, message: String, window: &Window, cx: &mut Context<Self>) {
         self.warn_file_change(message, window, cx);

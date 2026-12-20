@@ -1,6 +1,7 @@
 //! File-manager keyboard navigation and commands returned to the workspace.
 
 use super::{ManagerWindow, TransferKind};
+use nanobug::shortcuts::manager as cmd;
 use nanobug::{animation::scroll::ScrollInput, i18n};
 use std::path::PathBuf;
 
@@ -10,6 +11,8 @@ pub(in crate::grid) enum ManagerCommand {
     None,
     /// Open a file in the editing window.
     Open(PathBuf),
+    /// Open the shared context menu beside the selected tree row.
+    Menu,
     /// Replace the shared operation-feedback message.
     Status(String),
     /// Paste, undo or redo, reconciled against unsaved editor buffers.
@@ -55,7 +58,13 @@ mod tests {
             manager.key(key, None);
             assert_eq!(manager.tree.entries[manager.tree.selected].path, parent);
             assert!(!manager.select_path(&child));
-            assert!(manager.tree.entries.iter().any(|entry| entry.path == sibling));
+            assert!(
+                manager
+                    .tree
+                    .entries
+                    .iter()
+                    .any(|entry| entry.path == sibling)
+            );
 
             let saved = serde_json::to_value(manager.project_snapshot())?;
             let mut reopened = ManagerWindow::new(root.into());
@@ -76,7 +85,13 @@ mod tests {
             reopened.key("right", None);
             assert!(reopened.select_path(&leaf));
             assert!(reopened.tree.marked.contains(&leaf));
-            assert!(reopened.tree.entries.iter().any(|entry| entry.path == sibling));
+            assert!(
+                reopened
+                    .tree
+                    .entries
+                    .iter()
+                    .any(|entry| entry.path == sibling)
+            );
         }
         Ok(())
     }
@@ -97,8 +112,8 @@ impl ManagerWindow {
         let mut command = ManagerCommand::None;
         let mut scroll = ScrollInput::Reveal;
         match key {
-            "k" | "up" | "j" | "down" => {
-                let delta = if matches!(key, "k" | "up") {
+            cmd::UP | cmd::ARROW_UP | cmd::DOWN | cmd::ARROW_DOWN => {
+                let delta = if matches!(key, cmd::UP | cmd::ARROW_UP) {
                     -(count as isize)
                 } else {
                     count as isize
@@ -109,31 +124,32 @@ impl ManagerWindow {
                     .offset(self.tree.selected, delta)
                     .unwrap_or(0);
             }
-            "home" | "g" if key == "home" || prefix == Some('g') => {
+            cmd::HOME | cmd::GOTO if key == cmd::HOME || prefix == cmd::GOTO.chars().next() => {
                 self.tree.selected = 0;
                 scroll = ScrollInput::Position(0);
             }
-            "g" => command = ManagerCommand::Prefix('g'),
-            "G" | "end" => self.tree.selected = self.tree.entries.len().saturating_sub(1),
-            "h" | "left" => self.tree.branch(false),
-            "right" => self.tree.branch(true),
-            "l" | "enter" => {
+            cmd::GOTO => command = ManagerCommand::Prefix(cmd::GOTO.chars().next().unwrap()),
+            cmd::LAST | cmd::END => self.tree.selected = self.tree.entries.len().saturating_sub(1),
+            cmd::COLLAPSE | cmd::LEFT => self.tree.branch(false),
+            cmd::EXPAND => self.tree.branch(true),
+            cmd::MENU => command = ManagerCommand::Menu,
+            cmd::OPEN | cmd::ACCEPT => {
                 if let Some(path) = self.tree.activate() {
                     command = ManagerCommand::Open(path);
                 }
             }
-            "s" => {
+            cmd::MARK => {
                 command = ManagerCommand::Status(i18n::format(
                     "manager.marked",
                     &[("count", &self.tree.toggle_mark())],
                 ));
             }
-            "escape" => {
+            cmd::CLEAR => {
                 self.tree.marked.clear();
                 command = ManagerCommand::Status(String::new());
             }
-            "c" | "x" => {
-                let kind = if key == "c" {
+            cmd::COPY | cmd::CUT => {
+                let kind = if key == cmd::COPY {
                     TransferKind::Copy
                 } else {
                     TransferKind::Cut
@@ -150,11 +166,13 @@ impl ManagerWindow {
                         Err(error) => error.to_string(),
                     });
             }
-            "v" => command = ManagerCommand::Transfer("v"),
-            "u" => command = ManagerCommand::Transfer("u"),
-            "ctrl-r" => command = ManagerCommand::Transfer("ctrl-r"),
-            "z" => command = ManagerCommand::Prefix('z'),
-            _ if prefix == Some('z') => {}
+            cmd::PASTE => command = ManagerCommand::Transfer(cmd::PASTE),
+            cmd::UNDO => command = ManagerCommand::Transfer(cmd::UNDO),
+            cmd::REDO => command = ManagerCommand::Transfer(cmd::REDO),
+            cmd::POSITION => {
+                command = ManagerCommand::Prefix(cmd::POSITION.chars().next().unwrap())
+            }
+            _ if prefix == cmd::POSITION.chars().next() => {}
             _ => return None,
         }
         Some((scroll, command))

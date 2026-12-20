@@ -901,33 +901,28 @@ fn plugin_search_buttons_keep_key_underline_and_pointer_actions_in_both_language
             ] {
                 i18n::set_locale(locale);
                 ensure!(i18n::text("plugin_manager.title") == title);
-                let (area, row_height, input_row) =
-                    handle.update(cx, |workspace, window, cx| {
-                        workspace.plugins.open = true;
-                        search(workspace);
-                        workspace.sync(window, cx);
-                        let area = workspace.plugin_manager_area();
-                        (
-                            area.pixels(workspace.metrics),
-                            px(workspace.metrics.lh),
-                            workspace
-                                .plugin_manager_view()
-                                .plugin_list_layout(area)
-                                .footer
-                                .y as f32,
-                        )
-                    })?;
+                let actions = handle.update(cx, |workspace, window, cx| {
+                    workspace.plugins.open = true;
+                    search(workspace);
+                    workspace.sync(window, cx);
+                    let area = workspace.plugin_manager_area();
+                    let layout = workspace.plugin_manager_view().plugin_list_layout(area);
+                    let mut actions = layout.action_area();
+                    actions.x += area.x;
+                    actions.y += area.y;
+                    actions.pixels(workspace.metrics)
+                })?;
                 let underlines = cx.update_window(handle.into(), |_, window, cx| {
                     window.draw(cx).clear(cx);
                     let scale = window.scale_factor();
-                    let left = area.center().x.scale(scale);
-                    let row = (area.origin.y + row_height * input_row).scale(scale)
-                        ..(area.origin.y + row_height * (input_row + 1.)).scale(scale);
+                    let columns = actions.left().scale(scale)..actions.right().scale(scale);
+                    let row = actions.top().scale(scale)..actions.bottom().scale(scale);
                     window
                         .painted_underlines()
                         .into_iter()
                         .filter(|line| {
-                            line.bounds.origin.x > left && row.contains(&line.bounds.origin.y)
+                            columns.contains(&line.bounds.origin.x)
+                                && row.contains(&line.bounds.origin.y)
                         })
                         .collect::<Vec<_>>()
                 })?;
@@ -961,18 +956,10 @@ fn verify_search_buttons(
         press(workspace, key, window, cx)?;
         ensure!(workspace.plugins.manager.search == result && !workspace.accepts_native_text());
         search(workspace);
-        let input = workspace
-            .plugins
-            .manager
-            .prompt
-            .as_ref()
-            .context("Filter prompt")?;
-        let slot = &layout
-            .prompt(&input.kind, &workspace.spacing)
-            .button_columns()[button];
+        let slot = &layout.prompt_actions(&workspace.spacing).button_columns()[button];
         click_manager(
             workspace,
-            (slot.start + slot.len() / 2, layout.footer.y),
+            (slot.start + slot.len() / 2, layout.action_area().y),
             1,
             window,
             cx,
@@ -980,7 +967,7 @@ fn verify_search_buttons(
         ensure!(workspace.plugins.manager.search == result && !workspace.accepts_native_text());
     }
 
-    // Switch tabs through their blank cells before reopening the footer input.
+    // Switch tabs through their blank cells before reopening the filter.
     let tabs = layout.tabs(&workspace.plugins.manager, &workspace.spacing);
     ensure!(tabs.visible().count() == 2);
     let market = tabs.hit_columns(1);
@@ -1004,14 +991,39 @@ fn verify_search_buttons(
         .prompt
         .as_ref()
         .context("Filter prompt")?;
-    ensure!(matches!(input.kind, Prompt::Search { .. }) && input.value == "previous");
-    let field = layout.prompt(&input.kind, &workspace.spacing).input;
+    ensure!(matches!(input.kind, Prompt::Search) && input.value == "previous");
+    let field = layout.filter.text_area();
+    let bounds = layout.filter.bounds();
+    ensure!(field.y == bounds.y + 1 && field.h == 1 && bounds.h == 3);
     let (x, y, _, insert, visible) = workspace.plugin_caret().context("Filter caret")?;
-    ensure!(insert && visible && y == (area.y + layout.footer.y) as f32);
-    ensure!(((area.x + field.start) as f32..(area.x + field.end) as f32).contains(&x));
+    ensure!(insert && visible && y == (area.y + field.y) as f32);
+    ensure!(((area.x + field.x) as f32..(area.x + field.x + field.w) as f32).contains(&x));
     workspace.replace_and_mark_text_in_range(None, "ni", Some(2..2), window, cx);
     press(workspace, "escape", window, cx)?;
     ensure!(!workspace.accepts_native_text() && workspace.plugins.composition.is_empty());
+    ensure!(workspace.plugins.manager.search == "previous");
+    let hints = workspace.footer_panel.read(cx).row_labels(0).join("");
+    ensure!(hints.contains(i18n::text("picker.hint_clear_filter")));
+    press(workspace, "escape", window, cx)?;
+    ensure!(workspace.plugins.open && workspace.plugins.manager.search.is_empty());
+    let hints = workspace.footer_panel.read(cx).row_labels(0).join("");
+    ensure!(hints.contains(i18n::text("plugin_manager.filter")) && hints.contains("q/Esc"));
+    click_manager(workspace, (bounds.x, bounds.y), 1, window, cx)?;
+    ensure!(workspace.accepts_native_text());
+    workspace.replace_text_in_range(None, "测试", window, cx);
+    ensure!(workspace.plugins.manager.search.is_empty());
+    click_manager(workspace, (bounds.x + 1, field.y), 1, window, cx)?;
+    let (x, _, _, _, _) = workspace.plugin_caret().context("Filter leading edge")?;
+    ensure!(x == (area.x + field.x) as f32);
+    click_manager(workspace, (field.x + field.w - 1, field.y), 1, window, cx)?;
+    let (end, _, _, _, _) = workspace.plugin_caret().context("Filter trailing edge")?;
+    ensure!(end > x && end < x + field.w as f32);
+    let hints = workspace.footer_panel.read(cx).row_labels(0).join("");
+    ensure!(hints.contains("Enter") && hints.contains("Esc") && !hints.contains("q/Esc"));
+    press(workspace, "enter", window, cx)?;
+    ensure!(workspace.plugins.manager.search == "测试");
+    press(workspace, "escape", window, cx)?;
+    ensure!(workspace.plugins.open && workspace.plugins.manager.search.is_empty());
     press(workspace, "z", window, cx)?;
     ensure!(
         workspace
@@ -1023,6 +1035,10 @@ fn verify_search_buttons(
     press(workspace, "escape", window, cx)?;
     ensure!(workspace.file_picker.is_none() && workspace.plugins.open);
     ensure!(workspace.plugins.manager.page == super::Page::Installed);
+    press(workspace, "escape", window, cx)?;
+    ensure!(!workspace.plugins.open);
+    let footer = workspace.footer_panel.read(cx).row_labels(0).join("");
+    ensure!(!footer.contains("q/Esc"));
     Ok(())
 }
 
@@ -1167,6 +1183,88 @@ async fn wait_for_picker_directory(
             .await;
     }
     anyhow::bail!("Picker did not load {}", directory.display());
+}
+
+#[test]
+#[ignore = "requires the Windows native renderer"]
+fn plugin_filter_routes_the_first_outside_click_to_the_visible_control() -> Result<()> {
+    use crate::grid::windows::plugin_manager::{BrowserAction, BrowserHit, Detail, Page};
+    use gpui::EntityInputHandler;
+
+    run_workspace(async |handle, app| {
+        app.update(|app| {
+            handle.update(app, |ws, window, cx| -> Result<()> {
+                ws.plugins.view = Arc::new(manager_list_view()?);
+                ws.plugins.open = true;
+                ws.sync(window, cx);
+                let area = ws.plugin_manager_area();
+                let layout = ws.plugin_manager_view().plugin_list_layout(area);
+                let rows = layout.entries;
+                let tabs = layout.tabs(&ws.plugins.manager, &ws.spacing);
+                let filter = layout.filter.text_area();
+
+                press(ws, "/", window, cx)?;
+                ensure!(ws.plugin_commit("Rust", window, cx));
+                ws.mouse_down(
+                    &MouseDownEvent {
+                        position: ws.metrics.at(
+                            (area.x + rows.x) as f32 + 1.5,
+                            (area.y + rows.y) as f32 + 1.5,
+                        ),
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                ensure!(ws.plugins.manager.selection == 1 && !ws.accepts_native_text());
+                ensure!(ws.plugins.manager.search.is_empty());
+
+                click_manager(ws, (filter.x, filter.y), 1, window, cx)?;
+                ws.replace_and_mark_text_in_range(None, "cha", Some(3..3), window, cx);
+                click_manager(ws, (tabs.hit_columns(1).end - 1, layout.list.y), 1, window, cx)?;
+                ensure!(ws.plugins.manager.page == Page::Marketplace);
+                ensure!(!ws.accepts_native_text() && ws.plugins.composition.is_empty());
+                press(ws, "1", window, cx)?;
+                ensure!(ws.plugins.manager.page == Page::Installed);
+
+                press(ws, "/", window, cx)?;
+                ensure!(ws.plugin_commit("Rust", window, cx));
+                press(ws, "enter", window, cx)?;
+                press(ws, "/", window, cx)?;
+                ensure!(ws.plugin_commit("x", window, cx));
+                let details = ws.plugin_manager_view().inspector_tabs(&layout);
+                click_manager(ws, (details.hit_columns(1).start, layout.detail.y), 1, window, cx)?;
+                ensure!(ws.plugins.manager.detail_page == Detail::Rules && !ws.accepts_native_text());
+                ensure!(ws.plugins.manager.search == "Rust");
+
+                press(ws, "/", window, cx)?;
+                click_manager(ws, (rows.x + 1, rows.y), 2, window, cx)?;
+                ensure!(ws.plugins.manager.detail.is_some() && !ws.accepts_native_text());
+                press(ws, "/", window, cx)?;
+                let y = layout.summary.y + 1;
+                let view = ws.plugin_manager_view();
+                let actions = layout.action_area();
+                ensure!((actions.x..actions.x + actions.w).all(|x| !matches!(
+                    view.browser_hit(area, x, actions.y, actions.y as f32),
+                    Some(BrowserHit::Action(BrowserAction::Commands | BrowserAction::Zip))
+                )));
+                let settings = (layout.summary.x..layout.summary.x + layout.summary.w)
+                    .find(|&x| {
+                        matches!(
+                            view.browser_hit(area, x, y, y as f32),
+                            Some(BrowserHit::Action(BrowserAction::Settings))
+                        )
+                    })
+                    .context("Settings button")?;
+                click_manager(ws, (settings, y), 1, window, cx)?;
+                ensure!(ws.plugins.manager.detail_page == Detail::Settings);
+                ensure!(!ws.accepts_native_text() && ws.plugins.manager.search == "Rust");
+                Ok(())
+            })
+        })?
+    })
 }
 
 /// Send a press to a cell of the visible manager and keep the window's real grid transform.
@@ -1597,6 +1695,21 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                     workspace.plugins.manager.detail.is_none()
                         && workspace.plugins.manager.selection == first
                 );
+                press(workspace, "/", window, cx)?;
+                ensure!(workspace.plugin_commit("Rust", window, cx));
+                ensure!(workspace.plugin_manager_view().rows().len() == 30);
+                press(workspace, "enter", window, cx)?;
+                let filtered = workspace.plugin_manager_view();
+                let matches = filtered.rows();
+                ensure!(matches.len() == 1 && matches[0].label == "Rust");
+                ensure!(workspace.plugins.manager.selection == 0);
+                press(workspace, "/", window, cx)?;
+                ensure!(workspace.plugin_commit("x", window, cx));
+                press(workspace, "escape", window, cx)?;
+                ensure!(workspace.plugin_manager_view().rows().len() == 1);
+                press(workspace, "escape", window, cx)?;
+                ensure!(workspace.plugins.open && workspace.plugin_manager_view().rows().len() == 30);
+
                 for (cols, rows, has_feedback) in [
                     (30, 9, false),
                     (35, 12, true),
@@ -1611,37 +1724,35 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                         ..Default::default()
                     };
                     let area = super::ManagerWindow::area(grid, cols as f32, rows as f32, 0.);
-                    let list = ListLayout::new(area, has_feedback);
+                    let list = ListLayout::new(area, has_feedback, &workspace.spacing, None);
                     ensure!(area.x + area.w <= cols && area.y + area.h <= rows);
                     ensure!(area.w == (cols * 4 + 2) / 5 && area.h == (rows * 4 + 2) / 5);
                     ensure!((cols - area.w).abs_diff(2 * area.x) <= 1);
                     ensure!((rows - area.h).abs_diff(2 * area.y) <= 1);
-                    let filter = list.prompt(
-                        &Prompt::Search {
-                            original: String::new(),
-                            selection: 0,
-                            offset: 0,
-                        },
-                        &workspace.spacing,
-                    );
-                    ensure!(list.entries.h > 0 && !filter.input.is_empty());
-                    ensure!(filter.input.end < filter.button_columns()[0].start);
-                    ensure!(filter.button_columns()[1].end == list.footer.x + list.footer.w);
+                    let bounds = list.filter.bounds();
+                    let filter = list.filter.text_area();
+                    ensure!(list.entries.h > 0 && filter.w >= 16);
+                    ensure!(list.action_area().y >= list.entries.y + list.entries.h);
+                    ensure!(list.action_area().h == 1);
+                    let actions = list.prompt_actions(&workspace.spacing).button_columns();
+                    ensure!(actions[1].end == filter.x + filter.w);
                     ensure!(
                         list.tabs(&workspace.plugins.manager, &workspace.spacing)
                             .visible()
                             .count()
                             == 2
                     );
-                    ensure!(list.list.y + list.list.h == list.footer.y);
+                    ensure!(list.list.x == 0 && list.list.y == 0 && list.list.h == area.h);
+                    ensure!(bounds.y == 1 && bounds.y + bounds.h <= list.entries.y);
                     ensure!(list.summary.y == list.list.y && list.summary.x == list.detail.x);
                     ensure!(list.summary.w == list.detail.w && list.summary.h <= 5);
                     ensure!(list.summary.y + list.summary.h == list.detail.y);
-                    ensure!(list.detail.y + list.detail.h == list.footer.y);
+                    ensure!(list.detail.y + list.detail.h == area.h);
                     if !list.compact {
+                        let minimum = if i18n::locale() == Locale::English { 27 } else { 24 };
+                        ensure!(list.list.w == (area.w / 5).max(minimum));
                         ensure!(list.list.x + list.list.w < list.summary.x);
                     }
-                    ensure!(list.footer.y + list.footer.h == area.h - 1);
                 }
                 Ok(())
             })?
@@ -1921,27 +2032,11 @@ async fn capture_plugin_manager(
                 workspace.plugins.manager.search.clear();
                 workspace.sync(window, cx);
                 let area = workspace.plugin_manager_area();
-                let size = window.viewport_size();
-                let bounds = area.pixels(workspace.metrics);
-                for (total, start, extent, cell) in [
-                    (
-                        size.width,
-                        bounds.left(),
-                        bounds.size.width,
-                        workspace.metrics.cw,
-                    ),
-                    (
-                        size.height,
-                        bounds.top(),
-                        bounds.size.height,
-                        workspace.metrics.lh,
-                    ),
-                ] {
-                    let total = f32::from(total);
-                    let extent = f32::from(extent);
-                    ensure!((extent - total * 0.8).abs() <= cell * 0.5 + 0.01);
-                    ensure!((2. * f32::from(start) + extent - total).abs() <= cell + 0.01);
-                }
+                ensure!(workspace.docked_plugins());
+                ensure!(area == workspace.layout.visible_region(workspace.layout.pane_area()));
+                // The bottom border is drawn inside its grid row. All content ends above it.
+                let content_bottom = area.pixels(workspace.metrics).bottom() - px(workspace.metrics.lh);
+                ensure!(content_bottom <= workspace.footer_bounds().top());
                 if detail {
                     press(workspace, "enter", window, cx)?;
                     ensure!(workspace.plugins.manager.detail.is_some());
@@ -1980,15 +2075,8 @@ async fn capture_plugin_manager(
 }
 
 fn search(workspace: &mut Workspace) {
-    workspace.plugins.manager.prompt = Some(Input::new(
-        Prompt::Search {
-            original: "previous".into(),
-            selection: 0,
-            offset: 0,
-        },
-        "编辑器".into(),
-    ));
-    workspace.plugins.manager.live_search();
+    workspace.plugins.manager.search = "previous".into();
+    workspace.plugins.manager.prompt = Some(Input::new(Prompt::Search, "编辑器".into()));
 }
 
 #[test]

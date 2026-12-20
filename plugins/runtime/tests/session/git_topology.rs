@@ -143,33 +143,15 @@ fn expanded(layout: &Layout) -> Option<(&str, Option<&str>)> {
     }
 }
 
-/// Check the current row, up to three real following rows and the one fixed table heading.
-fn assert_expanded(panel: &Panel, current: &Row, next: &[Row]) {
-    assert_eq!(
-        expanded(&panel.layout),
-        Some((
-            "history-summary",
-            (!next.is_empty()).then_some("history-next")
-        ))
-    );
-    assert_eq!(
-        rows(panel, "history-summary").unwrap(),
-        std::slice::from_ref(current)
-    );
+/// Only the visible summary omits topology. The full retained list stays unchanged.
+fn assert_expanded(panel: &Panel, current: &Row) {
+    assert_eq!(expanded(&panel.layout), Some(("history-summary", None)));
+    let mut plain = current.clone();
+    plain.graph = None;
+    assert_eq!(rows(panel, "history-summary").unwrap(), vec![plain]);
     assert!(panel.panes.iter().any(|pane| pane.id == "history-summary"
         && matches!(&pane.content, Content::List { header, .. } if header.len() == 5)));
-    if !next.is_empty() {
-        assert!(next.len() <= 3);
-        assert_eq!(rows(panel, "history-next").unwrap(), next);
-        assert!(panel.panes.iter().any(|pane| pane.id == "history-next"
-            && matches!(&pane.content, Content::List { header, on_activate, .. }
-                if header.is_empty() && on_activate.as_deref() == Some("open-commit"))));
-    } else {
-        assert!(
-            rows(panel, "history-next").is_none(),
-            "root history must not invent another row"
-        );
-    }
+    assert!(rows(panel, "history-next").is_none());
     panel.validate().unwrap();
 }
 
@@ -179,7 +161,7 @@ fn has_detail(panel: &Panel, id: &str) -> bool {
         && panel.panes.iter().any(|pane| pane.id == "files")
 }
 
-/// Details retain adjacent topology rows; implicit boundary paging stays anchored if its ref moves.
+/// Opening a detail leaves paging to the list, anchored even if its ref moves.
 #[test]
 #[ignore = "requires matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
 fn installed_git_topology_survives_detail_and_anchored_pagination() {
@@ -286,7 +268,7 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
     let detail = panel(&session, &key, |panel| has_detail(panel, &merge));
     eprintln!("git-topology: detail ready");
     let detail_panel = detail.surfaces[&key].frame.panel.as_ref().unwrap();
-    assert_expanded(detail_panel, &first_rows[0], &first_rows[1..4]);
+    assert_expanded(detail_panel, &first_rows[0]);
 
     // The next sibling in topo order is not this leaf's actual parent used for the diff.
     assert!([left.as_str(), right.as_str()].contains(&first_rows[1].id.as_str()));
@@ -300,36 +282,12 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
         tip
     );
     assert_ne!(first_rows[2].id, tip);
-    action(
-        &session,
-        &key,
-        "history-next",
-        "open-commit",
-        json!({"id":first_rows[1].id}),
-    );
-    let sibling = panel(&session, &key, |panel| has_detail(panel, &first_rows[1].id));
-    assert_expanded(
-        sibling.surfaces[&key].frame.panel.as_ref().unwrap(),
-        &first_rows[1],
-        &first_rows[2..5],
-    );
-    // Activate the second and then third footer items by their real published row identity.
-    for index in [3, 6] {
-        action(
-            &session,
-            &key,
-            "history-next",
-            "open-commit",
-            json!({"id":first_rows[index].id}),
-        );
-        let moved = panel(&session, &key, |panel| {
-            has_detail(panel, &first_rows[index].id)
-        });
-        assert_expanded(
-            moved.surfaces[&key].frame.panel.as_ref().unwrap(),
-            &first_rows[index],
-            &first_rows[index + 1..index + 4],
-        );
+    for index in [1, 3, 6] {
+        action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
+        panel(&session, &key, |panel| panel.focus.as_deref() == Some("history"));
+        action(&session, &key, "history", "open-commit", json!({"id":first_rows[index].id}));
+        let moved = panel(&session, &key, |panel| has_detail(panel, &first_rows[index].id));
+        assert_expanded(moved.surfaces[&key].frame.panel.as_ref().unwrap(), &first_rows[index]);
     }
     action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
     let restored = panel(&session, &key, |panel| {
@@ -346,7 +304,7 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
             && matches!(&pane.content, Content::List { selected: Some(id), .. } if id == &first_rows[6].id)
     }));
 
-    // Two neighbors remain loaded at index 97, so expansion must fetch the third against the old tip.
+    // Moving the ref must not change the existing list or its next-page anchor.
     let newer = commit(
         &project.root,
         &tree,
@@ -367,43 +325,15 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
         "open-commit",
         json!({"id":first_rows[97].id}),
     );
-    let boundary_revision = std::cell::Cell::new(0);
-    let boundary = panel(&session, &key, |panel| {
-        if boundary_revision.replace(panel.revision) != panel.revision {
-            eprintln!(
-                "git-topology: boundary revision={} focus={:?} history={} summary={:?} next={:?} notice={:?}",
-                panel.revision,
-                panel.focus,
-                rows(panel, "history").map_or(0, |rows| rows.len()),
-                rows(panel, "history-summary")
-                    .and_then(|rows| rows.first().map(|row| row.id.clone())),
-                rows(panel, "history-next")
-                    .and_then(|rows| rows.first().map(|row| row.id.clone())),
-                panel.notice
-            );
-        }
-        has_detail(panel, &first_rows[97].id)
-            && rows(panel, "history-next").is_some_and(|rows| {
-                rows.iter()
-                    .map(|row| row.id.as_str())
-                    .eq(expected_ids[98..101].iter().copied())
-            })
-    });
+    let boundary = panel(&session, &key, |panel| has_detail(panel, &first_rows[97].id));
     let boundary_panel = boundary.surfaces[&key].frame.panel.as_ref().unwrap();
-    assert_eq!(
-        rows(boundary_panel, "history-summary").unwrap(),
-        &first_rows[97..98]
-    );
-    assert_eq!(
-        boundary_panel.focus.as_deref(),
-        Some("files"),
-        "paging must not steal detail focus"
-    );
-    assert_eq!(
-        expanded(&boundary_panel.layout),
-        Some(("history-summary", Some("history-next")))
-    );
+    assert_expanded(boundary_panel, &first_rows[97]);
+    assert_eq!(rows(boundary_panel, "history").unwrap().len(), 100);
+    assert_eq!(boundary_panel.focus.as_deref(), Some("files"));
     action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
+    panel(&session, &key, |panel| panel.focus.as_deref() == Some("history"));
+    action(&session, &key, "history", "history-reach-end",
+        json!({"loaded":100, "last_id":first_rows[99].id}));
     let complete = panel(&session, &key, |panel| {
         panel.focus.as_deref() == Some("history")
             && rows(panel, "history").is_some_and(|rows| rows.len() == 108)
@@ -411,7 +341,7 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
     eprintln!("git-topology: second page ready");
     let complete_panel = complete.surfaces[&key].frame.panel.as_ref().unwrap();
     let complete_rows = rows(complete_panel, "history").unwrap();
-    assert_expanded(boundary_panel, &complete_rows[97], &complete_rows[98..101]);
+    assert!(complete_rows.iter().map(|row| row.id.as_str()).eq(expected_ids.iter().copied()));
     assert_eq!(
         serde_json::to_value(&complete_rows[..100]).unwrap(),
         first_wire
@@ -445,7 +375,7 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
         && matches!(&pane.content, Content::List { selected: Some(id), .. } if id == &first_rows[97].id)));
     complete_panel.validate().unwrap();
 
-    // The actual tail progressively shows two, one, then no following commits without filler rows.
+    // The same geometry applies near the end and at the root.
     for index in 105..108 {
         let id = &complete_rows[index].id;
         action(&session, &key, "history", "open-commit", json!({"id":id}));
@@ -453,7 +383,6 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
         assert_expanded(
             last.surfaces[&key].frame.panel.as_ref().unwrap(),
             &complete_rows[index],
-            &complete_rows[index + 1..],
         );
         action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
         panel(&session, &key, |panel| {

@@ -50,7 +50,7 @@ pub(super) fn parse(value: &str) -> Option<Keystroke> {
         && mods.alt
         && stroke.key.len() == 1
         && stroke.key.as_bytes()[0].is_ascii_alphanumeric();
-    let reserved = matches!(stroke.key.as_str(), "f5" | "f6" | "f7")
+    let reserved = nanobug::shortcuts::global::function_key(&stroke.key, mods.shift).is_some()
         || cfg!(feature = "plugin-probe") && matches!(stroke.key.as_str(), "f8" | "f9")
         || ProjectShortcut::resolve(&stroke).is_some();
     (stroke.key_char.is_none() && (function || modifier_chord) && !reserved).then_some(stroke)
@@ -293,6 +293,57 @@ mod tests {
             "grants": [], "enabled": true, "shortcut_order": {"choose": order}
         }))
         .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires the native Windows renderer"]
+    fn native_manager_menu_plugin_command_captures_authorized_paths_only() -> anyhow::Result<()> {
+        use crate::grid::workspace::native_test;
+        use anyhow::{Context as _, ensure};
+        use nanobug::plugins::session::Options;
+        use nanobug_plugin_sdk::Permission;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = root.join("sample.txt");
+        std::fs::write(&path, "sample")?;
+        let options = Options::take(&mut vec!["--no-plugins".into()], &root)?;
+        native_test::run_async(root, options, |_| {}, async move |handle, app| {
+            let _temp = temp;
+            handle.update(app, |ws, w, cx| -> anyhow::Result<()> {
+                let project = ws.projects.active_mut();
+                project.focus_pane(Focus::Manager);
+                ensure!(project.manager.as_mut().unwrap().select_path(&path));
+                let mut record = plugin("Sample", "explorer", 1);
+                record.release.manifest.commands[0].context_menu = true;
+                let owner = Key {
+                    namespace: record.release.manifest.identity().namespace(),
+                    instance: Instance { project: project.plugin_scope, module: "main".into() },
+                };
+                let mut view = View {
+                    installed: Arc::new(vec![record.clone()]),
+                    ..View::default()
+                };
+                ws.plugins.view = Arc::new(view.clone());
+                ensure!(ws.plugin_context_commands().is_empty());
+                view.modules.insert(owner.clone(), State::Ready);
+                ws.plugins.view = Arc::new(view.clone());
+                ensure!(ws.plugin_context_commands()[0].argument.is_null());
+                record.grants.insert(Permission::ReadProject);
+                view.installed = Arc::new(vec![record]);
+                ws.plugins.view = Arc::new(view);
+                ws.open_manager_menu(None, w, cx);
+                ws.projects.active_mut().manager.as_mut().unwrap().key("home", None);
+                let menu = ws.vim_menu.as_mut().context("Explorer menu")?;
+                menu.menu.move_selection(isize::MAX);
+                let command = menu.selected_command().context("plugin action")?;
+                ensure!(command.key == owner && command.id == "choose");
+                let context = &command.argument["context"];
+                ensure!(context["source"] == "explorer" && context["single_file"] == true);
+                ensure!(context["paths"] == json!([path.to_string_lossy().replace('\\', "/")]));
+                Ok(())
+            })?
+        })
     }
 
     #[test]

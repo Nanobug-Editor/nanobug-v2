@@ -117,13 +117,15 @@ impl Engine {
                         release: Arc::clone(release),
                     })
                 });
-            providers.insert(key.clone(), provider);
+            providers.insert(key.clone(), provider.clone());
             let settings = self.config.settings_revision(project.id);
             for document in project.document.iter().chain(&project.open_documents) {
                 let Some(path) = document.path.as_ref() else {
                     continue;
                 };
-                if document.text.len() > super::MAX_DOC || !module.accepts_document(Some(path)) {
+                if document.text.len() > super::MAX_DOC || !module.accepts_document(Some(path))
+                    || !provider.accepts_view(crate::view::ViewContext::Editor, path)
+                {
                     continue;
                 }
                 let id = (key.clone(), document.opening);

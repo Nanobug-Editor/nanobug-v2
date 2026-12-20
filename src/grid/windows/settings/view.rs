@@ -3,7 +3,7 @@
 use crate::ui::components::grid_view::GridView;
 
 use super::*;
-use crate::ui::components::grid_dialog::GridDialog;
+use crate::grid::render::PANE_COLUMN_GAP;
 use crate::ui::components::grid_window::GridWindow;
 use crate::{
     grid::render::{Frame, GridLayer, LabelStyle, Metrics, OutlineStyle, Rect},
@@ -19,71 +19,124 @@ use gpui::{App, Pixels, Point};
 use nanobug::vim::HighlightStyle;
 use nanobug_plugin_sdk::language::SyntaxKind;
 
+#[derive(Default)]
 pub(super) struct Layout {
+    pub(super) form: Rect,
     pub(super) tree: Rect,
     pub(super) body: Rect,
     pub(super) buttons: Vec<ButtonSlot<Button>>,
 }
 
+const MIN_TREE_WIDTH: usize = 10;
+// The longest localized button, including its brackets and the form's margins.
+const MIN_FORM_WIDTH: usize = 21;
+
 /// Very small or unmeasured surfaces cannot fit both columns and the fixed action bar.
 fn fits_form(area: Rect) -> bool {
-    area.w >= 32 && area.h >= 9
+    area.w >= MIN_TREE_WIDTH + PANE_COLUMN_GAP + MIN_FORM_WIDTH && area.h >= 9
 }
 
-/// Reserve a second button row on narrow grids while keeping the final action at bottom right.
-fn footer_rows(width: usize) -> usize {
-    if width < 68 { 5 } else { 4 }
+/// The preferred column count survives temporary reductions in window size.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Split {
+    preferred: Option<usize>,
 }
 
-pub(super) fn pane_bounds(area: Rect) -> (Rect, Rect) {
-    if !fits_form(area) {
-        let empty = Rect {
-            x: area.x,
-            y: area.y,
-            w: 0,
-            h: 0,
-        };
-        return (empty, empty);
+impl Split {
+    fn width(self, area: Rect) -> usize {
+        self.preferred
+            .unwrap_or_else(|| (area.w * 30 / 100).min(40))
+            .clamp(MIN_TREE_WIDTH, area.w - PANE_COLUMN_GAP - MIN_FORM_WIDTH)
     }
-    let split = (area.w * 30 / 100).max(12).min(area.w.saturating_sub(10));
-    let top = 1;
-    let body_top = if area.h >= 13 { 4 } else { 2 };
-    let bottom = area.h.saturating_sub(footer_rows(area.w));
-    (
-        Rect {
-            x: area.x + 1,
-            y: area.y + top,
-            w: split.saturating_sub(1),
-            h: bottom.saturating_sub(top),
-        },
-        Rect {
-            x: area.x + split + 1,
-            y: area.y + body_top,
-            w: area.w.saturating_sub(split + 3),
-            h: bottom.saturating_sub(body_top),
-        },
-    )
-}
 
-impl Layout {
-    pub(super) fn new(area: Rect, spacing: &TextSpacing) -> Self {
-        let (tree, body) = pane_bounds(area);
-        let bottom = area.h.saturating_sub(2);
-        let buttons = if fits_form(area) {
-            buttons().trailing(
-                1..area.w.saturating_sub(2),
-                area.h.saturating_sub(footer_rows(area.w))..bottom,
-                1,
-                spacing,
-            )
-        } else {
-            Vec::new()
+    fn windows(self, area: Rect) -> (GridWindow, GridWindow) {
+        if !fits_form(area) {
+            return (
+                GridWindow::new(area, 0, 0),
+                GridWindow::new(Rect::default(), 0, 0),
+            );
+        }
+        let width = self.width(area);
+        let offset = width + PANE_COLUMN_GAP;
+        let form = Rect {
+            x: area.x + offset,
+            w: area.w - offset,
+            ..area
         };
-        Self {
-            tree,
+        // Keep a status row above the five translated actions.
+        let actions = match form.w {
+            0..=23 => 5,
+            24..=35 => 3,
+            36..=67 => 2,
+            _ => 1,
+        };
+        (
+            GridWindow::new(Rect { w: width, ..area }, 0, 0),
+            GridWindow::new(form, 0, actions + 1),
+        )
+    }
+
+    pub(super) fn pane_bounds(self, area: Rect) -> (Rect, Rect) {
+        if !fits_form(area) {
+            return (Rect::default(), Rect::default());
+        }
+        let (tree, form) = self.windows(area);
+        (tree.body(), form.body())
+    }
+
+    pub(super) fn layout(self, area: Rect, spacing: &TextSpacing) -> Layout {
+        if !fits_form(area) {
+            return Layout::default();
+        }
+        let (tree, form) = self.windows(area);
+        let body = form.body();
+        let form = form.bounds();
+        let buttons = buttons().trailing(
+            1..form.w - 2,
+            body.h + 2..form.h - 1,
+            1,
+            spacing,
+        );
+        Layout {
+            form,
+            tree: tree.body(),
             body,
             buttons,
         }
+    }
+}
+
+impl Settings {
+    pub(in crate::grid) fn preferred_tree_width(&self) -> Option<usize> {
+        self.split.preferred
+    }
+
+    pub(in crate::grid) fn restore_tree_width(&mut self, width: Option<usize>) {
+        self.split.preferred = width;
+    }
+
+    pub(in crate::grid) fn divider(&self, area: Rect) -> Option<Rect> {
+        fits_form(area).then(|| Rect {
+            x: area.x + self.split.width(area),
+            w: PANE_COLUMN_GAP,
+            ..area
+        })
+    }
+
+    pub(in crate::grid) fn move_divider(&mut self, area: Rect, column: usize) -> bool {
+        if !fits_form(area) {
+            return false;
+        }
+        let requested = Split {
+            preferred: Some(column.saturating_sub(area.x)),
+        };
+        let width = requested.width(area);
+        if width == self.split.width(area) {
+            return false;
+        }
+        self.split.preferred = Some(width);
+        self.reveal = true;
+        true
     }
 }
 
@@ -145,21 +198,50 @@ mod tests {
     }
 
     #[test]
-    fn every_footer_slot_is_within_the_dialog_at_small_measured_and_unmeasured_sizes() {
+    fn split_clamps_for_narrow_windows_and_restores_the_preferred_width() {
+        let split = Split { preferred: Some(55) };
+        let spacing = spacing();
+        let area = Rect { x: 2, y: 1, w: 120, h: 9 };
+        for (width, tree_width) in [(120, 55), (32, 10), (65, 43), (120, 55)] {
+            let area = Rect { w: width, ..area };
+            let layout = split.layout(area, &spacing);
+            assert_eq!(layout.tree.w + 2, tree_width);
+            assert_eq!(layout.buttons.len(), BUTTONS.len());
+            assert!(layout.buttons.iter().all(|slot| !slot.columns.is_empty()));
+            assert!(layout.body.h > 0);
+        }
+        let tiny = split.layout(Rect { w: 31, ..area }, &spacing);
+        assert!(tiny.buttons.is_empty() && tiny.tree.w == 0 && tiny.body.w == 0);
+    }
+
+    #[test]
+    fn footer_slots_stay_inside_the_form_beside_the_full_height_tree() {
         let spacing = spacing();
         for w in 0..82 {
             for h in 0..24 {
                 let area = Rect { x: 19, y: 8, w, h };
-                let layout = Layout::new(area, &spacing);
+                let split = Split::default();
+                let layout = split.layout(area, &spacing);
+                let (tree, form) = split.windows(area);
+                if fits_form(area) {
+                    assert_eq!(
+                        tree.bounds().x + tree.bounds().w + PANE_COLUMN_GAP,
+                        form.bounds().x
+                    );
+                    assert_eq!(layout.tree.h, h - 2);
+                    assert_eq!(form.bounds().x + form.bounds().w, area.x + w);
+                    assert!(layout.body.h > 0);
+                }
                 for button in &layout.buttons {
                     let slot = Rect {
-                        x: area.x + button.columns.start,
+                        x: form.bounds().x + button.columns.start,
                         y: area.y + button.row,
                         w: button.columns.len(),
                         h: 1,
                     };
                     assert!(area.contains(slot.x, slot.y) && slot.x + slot.w <= area.x + area.w);
-                    assert!(slot.y >= layout.tree.y + layout.tree.h);
+                    assert!(slot.y >= layout.body.y + layout.body.h);
+                    assert!(form.footer().contains(slot.x, slot.y));
                 }
             }
         }
@@ -180,16 +262,6 @@ pub(super) enum BodyRow {
 }
 
 impl Settings {
-    /// Leave a narrow rim of the editor visible, expanding toward the edges on smaller grids.
-    pub(in crate::grid) fn area(viewport: Rect) -> Rect {
-        let mx = if viewport.w >= 76 { viewport.w / 18 } else { 0 };
-        let my = if viewport.h >= 20 { viewport.h / 15 } else { 0 };
-        GridDialog::new(viewport).centered(
-            viewport.w.saturating_sub(2 * mx),
-            viewport.h.saturating_sub(2 * my),
-        )
-    }
-
     /// Logical form rows stay fixed while a selector covers part of their viewport.
     pub(super) fn body_rows(&self) -> Vec<BodyRow> {
         let form = &self.forms[self.page];
@@ -249,7 +321,7 @@ impl Settings {
 
     /// The code field uses all remaining form space; source length never moves its border.
     pub(in crate::grid) fn code_window(&self, area: Rect) -> Option<(usize, GridWindow)> {
-        self.code_layout(pane_bounds(area).1)
+        self.code_layout(self.split.pane_bounds(area).1)
     }
 
     fn code_layout(&self, body: Rect) -> Option<(usize, GridWindow)> {
@@ -281,76 +353,91 @@ impl Settings {
     }
 
     pub(in crate::grid) fn set_appearance(&self, metrics: Metrics, cx: &mut App) {
-        for panel in &self.panels {
+        for panel in self.panels.iter().chain([&self.form_chrome]) {
             panel.update(cx, |panel, cx| panel.set_appearance(metrics, cx));
         }
     }
 
+    pub(in crate::grid) fn hints(&self) -> &'static str {
+        i18n::text(match &self.editor {
+            Some(Editor::List { .. })
+                if matches!(self.field().map(|f| &f.kind), Some(Kind::Multi(_))) =>
+            {
+                "settings.hint_multi"
+            }
+            Some(Editor::List { .. }) => "settings.hint_select",
+            Some(Editor::Input { .. }) => "settings.hint_text",
+            Some(Editor::Code { .. }) => "settings.hint_code",
+            None if self.executable_field().is_some() => "settings.hint_executable",
+            None => "settings.hint",
+        })
+    }
+
     /// Draw fixed chrome separately from the cropped, translated rows to keep text off the border.
-    pub(in crate::grid) fn refresh(&self, area: Rect, spacing: &TextSpacing, cx: &mut App) {
-        let layout = Layout::new(area, spacing);
-        let mut chrome = Frame::grid_window(
-            GridWindow::new(area, 0, 0),
-            ThemeComponent::Editor,
-            !self.code_focused(),
+    pub(in crate::grid) fn refresh(
+        &self,
+        area: Rect,
+        spacing: &TextSpacing,
+        metrics: Metrics,
+        cx: &mut App,
+    ) {
+        let layout = self.split.layout(area, spacing);
+        let (tree_window, form_window) = self.split.windows(area);
+        let mut categories = Frame::grid_window(
+            tree_window,
+            ThemeComponent::Explorer,
+            self.pane == Pane::Tree,
             |frame, columns, ink| {
                 Some(frame.label(0, columns, i18n::text("settings.title"), ink, spacing))
             },
         );
-        chrome.hide_theme_background();
+        categories.align_pane_bottom(metrics);
+        categories.hide_theme_background();
         if !fits_form(area) {
-            if area.h > 2 {
-                chrome.label(
-                    1,
-                    1..area.w.saturating_sub(1),
-                    i18n::text("settings.enlarge"),
-                    MUTED,
-                    spacing,
-                );
+            if area.h > 2 && area.w > 2 {
+                categories.label(1, 1..area.w - 1, i18n::text("settings.enlarge"), MUTED, spacing);
             }
-            self.panels[0].update(cx, |panel, cx| panel.set(chrome, cx));
+            self.panels[0].update(cx, |panel, cx| panel.set(categories, cx));
             return;
         }
-        let split = layout.tree.w + 1;
-        for y in 1..area.h.saturating_sub(footer_rows(area.w)) {
-            chrome.vertical_rule(split, y, MUTED);
-        }
-        let left = layout.body.x - area.x + 1;
-        let right = area.w.saturating_sub(2);
-        let page = &self.forms[self.page].page;
-        if area.h >= 13 {
-            chrome.label(1, left..right, &page.path.join(" / "), MUTED, spacing);
-            let title = page.path.last().map(String::as_str).unwrap_or("");
-            let end = chrome.label(3, left..right, title, ACCENT, spacing);
-            chrome.text(
-                end + 1,
-                3,
-                &"─".repeat(right.saturating_sub(end + 1)),
-                MUTED,
-                right.saturating_sub(end + 1),
-            );
-        }
-        let status_row = area.h.saturating_sub(footer_rows(area.w));
-        chrome.text(
-            1,
-            status_row,
-            &"─".repeat(area.w.saturating_sub(2)),
-            MUTED,
-            area.w.saturating_sub(2),
+        let area = form_window.bounds();
+        let path = &self.forms[self.page].page.path;
+        let title = path.join(" / ");
+        let mut chrome = Frame::grid_window(
+            form_window,
+            ThemeComponent::Editor,
+            self.pane == Pane::Form && !self.code_focused(),
+            |frame, columns, ink| {
+                let label = if spacing.columns(&title) > columns.len() {
+                    path.last().map_or(title.as_str(), String::as_str)
+                } else {
+                    &title
+                };
+                Some(frame.label(0, columns, label, ink, spacing))
+            },
         );
+        chrome.align_pane_bottom(metrics);
+        chrome.hide_theme_background();
+        let right = area.w.saturating_sub(2);
+        let status_row = form_window.footer().y - area.y;
+        if self.error.is_empty() && !self.notice.is_empty() {
+            chrome.label(status_row, 2..right, &self.notice, ACCENT, spacing);
+        } else if !self.error.is_empty() && !self.accepts_text() {
+            chrome.label(status_row, 2..right, &self.error, ERROR_TEXT, spacing);
+        }
         let edit = self.editing_value().and_then(Result::ok);
-        let controls=self.publish_controls(edit.as_ref(), layout.body.h);
-        let pending=controls.pending;
+        let controls = self.publish_controls(edit.as_ref(), layout.body.h);
+        let pending = controls.pending;
         let earliest = layout
             .buttons
             .iter()
-            .filter(|b| b.row == area.h.saturating_sub(3))
+            .filter(|b| b.row == area.h.saturating_sub(2))
             .map(|b| b.columns.start)
             .min()
             .unwrap_or(right);
         if pending > 0 {
             chrome.label(
-                area.h.saturating_sub(3),
+                area.h.saturating_sub(2),
                 2..earliest.saturating_sub(1),
                 &i18n::format("settings.pending", &[("count", &pending)]),
                 GOLD,
@@ -369,47 +456,10 @@ impl Settings {
                 spacing,
             );
         }
-        let hint = match &self.editor {
-            Some(Editor::List { .. })
-                if matches!(self.field().map(|f| &f.kind), Some(Kind::Multi(_))) =>
-            {
-                "settings.hint_multi"
-            }
-            Some(Editor::List { .. }) => "settings.hint_select",
-            Some(Editor::Input { .. }) => "settings.hint_text",
-            Some(Editor::Code { .. }) => "settings.hint_code",
-            None if self.executable_field().is_some() => "settings.hint_executable",
-            None => "settings.hint",
-        };
-        if self.error.is_empty() && !self.notice.is_empty() {
-            chrome.label(
-                area.h.saturating_sub(2),
-                2..right,
-                &self.notice,
-                ACCENT,
-                spacing,
-            );
-        } else if self.error.is_empty() || self.accepts_text() {
-            chrome.styled_label(
-                area.h.saturating_sub(2),
-                2..right,
-                i18n::text(hint),
-                MUTED,
-                spacing,
-                LabelStyle::Dimmed,
-            );
-        } else {
-            chrome.label(
-                area.h.saturating_sub(2),
-                2..right,
-                &self.error,
-                ERROR_TEXT,
-                spacing,
-            );
-        }
         let tree = self.tree_frame(layout.tree, spacing);
         let body = self.form_frame(layout.body, spacing, edit.as_ref(), &controls.dirty);
-        for (panel, frame) in self.panels.iter().zip([chrome, tree, body]) {
+        self.form_chrome.update(cx, |panel, cx| panel.set(chrome, cx));
+        for (panel, frame) in self.panels.iter().zip([categories, tree, body]) {
             panel.update(cx, |panel, cx| panel.set(frame, cx));
         }
         self.refresh_selector(layout.body, spacing, cx);
@@ -676,13 +726,14 @@ impl Settings {
     }
 
     pub(in crate::grid) fn layers(&self, area: Rect, metrics: Metrics) -> Vec<GridLayer> {
-        let (tree, body) = pane_bounds(area);
+        let (tree, body) = self.split.pane_bounds(area);
         if area.w == 0 || area.h == 0 {
             return vec![];
         }
+        let (categories, form) = self.split.windows(area);
         let chrome = GridLayer {
             panel: self.panels[0].clone(),
-            bounds: area.pixels(metrics),
+            bounds: categories.bounds().pixels(metrics),
             clip: None,
         };
         if !fits_form(area) {
@@ -690,6 +741,11 @@ impl Settings {
         }
         let mut layers = vec![
             chrome,
+            GridLayer {
+                panel: self.form_chrome.clone(),
+                bounds: form.bounds().pixels(metrics),
+                clip: None,
+            },
             GridLayer::scrolled(
                 &self.panels[1],
                 tree,

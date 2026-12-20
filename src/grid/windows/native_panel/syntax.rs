@@ -8,6 +8,7 @@ use std::{path::PathBuf, sync::Arc};
 /// Small per-pane identity lets the workspace avoid copying unchanged preview text each frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::grid) struct NativeSyntaxStamp {
+    pub(in crate::grid) context: ViewContext,
     pub(in crate::grid) pane: String,
     pub(in crate::grid) path: PathBuf,
     pub(in crate::grid) version: (u64, u64),
@@ -26,9 +27,14 @@ impl NativePanel {
             .filter_map(|pane| {
                 let path = syntax_path(&self.frame, &pane.id)?;
                 let editor = self.panes.get(&pane.id)?.editor.as_ref()?;
+                let policy = editor.view_policy();
+                if !policy.allows(nanobug::view::ViewCapability::SyntaxHighlight) {
+                    return None;
+                }
                 let doc = &editor.vim().doc;
                 // Identity/length are cheap; the scheduler rejects oversized sources before copying.
                 Some(NativeSyntaxStamp {
+                    context: policy.0,
                     pane: pane.id.clone(),
                     path: path.into(),
                     version: (doc.opening, doc.revision),

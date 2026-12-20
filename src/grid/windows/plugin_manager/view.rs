@@ -181,7 +181,7 @@ impl ManagerView<'_> {
             return (String::new(), String::new());
         };
         let label = match &input.kind {
-            Prompt::Search { .. } => "/ ",
+            Prompt::Search => "/ ",
             Prompt::Development => i18n::text("plugin_manager.prompt_build"),
             Prompt::DevSource { .. } => i18n::text("plugin_manager.prompt_cargo"),
             Prompt::Rule { .. } => i18n::text("plugin_manager.prompt_rule"),
@@ -210,6 +210,16 @@ impl ManagerView<'_> {
     /// Compose the manager's content and frame decorations within `area`.
     pub(in crate::grid) fn manager_frame(&self, area: Rect) -> (Frame, Option<(Rect, Frame)>) {
         let manager = &self.manager;
+        if self.uses_plugin_list_layout() {
+            let mut frame = Frame::new(area.w, area.h);
+            let layout = self.plugin_list_layout(area);
+            let body = self.draw_plugin_list(&mut frame, &layout);
+            return (
+                frame,
+                (!(layout.compact && (manager.detail.is_some() || self.reading_review())))
+                    .then_some((layout.entries, body)),
+            );
+        }
         let manifest = rows::manifest(&self.data);
         let title = if let Some(title) = &self.presentation.title {
             title.clone()
@@ -224,37 +234,19 @@ impl ManagerView<'_> {
         } else if let Some(preview) = self.comparison_preview() {
             i18n::text(preview.source.title()).into()
         } else {
-            if self.uses_plugin_list_layout() {
-                i18n::text("plugin_manager.title").into()
-            } else {
-                manifest.map_or_else(
-                    || i18n::text("plugin_manager.title").into(),
-                    |manifest| {
-                        i18n::format(
-                            "plugin_manager.details",
-                            &[("name", &manifest.display(i18n::locale().tag()).0)],
-                        )
-                    },
-                )
-            }
+            manifest.map_or_else(
+                || i18n::text("plugin_manager.title").into(),
+                |manifest| {
+                    i18n::format(
+                        "plugin_manager.details",
+                        &[("name", &manifest.display(i18n::locale().tag()).0)],
+                    )
+                },
+            )
         };
-        let list = self
-            .uses_plugin_list_layout()
-            .then(|| self.plugin_list_layout(area));
-        let outer_active = list
-            .as_ref()
-            .is_none_or(|layout| layout.list.w < 2 || layout.list.h < 2);
-        let mut frame = Frame::with_title(area, outer_active, false, |frame, columns, ink| {
+        let mut frame = Frame::with_title(area, true, false, |frame, columns, ink| {
             frame.label(0, columns, &title, ink, self.spacing)
         });
-        if let Some(layout) = list {
-            let body = self.draw_plugin_list(&mut frame, &layout);
-            return (
-                frame,
-                (!(layout.compact && (manager.detail.is_some() || self.reading_review())))
-                    .then_some((layout.entries, body)),
-            );
-        }
         let right = area.w.saturating_sub(2);
         let document_list = self.presentation.document_hint.is_some();
         if manager.help {
@@ -605,16 +597,11 @@ impl ManagerView<'_> {
         let layout = self
             .uses_plugin_list_layout()
             .then(|| self.plugin_list_layout(area));
-        if let Some(input) = &manager.prompt {
+        if manager.prompt.is_some() {
             let (column, row, units, visible) = if let Some(layout) = &layout {
-                let slot = layout.prompt(&input.kind, self.spacing).input;
-                let units = self.plugin_list_prompt(slot.len()).caret;
-                (
-                    slot.start,
-                    layout.footer.y,
-                    units,
-                    layout.footer.h > 0 && !slot.is_empty(),
-                )
+                let text = layout.filter.text_area();
+                let units = self.plugin_list_prompt(&layout.filter).caret;
+                (text.x, text.y, units, text.h > 0 && text.w > 0)
             } else {
                 let (label, text) =
                     self.plugin_prompt_text(area.w.saturating_sub(SEARCH_BUTTONS + 5));

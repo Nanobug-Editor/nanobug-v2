@@ -207,7 +207,19 @@ mod tests {
                         press(workspace, key, window, cx)?;
                     }
                     ensure!(workspace.help.is_open());
+                    let count = |ws: &Workspace| ws.help.list.as_ref().unwrap().len();
+                    let vim_count = count(workspace);
+                    press(workspace, "ctrl-l", window, cx)?;
+                    let editor_count = count(workspace);
+                    press(workspace, "ctrl-l", window, cx)?;
+                    ensure!(vim_count > editor_count && count(workspace) != editor_count);
+                    press(workspace, "ctrl-h", window, cx)?;
+                    ensure!(count(workspace) == editor_count);
+                    press(workspace, "ctrl-h", window, cx)?;
+                    ensure!(count(workspace) == vim_count);
                     press(workspace, "escape", window, cx)?;
+                    ensure!(workspace.help.is_open());
+                    press(workspace, "q", window, cx)?;
                     press(workspace, "w", window, cx)?;
                     ensure!(workspace.projects.active().editor.vim().doc.cursor > 0);
                     for key in ["ctrl-w", "z", "z"] {

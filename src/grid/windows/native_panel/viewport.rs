@@ -47,7 +47,22 @@ impl NativePanel {
             }
             return;
         }
-        for pane in &self.frame.panes {
+        let mut paired_focus = false;
+        for (index, pane) in self.frame.panes.iter().enumerate() {
+            if let Some([(first, a), (second, b)]) = self.comparison_pair(&pane.content) {
+                if index == first {
+                    let first = pane.id.as_str();
+                    let second = self.frame.panes[second].id.as_str();
+                    paired_focus |= self.focus == first || self.focus == second;
+                    let pair = if self.focus == second {
+                        [(second, b), (first, a)]
+                    } else {
+                        [(first, a), (second, b)]
+                    };
+                    advance_pair(&mut self.panes, pair, &self.focus, spacing, [input, horizontal], now);
+                }
+                continue;
+            }
             let Some(area) = self.editor_area(&pane.id) else {
                 continue;
             };
@@ -56,33 +71,9 @@ impl NativePanel {
                 continue;
             };
             let active = pane.id == self.focus;
-            // A transferred caret can be offscreen on either axis, even when the
-            // frame advances without a movement key or a wheel event.
-            let reveal = std::mem::take(&mut state.reveal_pending);
-            let input = if reveal {
-                ScrollInput::Reveal
-            } else if active {
-                input
-            } else {
-                ScrollInput::Advance
-            };
+            let inputs = state.scroll_inputs(active, [input, horizontal]);
             if let Some(editor) = &mut state.editor {
-                editor.track_view(
-                    area,
-                    active,
-                    spacing,
-                    [
-                        input,
-                        if reveal {
-                            ScrollInput::Reveal
-                        } else if active {
-                            horizontal
-                        } else {
-                            ScrollInput::Advance
-                        },
-                    ],
-                    now,
-                );
+                editor.track_view(area, active, spacing, inputs, now);
             } else if let Content::List { rows, .. } = &pane.content {
                 let rows = state.visible_rows(rows);
                 let selected = state.selected_index(rows);
@@ -90,7 +81,7 @@ impl NativePanel {
                     state
                         .scroll
                         .y_mut()
-                        .track_rows(input, selected, body.h, rows.len(), now);
+                        .track_rows(inputs[0], selected, body.h, rows.len(), now);
                 if next != selected {
                     state.selected = next
                         .and_then(|index| rows.get(index))
@@ -98,11 +89,34 @@ impl NativePanel {
                 }
             }
         }
-        self.synchronize_scroll(spacing, now);
+        if !paired_focus {
+            self.synchronize_scroll(spacing, now);
+        }
     }
 
-    /// Share one complete vertical animation while preserving each pane's horizontal position.
-    pub(super) fn synchronize_scroll(&mut self, spacing: &TextSpacing, now: f64) {
+    /// A two-source comparison has one shared column range. Three-way merges keep independent columns.
+    fn comparison_pair(&self, content: &Content) -> Option<[(usize, Rect); 2]> {
+        let Content::Text { document } = content else { return None };
+        let group = document.presentation.scroll_group.as_deref()?;
+        let mut ids = self.frame.panes.iter().enumerate().filter_map(|(index, pane)| {
+            matches!(&pane.content, Content::Text { document }
+                if document.presentation.scroll_group.as_deref() == Some(group)).then_some(index)
+        });
+        let (first, second) = (ids.next()?, ids.next()?);
+        if ids.next().is_some() {
+            return None;
+        }
+        let text = |index: usize| {
+            let id = &self.frame.panes[index].id;
+            let editor = self.panes.get(id)?.editor.as_ref()?;
+            let area = editor.text_area(self.editor_area(id)?);
+            (editor.has_comparison_view() && area.w > 0 && area.h > 0).then_some(area)
+        };
+        Some([(first, text(first)?), (second, text(second)?)])
+    }
+
+    /// Remaining groups share only the vertical animation.
+    fn synchronize_scroll(&mut self, spacing: &TextSpacing, now: f64) {
         let group = self
             .frame
             .panes
@@ -141,6 +155,23 @@ impl NativePanel {
                 editor.track_view(area, false, spacing, [ScrollInput::Advance; 2], now);
             }
         }
+    }
+
+    /// Deliver raw pixel deltas to the preview provider, bypassing text row quantization.
+    pub(in crate::grid) fn wheel_surface(
+        &mut self, position: Point<Pixels>, metrics: Metrics, delta: [f32; 2],
+    ) -> bool {
+        if self.menu_open() || self.context_open() { return false; }
+        let (x, y) = metrics.cell(position);
+        let Some(id) = self.pane_at(x, y) else { return false };
+        let Some(area) = self.content_area(&id) else { return false };
+        let Some(surface) = self.panes.get_mut(&id).and_then(|state| state.surface.as_mut()) else {
+            return false;
+        };
+        if area.contains(x, y) {
+            surface.wheel(delta);
+        }
+        true
     }
 
     /// Wheel input addresses the hovered component without changing its keyboard focus.
@@ -182,7 +213,7 @@ impl NativePanel {
         }
     }
 
-    /// Accumulate horizontal wheel pixels on the hovered native editor, independently per side.
+    /// Keep fractional wheel pixels on one stable editor when the pointer crosses the divider.
     pub(in crate::grid) fn wheel_columns_at(
         &mut self,
         position: Point<Pixels>,
@@ -194,8 +225,11 @@ impl NativePanel {
             return 0;
         }
         let (x, y) = metrics.cell(position);
-        self.pane_at(x, y)
-            .and_then(|id| self.panes.get_mut(&id))
+        let Some(id) = self.pane_at(x, y) else { return 0 };
+        let owner = self.frame.panes.iter().find(|pane| pane.id == id)
+            .and_then(|pane| self.comparison_pair(&pane.content))
+            .map_or(&id, |pair| &self.frame.panes[pair[0].0].id);
+        self.panes.get_mut(owner)
             .and_then(|pane| pane.editor.as_mut())
             .map_or(0, |editor| editor.wheel_columns(delta / metrics.cw))
     }
@@ -207,6 +241,14 @@ impl NativePanel {
         metrics: Metrics,
         spacing: &TextSpacing,
     ) -> bool {
+        if let Some(area) = self.content_area(&self.focus)
+            && let Some(surface) = self.panes.get_mut(&self.focus).and_then(|state| state.surface.as_mut())
+            && surface.dragging()
+        {
+            let local = position - area.pixels(metrics).origin;
+            surface.drag([local.x.into(), local.y.into()]);
+            return true;
+        }
         let Some(area) = self.editor_area(&self.focus) else {
             return false;
         };
@@ -215,6 +257,11 @@ impl NativePanel {
     }
     /// End a native text drag before ordinary workspace pointer handling resumes.
     pub(in crate::grid) fn stop_drag(&mut self) -> bool {
+        for state in self.panes.values_mut() {
+            if let Some(surface) = &mut state.surface && surface.release() {
+                return true;
+            }
+        }
         self.editor_mut().is_some_and(|editor| editor.stop_drag())
     }
 
@@ -242,11 +289,55 @@ impl NativePanel {
                     .and_then(|_| self.panes.get(&pane.id))
             })
             .any(|pane| {
-                pane.scroll.is_active()
+                pane.surface.as_ref().is_some_and(|surface| surface.animating())
+                    || pane.scroll.is_active()
                     || pane
                         .editor
                         .as_ref()
                         .is_some_and(|editor| editor.buffer().scroll.is_active())
             })
     }
+}
+
+impl PaneState {
+    /// A transferred caret must be revealed on both axes even without another movement event.
+    fn scroll_inputs(&mut self, active: bool, inputs: [ScrollInput; 2]) -> [ScrollInput; 2] {
+        if std::mem::take(&mut self.reveal_pending) {
+            [ScrollInput::Reveal; 2]
+        } else if active {
+            inputs
+        } else {
+            [ScrollInput::Advance; 2]
+        }
+    }
+}
+
+/// Advance the hovered or focused source once. Measure the peer at the same display rows
+/// before clamping, so short lines and alignment gaps cannot pull the longer side back.
+fn advance_pair(
+    panes: &mut BTreeMap<String, PaneState>,
+    [(owner, area), (peer, peer_area)]: [(&str, Rect); 2],
+    focus: &str,
+    spacing: &TextSpacing,
+    inputs: [ScrollInput; 2],
+    now: f64,
+) {
+    let state = panes.get_mut(owner).unwrap();
+    let active = owner == focus;
+    let inputs = state.scroll_inputs(active, inputs);
+    let editor = state.editor.as_mut().unwrap();
+    let (_, mut columns) = editor.prepare_native_view(area, active, spacing, inputs, now);
+    let rows = editor.buffer().scroll.y().clone();
+
+    let other = panes.get_mut(peer).unwrap().editor.as_mut().unwrap();
+    other.synchronize_comparison_scroll(&rows);
+    let (_, peer_columns) = other.prepare_native_view(
+        peer_area, false, spacing, [ScrollInput::Advance; 2], now,
+    );
+    columns.include_peer(peer_columns);
+
+    let editor = panes.get_mut(owner).unwrap().editor.as_mut().unwrap();
+    editor.track_native_columns(columns, now);
+    let motion = editor.buffer().scroll.x().clone();
+    panes.get_mut(peer).unwrap().editor.as_mut().unwrap().synchronize_comparison_columns(&motion);
 }

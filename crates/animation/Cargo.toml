@@ -1,0 +1,13 @@
+[package]
+name = "nanobug-animation"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Cursor geometry and motion driven by the shared scroll model"
+
+[dependencies]
+anyhow = "1"
+nanobug-i18n = { path = "../i18n" }
+nanobug-plugin-sdk = { path = "../../plugins/sdk" }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8.23"

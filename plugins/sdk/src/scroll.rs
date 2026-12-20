@@ -64,6 +64,8 @@ pub enum ScrollInput {
     Position(usize),
     /// Place a viewport explicitly, allowing blank cells beyond its content.
     PositionWithTail(usize),
+    /// Scroll to a linked viewport's destination, carrying the caret as the view moves.
+    Follow(usize),
     /// Scroll by a signed number of cells. Row scrolling can carry the caret along.
     Wheel(isize),
 }
@@ -151,7 +153,7 @@ impl GridScroll {
         let full_top = rows.saturating_sub(height);
         let maximum = match input {
             ScrollInput::PositionWithTail(top) => full_top.max(top.min(rows.saturating_sub(1))),
-            ScrollInput::Position(_) => full_top,
+            ScrollInput::Position(_) | ScrollInput::Follow(_) => full_top,
             _ if self.tail => full_top.max(self.target.min(rows.saturating_sub(1))),
             _ => full_top,
         };
@@ -164,6 +166,7 @@ impl GridScroll {
                 self.wheeling = false;
                 top
             }
+            ScrollInput::Follow(top) => self.follow_target(top, maximum),
             ScrollInput::Reveal => {
                 let top = if std::mem::take(&mut self.wheeling) && caret.is_some() {
                     self.first_cell()
@@ -228,9 +231,8 @@ impl GridScroll {
         let full_maximum = columns.map_or(self.maximum, |columns| columns.saturating_sub(width));
         let maximum = match input {
             ScrollInput::PositionWithTail(first) => full_maximum.max(first),
-            _ if self.tail && !matches!(input, ScrollInput::Position(_)) => {
-                full_maximum.max(self.target)
-            }
+            ScrollInput::Position(_) | ScrollInput::Follow(_) => full_maximum,
+            _ if self.tail => full_maximum.max(self.target),
             _ => full_maximum,
         };
         let before = self.spring.value;
@@ -241,6 +243,7 @@ impl GridScroll {
                 self.wheeling = false;
                 first.min(maximum)
             }
+            ScrollInput::Follow(first) => self.follow_target(first, maximum),
             ScrollInput::Reveal => {
                 if let Some(caret) = &caret {
                     let first = if std::mem::take(&mut self.wheeling) {
@@ -268,7 +271,7 @@ impl GridScroll {
         let target = limits.map_or(target, |(first, last)| target.clamp(first, last));
         self.request(target, maximum.max(target), now);
         self.tail = match input {
-            ScrollInput::Position(_) => false,
+            ScrollInput::Position(_) | ScrollInput::Follow(_) => false,
             ScrollInput::Reveal | ScrollInput::PositionWithTail(_) if columns.is_some() => {
                 self.target > full_maximum
             }
@@ -387,6 +390,13 @@ impl GridScroll {
             if first > 0 { margin } else { 0 },
             if last + 1 < rows { margin } else { 0 },
         )
+    }
+
+    /// A linked view has already resolved direction changes into an absolute destination.
+    fn follow_target(&mut self, first: usize, maximum: usize) -> usize {
+        let target = first.min(maximum);
+        self.wheeling |= target != self.target;
+        target
     }
 
     /// Cancel unfinished motion opposite to signed wheel `delta` at `now`, then bound its target.

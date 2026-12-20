@@ -47,6 +47,17 @@ impl Workspace {
                 )],
             ),
             page(
+                "core.appearance.editor_tabs",
+                &["settings_core.appearance", "settings_core.editor_tabs"],
+                vec![field(
+                    "tab_close_buttons",
+                    "settings_core.tab_close_buttons",
+                    Kind::Toggle,
+                    json!(a.tab_close_buttons),
+                    json!(d.tab_close_buttons),
+                )],
+            ),
+            page(
                 "core.appearance.font",
                 &["settings_core.appearance", "settings_core.font_zoom"],
                 vec![
@@ -105,6 +116,11 @@ impl Workspace {
         let mut language = None;
         let mut fields = Vec::new();
         for (id, value) in changes {
+            if id == "tab_close_buttons" {
+                next.tab_close_buttons = value.as_bool().context("Invalid tab close button setting")?;
+                fields.push((["ui", "tab_close_buttons"], Some(next.tab_close_buttons.into())));
+                continue;
+            }
             if id == "language" {
                 language = Some(match value.as_str() {
                     Some("en") => Locale::English,

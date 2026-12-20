@@ -1,10 +1,13 @@
 //! Own the native workspace state and coordinate feature models with retained views.
 //! Child modules implement input, commands, layout and rendering against this single state.
 
+mod activity;
+mod software_update;
 #[cfg(windows)]
 mod alt_escape;
 mod argument_list;
 mod buffer_management;
+mod tab_menu;
 mod command_window;
 mod commands;
 #[cfg(all(test, windows))]
@@ -23,9 +26,10 @@ mod ex_messages;
 mod ex_sign;
 mod ex_windows;
 mod explorer;
-mod file_picker;
-mod file_history;
 mod file_changes;
+mod file_history;
+mod file_picker;
+mod file_operations;
 #[cfg(all(test, windows))]
 mod file_sync_tests;
 mod frames;
@@ -101,6 +105,7 @@ pub(crate) struct Workspace {
     projects: WorkspaceTabs,
     /// Tab strip layout and its independent animated selection.
     tabs: TabBar,
+    activity: activity::ActivityBar,
     /// Project history shared by all start pages.
     recent_projects: RecentProjects,
     /// Retained frame for the selected start page.
@@ -109,6 +114,8 @@ pub(crate) struct Workspace {
     start_bodies: [Entity<Panel>; 2],
     /// Directory scan shown by the active project picker.
     start_preview: Option<StartPreview>,
+    /// One background directory check per visit to the recent-project list.
+    start_path_check: Option<gpui::Task<()>>,
     /// Transient command or search history editor.
     command_window: Option<crate::grid::windows::editor::CommandWindow>,
     /// Context-sensitive Vim menu bound to the editor that opened it.
@@ -139,6 +146,7 @@ pub(crate) struct Workspace {
     active_ex_window_modifiers: nanobug::vim::WindowModifiers,
     /// Startup command carried into a replacement process after :restart closes this one.
     restart_ex_command: Option<String>,
+    software_update: software_update::State,
     /// Stop pending Ex frames once the native window has been queued for removal.
     main_window_removing: bool,
     /// Additional directories indexed by :helptags in this application window.
@@ -153,6 +161,8 @@ pub(crate) struct Workspace {
     remove_recent_project: Option<RemoveProject>,
     /// Active picker session, including its render panels and pending operations.
     file_picker: Option<PickerSession>,
+    /// Filename input or recycle confirmation above the current project tree.
+    manager_dialog: Option<crate::grid::windows::manager::ManagerDialog>,
     /// Last successfully browsed directory for openings from the start page.
     file_picker_directory: Option<PathBuf>,
     /// Passive warnings shared by ordinary panes and the file picker.
@@ -161,6 +171,8 @@ pub(crate) struct Workspace {
     help: HelpWindow,
     /// Settings drafts and original values survive switching category pages.
     settings: Option<crate::grid::windows::settings::Settings>,
+    /// Last manually chosen category width for this window, retained between openings.
+    settings_tree_width: Option<usize>,
     /// Original stored overrides may differ from unsaved live preferences.
     core_settings_baseline: settings::CoreBaseline,
     /// Opening state of project cursor timings and the persisted preset.
@@ -190,6 +202,8 @@ pub(crate) struct Workspace {
     hint_page: usize,
     /// Window whose border currently shows its corner controls.
     hovered_controls: Option<ShellWindow>,
+    /// Pane and buffer under the pointer on a tab close glyph.
+    hovered_tab_close: Option<(editor_splits::PaneId, u64)>,
     /// Ignore repeats of a key that just dismissed a popup, pane or project.
     held_close_key: Option<String>,
     /// Windows interception of Alt+Esc while this native window is active.
@@ -240,7 +254,7 @@ pub(crate) struct Workspace {
     /// UI-thread text and image layout for the last rendered Markdown document.
     markdown_cache: MarkdownCache,
     /// Visible guest workers. Dropping the final lease retires the process off-thread.
-    surface_leases:Vec<super::windows::editor::file_surface::Lease>,
+    surface_leases: Vec<super::windows::editor::file_surface::Lease>,
     /// Textures referenced by the last frame, retired after native atlas users finish.
     surface_rasters: Vec<std::sync::Arc<gpui::RenderImage>>,
     /// Hover and click state for the preview links painted in this window.
@@ -315,6 +329,12 @@ impl Workspace {
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |workspace, cx| {
+                // A title-bar menu must yield keyboard input to the save confirmation.
+                workspace.vim_menu = None;
+                if workspace.manager_dialog.as_ref().is_some_and(|dialog| dialog.busy) {
+                    return false;
+                }
+                workspace.manager_dialog = None;
                 if workspace.settings.is_some() {
                     if workspace.settings_writing {
                         return false;
@@ -358,16 +378,16 @@ impl Workspace {
             .unwrap_or(true)
         });
         cx.observe_window_activation(window, |workspace, window, cx| {
-            if window.is_window_active() { workspace.file_changes.force = true; }
+            if window.is_window_active() {
+                workspace.file_changes.force = true;
+            }
             if !window.is_window_active() {
+                workspace.set_activity_alt(false, cx);
                 workspace.dismiss_sequence_hint(cx);
                 if workspace.pane_resize.take().is_some() {
                     cx.notify();
                 }
             }
-            workspace
-                .help
-                .update_keyboard_modifiers(window.modifiers(), false);
             #[cfg(windows)]
             {
                 if window.is_window_active() {
@@ -399,12 +419,14 @@ impl Workspace {
             shell_publication: Default::default(),
             projects,
             tabs: TabBar::new(metrics, cx),
+            activity: activity::ActivityBar::new(!isolate_data),
             recent_projects,
             start_panel: cx.new(|_| Panel::new(StartPage::content_metrics(metrics))),
             start_bodies: std::array::from_fn(|_| {
                 cx.new(|_| Panel::new(StartPage::content_metrics(metrics)))
             }),
             start_preview: None,
+            start_path_check: None,
             command_window: None,
             vim_menu: None,
             editor_sleep: None,
@@ -425,6 +447,7 @@ impl Workspace {
             file_changes: file_changes::State::default(),
             active_ex_window_modifiers: Default::default(),
             restart_ex_command: None,
+            software_update: software_update::State::default(),
             main_window_removing: false,
             help_tag_directories: Vec::new(),
             ex_batch_undo: std::collections::HashMap::new(),
@@ -432,10 +455,12 @@ impl Workspace {
             mapping_timer: None,
             remove_recent_project: None,
             file_picker: None,
+            manager_dialog: None,
             file_picker_directory: None,
             notifications: notifications::Notifications::new(metrics, cx),
             help: HelpWindow::new(metrics, cx),
             settings: None,
+            settings_tree_width: None,
             core_settings_baseline: Default::default(),
             cursor_settings_baseline: Default::default(),
             settings_generation: 0,
@@ -451,6 +476,7 @@ impl Workspace {
             hint_delay: HintDelay::default(),
             hint_page: 0,
             hovered_controls: None,
+            hovered_tab_close: None,
             held_close_key: None,
             #[cfg(windows)]
             alt_escape,
@@ -475,7 +501,7 @@ impl Workspace {
             footer_panel: cx.new(|_| Panel::new(metrics)),
             inactive_editor_panels: Vec::new(),
             markdown_cache: MarkdownCache::default(),
-            surface_leases:Vec::new(),
+            surface_leases: Vec::new(),
             surface_rasters: Vec::new(),
             markdown_pointer: pointer::MarkdownPointer::default(),
             tree_name_preview: cx.new(|_| Panel::new(metrics)),
@@ -540,9 +566,10 @@ impl Workspace {
         window.remove_window();
     }
 
-    /// Whether a popup currently owns pane input.
+    /// Whether a replacement layout or popup currently owns the editor's input.
     fn modal_open(&self) -> bool {
         self.plugins.open
+            || self.settings.is_some()
             || self.file_picker.is_some()
             || self.help.is_open()
             || self.small_modal_open()
@@ -551,7 +578,7 @@ impl Workspace {
     /// Whether an overlay over the panes currently owns input.
     fn small_modal_open(&self) -> bool {
         self.project_trust_area().is_some()
-            || self.settings.is_some()
+            || self.manager_dialog.is_some()
             || self.vim_menu.is_some()
             || self.command_window.is_some()
             || self.language_selection.is_some()
@@ -559,14 +586,13 @@ impl Workspace {
             || self.remove_recent_project.is_some()
     }
 
-    /// Enable Alt+Escape when the editor pane or its keyboard help owns input.
+    /// Enable Alt+Escape when the editor pane owns input.
     #[cfg(windows)]
     fn editor_accepts_alt_escape(&self) -> bool {
-        self.help.keyboard_visible()
-            || !self.modal_open()
-                && self
-                    .projects
-                    .active_project()
-                    .is_some_and(|project| project.focus == layout::Focus::Editor)
+        !self.modal_open()
+            && self
+                .projects
+                .active_project()
+                .is_some_and(|project| project.focus == layout::Focus::Editor)
     }
 }

@@ -7,7 +7,6 @@ use super::{
 use crate::{
     grid::{
         render::{Metrics, Rect},
-        windows::file_picker,
     },
     ui::text::TextSpacing,
 };
@@ -89,38 +88,38 @@ fn switch_scopes_and_filter_descriptions_from_the_keyboard() {
     list.commit_filter(file_query(), 0.);
     assert!(
         list.rows
-            .contains(&("F5", i18n::text("global_shortcuts.refresh")))
+            .contains(&("F5".into(), i18n::text("global_shortcuts.refresh").into()))
     );
     press(&mut list, "ctrl-h", 10, 0.);
     assert!(list.is_filtering());
     assert_eq!(list.query, file_query());
-    assert!(
-        list.rows
-            .contains(&("l / Enter", i18n::text("manager_shortcuts.open")))
-    );
+    assert!(list.rows.contains(&(
+        "l / Enter".into(),
+        i18n::text("manager_shortcuts.open").into()
+    )));
     press(&mut list, "ctrl-right", 10, 0.);
     assert!(list.is_filtering());
     assert!(
         list.rows
-            .contains(&("F5", i18n::text("global_shortcuts.refresh")))
+            .contains(&("F5".into(), i18n::text("global_shortcuts.refresh").into()))
     );
     press(&mut list, "enter", 10, 0.);
     assert!(!list.is_filtering());
     press(&mut list, "ctrl-h", 10, 0.);
-    assert!(
-        list.rows
-            .contains(&("l / Enter", i18n::text("manager_shortcuts.open")))
-    );
-    let window_matches = list.rows.clone();
+    assert!(list.rows.contains(&(
+        "l / Enter".into(),
+        i18n::text("manager_shortcuts.open").into()
+    )));
 
     press(&mut list, "/", 10, 0.);
     list.commit_filter("不存在", 0.);
     assert_eq!(list.len(), 0);
     press(&mut list, "escape", 10, 0.);
-    assert_eq!(list.rows, window_matches);
+    assert!(list.query.is_empty());
+    assert_eq!(list.rows, HelpList::new(true, true).rows);
     assert!(matches!(
         press(&mut list, "escape", 10, 0.),
-        HelpCommand::Close
+        HelpCommand::Update(_)
     ));
 }
 
@@ -140,8 +139,11 @@ fn help_tab_targets_follow_localized_title_widths() {
         w: 56,
         h: 16,
     };
-    let mut list = HelpList::for_window(file_picker::SHORTCUTS, "picker.help_title", true);
-    let [(left_scope, left), (right_scope, right)] =
+    let footer = super::HelpWindow::footer_bounds(area, metrics);
+    let border = area.pixels(metrics).bottom() - px(metrics.lh * 0.5);
+    assert_eq!(border - footer.bottom(), px(metrics.lh * 0.125));
+    let list = HelpList::for_window(super::catalog::files(false,false), "picker.help_title", true);
+    let [_, (left_scope, left), (right_scope, right)] =
         list.tab_targets(area, metrics, &spacing, true);
     assert!(left_scope == Scope::Window && right_scope == Scope::Global);
     assert_eq!(left.top(), area.pixels(metrics).top());
@@ -156,39 +158,8 @@ fn help_tab_targets_follow_localized_title_widths() {
     );
     let close = area.corner_controls(false).unwrap().close.pixels(metrics);
     assert!(right.right() < close.left());
-
-    assert!(matches!(
-        list.close_scope(Scope::Window, 0.),
-        HelpCommand::Update(_)
-    ));
-    let [(_, hidden), (_, remaining)] = list.tab_targets(area, metrics, &spacing, true);
-    assert!(hidden.is_empty());
-    assert_eq!(remaining.left(), left.left());
-    assert_eq!(remaining.size.width, right.size.width + px(metrics.cw));
 }
 
-/// Closing a title removes its keyboard target and the last title requests a popup close.
-#[test]
-fn closing_help_tabs_preserves_the_remaining_catalog() {
-    for (closed, retained, row) in [
-        (Scope::Window, Scope::Global, 0),
-        (Scope::Global, Scope::Window, 2),
-    ] {
-        let mut list = HelpList::new(true, true);
-        list.select_row(2);
-        assert!(matches!(
-            list.close_scope(closed, 1.),
-            HelpCommand::Update(_)
-        ));
-        assert!(list.scope() == retained);
-        assert_eq!(list.selected, row);
-        assert!(!list.select_scope(closed, 2.));
-        assert!(matches!(list.close_scope(closed, 3.), HelpCommand::Ignore));
-        assert!(matches!(list.close_scope(retained, 4.), HelpCommand::Close));
-    }
-}
-
-/// Escape closes browsing help, while the filter handles Escape and printable text locally.
 #[test]
 fn help_close_keys_respect_filter_input() {
     let mut list = HelpList::new(true, true);
@@ -196,10 +167,10 @@ fn help_close_keys_respect_filter_input() {
         press(&mut list, "shift-x", 10, 0.),
         HelpCommand::Ignore
     ));
-    assert!(matches!(press(&mut list, "q", 10, 0.), HelpCommand::Ignore));
+    assert!(matches!(press(&mut list, "q", 10, 0.), HelpCommand::Close));
     assert!(matches!(
         press(&mut list, "escape", 10, 0.),
-        HelpCommand::Close
+        HelpCommand::Update(_)
     ));
     let held_escape = KeyDownEvent {
         keystroke: Keystroke::parse("escape").unwrap(),
@@ -277,7 +248,7 @@ fn normal_jumps_are_available_without_editor_modes() {
     for key in ["ctrl-j", "ctrl-k", "i", "v", "shift-v", ":", "d", "x"] {
         assert!(matches!(press(&mut list, key, 10, 0.), HelpCommand::Ignore));
     }
-    assert!(list.scope() == Scope::Window);
+    assert!(list.scope() == Scope::Vim);
     assert_eq!(list.selected, 2);
     assert_eq!(list.len(), last + 1);
     assert!(!list.is_filtering());
@@ -309,4 +280,119 @@ fn counted_motion_reveals_the_selection_with_editor_margins() {
     }
     assert_eq!(list.selected, 5);
     assert_eq!(list.scroll.y().target() + 3, list.selected);
+}
+
+#[test]
+fn wrapped_rows_move_by_binding_and_escape_clears_confirmed_filter() {
+    let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 10.);
+    let mut list = HelpList::new(false, true);
+    list.reflow(32, &spacing);
+    assert!(list.line_count() > list.len());
+    press(&mut list, "j", 10, 0.);
+    let start = list.selected_line();
+    press(&mut list, "j", 10, 0.);
+    assert!(list.selected_line() > start + 2);
+    let end = list.selected_line();
+    press(&mut list, "k", 10, 0.);
+    assert_eq!(list.selected_lines(), start..end - 1);
+    assert_eq!(list.binding_at(start - 1), None);
+    assert_eq!(list.binding_at(end - 2), Some(1));
+    assert_eq!(list.binding_at(end - 1), None);
+    assert_eq!(list.binding_at(end), Some(2));
+    list.scroll.y_mut().snap(0, 0.);
+    let rules = list.separators(end + 1).collect::<Vec<_>>();
+    assert_eq!(rules, [start as f32 - 0.5, end as f32 - 0.5]);
+    press(&mut list, "j", 10, 0.);
+    assert_eq!(list.entry_at(start + 1), 1);
+    press(&mut list, "k", 10, 0.);
+    assert_eq!(list.selected_line(), start);
+    press(&mut list, "/", 10, 0.);
+    list.commit_filter("unmatched123", 0.);
+    press(&mut list, "enter", 10, 0.);
+    assert_eq!(list.len(), 0);
+    press(&mut list, "escape", 10, 0.);
+    assert!(!list.rows.is_empty() && list.query.is_empty());
+}
+
+#[test]
+fn editor_tabs_share_filter_and_cover_registered_keys() {
+    let mut list = HelpList::new(false, true);
+    assert!(list.scope() == Scope::Vim);
+    let metrics = Metrics {
+        cw: 10.,
+        lh: 21.,
+        font_size: 16.,
+        origin: point(px(0.), px(0.)),
+    };
+    let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 10.);
+    let tabs = list.tab_targets(
+        Rect {
+            x: 0,
+            y: 0,
+            w: 98,
+            h: 32,
+        },
+        metrics,
+        &spacing,
+        false,
+    );
+    assert!(tabs.iter().all(|(_, bounds)| !bounds.is_empty()));
+    assert!(
+        tabs.windows(2)
+            .all(|pair| pair[0].1.right() <= pair[1].1.left())
+    );
+    let mut all = list.rows.clone();
+    for key in [
+        "ciw",
+        "q",
+        "@",
+        "Q",
+        "r",
+        "R",
+        "gU",
+        "zA",
+        "[d",
+        "]d",
+        "iw",
+        "aw",
+        "Ctrl+x Ctrl+o",
+    ] {
+        assert!(
+            list.rows
+                .iter()
+                .any(|(k, _)| k.split(" / ").any(|s| s == key)),
+            "missing {key}"
+        );
+    }
+    for expected in [Scope::Window, Scope::Global] {
+        press(&mut list, "ctrl-l", 12, 0.);
+        assert!(list.scope() == expected);
+        all.extend(list.rows.clone());
+    }
+    assert!(
+        all.iter()
+            .all(|(k, d)| !k.to_lowercase().contains("<leader>") && !k.is_empty() && !d.is_empty())
+    );
+    for (key, _, _) in nanobug::vim::shortcuts::examples() {
+        let label = match key {
+            "Left" => "←",
+            "Right" => "→",
+            "Up" => "↑",
+            "Down" => "↓",
+            "\\" => continue,
+            _ => key,
+        };
+        assert!(
+            all.iter().any(|(k, _)| k.split(" / ").any(|s| s == label)),
+            "missing {label}"
+        );
+    }
+    press(&mut list, "/", 10, 0.);
+    list.commit_filter("no-such-text-123", 0.);
+    for expected in [Scope::Window, Scope::Vim] {
+        press(&mut list, "ctrl-h", 10, 0.);
+        assert!(list.scope() == expected && list.is_filtering() && list.rows.is_empty());
+    }
+    press(&mut list, "escape", 10, 0.);
+    assert!(!list.rows.is_empty());
 }

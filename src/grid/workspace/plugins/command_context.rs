@@ -1,11 +1,116 @@
 //! Capture a command's file identity at invocation, independently of later focus changes.
 use super::Workspace;
+use crate::grid::workspace::activity::{Action as Activity, Button};
 use crate::grid::{windows::vim_menu::PluginCommand, workspace::layout::Focus};
+use gpui::{Context, Window};
 use nanobug::plugins::session::{Key, State};
 use nanobug_plugin_sdk::Permission;
 use serde_json::{Value, json};
 
 impl Workspace {
+    fn pending_activity_command(&self, key: &Key) -> Option<&str> {
+        self.plugins.opening_activity.as_ref()
+            .filter(|(request, owner, _)| *request == self.plugins.request_id && owner == key)
+            .map(|(_, _, command)| command.as_str())
+    }
+
+    pub(in crate::grid::workspace) fn plugin_activity_selected(&self, key: &Key, id: &str) -> bool {
+        !self.plugins.open && self.plugins.surface.key.as_ref() == Some(key)
+            && self.pending_activity_command(key)
+                .or_else(|| self.plugins.surface.native()?.frame().activity_command.as_deref())
+                .is_none_or(|active| active == id)
+    }
+
+    pub(in crate::grid::workspace) fn open_plugin_activity(
+        &mut self,
+        key: Key,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.plugins.request_id;
+        let pending = self.pending_activity_command(&key);
+        if pending == Some(id.as_str()) {
+            // A trip through another activity may have detached the pending panel.
+            let revision = self
+                .plugins
+                .view
+                .surfaces
+                .get(&key)
+                .map_or(0, |s| s.revision);
+            self.plugins.pending_native_open = Some((key, revision));
+            return;
+        }
+        if pending.is_none() && self.resume_plugin_activity(&key, &id) {
+            return;
+        }
+        self.plugin_command(key.clone(), id.clone(), window, cx);
+        if self.plugins.request_id != previous {
+            self.plugins.opening_activity = Some((self.plugins.request_id, key, id));
+        }
+    }
+
+    /// Leaving an activity detaches its view without closing the guest's native panel.
+    /// Reattach the current publication instead of toggling that panel closed.
+    fn resume_plugin_activity(&mut self, key: &Key, id: &str) -> bool {
+        let ui = &mut self.plugins;
+        if ui.active != Some(key.instance.project)
+            || ui.view.modules.get(key) != Some(&State::Ready)
+        {
+            return false;
+        }
+        let Some(surface) = ui.view.surfaces.get(key).filter(|surface| {
+            surface
+                .frame
+                .panel
+                .as_ref()
+                .is_some_and(|panel| !panel.closed
+                    && panel.activity_command.as_deref().is_none_or(|active| active == id))
+        }) else {
+            return false;
+        };
+        ui.pending_native_open = None;
+        ui.surface.attach(key.clone(), surface, true);
+        true
+    }
+
+    pub(in crate::grid::workspace) fn dismiss_activity_surface(&mut self) {
+        self.plugins.pending_native_open = None;
+        self.close_plugin_surface();
+    }
+
+    /// Resolve contributions against the active project, never by unqualified command ID.
+    pub(in crate::grid::workspace) fn append_plugin_activities(&self, buttons: &mut Vec<Button>) {
+        let Some(project) = self.projects.active_project() else {
+            return;
+        };
+        let context = self.plugin_command_context();
+        for record in self.plugins.view.installed.iter().filter(|r| r.enabled) {
+            let release = &record.release;
+            for command in &release.manifest.commands {
+                let Some(icon) = command.activity_icon else {
+                    continue;
+                };
+                let key = Key {
+                    namespace: release.manifest.identity().namespace(),
+                    instance: nanobug_plugin_sdk::Instance {
+                        project: project.plugin_scope,
+                        module: command.module.clone(),
+                    },
+                };
+                if self.plugins.view.modules.get(&key) == Some(&State::Ready) {
+                    buttons.push(Button {
+                        action: Activity::Command(key, command.id.clone(), icon),
+                        title: release
+                            .command_title(command, nanobug::i18n::locale().tag())
+                            .into(),
+                        enabled: context.is_some_and(|context| command.applies(context)),
+                    });
+                }
+            }
+        }
+    }
+
     /// Expose captured absolute literal paths only to a plugin granted project access.
     pub(in crate::grid::workspace) fn plugin_command_argument(&self, key: &Key) -> Value {
         let Some(project) = self
@@ -103,7 +208,7 @@ impl Workspace {
                                 argument: self.plugin_command_argument(&key),
                                 key,
                                 id: command.id.clone(),
-                                title: command.title.clone(),
+                                title: record.release.command_title(command, nanobug::i18n::locale().tag()).into(),
                             }
                         })
                     })

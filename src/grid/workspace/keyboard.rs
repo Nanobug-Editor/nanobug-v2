@@ -1,5 +1,6 @@
 //! Global shortcuts, modal keyboard routing and committed native text.
 
+mod catalog;
 mod leader;
 pub(super) use leader::{LeaderMenu, conflicts_with_builtin_leader};
 
@@ -84,8 +85,16 @@ pub(super) struct LeaderBinding {
 
 /// Workspace leader mappings, including group names in display order.
 const LEADER_BINDINGS: &[LeaderBinding] = &[
-    LeaderBinding { sequence: "f", description_key: "file_history.group", shortcut: None },
-    LeaderBinding { sequence: "fh", description_key: "file_history.title", shortcut: Some(ShellShortcut::OpenFileHistory) },
+    LeaderBinding {
+        sequence: "f",
+        description_key: "file_history.group",
+        shortcut: None,
+    },
+    LeaderBinding {
+        sequence: "fh",
+        description_key: "file_history.title",
+        shortcut: Some(ShellShortcut::OpenFileHistory),
+    },
     LeaderBinding {
         sequence: ",",
         description_key: "leader.open_settings",
@@ -256,6 +265,16 @@ const LEADER_BINDINGS: &[LeaderBinding] = &[
         shortcut: Some(ShellShortcut::OpenStart),
     },
     LeaderBinding {
+        sequence: "pr",
+        description_key: "leader.recent_projects",
+        shortcut: Some(ShellShortcut::RecentProjects),
+    },
+    LeaderBinding {
+        sequence: "bm",
+        description_key: "leader.tab_menu",
+        shortcut: Some(ShellShortcut::TabMenu),
+    },
+    LeaderBinding {
         sequence: "bb",
         description_key: "leader.alternate_buffer",
         shortcut: Some(ShellShortcut::AlternateBuffer),
@@ -412,6 +431,7 @@ impl LeaderPrefix {
                 ) => availability.editor_splits,
                 Some(
                     ShellShortcut::SplitWindow { .. }
+                    | ShellShortcut::TabMenu
                     | ShellShortcut::AlternateBuffer
                     | ShellShortcut::CloseBuffers(_),
                 ) => availability.editor,
@@ -455,7 +475,7 @@ enum ShellShortcut {
     OpenFileHistory,
     /// Open the native plugin manager.
     OpenPluginManager,
-    /// Edit core and plugin preferences in the two-pane settings overlay.
+    /// Edit core and plugin preferences in the settings panes.
     OpenSettings,
     /// Show shortcuts for the active pane or file picker.
     OpenHelp,
@@ -471,6 +491,8 @@ enum ShellShortcut {
     SearchList(ListSearch),
     /// Add a tab showing the start page.
     OpenStart,
+    /// Browse recent projects directly from the current tab.
+    RecentProjects,
     /// Create another page for the active buffer inside the current project.
     NewTabpage,
     /// Close the active page inside the current project.
@@ -481,6 +503,8 @@ enum ShellShortcut {
     CloseTabs(CloseTarget),
     /// Return to the current pane's previously displayed buffer.
     AlternateBuffer,
+    /// Open the active file tab menu.
+    TabMenu,
     /// Close the indicated buffers or their owning pane through the save prompt.
     CloseBuffers(BufferClose),
     /// Create a split on the lower or right side of the focused editor.
@@ -542,21 +566,27 @@ impl ShellShortcut {
             if visual || availability.close_only {
                 return None;
             }
+            use nanobug::shortcuts::global as cmd;
+            let chord = crate::ui::keys::chord(key);
             if availability.windows && focus.is_some() {
-                let resize = match key.key.as_str() {
-                    "up" => Some((true, true)),
-                    "down" => Some((true, false)),
-                    "left" => Some((false, false)),
-                    "right" => Some((false, true)),
+                let resize = match chord.as_ref() {
+                    cmd::GROW_HEIGHT => Some((true, true)),
+                    cmd::SHRINK_HEIGHT => Some((true, false)),
+                    cmd::SHRINK_WIDTH => Some((false, false)),
+                    cmd::GROW_WIDTH => Some((false, true)),
                     _ => None,
                 };
                 if let Some((stacked, grow)) = resize {
                     return Some(Self::ResizeWindow { stacked, grow });
                 }
             }
-            let direction = ["h", "j", "k", "l"]
-                .into_iter()
-                .find(|&direction| direction == key.key)?;
+            let direction = match chord.as_ref() {
+                cmd::FOCUS_LEFT => "h",
+                cmd::FOCUS_DOWN => "j",
+                cmd::FOCUS_UP => "k",
+                cmd::FOCUS_RIGHT => "l",
+                _ => return None,
+            };
             let focus = focus?;
             // Use the same split-aware movement as Leader+w before falling back to Explorer.
             if focus == Focus::Editor && availability.editor_splits {
@@ -615,8 +645,10 @@ impl Workspace {
             .is_some_and(|session| session.state.busy || session.state.delete.is_some());
         let project = self.projects.active_project();
         let modal_open = self.modal_open();
-        let windows = !modal_open && !self.plugins.owns_input()
-            && !self.builtin_native_open() && project.is_some();
+        let windows = !modal_open
+            && !self.plugins.owns_input()
+            && !self.builtin_native_open()
+            && project.is_some();
         #[cfg(feature = "plugin-probe")]
         let windows = windows && !self.probe_has_focus();
         let editor = windows
@@ -684,6 +716,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.accepts_native_text() {
+            return;
+        }
+        if let Some(dialog) = &mut self.manager_dialog {
+            dialog.insert(text);
+            self.sync(window, cx);
+            return;
+        }
+        if let Some(nav) = self.hover_navigation_mut() {
+            nav.insert(text);
+            self.refresh_hover_cursor(window, cx);
+            cx.notify();
             return;
         }
         if let Some(settings) = &mut self.settings {
@@ -803,8 +846,7 @@ impl Workspace {
         self.pane_resize = None;
         self.help
             .open(pane == Focus::Manager, self.projects.manager_available());
-        self.help
-            .update_keyboard_modifiers(window.modifiers(), false);
+        self.populate_shortcut_help();
         self.sync(window, cx);
     }
 
@@ -820,7 +862,21 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.fullscreen_key(event, window, cx) {
+        if self.manager_dialog.is_some() {
+            if self.manager_dialog_key(event, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.fullscreen_key(event, window, cx) || self.activity_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if (self.settings.is_some() || self.file_history.window.is_some())
+            && self.caption_enabled()
+            && !self.accepts_native_text()
+            && self.dispatch_project_shortcut(event, window, cx)
+        {
             cx.stop_propagation();
             return;
         }
@@ -908,6 +964,15 @@ impl Workspace {
             }
             return;
         }
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        if !mods.control && !mods.alt && !mods.platform
+            && matches!((key.key.as_str(), mods.shift), ("f10", true) | ("menu" | "contextmenu", false))
+            && self.open_active_tab_menu(window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if self.terminal_mapping_key_down(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -930,9 +995,21 @@ impl Workspace {
         }
         let raw = event.keystroke.key.as_str();
         let page = hint_page_direction(&event.keystroke);
-        if let Some(direction) = page
-            && self.scroll_definition_hover(direction, window, cx)
-        {
+        if self.hover_navigation().is_some() {
+            use nanobug::shortcuts::global as cmd;
+            let function = cmd::function_key(raw, event.keystroke.modifiers.shift);
+            if matches!(function, Some(cmd::CURSOR_NEXT | cmd::CURSOR_PREVIOUS)) {
+                self.cycle_cursor_effect(function == Some(cmd::CURSOR_PREVIOUS), window, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if self.hover_search_key(&event.keystroke, window, cx) {
+            self.refresh_hover_cursor(window, cx);
+            return;
+        }
+        if self.definition_hover_key(&event.keystroke, event.is_held, window, cx) {
+            self.refresh_hover_cursor(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -940,7 +1017,16 @@ impl Workspace {
             && raw == "escape"
             && !event.keystroke.modifiers.modified()
         {
+            self.refresh_hover_cursor(window, cx);
             self.held_close_key = Some("escape".into());
+            cx.stop_propagation();
+            return;
+        }
+        if self.docked_plugins()
+            && self.caption_enabled()
+            && !self.plugins.manager_accepts_text()
+            && self.dispatch_project_shortcut(event, window, cx)
+        {
             cx.stop_propagation();
             return;
         }
@@ -966,7 +1052,7 @@ impl Workspace {
                 self.hint_page = 0;
                 self.cursor
                     .update(cx, |cursor, cx| cursor.activity(window, cx));
-                if self.editor_key_down(event, false, window, cx) || confirming {
+                if self.editor_key_down(event, window, cx) || confirming {
                     cx.stop_propagation();
                     return;
                 }
@@ -1027,7 +1113,6 @@ impl Workspace {
                 .is_some_and(|picker| picker.filter_focused())
             && self.dispatch_leader_key(event, None, window, cx)
         {
-            self.help.cancel_keyboard_modifier_tap();
             cx.stop_propagation();
             return;
         }
@@ -1057,17 +1142,6 @@ impl Workspace {
                     if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                         self.help.composition.clear();
                         self.commit_pasted_text(&text, window, cx);
-                    }
-                }
-                HelpCommand::DispatchChord => {
-                    match ProjectShortcut::resolve(&event.keystroke) {
-                        // Switching tabs resets the current workspace popup.
-                        Some(ProjectShortcut::Select(_)) => {}
-                        Some(shortcut) => self.project_shortcut(shortcut, window, cx),
-                        None if !event.keystroke.modifiers.alt => {
-                            self.pane_key_down(event, availability, window, cx);
-                        }
-                        None => {}
                     }
                 }
                 HelpCommand::Ignore => {}
@@ -1141,26 +1215,18 @@ impl Workspace {
         }
         let project = self.projects.active();
         let printable = character.as_deref().unwrap_or(raw);
-        let keyboard_help = self.help.keyboard_visible();
-        let focus = if keyboard_help {
-            Focus::Editor
-        } else {
-            project.focus
-        };
-        let manager_redo = focus == Focus::Manager
-            && raw == "r"
-            && modifiers
-                == (Modifiers {
-                    control: true,
-                    ..Modifiers::default()
-                });
+        let focus = project.focus;
+        use nanobug::shortcuts::{editor as edit, global as cmd};
+        let chord = crate::ui::keys::chord(&event.keystroke);
+        use nanobug::shortcuts::manager;
+        let manager_redo = focus == Focus::Manager && chord == manager::REDO;
         let mode = project.editor.vim().mode;
         let preview_only = project.editor.markdown_view_mode() == Some(MarkdownViewMode::Preview);
         let awaiting_key = focus == Focus::Editor && project.editor.vim().awaiting_key();
         let leader_menu = self.pending_leader_menu();
         // The live shell owns printable text, including Space and backslash. Control chords
         // still use the workspace's split-aware focus and resize commands.
-        let shortcut = if awaiting_key || keyboard_help || terminal_input && !modifiers.control {
+        let shortcut = if awaiting_key || terminal_input && !modifiers.control {
             None
         } else {
             ShellShortcut::resolve(
@@ -1176,8 +1242,7 @@ impl Workspace {
             )
         };
         let leader_pending = matches!(self.prefix, Some(PendingPrefix::Leader(_)));
-        let close_pane = !keyboard_help
-            && shortcut.is_none()
+        let close_pane = shortcut.is_none()
             && !leader_pending
             && focus == Focus::Editor
             && EditorWindow::matches_close_key(&event.keystroke);
@@ -1195,7 +1260,11 @@ impl Workspace {
             && (leader_pending
                 || matches!(shortcut, Some(ShellShortcut::AwaitLeader(_)))
                 || manager_redo
-                || focus == Focus::Manager && matches!(character.as_deref(), Some("z" | "v" | "u")))
+                || focus == Focus::Manager
+                    && matches!(
+                        character.as_deref(),
+                        Some(manager::POSITION | manager::PASTE | manager::UNDO | manager::MENU)
+                    ))
         {
             cx.stop_propagation();
             return;
@@ -1204,15 +1273,13 @@ impl Workspace {
         if prefix.is_some() {
             cx.notify();
         }
-        if !keyboard_help
-            && !preview_only
+        if !preview_only
             && focus == Focus::Editor
-            && (modifiers.control || modifiers.platform)
-            && raw == "v"
             && self.projects.active().editor.vim().accepts_text()
-            && (modifiers.platform
-                || modifiers.shift
-                || !self.projects.active().editor.vim().mode.is_insert())
+            && (chord == edit::PASTE
+                || chord == edit::PROMPT_PASTE
+                    && !self.projects.active().editor.vim().mode.is_insert()
+                || modifiers.platform && raw == "v")
         {
             if let Some(item) = cx.read_from_clipboard()
                 && let Some(text) = item.text()
@@ -1244,8 +1311,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if !keyboard_help
-            && focus == Focus::Editor
+        if focus == Focus::Editor
             && mode == nanobug::vim::Mode::Normal
             && !awaiting_key
             && !modifiers.modified()
@@ -1253,12 +1319,12 @@ impl Workspace {
             && let Some((kind, _)) = self.projects.active().editor.buffer().list_owner()
         {
             match raw {
-                "enter" => {
+                edit::results::OPEN => {
                     self.activate_result_row(window, cx);
                     cx.stop_propagation();
                     return;
                 }
-                "q" => {
+                edit::results::CLOSE => {
                     self.held_close_key = Some(raw.into());
                     self.close_result_list(kind, window, cx);
                     cx.stop_propagation();
@@ -1267,14 +1333,15 @@ impl Workspace {
                 _ => {}
             }
         }
-        if terminal_review && matches!(raw, "f5" | "f6" | "f7") {
+        let function = cmd::function_key(raw, modifiers.shift);
+        if terminal_review && function.is_some() {
             self.finish_terminal_normal(window, cx);
         }
-        if raw == "f6" {
-            self.cycle_cursor_effect(modifiers.shift, window, cx);
+        if matches!(function, Some(cmd::CURSOR_NEXT | cmd::CURSOR_PREVIOUS)) {
+            self.cycle_cursor_effect(function == Some(cmd::CURSOR_PREVIOUS), window, cx);
             cx.stop_propagation();
             return;
-        } else if raw == "f7" {
+        } else if function == Some(cmd::RELOAD) {
             let project = self.projects.active_mut();
             project.status = match CursorConfig::load(&project.root) {
                 Ok(config) => {
@@ -1288,7 +1355,7 @@ impl Workspace {
             self.repaint([ScrollInput::Advance; 3], window, cx);
             cx.stop_propagation();
             return;
-        } else if raw == "f5" {
+        } else if function == Some(cmd::REFRESH) {
             let project = self.projects.active_mut();
             if let Some(manager) = &mut project.manager {
                 project.status = match manager.refresh() {
@@ -1309,7 +1376,7 @@ impl Workspace {
             return;
         } else if focus == Focus::Manager {
             let key = if manager_redo {
-                "ctrl-r"
+                manager::REDO
             } else if modifiers.control || modifiers.alt || modifiers.platform {
                 ""
             } else {
@@ -1340,7 +1407,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.editor_key_down(event, keyboard_help, window, cx) {
+        if self.editor_key_down(event, window, cx) {
             cx.stop_propagation();
         }
     }
@@ -1349,7 +1416,6 @@ impl Workspace {
     fn editor_key_down(
         &mut self,
         event: &KeyDownEvent,
-        keyboard_help: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1371,13 +1437,11 @@ impl Workspace {
                 Action::None
             });
         }
-        let Some(input) = project.editor.key(
-            &event.keystroke,
-            area,
-            &self.spacing,
-            &directory,
-            keyboard_help,
-        ) else {
+        let Some(input) =
+            project
+                .editor
+                .key(&event.keystroke, area, &self.spacing, &directory, false)
+        else {
             return false;
         };
         if input.clear_status {
@@ -1420,13 +1484,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
-        if key.key == "tab"
-            && key.modifiers
-                == (gpui::Modifiers {
-                    control: true,
-                    ..Default::default()
-                })
-        {
+        if crate::ui::keys::chord(key) == nanobug::shortcuts::editor::RECENT {
             self.action(Action::TabNavigate(0, None), window, cx);
             self.sync(window, cx);
             return;
@@ -1447,7 +1505,7 @@ impl Workspace {
             } else {
                 character
             };
-            if previous == 'g' && continuation == Some("g") {
+            if previous == 'g' && continuation == Some(nanobug::shortcuts::editor::scroll::GOTO) {
                 self.scroll_markdown_preview(ScrollInput::Position(0), window, cx);
                 return;
             }
@@ -1493,10 +1551,7 @@ impl Workspace {
             view_top.map_or(ScrollInput::Reveal, ScrollInput::PositionWithTail),
             view_left.map_or(ScrollInput::Reveal, ScrollInput::PositionWithTail),
         ];
-        if self.help.keyboard_visible() {
-            // The help repaint owns its own scroll. Apply the editor's viewport intent now.
-            self.advance_scrolling(inputs, window, cx);
-        }
+
         if explicit {
             self.repaint(inputs, window, cx);
         } else {
@@ -1535,7 +1590,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.help.is_editor_help() {
+        if self.help.is_open() {
             return false;
         }
         let key = &event.keystroke;
@@ -1566,7 +1621,10 @@ impl Workspace {
         if let Some(shortcut) = shortcut {
             if matches!(
                 shortcut,
-                ShellShortcut::Select(_) | ShellShortcut::ToggleManager | ShellShortcut::OpenStart
+                ShellShortcut::Select(_)
+                    | ShellShortcut::ToggleManager
+                    | ShellShortcut::OpenStart
+                    | ShellShortcut::RecentProjects
             ) {
                 self.file_picker = None;
             }
@@ -1621,7 +1679,7 @@ impl Workspace {
     }
 
     /// Focus `pane` in the selected project, restoring it and clearing its close status if hidden.
-    fn select_pane(&mut self, pane: Focus) {
+    pub(super) fn select_pane(&mut self, pane: Focus) {
         let project = self.projects.active_mut();
         project.focus_pane(pane);
         if project.hidden_pane == Some(pane) {
@@ -1716,6 +1774,7 @@ impl Workspace {
                 }
             }
             ShellShortcut::OpenStart => self.open_start_tab(window, cx),
+            ShellShortcut::RecentProjects => self.open_recent_projects(window, cx),
             ShellShortcut::SetMarkdownView(mode) => {
                 if self
                     .projects
@@ -1746,6 +1805,7 @@ impl Workspace {
                 self.sync(window, cx);
             }
             ShellShortcut::AlternateBuffer => self.switch_alternate_buffer(None, window, cx),
+            ShellShortcut::TabMenu => { self.open_active_tab_menu(window, cx); }
             ShellShortcut::CloseBuffers(target) => {
                 self.held_close_key = Some(raw.into());
                 self.request_buffer_close(target, window, cx);
@@ -1769,7 +1829,7 @@ impl Workspace {
     }
 }
 
-/// Return the page delta for the unmodified keys shared by hint and hover paging.
+/// Return the page delta for unmodified hint paging keys.
 pub(super) fn hint_page_direction(key: &Keystroke) -> Option<isize> {
     if key.modifiers.modified() {
         return None;
@@ -1879,38 +1939,21 @@ pub(super) fn markdown_navigation_hint(prefix: char) -> Option<SequenceHint> {
 }
 
 /// Resolve the preview scroll requested by `key` given a visible page of `page_rows` grid rows.
-fn markdown_scroll_input(key: &Keystroke, page_rows: usize) -> Option<ScrollInput> {
-    let modifiers = key.modifiers;
-    if modifiers.alt || modifiers.function || modifiers.platform {
-        return None;
-    }
+pub(super) fn markdown_scroll_input(key: &Keystroke, page_rows: usize) -> Option<ScrollInput> {
+    use nanobug::shortcuts::editor::preview::*;
     let page = page_rows as isize;
-    let half_page = (page / 2).max(1);
-    let raw = key.key.as_str();
-    if modifiers.control && !modifiers.shift {
-        return match raw {
-            "b" => Some(ScrollInput::Wheel(-page)),
-            "f" => Some(ScrollInput::Wheel(page)),
-            "u" => Some(ScrollInput::Wheel(-half_page)),
-            "d" => Some(ScrollInput::Wheel(half_page)),
-            _ => None,
-        };
-    }
-    if modifiers.shift && normal_character(key).as_deref() == Some("G") && !modifiers.control {
-        return Some(ScrollInput::Position(usize::MAX));
-    }
-    if modifiers.modified() {
-        return None;
-    }
-    match raw {
-        "k" | "up" => Some(ScrollInput::Wheel(-1)),
-        "j" | "down" => Some(ScrollInput::Wheel(1)),
-        "pageup" => Some(ScrollInput::Wheel(-page)),
-        "pagedown" => Some(ScrollInput::Wheel(page)),
-        "home" => Some(ScrollInput::Position(0)),
-        "end" => Some(ScrollInput::Position(usize::MAX)),
-        _ => None,
-    }
+    let half = (page / 2).max(1);
+    Some(match crate::ui::keys::chord(key).as_ref() {
+        UP | ARROW_UP => ScrollInput::Wheel(-1),
+        DOWN | ARROW_DOWN => ScrollInput::Wheel(1),
+        BACK | PAGE_UP => ScrollInput::Wheel(-page),
+        FORWARD | PAGE_DOWN => ScrollInput::Wheel(page),
+        HALF_UP => ScrollInput::Wheel(-half),
+        HALF_DOWN => ScrollInput::Wheel(half),
+        HOME => ScrollInput::Position(0),
+        END | LAST => ScrollInput::Position(usize::MAX),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

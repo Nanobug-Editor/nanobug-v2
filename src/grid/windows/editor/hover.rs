@@ -1,5 +1,8 @@
 //! Fit rendered Markdown documentation next to the editor caret.
 
+mod navigation;
+pub(in crate::grid) use navigation::HoverNavigation;
+
 use crate::ui::components::grid_view::GridView;
 
 use super::{
@@ -11,7 +14,7 @@ use crate::{
     grid::render::{Frame, LabelStyle, Metrics, OutlineStyle, Rect, outline_path},
     ui::{
         text::TextSpacing,
-        theme::{MUTED, TEXT, ThemeComponent, style},
+        theme::{GridFont, MUTED, TEXT, ThemeComponent, style},
     },
 };
 use gpui::{
@@ -21,19 +24,31 @@ use gpui::{
 use nanobug::{i18n, vim::Mode};
 use std::{cell::Cell, rc::Rc};
 
-/// Leave a quarter of a text row above the body and below the footer for the outline.
+/// Reserve space for the outline and below the footer.
 const EDGE_ROWS: f32 = 0.25;
+/// Keep the first visible block clear of the outline even while scrolling.
+const BODY_TOP_ROWS: f32 = 0.5;
+/// Match the gap from the inset top border to the body.
+const FOOTER_GAP_ROWS: f32 = BODY_TOP_ROWS - EDGE_ROWS * 0.5;
 /// Limit the documentation body independently of the space for the footer and outline.
-const MAX_CONTENT_ROWS: usize = 13;
-/// Maximum popup width in grid columns, including both edges.
-const MAX_COLUMNS: usize = 76;
+const MAX_CONTENT_ROWS: usize = 24;
+/// Preferred popup width range in grid columns, including both edges.
+const MIN_COLUMNS: usize = 60;
+const MAX_COLUMNS: usize = 120;
+
+fn body_columns(preferred: usize, available: usize) -> usize {
+    preferred
+        .clamp(MIN_COLUMNS - 2, MAX_COLUMNS - 2)
+        .min(available.saturating_sub(2))
+}
 
 /// One server reply with its retained Markdown layout and preferred popup width.
 pub(in crate::grid) struct DefinitionHoverContent {
+    definition: bool,
     /// Parsed documentation and the layouts reused by the popup.
     markdown: MarkdownSnippet,
-    /// Preferred content columns at the most recently measured width and font size.
-    preferred: Cell<Option<(WidthKey, usize)>>,
+    /// Keep the initial measurement when the final layout needs a wider footer.
+    preferred: Cell<Option<(WidthKey, usize, Pixels)>>,
 }
 
 /// Inputs to the grid's preferred-width measurement for the source Markdown.
@@ -45,6 +60,8 @@ struct WidthKey {
     cell_width: f32,
     /// Logical size used to measure the bundled text faces.
     font_size: f32,
+    font: GridFont,
+    scale: f32,
 }
 
 impl DefinitionHoverContent {
@@ -52,6 +69,7 @@ impl DefinitionHoverContent {
     pub(in crate::grid) fn plain(text: String) -> Self {
         Self {
             markdown: MarkdownSnippet::plain(text),
+            definition: false,
             preferred: Cell::new(None),
         }
     }
@@ -59,7 +77,8 @@ impl DefinitionHoverContent {
     /// Retain the server's `text` as Markdown and defer measuring it until layout.
     pub(in crate::grid) fn new(text: String) -> Self {
         Self {
-            markdown: MarkdownSnippet::new(text),
+            markdown: MarkdownSnippet::definition(text),
+            definition: true,
             preferred: Cell::new(None),
         }
     }
@@ -70,10 +89,19 @@ impl DefinitionHoverContent {
         self.markdown.text()
     }
 
-    /// Estimate the natural width from the longest source line using `spacing` and the cap in `key`.
-    fn preferred_columns(&self, key: WidthKey, spacing: &TextSpacing) -> usize {
-        if let Some((_, width)) = self.preferred.get().filter(|(cached, _)| *cached == key) {
-            return width;
+    /// Measure the natural body once so scrolling never alternates the Markdown layout cache
+    /// between the initial width and the wider width required by the footer.
+    fn preferred_size(
+        &self,
+        key: WidthKey,
+        spacing: &TextSpacing,
+        window: &Window,
+        cx: &App,
+    ) -> (usize, Pixels) {
+        if let Some((_, columns, height)) =
+            self.preferred.get().filter(|(cached, ..)| *cached == key)
+        {
+            return (columns, height);
         }
         let mut width = 0;
         for line in self.markdown.text().lines() {
@@ -82,8 +110,19 @@ impl DefinitionHoverContent {
                 break;
             }
         }
-        self.preferred.set(Some((key, width)));
-        width
+        let columns = body_columns(width, key.columns + 2);
+        let height = self
+            .markdown
+            .layout(
+                px(columns as f32 * key.cell_width),
+                key.font_size,
+                window,
+                cx,
+                None,
+            )
+            .height();
+        self.preferred.set(Some((key, columns, height)));
+        (columns, height)
     }
 }
 
@@ -128,28 +167,39 @@ impl EditorWindow {
         let caret = metrics.at(x, y);
         let row_height = px(metrics.lh);
         let popover = GridPopover::at_caret(body, caret, row_height)?;
-        let chrome_height = row_height * (1. + EDGE_ROWS * 2.);
+        let chrome_height = row_height * (BODY_TOP_ROWS + FOOTER_GAP_ROWS + 1. + EDGE_ROWS);
         let content_rows = (((popover.available_height() - f32::from(chrome_height)) / metrics.lh)
             as usize)
             .min(MAX_CONTENT_ROWS);
-        let body_columns = (f32::from(body.size.width) / metrics.cw).floor() as usize;
-        let text_limit = body_columns.min(MAX_COLUMNS).saturating_sub(2);
+        let available = (f32::from(body.size.width) / metrics.cw).floor() as usize;
+        let text_limit = available.min(MAX_COLUMNS).saturating_sub(2);
         if content_rows == 0 || text_limit < 4 {
             return None;
         }
 
-        let text_width = details.preferred_columns(
+        let (text_columns, initial_height) = details.preferred_size(
             WidthKey {
                 columns: text_limit,
                 cell_width: metrics.cw,
                 font_size: metrics.font_size,
+                font: style(cx).for_component(ThemeComponent::Editor).font,
+                scale: window.scale_factor(),
             },
             spacing,
+            window,
+            cx,
         );
-        let close_hint = i18n::text("editor.hover_close_hint");
-        let scroll_hint = i18n::text("editor.hover_scroll_hint");
         let max_height = row_height * content_rows as f32;
-        let content_columns = text_width.max(spacing.columns(close_hint)).min(text_limit);
+        let hint_for = |height: Pixels| match (details.definition, height > max_height) {
+            (true, true) => i18n::text("editor.hover_browse_hint"),
+            (true, false) => i18n::text("editor.hover_focus_hint"),
+            (false, true) => i18n::text("editor.hover_scroll_hint"),
+            (false, false) => i18n::text("editor.hover_close_hint"),
+        };
+        let digits = (initial_height / row_height).ceil().to_string().len();
+        let footer_columns = spacing.columns(hint_for(initial_height)) + 3 * digits + 9;
+        let content_columns = text_columns.max(footer_columns).min(text_limit);
+        // The body and footer share one inner width. Reflow can remove the need to scroll.
         let body_width = px(content_columns as f32 * metrics.cw);
         let layout = details
             .markdown
@@ -160,19 +210,15 @@ impl EditorWindow {
         let body_height = layout.height().min(max_height);
         let scroll_limit = f32::from(layout.height() - body_height) / metrics.lh;
         let last_first_row = scroll_limit.ceil() as usize;
-        let hint = if last_first_row > 0 {
-            scroll_hint
-        } else {
-            close_hint
-        };
-        let columns = content_columns.max(spacing.columns(hint)).min(text_limit) + 2;
+        let hint = hint_for(layout.height());
+        let columns = content_columns + 2;
         let width = px(columns as f32 * metrics.cw);
         let bounds = popover.pixel_bounds(body, caret.x, size(width, body_height + chrome_height));
         Some(DefinitionHoverPopup {
             bounds,
             layout,
             body: Bounds::new(
-                bounds.origin + point(px(metrics.cw), row_height * EDGE_ROWS),
+                bounds.origin + point(px(metrics.cw), row_height * BODY_TOP_ROWS),
                 size(body_width, body_height),
             ),
             scroll_limit,
@@ -185,6 +231,11 @@ impl EditorWindow {
 }
 
 impl DefinitionHoverPopup {
+    /// Page by the actual clipped viewport, even near the editor's top or bottom.
+    pub(in crate::grid) fn page_rows(&self, line_height: f32) -> usize {
+        ((f32::from(self.body.size.height) / line_height).round() as usize).max(1)
+    }
+
     /// Move the destination by `rows`, clamped to the first and last available view.
     pub(in crate::grid) fn scrolled_first_row(&self, rows: isize) -> usize {
         self.target
@@ -230,7 +281,10 @@ impl DefinitionHoverPopup {
                 if let Some(path) =
                     outline_path(outline, OutlineStyle::Solid, metrics.font_size, &[], &[])
                 {
-                    window.paint_path(path.to_gpui(Default::default()), rgb(theme.foreground(MUTED)));
+                    window.paint_path(
+                        path.to_gpui(Default::default()),
+                        rgb(theme.foreground(MUTED)),
+                    );
                 }
             },
         )
@@ -254,19 +308,50 @@ impl DefinitionHoverPopup {
     }
 
     /// Build the fixed hint row with grid `spacing`; the chrome owns the shared background.
-    pub(in crate::grid) fn footer_frame(&self, spacing: &TextSpacing) -> Frame {
+    pub(in crate::grid) fn footer_frame(
+        &self,
+        spacing: &TextSpacing,
+        row_height: f32,
+        nav: Option<&HoverNavigation>,
+    ) -> Frame {
         let mut frame = Frame::new(self.columns, 1);
         frame.set_theme_component(ThemeComponent::Editor);
         frame.hide_theme_background();
-        let hint = spacing.ellipsize(self.hint, self.columns - 2);
-        frame.styled_label(
-            0,
-            1..self.columns - 1,
-            &hint,
-            TEXT,
-            spacing,
-            LabelStyle::Dimmed,
+        if let Some(search) = nav.and_then(|nav| nav.search.as_ref()) {
+            frame.label(0, 1..2, "/", TEXT, spacing);
+            frame.text_field(
+                0,
+                2..self.columns - 1,
+                &search.layout(self.columns, spacing),
+                spacing,
+            );
+            return frame;
+        }
+        let progress = reading_progress(
+            rendered_scroll_rows(self.position, self.scroll_limit),
+            self.body.size.height / px(row_height),
+            self.layout.height() / px(row_height),
         );
+        let mut end = self.columns - 1;
+        let width = spacing.columns(&progress);
+        if end >= width + 6 {
+            frame.styled_label(
+                0,
+                end - width..end,
+                &progress,
+                TEXT,
+                spacing,
+                LabelStyle::Dimmed,
+            );
+            end -= width + 1;
+        }
+        let hint = if nav.is_some() {
+            i18n::text("editor.hover_read_hint")
+        } else {
+            self.hint
+        };
+        let hint = spacing.ellipsize(hint, end - 1);
+        frame.styled_label(0, 1..end, &hint, TEXT, spacing, LabelStyle::Dimmed);
         frame
     }
 
@@ -278,6 +363,12 @@ impl DefinitionHoverPopup {
     /// Convert the animated row position to pixels using the editor's `row_height`.
     pub(in crate::grid) fn body_offset(&self, row_height: f32) -> Pixels {
         px(rendered_scroll_rows(self.position, self.scroll_limit) * row_height)
+    }
+
+    /// Use the same fractional final row as the text when rebasing the shared cursor.
+    pub(in crate::grid) fn scroll_delta(&self, next: f32) -> f32 {
+        rendered_scroll_rows(next, self.scroll_limit)
+            - rendered_scroll_rows(self.position, self.scroll_limit)
     }
 
     /// Paint the retained Markdown body through its own clip using the editor's `row_height`.
@@ -300,6 +391,19 @@ impl DefinitionHoverPopup {
     }
 }
 
+/// Count visible grid rows, including partial rows, and track the lower edge of the viewport.
+fn reading_progress(offset: f32, visible: f32, total: f32) -> String {
+    let bottom = (offset + visible).min(total);
+    let first = offset.floor() as usize + 1;
+    let last = bottom.ceil() as usize;
+    let percent = if total - bottom < 0.0001 {
+        100
+    } else {
+        (bottom * 100. / total).floor() as usize
+    };
+    format!("{first}-{last}/{}  {percent}%", total.ceil() as usize)
+}
+
 /// Preserve whole-row steps and use the last animation step to reach a partial final row smoothly.
 fn rendered_scroll_rows(position: f32, limit: f32) -> f32 {
     let row = position.floor().min(limit);
@@ -309,6 +413,22 @@ fn rendered_scroll_rows(position: f32, limit: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn definition_details_progress_tracks_the_visible_rows() {
+        assert_eq!(reading_progress(0., 24., 48.), "1-24/48  50%");
+        assert_eq!(reading_progress(12., 24., 48.), "13-36/48  75%");
+        assert_eq!(reading_progress(24.5, 24., 48.5), "25-49/49  100%");
+        assert_eq!(reading_progress(0., 3.5, 3.5), "1-4/4  100%");
+    }
+
+    #[test]
+    fn definition_width_includes_edges_and_fits_narrow_editors() {
+        assert_eq!(body_columns(21, 150) + 2, 60);
+        assert_eq!(body_columns(80, 150) + 2, 82);
+        assert_eq!(body_columns(180, 150) + 2, 120);
+        assert_eq!(body_columns(21, 43) + 2, 43);
+    }
 
     /// Keep the documentation popup within the editor and free of the caret.
     #[test]

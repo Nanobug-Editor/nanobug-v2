@@ -142,6 +142,20 @@ pub fn contextual(rules: &Rules, node: Node<'_>, value: &str) -> Option<(u8, Syn
     if let Some(role) = policy::contextual(rules, node, value) {
         return Some((8, role));
     }
+    // Grammars can expose delimiters as anonymous children, including the third
+    // character of a documentation marker. Keep the enclosing comment's role.
+    if !node.is_named()
+        && matches!(
+            p,
+            "comment"
+                | "line_comment"
+                | "block_comment"
+                | "inner_doc_comment_marker"
+                | "outer_doc_comment_marker"
+        )
+    {
+        return None;
+    }
     if matches!(
         p,
         "lifetime" | "label" | "escape_sequence" | "attribute_name"

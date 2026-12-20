@@ -19,6 +19,9 @@ impl Workspace {
     /// Clear preedit when the active surface stops accepting text and sync the system IME.
     pub(super) fn sync_text_input(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !self.accepts_native_text() {
+            if let Some(dialog) = &mut self.manager_dialog {
+                dialog.composition.clear();
+            }
             if let Some(settings) = &mut self.settings {
                 settings.composition.clear();
             }
@@ -56,6 +59,12 @@ impl Workspace {
     /// Read preedit from the surface that currently owns native input.
     fn composition(&self) -> Option<&Composition> {
         if self.project_trust_area().is_some() { return None; }
+        if let Some(dialog) = &self.manager_dialog {
+            return dialog.accepts_text().then_some(&dialog.composition);
+        }
+        if let Some(nav) = self.hover_navigation() {
+            return nav.composition();
+        }
         if let Some(settings) = &self.settings {
             return settings.accepts_text().then_some(&settings.composition);
         }
@@ -120,6 +129,14 @@ impl Workspace {
     /// Update preedit on the surface that currently owns native input.
     fn composition_mut(&mut self) -> Option<&mut Composition> {
         if self.project_trust_area().is_some() { return None; }
+        if self.manager_dialog.is_some() {
+            return self.manager_dialog.as_mut()
+                .filter(|dialog| dialog.accepts_text())
+                .map(|dialog| &mut dialog.composition);
+        }
+        if self.hover_navigation().is_some() {
+            return self.hover_navigation_mut()?.composition_mut();
+        }
         if self.settings.is_some() {
             return self
                 .settings
@@ -194,6 +211,12 @@ impl Workspace {
     /// Whether the active surface accepts native text input at this moment.
     pub(super) fn accepts_native_text(&self) -> bool {
         if self.project_trust_area().is_some() { return false; }
+        if let Some(dialog) = &self.manager_dialog {
+            return dialog.accepts_text();
+        }
+        if let Some(nav) = self.hover_navigation() {
+            return nav.composition().is_some();
+        }
         if let Some(settings) = &self.settings {
             return settings.accepts_text();
         }
@@ -247,6 +270,11 @@ impl Workspace {
 
     /// Refresh the preedit and candidate anchor in `window` through `cx`.
     fn repaint_preedit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hover_navigation().is_some() {
+            self.refresh_hover_cursor(window, cx);
+            cx.notify();
+            return;
+        }
         if self.settings.is_some() {
             self.repaint_settings(window, cx);
             return;
@@ -353,10 +381,14 @@ impl EntityInputHandler for Workspace {
         &mut self,
         _: Range<usize>,
         _: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         use super::{layout_motion::PaneKey, viewport::CursorSpace};
+
+        if let Some(nav) = self.hover_navigation() {
+            return nav.caret(&self.definition_hover_popup(window, cx)?, self.metrics, &self.spacing);
+        }
 
         if let Some(settings) = &self.settings {
             if !settings.accepts_text() {

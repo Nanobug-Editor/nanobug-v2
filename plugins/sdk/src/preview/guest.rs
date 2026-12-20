@@ -21,15 +21,16 @@ pub unsafe fn render(
     len: u32,
     source: u32,
     size: u32,
-    handler: fn(Update, Option<&[u8]>) -> Result<Drawing, String>,
+    handler: fn(Update, Option<&[u8]>, Option<ViewGrant>) -> Result<Drawing, String>,
 ) -> u64 {
     if ptr == 0 || len as usize > MAX_CONTROL || size as usize > MAX_SOURCE {
         return 0;
     }
     let control = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
-    let Ok(update) = serde_json::from_slice::<Update>(control) else {
+    let Ok(input) = serde_json::from_slice::<SurfaceInput>(control) else {
         return 0;
     };
+    let (update, view) = input.into_parts();
     let bytes = match update.source_len {
         Some(n) if n == size as usize && source != 0 => {
             Some(unsafe { std::slice::from_raw_parts(source as *const u8, n) })
@@ -39,7 +40,7 @@ pub unsafe fn render(
     };
     PINNED.with(|p| p.borrow_mut().clear());
     let retained = update.retained;
-    let result = handler(update, bytes).and_then(|drawing| {
+    let result = handler(update, bytes, view).and_then(|drawing| {
         let Drawing { frame, pixels } = drawing;
         let texture = frame.texture;
         let expected = if retained == Some(texture) {

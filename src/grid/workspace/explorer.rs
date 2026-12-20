@@ -1,26 +1,51 @@
 //! Route Explorer commands and reconcile open buffers after filesystem transfers.
 
-use crate::grid::windows::manager::ManagerWindow;
+mod dialog;
+mod menu;
+#[cfg(all(test, windows))]
+mod tests;
 
-use super::{Workspace, keyboard::PendingPrefix};
-use crate::grid::windows::manager::ManagerCommand;
+use super::{Workspace, file_operations::guard_move, keyboard::PendingPrefix};
+use crate::grid::{
+    render::MessageLevel,
+    windows::manager::{ManagerCommand, ManagerWindow},
+};
 use gpui::{Context, Window};
-use nanobug::animation::scroll::ScrollInput;
+use nanobug::{animation::scroll::ScrollInput, shortcuts::manager as cmd};
+use std::path::PathBuf;
 
 impl Workspace {
     /// Apply manager transfer `key`, guarding and updating buffers across all projects.
-    pub(super) fn transfer(&mut self, key: &str) {
+    fn transfer(
+        &mut self,
+        key: &str,
+        directory: Option<PathBuf>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let dirty_paths = self.projects.dirty_paths().collect::<Vec<_>>();
+        let roots = self.file_operation_roots();
         let active = self.projects.active_mut();
+        let scope = active.plugin_scope;
         let Some(manager) = &mut active.manager else {
             return;
         };
-        let (changes, message) = manager.transfer(key, &active.root, &dirty_paths);
+        if key == cmd::PASTE
+            && let Err(error) = manager
+                .cut_paths()
+                .iter()
+                .try_for_each(|path| guard_move(path, &roots))
+        {
+            self.manager_notice(scope, MessageLevel::Error, error.to_string(), window, cx);
+            return;
+        }
+        let (changes, message, level) =
+            manager.transfer(key, &active.root, &dirty_paths, directory);
         if !changes.is_empty() {
             self.projects.apply_path_changes(&changes);
             self.last_cursor_space = None;
         }
-        self.projects.active_mut().status = message;
+        self.manager_notice(scope, level, message, window, cx);
     }
 
     /// Interpret a manager `key` after a possible `prefix`, returning its viewport intent.
@@ -33,11 +58,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<ScrollInput> {
         let height = ManagerWindow::body(self.layout.tree).h;
-        if prefix == Some('z') {
+        if prefix == cmd::POSITION.chars().next() {
             let inset = match key {
-                "t" => Some(0),
-                "z" => Some(height.saturating_sub(1) / 2),
-                "b" => Some(height.saturating_sub(1)),
+                cmd::TOP_KEY => Some(0),
+                cmd::POSITION => Some(height.saturating_sub(1) / 2),
+                cmd::BOTTOM_KEY => Some(height.saturating_sub(1)),
                 _ => None,
             };
             if let Some(inset) = inset {
@@ -60,9 +85,10 @@ impl Workspace {
             .key(key, prefix)?;
         match command {
             ManagerCommand::None => {}
+            ManagerCommand::Menu => self.open_manager_menu(None, window, cx),
             ManagerCommand::Open(path) => self.open(path, window, cx),
             ManagerCommand::Status(message) => self.set_status(message),
-            ManagerCommand::Transfer(key) => self.transfer(key),
+            ManagerCommand::Transfer(key) => self.transfer(key, None, window, cx),
             ManagerCommand::Prefix(prefix) => {
                 self.prefix = Some(PendingPrefix::Manager(prefix));
             }

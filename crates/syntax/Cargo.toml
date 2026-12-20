@@ -1,0 +1,13 @@
+[package]
+name = "nanobug-syntax"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Language associations, highlight roles and Markdown source analysis"
+
+[dependencies]
+nanobug-plugin-sdk = { path = "../../plugins/sdk" }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -93,6 +93,98 @@ pub(super) fn verify_reference_and_deleted_file(project: &std::path::Path, profi
     })
 }
 
+/// The image is deliberately absent from disk. Only the selected commit has its contents.
+pub(super) fn verify_image_snapshot(project: &std::path::Path, profile: &std::path::Path) -> Result<()> {
+    let path = project.join("logo.PNG");
+    fs::write(&path, include_bytes!("../../../../assets/nanobug-logo.png"))?;
+    fixture_git(project, &["add", "logo.PNG"])?;
+    fixture_git(project, &["commit", "-m", "large preview snapshot"])?;
+    fixture_git(project, &["tag", "aaa-preview"])?;
+    fs::remove_file(path)?;
+    let commit = fs::read_to_string(project.join(".git/refs/heads/main"))?.trim().to_owned();
+    run_native(project.to_path_buf(), options(project, profile)?, |_| {}, async move |window, app| {
+        until(app, window, "preview modules", |workspace| Ok(
+            !workspace.plugins.view.preview_providers.is_empty()
+                && workspace.plugins.view.surfaces.values().any(|surface| surface.frame.panel.is_some())
+        )).await?;
+        step(app, window, |workspace, native, cx| {
+            workspace.plugins.session.as_ref().context("Session")?.send(Action::SetProjectExecution(workspace.projects.active().plugin_scope, true))?;
+            for token in ["space", "g", "g"] { native_key(workspace, token, native, cx)?; }
+            Ok(())
+        })?;
+        observe_publication(app, window, "image tag", |workspace| workspace.plugins.surface.native().is_some_and(|panel|
+            panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. }
+                if pane.id == "tags" && rows.first().is_some_and(|row| row.id == "refs/tags/aaa-preview"))))).await?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "1", native, cx))?;
+        observe_publication(app, window, "image tags focus", |workspace| workspace.plugins.surface.native()
+            .is_some_and(|panel| panel.focus() == "tags")).await?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "home", native, cx))?;
+        observe_list_selection(app, window, "tags", "refs/tags/aaa-preview").await?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
+        observe_publication(app, window, "image commit", |workspace| workspace.plugins.surface.native().is_some_and(|panel|
+            panel.focus() == "history" && panel.frame().panes.iter().any(|pane| matches!(&pane.content, Content::List { rows, .. }
+                if pane.id == "history" && rows.first().is_some_and(|row| row.id == commit))))).await?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "home", native, cx))?;
+        observe_list_selection(app, window, "history", &commit).await?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
+        observe_publication(app, window, "image raster", |workspace| workspace.plugins.surface.native().is_some_and(|panel|
+            panel.focus() == "files" && panel.preview_state("new").is_some() && panel.preview_state("old").is_none())).await?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "enter", native, cx))?;
+        observe_publication(app, window, "image focus", |workspace| workspace.plugins.surface.native()
+            .is_some_and(|panel| panel.focus() == "new")).await?;
+        let before = step(app, window, |workspace, native, cx| {
+            let state = workspace.plugins.surface.native().unwrap().preview_state("new").context("image state")?.to_owned();
+            native_key(workspace, "=", native, cx)?;
+            Ok(state)
+        })?;
+        observe_publication(app, window, "viewer zoom", |workspace| workspace.plugins.surface.native()
+            .and_then(|panel| panel.preview_state("new")).is_some_and(|state| state != before)).await?;
+        let (position, center, radius) = step(app, window, |workspace, native, _| {
+            let panel = workspace.plugins.surface.native().context("image panel")?;
+            let bounds = panel.pane_area("new").context("image pane")?.pixels(workspace.metrics);
+            let to_px = |v: gpui::Pixels| (f32::from(v) * native.scale_factor()).round() as u32;
+            let center = bounds.center();
+            Ok((center, (to_px(center.x), to_px(center.y)), to_px(bounds.size.width.min(bounds.size.height)) / 3))
+        })?;
+        let image = app.update_window(window.into(), |_, native, cx| {
+            native.draw(cx).clear(cx);
+            native.render_to_image()
+        })??;
+        let mut colors = std::collections::HashSet::new();
+        for y in (center.1 - radius..center.1 + radius).step_by(3) {
+            for x in (center.0 - radius..center.0 + radius).step_by(3) {
+                colors.insert(image.get_pixel(x, y).0);
+            }
+        }
+        ensure!(colors.len() > 64, "expected rendered logo inside comparison, got {} colors", colors.len());
+        step(app, window, |workspace, native, cx| {
+            use gpui::{MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent, point, px};
+            use nanobug_plugin_sdk::preview::Event;
+            workspace.scroll(&ScrollEvent {
+                position, delta: ScrollDelta::Pixels(point(px(0.), px(120.))), ..Default::default()
+            }, native, cx);
+            workspace.mouse_down(&MouseDownEvent {
+                position, button: MouseButton::Left, click_count: 1, ..Default::default()
+            }, native, cx);
+            let end = position + point(px(30.), px(15.));
+            workspace.mouse_move(&MouseMoveEvent {
+                position: end, pressed_button: Some(MouseButton::Left), ..Default::default()
+            }, native, cx);
+            workspace.mouse_up(&MouseUpEvent {
+                position: end, button: MouseButton::Left, ..Default::default()
+            }, native, cx);
+            let events = workspace.plugins.surface.native().context("image panel")?.preview_events("new");
+            ensure!(matches!(events, [Event::Wheel(_), Event::Press(_), Event::Drag(_), Event::Release]),
+                "unexpected viewer events {events:?}");
+            Ok(())
+        })?;
+        step(app, window, |workspace, native, cx| native_key(workspace, "escape", native, cx))?;
+        observe_publication(app, window, "image returns to files", |workspace| workspace.plugins.surface.native()
+            .is_some_and(|panel| panel.focus() == "files")).await?;
+        Ok(())
+    })
+}
+
 /// Cross-pane mouse focus and immediate activation must survive asynchronous selection replies.
 async fn verify_pointer_focus_hops(app: &gpui::AsyncApp, window: gpui::WindowHandle<Workspace>) -> Result<()> {
     for round in 0..6 {

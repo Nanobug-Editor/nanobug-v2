@@ -17,7 +17,7 @@ impl Workspace {
         if !self.plugins.open {
             self.plugins.manager.reset_list_tabs();
         }
-        self.dialog_backdrop.invalidate();
+        self.plugins.pending_native_open = None;
         self.plugins.open = true;
         self.clear_canvas_focus();
         self.end_plugin_field_drag();
@@ -288,12 +288,10 @@ impl Workspace {
             } else if self.plugins.open
                 && self.plugins.composition.is_empty()
                 && let Some(input) = &mut self.plugins.manager.prompt
-                && matches!(input.kind, Prompt::Search { .. } | Prompt::Development)
-                && let Some(changed) = input.field.edit(&mut input.value, key)
+                && matches!(input.kind, Prompt::Search | Prompt::Development)
+                && input.field.edit(&mut input.value, key).is_some()
             {
-                if changed {
-                    self.plugins.manager.live_search();
-                }
+                // Editing the draft leaves the applied filter and list position intact.
             } else if raw == "backspace" && self.plugins.composition.is_empty() && self.plugins.open
             {
                 if let Some(input) = &mut self.plugins.manager.prompt {
@@ -306,7 +304,6 @@ impl Workspace {
                     } else {
                         pop_grapheme(&mut input.value);
                     }
-                    self.plugins.manager.live_search();
                 }
             } else if raw == "v" && (key.modifiers.control || key.modifiers.platform) {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -390,26 +387,16 @@ impl Workspace {
                 ("escape", _) if !event.is_held => self.plugin_back(),
                 (_, "q") => self.plugin_back(),
                 (_, "?") => self.plugins.manager.help = true,
-                (_, "/")
-                    if !event.is_held && self.plugin_manager_view().uses_plugin_list_layout() =>
-                {
-                    self.plugins.manager.open_search()
-                }
                 ("up", _) | (_, "k") | ("down", _) | (_, "j") => {
                     let delta = if completion_key == "up" || printable == "k" {
                         -1
                     } else {
                         1
                     };
-                    self.plugins.manager.selection =
-                        crate::ui::components::grid_list::GridList::moved(
-                            self.plugins.manager.selection,
-                            delta,
-                            count,
-                        );
+                    self.plugins.manager.move_list_selection(delta, count);
                 }
-                ("home", _) => self.plugins.manager.selection = 0,
-                ("end", _) => self.plugins.manager.selection = count.saturating_sub(1),
+                ("home", _) => self.plugins.manager.move_list_selection(isize::MIN, count),
+                ("end", _) => self.plugins.manager.move_list_selection(isize::MAX, count),
                 ("enter", _) if !event.is_held => self.plugin_activate(window, cx),
                 (_, "1" | "2" | "3" | "4")
                     if self.plugins.outline.is_none() && self.plugins.language.is_none()
@@ -441,7 +428,7 @@ impl Workspace {
                     .filter(|&ch| !ch.is_control() || multiline && matches!(ch, '\t' | '\n'))
             };
             let accepted = match &mut input.kind {
-                Prompt::Search { .. } | Prompt::Development => input
+                Prompt::Search | Prompt::Development => input
                     .field
                     .insert(&mut input.value, &clean().collect::<String>()),
                 kind => {
@@ -460,7 +447,6 @@ impl Workspace {
                 self.plugins.manager.feedback =
                     Some(nanobug::i18n::text("plugin_feedback.input_kept").into());
             }
-            self.plugins.manager.live_search();
         } else {
             let clean = text
                 .chars()
@@ -567,7 +553,7 @@ impl Workspace {
         }
     }
 
-    /// Dispatch a panel-relative click. A prompt or confirmation owns the mouse until it closes.
+    /// Inline inputs share clicks with the browser. Secondary prompts remain modal.
     pub(in crate::grid::workspace) fn plugin_manager_click(
         &mut self,
         area: Rect,
@@ -582,13 +568,33 @@ impl Workspace {
         if self.plugins.manager.help {
             return;
         }
-        if self.plugin_manager_view().uses_plugin_list_layout()
-            && self.plugins.manager.prompt.is_none()
-        {
-            if let Some(hit) = self
-                .plugin_manager_view()
-                .browser_hit(area, x, row, visual_y)
-            {
+        let view = self.plugin_manager_view();
+        if view.uses_plugin_list_layout() {
+            if self.plugins.manager.prompt.is_some() {
+                let layout = view.plugin_list_layout(area);
+                if layout.filter.bounds().contains(x, row) {
+                    if self.plugins.composition.is_empty() {
+                        let draft = view.plugin_list_prompt(&layout.filter);
+                        let byte = layout.filter.byte_at(&draft, visual_x, &self.spacing);
+                        let input = self.plugins.manager.prompt.as_mut().unwrap();
+                        input.field.place(&input.value, byte, event.modifiers.shift);
+                    }
+                    return;
+                }
+                // The visible confirmation row covers Commands and ZIP while editing.
+                if layout.action_area().contains(x, row)
+                    && let Some(cancel) = layout.prompt_actions(&self.spacing).cancel_at(x)
+                {
+                    self.finish_plugin_prompt(cancel, window, cx);
+                    return;
+                }
+            }
+            // Resolve the original target before blurring. Discard only the uncommitted draft.
+            let hit = view.browser_hit(area, x, row, visual_y);
+            if self.plugins.manager.prompt.is_some() {
+                self.finish_plugin_prompt(true, window, cx);
+            }
+            if let Some(hit) = hit {
                 self.dispatch_browser(hit, event.click_count > 1, window, cx);
             }
             return;
@@ -610,41 +616,12 @@ impl Workspace {
             return;
         }
 
-        let view = self.plugin_manager_view();
-        let layout = view
-            .uses_plugin_list_layout()
-            .then(|| view.plugin_list_layout(area));
-        if let Some(input) = &self.plugins.manager.prompt {
-            let cancel = match &layout {
-                Some(layout) if layout.footer.contains(x, row) => {
-                    layout.prompt(&input.kind, &self.spacing).cancel_at(x)
-                }
-                None if row == 1 => {
+        if self.plugins.manager.prompt.is_some() {
+            if row == 1
+                && let Some(cancel) =
                     prompt_button_at(area.w.saturating_sub(SEARCH_BUTTONS + 2), x, &self.spacing)
-                }
-                _ => None,
-            };
-            if let Some(cancel) = cancel {
-                self.finish_plugin_prompt(cancel, window, cx);
-            } else if let Some(layout) = layout
-                && layout.footer.contains(x, row)
-                && self.plugins.composition.is_empty()
             {
-                let slot = layout.prompt(&input.kind, &self.spacing).input;
-                if slot.contains(&x) {
-                    let byte = input
-                        .field
-                        .layout(
-                            &input.value,
-                            &self.plugins.composition,
-                            slot.len(),
-                            &self.spacing,
-                        )
-                        .byte_at(visual_x - slot.start as f32, &self.spacing);
-                    let input = self.plugins.manager.prompt.as_mut().unwrap();
-                    input.field.place(&input.value, byte, event.modifiers.shift);
-                    self.plugin_refresh(window, cx);
-                }
+                self.finish_plugin_prompt(cancel, window, cx);
             }
             return;
         }

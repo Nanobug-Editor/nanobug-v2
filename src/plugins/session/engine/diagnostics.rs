@@ -87,6 +87,8 @@ impl Engine {
         let mut ready = Vec::new();
         for (key, module) in &self.lifecycle.wanted {
             if !module.provides.contains(&Provider::Diagnose)
+                || !crate::view::ViewPolicy(crate::view::ViewContext::Editor)
+                    .permits(crate::view::ViewCapability::Diagnostics, module.view.as_ref())
                 || self.view.modules.get(key) != Some(&State::Ready)
                 || !self
                     .records

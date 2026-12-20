@@ -152,7 +152,7 @@ impl Settings {
         area: Rect,
         metrics: Metrics,
     ) -> Option<(Bounds<Pixels>, [GridLayer; 2])> {
-        let layout = self.selector_layout(view::pane_bounds(area).1)?;
+        let layout = self.selector_layout(self.split.pane_bounds(area).1)?;
         let bounds = layout.bounds(layout.frame, metrics);
         Some((
             bounds,

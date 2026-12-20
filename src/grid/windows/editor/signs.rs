@@ -209,6 +209,7 @@ mod tests {
         }
 
         let (gutter, text) = editor.content_frames(context, |_| None);
+        expected.pad_grid_edges();
         assert!(gutter == expected);
         assert_eq!(text.cell_paint_at(0, 0).background, 0x345678ff);
         assert_eq!(text.cell_paint_at(0, 16).background, 0x345678ff);
@@ -225,7 +226,7 @@ mod tests {
             editor
                 .content_frames(active, |_| None)
                 .0
-                .cell_paint_at(0, 0)
+                .cell_paint_at(0, 1)
                 .foreground,
             0x456789
         );
@@ -239,13 +240,13 @@ mod tests {
         let text = editor.text_area(area);
         let y = text.y as f32 + 0.5;
         assert!(!editor.open_fold_at_position(
-            metrics.at(text.x as f32 - 2.5, y),
+            metrics.at(text.x as f32 - 3.0, y),
             area,
             metrics,
             &spacing
         ));
         assert!(editor.open_fold_at_position(
-            metrics.at(text.x as f32 - 1.5, y),
+            metrics.at(text.x as f32 - 2.0, y),
             area,
             metrics,
             &spacing
@@ -262,7 +263,7 @@ mod tests {
             other
                 .content_frames(narrower, |_| None)
                 .0
-                .cell_paint_at(1, 0)
+                .cell_paint_at(1, 1)
                 .foreground,
             0x123456
         );

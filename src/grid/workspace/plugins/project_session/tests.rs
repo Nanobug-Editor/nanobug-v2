@@ -39,7 +39,7 @@ fn restores_plugin_windows_without_replaying_prompt_or_draft() -> Result<()> {
                     plugins.manager.selection = 4;
                     plugins.manager.open_search();
                     plugins.manager.prompt.as_mut().unwrap().value = "unconfirmed filter".into();
-                    plugins.manager.live_search();
+                    ensure!(plugins.manager.search == "confirmed filter");
 
                     let old_key = nanobug::plugins::session::Key {
                         namespace: "example.canvas".into(),

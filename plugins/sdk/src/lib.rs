@@ -16,6 +16,7 @@ pub mod syntax;
 pub mod ui_state;
 pub mod ui;
 pub mod files;
+pub mod view;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -26,6 +27,21 @@ use std::{
 
 /// Public API label. The wire protocol and experimental contracts version independently.
 pub const API: &str = "1.0";
+
+/// Theme-aware icon names accepted by `[[commands]].activity_icon`.
+/// Declaring one contributes the command to the project's upper activity bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityIcon {
+    Branch,
+    Commit,
+    FileCheck,
+    Search,
+    Database,
+    Terminal,
+    Code,
+    Puzzle,
+}
 /// Maximum UTF-8 byte length of an ordinary plugin document snapshot or formatted
 /// replacement, inclusive. Larger syntax and native panel documents have separate budgets.
 pub const MAX_DOCUMENT_BYTES: usize = 120 * 1024;
@@ -546,6 +562,8 @@ pub enum WorkspaceRequest { ChooseDirectory { initial:Option<String> }, OpenProj
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "service", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Service {
+    /// Reuse immutable or freshly validated comparisons and prefetch adjacent versions on the host.
+    PreviewComparison { request: comparison::PreviewRequest },
     /// Capture complete native-tool source text in the host and return an opaque comparison grant.
     /// `pair_pointer` selects a `comparison::CaptureInput` or null. Only that value is replaced
     /// with `comparison::CaptureResult`. Other fields belong exclusively to the provider.
@@ -636,6 +654,7 @@ pub enum Service {
 impl std::fmt::Debug for Service {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::PreviewComparison { .. } => "PreviewComparison",
             Self::CaptureComparison { .. } => "CaptureComparison",
             Self::Workspace { .. } => "Workspace",
             Self::BindProjectDocument { .. } => "BindProjectDocument",

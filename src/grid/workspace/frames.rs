@@ -173,6 +173,10 @@ impl Workspace {
         self.refresh_project_trust(cx);
         self.prepare_markdown_sources(cx);
         self.refresh_settings(cx);
+        if let Some((dialog, area)) = self.manager_dialog.as_ref().zip(self.manager_dialog_area()) {
+            let frame = dialog.frame(area, &self.spacing);
+            self.popup_panel.update(cx, |panel, cx| panel.set(frame, cx));
+        }
         self.refresh_vim_menu(cx);
         if let Some((history, area)) = self.command_window.as_ref().zip(self.command_window_area())
         {
@@ -189,6 +193,7 @@ impl Workspace {
         }
         if self.projects.start().is_some() {
             self.refresh_start_page(cx);
+            self.refresh_footer(cx);
             self.refresh_remove_recent_project(cx);
             self.refresh_language_picker(cx);
             self.refresh_editor_close(cx);
@@ -223,7 +228,8 @@ impl Workspace {
             let Some(editor) = project.editor_by_id(pane) else {
                 continue;
             };
-            let mut frames = editor.frames(
+            editor.set_tab_close_buttons(self.appearance.tab_close_buttons);
+            let mut frames = editor.frames_with_tab_hover(
                 WindowFrame {
                     area,
                     selected: false,
@@ -233,6 +239,7 @@ impl Workspace {
                 },
                 self.layout.visible_cols,
                 &self.input_mappings,
+                self.hovered_tab_close.filter(|(id, _)| *id == pane).map(|(_, buffer)| buffer),
             );
             let (top, bottom) = pane_border_offsets(area, &pane_areas, metrics);
             frames.chrome.offset_pane_borders(top, bottom);
@@ -304,14 +311,18 @@ impl Workspace {
 
     /// Update only the retained editor footer when plugin state changes through `cx`.
     pub(super) fn refresh_footer(&self, cx: &mut Context<Self>) {
-        if self.projects.active_project().is_some() && self.file_picker.is_none() {
+        if (self.settings.is_some()
+            || self.projects.active_project().is_some()
+            || self.docked_plugins())
+            && self.file_picker.is_none()
+        {
             let frame = self.footer_frame(self.modal_open());
             self.footer_panel
                 .update(cx, |panel, cx| panel.set(frame, cx));
         }
     }
 
-    /// Update the popup's retained border, list, dim title and active search through `cx`.
+    /// Update the popup's retained border, list, footer and search through `cx`.
     pub(super) fn refresh_help_panels(&self, cx: &mut Context<Self>) {
         let context = WindowFrame {
             area: self.help_layout(),
@@ -328,8 +339,8 @@ impl Workspace {
                 .body
                 .update(cx, |panel, cx| panel.set(frames.body, cx));
             self.help
-                .dim_title
-                .update(cx, |panel, cx| panel.set(frames.dim_title, cx));
+                .footer
+                .update(cx, |panel, cx| panel.set(frames.footer, cx));
             if let Some(search) = frames.search {
                 self.help
                     .search
@@ -381,7 +392,8 @@ impl Workspace {
 
     pub(super) fn restricted_badge(&self) -> Option<std::ops::Range<usize>> {
         let active = self.projects.active_project()?;
-        if self.native_overlay().is_some()
+        if self.docked_plugins()
+            || self.native_overlay().is_some()
             || active.hidden_pane != Some(Focus::Editor)
                 && matches!(active.editor.vim().mode, Mode::Command | Mode::Search)
         {
@@ -412,9 +424,25 @@ impl Workspace {
 
     /// Draw the footer with inward-pointing status badges and dim the mode when `modal_open`.
     fn footer_frame(&self, modal_open: bool) -> Frame {
+        let cols = self.layout.footer_cols;
+        let mut footer = Frame::new(cols, FOOTER_ROWS);
+        footer.set_theme_component(ThemeComponent::Footer);
+        if let Some(settings) = &self.settings {
+            footer.styled_label(
+                0,
+                1..cols.saturating_sub(1),
+                settings.hints(),
+                TEXT,
+                &self.spacing,
+                crate::grid::render::LabelStyle::Dimmed,
+            );
+            return footer;
+        }
+        if self.docked_plugins() {
+            self.plugin_manager_view().draw_plugin_hints(&mut footer, 0, cols);
+            return footer;
+        }
         if !modal_open && let Some(panel) = self.native_overlay() {
-            let mut footer = Frame::new(self.layout.footer_cols, FOOTER_ROWS);
-            footer.set_theme_component(ThemeComponent::Footer);
             if let Some(editor) = panel
                 .editor()
                 .filter(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search))
@@ -440,9 +468,6 @@ impl Workspace {
         }
         let active = self.projects.active();
         let vim = active.editor.vim();
-        let cols = self.layout.footer_cols;
-        let mut footer = Frame::new(cols, FOOTER_ROWS);
-        footer.set_theme_component(ThemeComponent::Footer);
         footer.inset_row_tints(px(FOOTER_BADGE_INSET_Y));
         let doc = &vim.doc;
         let (row, column) = doc.location(doc.cursor);
@@ -576,10 +601,14 @@ impl Workspace {
                 },
             );
         let editor_area = self.active_editor_area();
-        let mut editor = self.projects.active().editor.frames(
+        self.projects.active().editor.set_tab_close_buttons(self.appearance.tab_close_buttons);
+        let mut editor = self.projects.active().editor.frames_with_tab_hover(
             context(Focus::Editor, editor_area),
             layout.visible_cols,
             &self.input_mappings,
+            self.hovered_tab_close
+                .filter(|(id, _)| *id == self.projects.active().active_editor_id())
+                .map(|(_, buffer)| buffer),
         );
         let (top, bottom) = pane_border_offsets(editor_area, &pane_areas, self.metrics);
         editor.chrome.offset_pane_borders(top, bottom);

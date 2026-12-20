@@ -444,6 +444,7 @@ mod tests {
             profile_generation: None,
             server: Some(Analyzer::with_test_worker(stop.clone(), worker)),
             phase: LanguageServerPhase::Ready,
+            reached_ready: true,
             documents: Vec::new(),
             languages: BTreeMap::new(),
             saves: BTreeMap::new(),

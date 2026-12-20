@@ -21,9 +21,30 @@ use crate::grid::{
 use gpui::{App, ClipboardItem, Context, KeyDownEvent, Pixels, Point, ScrollEvent, Window, px};
 
 impl Workspace {
-    /// Size the foreground dialog against the visible grid, including when the window is narrow.
+    /// Use the same grid allocation as the Explorer and editor, excluding global chrome.
     pub(super) fn settings_area(&self) -> Rect {
-        Settings::area(self.layout.visible_region(self.layout.pane_area()))
+        self.layout.visible_region(self.layout.pane_area())
+    }
+
+    /// A navigation click must never silently save or discard an unfinished draft.
+    pub(super) fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(settings) = &self.settings else {
+            return true;
+        };
+        if self.settings_writing {
+            return false;
+        }
+        if settings.has_draft() {
+            self.show_notice(
+                crate::ui::components::grid_toast::MessageLevel::Warning,
+                nanobug::i18n::text("settings.finish_before_leaving").into(),
+                window,
+                cx,
+            );
+            return false;
+        }
+        self.settings_action(Action::Confirm, window, cx);
+        self.settings.is_none()
     }
 
     /// Capture each setting from its live owner before permitting edits.
@@ -52,13 +73,14 @@ impl Workspace {
             Err(error) => errors.push(format!("{error:#}")),
         }
         let mut settings = Settings::new(pages, self.metrics, cx);
+        settings.restore_tree_width(self.settings_tree_width);
         settings.set_error(errors.join(" · "));
         self.settings = Some(settings);
         self.begin_plugin_catalog(window, cx);
         self.sync(window, cx);
     }
 
-    /// Text and IME candidates use native input. Navigation and mnemonics stay inside the dialog.
+    /// Text and IME candidates use native input. Navigation and mnemonics stay in settings.
     pub(super) fn settings_key(
         &mut self,
         event: &KeyDownEvent,
@@ -124,7 +146,7 @@ impl Workspace {
         cx.stop_propagation();
     }
 
-    /// Ignore the scrim outside the dialog and route visible cells to the grid window.
+    /// Route visible cells to the settings panes.
     pub(super) fn click_settings(
         &mut self,
         point: Point<Pixels>,
@@ -186,7 +208,7 @@ impl Workspace {
     /// Rebuild the foreground panels without scrolling the covered project.
     pub(super) fn refresh_settings(&self, cx: &mut App) {
         if let Some(settings) = &self.settings {
-            settings.refresh(self.settings_area(), &self.spacing, cx);
+            settings.refresh(self.settings_area(), &self.spacing, self.metrics, cx);
         }
     }
 
@@ -220,6 +242,7 @@ impl Workspace {
         self.sync_text_input(window, cx);
         self.advance_settings(cx);
         self.refresh_settings(cx);
+        self.refresh_footer(cx);
         self.update_cursor(window, cx);
         self.schedule_scroll(window, cx);
         cx.notify();

@@ -144,6 +144,8 @@ pub(super) struct Project {
     previous_page: Option<usize>,
     /// Every editor except the one materialized in `editor`, indexed by stable pane ID.
     inactive_editors: HashMap<PaneId, EditorWindow>,
+    /// Recently closed named files in this project, newest at the back.
+    pub(super) closed_tabs: std::collections::VecDeque<super::tab_menu::ClosedTab>,
     /// Retain PTYs by Ex buffer number even if their last pane is closed.
     terminal_buffers: HashMap<u64, Buffer>,
     /// Session buffer reused by Ctrl+/ across this project's tabpages.
@@ -222,6 +224,7 @@ impl Project {
             active_page: 0,
             previous_page: None,
             inactive_editors: HashMap::new(),
+            closed_tabs: Default::default(),
             terminal_buffers: HashMap::new(),
             shortcut_terminal: None,
             detached_buffers: HashMap::new(),
@@ -1183,6 +1186,12 @@ impl WorkspaceTabs {
         debug_assert!(self.start().is_some());
         let mut target = self.selected;
         let content = if let Some(index) = self.reuse_project(&root, true) {
+            // A temporary picker switches projects without reordering existing tabs.
+            if self.start().is_some_and(|page| page.temporary_picker) {
+                self.tabs.remove(target);
+                self.activate(index - usize::from(target < index));
+                return;
+            }
             target -= usize::from(index < target);
             self.tabs.remove(index).content
         } else {
@@ -1549,7 +1558,9 @@ impl Workspace {
             CloseTarget::OtherSplits => self.finish_only_editor_split(window, cx),
             CloseTarget::Buffer(id) => {
                 let now = self.scroll_epoch.elapsed().as_secs_f64();
-                if self.projects.active_mut().editor.remove_buffer_tab(id, now) {
+                let project = self.projects.active_mut();
+                project.remember_closed_tab(project.active_editor_id(), id);
+                if project.editor.remove_buffer_tab(id, now) {
                     self.last_cursor_space = None;
                 }
             }
@@ -1563,8 +1574,8 @@ impl Workspace {
             CloseTarget::EditorTitle(pane, id) => {
                 self.finish_close_editor_title(pane, id, window, cx)
             }
-            CloseTarget::BufferRange(reference, range) => {
-                self.finish_close_buffer_range(reference, range)
+            CloseTarget::BufferRange(pane, reference, range) => {
+                self.finish_close_buffer_range(pane, reference, range, window, cx)
             }
             CloseTarget::Tab | CloseTarget::LastEditorTitle(_) => {
                 if let Some(project) = self.projects.active_project() {
@@ -1576,13 +1587,24 @@ impl Workspace {
                     self.remove_main_window(window, cx);
                 }
             }
+            CloseTarget::AllProjects => {
+                self.ex_batch_undo.clear();
+                self.projects.tabs.clear();
+                let start = self.projects.add_start();
+                self.projects.activate(start);
+                self.reset_tab_view(window, cx);
+            }
             CloseTarget::Quit => self.remove_main_window(window, cx),
             CloseTarget::QuitWithCode(code) => {
                 crate::app::set_exit_code(code);
                 self.remove_main_window(window, cx);
             }
-            CloseTarget::Restart => {
-                let command = self.restart_ex_command.take().unwrap_or_default();
+            CloseTarget::Restart | CloseTarget::Update => {
+                let (command, update) = if target == CloseTarget::Update {
+                    (String::new(), self.software_update.take_ready())
+                } else {
+                    (self.restart_ex_command.take().unwrap_or_default(), None)
+                };
                 use crate::app::RestartTab;
                 let tabs = self
                     .projects
@@ -1602,11 +1624,10 @@ impl Workspace {
                         None => RestartTab::Start,
                     })
                     .collect();
-                crate::app::schedule_restart(crate::app::Restart {
-                    tabs,
-                    selected: self.projects.selected,
-                    command,
-                });
+                crate::app::schedule_restart(
+                    crate::app::Restart { tabs, selected: self.projects.selected, command },
+                    update,
+                );
                 self.remove_main_window(window, cx);
             }
         }
@@ -1615,6 +1636,7 @@ impl Workspace {
 
     /// Reset transient workspace state and apply the selected tab's cursor settings.
     pub(super) fn reset_tab_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_history.window = None;
         self.file_picker = None;
         self.vim_menu = None;
         self.remove_recent_project = None;

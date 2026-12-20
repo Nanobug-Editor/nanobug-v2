@@ -8,7 +8,8 @@ use crate::{
         text::{TextSpacing, UNITS_PER_COLUMN},
     },
 };
-use gpui::{Keystroke, Modifiers};
+use gpui::Keystroke;
+use nanobug::shortcuts::{editor as editor_cmd, vim::normal};
 use nanobug::vim::{Action, HorizontalScroll, Mode, Register, Vim};
 use std::{
     ops::Range,
@@ -19,59 +20,59 @@ use std::{
 /// Normal-mode commands that can complete behind the help popup without taking its input.
 const HELP_CHORDS: &[&str] = &[
     // Motions, searches for existing terms, and scrolling.
-    "B",
-    "E",
-    "G",
-    "H",
-    "L",
-    "M",
-    "N",
-    "W",
-    "#",
-    "$",
-    "%",
-    "^",
-    "*",
-    "(",
-    ")",
-    "{",
-    "}",
-    "_",
-    "+",
-    "|",
-    "Left",
-    "Right",
-    "Up",
-    "Down",
-    "Home",
-    "End",
-    "PageUp",
-    "PageDown",
-    "Tab",
-    "Backspace",
-    "Enter",
-    "Ctrl+j",
-    "Ctrl+b",
-    "Ctrl+d",
-    "Ctrl+e",
-    "Ctrl+f",
-    "Ctrl+i",
-    "Ctrl+o",
-    "Ctrl+u",
-    "Ctrl+y",
+    normal::PREV_BIG,
+    normal::BIG_END,
+    normal::LAST_LINE,
+    normal::SCREEN_TOP,
+    normal::SCREEN_BOTTOM,
+    normal::SCREEN_MIDDLE,
+    normal::REVERSE_SEARCH,
+    normal::NEXT_BIG,
+    normal::SEARCH_WORD_BACK,
+    normal::LINE_END,
+    normal::MATCH_PAIR,
+    normal::NONBLANK,
+    normal::SEARCH_WORD,
+    normal::SENTENCE_BACK,
+    normal::SENTENCE_FORWARD,
+    normal::PARAGRAPH_BACK,
+    normal::PARAGRAPH_FORWARD,
+    normal::COUNT_LINE,
+    normal::NEXT_LINE,
+    normal::COLUMN,
+    normal::ARROW_LEFT,
+    normal::ARROW_RIGHT,
+    normal::ARROW_UP,
+    normal::ARROW_DOWN,
+    normal::HOME,
+    normal::END,
+    normal::PAGE_UP,
+    normal::PAGE_DOWN,
+    normal::NEWER_TAB,
+    normal::BACKSPACE,
+    normal::ENTER,
+    nanobug::shortcuts::vim::insert::BREAK_LINE,
+    normal::BACK_PAGE,
+    normal::HALF_DOWN,
+    normal::SCROLL_DOWN,
+    normal::FORWARD_PAGE,
+    normal::NEWER,
+    normal::OLDER,
+    normal::HALF_UP,
+    normal::SCROLL_UP,
     // Complete buffer edits, including repeat substitution and redo.
-    "D",
-    "J",
-    "P",
-    "U",
-    "X",
-    "Y",
-    "~",
-    "&",
-    "Delete",
-    "Ctrl+a",
-    "Ctrl+r",
-    "Ctrl+x",
+    normal::DELETE_TAIL,
+    normal::JOIN,
+    normal::PUT_BEFORE,
+    normal::UNDO_LINE,
+    normal::DELETE_PREV,
+    normal::YANK_TAIL,
+    normal::TOGGLE_CASE,
+    normal::REPEAT_SUBSTITUTION,
+    normal::DELETE_KEY,
+    normal::INCREMENT,
+    normal::REDO,
+    normal::DECREMENT,
 ];
 
 /// Effects returned to the workspace after a document operation.
@@ -256,12 +257,7 @@ impl EditorWindow {
 
     /// Whether `key` is the editor's close shortcut, in any Vim mode.
     pub(in crate::grid) fn matches_close_key(key: &Keystroke) -> bool {
-        key.key == "escape"
-            && key.modifiers
-                == (Modifiers {
-                    alt: true,
-                    ..Modifiers::default()
-                })
+        crate::ui::keys::chord(key) == nanobug::shortcuts::editor::CLOSE
     }
 
     /// Apply `input` to the current buffer and report any changed path without running host actions.
@@ -393,7 +389,11 @@ impl EditorWindow {
         if navigation && self.vim().awaiting_key() {
             self.buffers[self.active].vim.cancel_pending();
         }
-        let mapped_chord = if navigation { None } else { self.native_mapping_key(keystroke) };
+        let mapped_chord = if navigation {
+            None
+        } else {
+            self.native_mapping_key(keystroke)
+        };
         let mapped = mapped_chord.is_some();
         if help_chord && mapped {
             return None;
@@ -425,43 +425,49 @@ impl EditorWindow {
                 _ => format!("Ctrl+{raw}"),
             }
         } else {
-            match raw {
-                "escape" => "Escape".into(),
-                "enter" if modifiers.shift && !self.vim().accepts_text() => "PageDown".into(),
-                "enter" => "Enter".into(),
-                "backspace" => "Backspace".into(),
-                "insert" if !modifiers.shift => "Insert".into(),
-                "delete" => "Delete".into(),
-                "tab" if modifiers.shift && self.vim().mode == Mode::Command => "Shift+Tab".into(),
-                "tab" => "Tab".into(),
-                "left" if modifiers.shift && prompt => "Shift+Left".into(),
-                "right" if modifiers.shift && prompt => "Shift+Right".into(),
-                "left" if modifiers.shift && !self.vim().accepts_text() => "Shift+Left".into(),
-                "right" if modifiers.shift && !self.vim().accepts_text() => "Shift+Right".into(),
-                "left" => "Left".into(),
-                "right" => "Right".into(),
-                "up" if modifiers.shift && !self.vim().mode.is_insert() => "PageUp".into(),
-                "down" if modifiers.shift && !self.vim().mode.is_insert() => "PageDown".into(),
-                "up" => "Up".into(),
-                "down" => "Down".into(),
-                "home" => "Home".into(),
-                "end" => "End".into(),
-                "pageup" => "PageUp".into(),
-                "pagedown" => "PageDown".into(),
-                key if key
-                    .strip_prefix('f')
-                    .and_then(|n| n.parse::<u8>().ok())
-                    .is_some_and(|n| (1..=24).contains(&n)) =>
-                {
-                    key.to_ascii_uppercase()
-                }
-                _ if !self.vim().accepts_text() => character?,
-                _ => return None,
+            match crate::ui::keys::chord(keystroke).as_ref() {
+                normal::SHIFT_ENTER if !self.vim().accepts_text() => normal::PAGE_DOWN.into(),
+                normal::SHIFT_UP if !self.vim().mode.is_insert() => normal::PAGE_UP.into(),
+                normal::SHIFT_DOWN if !self.vim().mode.is_insert() => normal::PAGE_DOWN.into(),
+                _ => match raw {
+                    "escape" => "Escape".into(),
+                    "enter" => "Enter".into(),
+                    "backspace" => "Backspace".into(),
+                    "insert" if !modifiers.shift => "Insert".into(),
+                    "delete" => "Delete".into(),
+                    "tab" if modifiers.shift && self.vim().mode == Mode::Command => {
+                        "Shift+Tab".into()
+                    }
+                    "tab" => "Tab".into(),
+                    "left" if modifiers.shift && prompt => "Shift+Left".into(),
+                    "right" if modifiers.shift && prompt => "Shift+Right".into(),
+                    "left" if modifiers.shift && !self.vim().accepts_text() => "Shift+Left".into(),
+                    "right" if modifiers.shift && !self.vim().accepts_text() => {
+                        "Shift+Right".into()
+                    }
+                    "left" => "Left".into(),
+                    "right" => "Right".into(),
+                    "up" => "Up".into(),
+                    "down" => "Down".into(),
+                    "home" => "Home".into(),
+                    "end" => "End".into(),
+                    "pageup" => "PageUp".into(),
+                    "pagedown" => "PageDown".into(),
+                    key if key
+                        .strip_prefix('f')
+                        .and_then(|n| n.parse::<u8>().ok())
+                        .is_some_and(|n| (1..=24).contains(&n)) =>
+                    {
+                        key.to_ascii_uppercase()
+                    }
+                    _ if !self.vim().accepts_text() => character?,
+                    _ => return None,
+                },
             }
         };
         let vim = self.vim();
         if help_chord
-            && key != "Ctrl+s"
+            && key != editor_cmd::SAVE
             && (vim.mode != Mode::Normal
                 || vim.awaiting_key()
                 || !HELP_CHORDS.contains(&key.as_str()))
@@ -488,7 +494,10 @@ impl EditorWindow {
         if has_continuations
             && !mapped
             && !self.register.is_recording_macro()
-            && matches!(key.as_str(), "Ctrl+f" | "Ctrl+b" | "PageUp" | "PageDown")
+            && matches!(
+                key.as_str(),
+                normal::FORWARD_PAGE | normal::BACK_PAGE | normal::PAGE_UP | normal::PAGE_DOWN
+            )
             && let Some(input) = self.page_wrapped(&key, body, spacing)
         {
             return Some(input);
@@ -510,13 +519,19 @@ impl EditorWindow {
                     &self.composition.text,
                 );
                 if navigation {
-                    buffer.vim.navigation_key(&key, &mut self.register, &mut resolve)
+                    buffer
+                        .vim
+                        .navigation_key(&key, &mut self.register, &mut resolve)
                 } else {
-                    buffer.vim.key_with_screen_rows(&key, &mut self.register, &mut resolve)
+                    buffer
+                        .vim
+                        .key_with_screen_rows(&key, &mut self.register, &mut resolve)
                 }
             } else {
                 if navigation {
-                    buffer.vim.navigation_key(&key, &mut self.register, &mut |_, _, _, _| None)
+                    buffer
+                        .vim
+                        .navigation_key(&key, &mut self.register, &mut |_, _, _, _| None)
                 } else {
                     buffer.vim.key(&key, &mut self.register)
                 }
@@ -551,7 +566,7 @@ impl EditorWindow {
         };
         Some(NativeKeyResult {
             edit,
-            clear_status: !matches!(key.as_str(), "PageUp" | "PageDown"),
+            clear_status: !matches!(key.as_str(), normal::PAGE_UP | normal::PAGE_DOWN),
             view_top,
             view_left,
         })
@@ -564,7 +579,7 @@ impl EditorWindow {
         body: Rect,
         spacing: &TextSpacing,
     ) -> Option<NativeKeyResult> {
-        let page_key = matches!(key, "PageUp" | "PageDown");
+        let page_key = matches!(key, normal::PAGE_UP | normal::PAGE_DOWN);
         let projection = self
             .native_presentation
             .as_ref()
@@ -591,7 +606,7 @@ impl EditorWindow {
                 last,
                 row,
                 count,
-                matches!(key, "Ctrl+f" | "PageDown"),
+                matches!(key, normal::FORWARD_PAGE | normal::PAGE_DOWN),
             );
             let offset = rows.nearest_row(next).filter(|_| next != row).map(|row| {
                 let x = span.start as f64 / UNITS_PER_COLUMN as f64;

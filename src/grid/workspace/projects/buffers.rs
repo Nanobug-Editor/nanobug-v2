@@ -100,7 +100,9 @@ impl Project {
         path: PathBuf,
         line: Option<usize>,
     ) -> u64 {
-        if let Some(number) = self.number_for_path(&path) {
+        if let Some(number) = self.session_buffer_entries().into_iter().find_map(|(number, view)| {
+            view.matches_editor_path(&path).then_some(number)
+        }) {
             return number;
         }
         let mut doc = Document::new("");
@@ -430,6 +432,27 @@ impl Project {
     pub(in crate::grid::workspace) fn comparison_document(&mut self,path:&Path)->anyhow::Result<Document>{
         let path=path.canonicalize()?;
         self.refresh_shared_documents();
+        let context = nanobug::view::ViewContext::Diff;
+        if nanobug::document::is_preview_path(&path)
+            && !nanobug::document::is_preview_path_for(&path, context)
+        {
+            // A preview placeholder has no editable text. Keep one live source in the usual
+            // session save/recovery path without changing the read-only tab's identity.
+            if let Some(source) = self.editors().flat_map(|(_, editor)| editor.buffers())
+                .chain(self.detached_buffers.values().filter(|b| b.loaded).map(|b| &b.view))
+                .find(|buffer| buffer.supports_shared_view() && buffer.vim.doc.path.as_ref() == Some(&path))
+            {
+                return Ok(source.vim.doc.shared_view());
+            }
+            let source = Document::open_for_view(&path, context)?;
+            let view = source.shared_view();
+            self.detached_buffers.insert(source.buffer_number(), DetachedBuffer {
+                view: Buffer::with_view(nanobug::vim::Vim::new(source), context),
+                loaded: true,
+                initial_line: None,
+            });
+            return Ok(view);
+        }
         if let Some(view)=self.shared_file_view(&path){return Ok(view.vim.doc.shared_view());}
         let number=self.list_unloaded_file(path.clone(),None);
         self.load_detached_buffer(number)?;
@@ -525,7 +548,7 @@ fn detached_view<'a>(
         .find(|entry| {
             let doc = &entry.view.vim.doc;
             opening == Some(doc.buffer_number())
-                || path.is_some_and(|path| Some(path) == doc.path.as_deref())
+                || path.is_some_and(|path| entry.view.matches_editor_path(path))
         })
         .map(|entry| entry.view.shared_view())
 }
@@ -543,7 +566,7 @@ fn shared_view<'a>(
             buffer.supports_file_view()
                 && (opening == Some(doc.opening)
                     || opening == Some(doc.buffer_number())
-                    || path.is_some_and(|path| doc.path.as_deref() == Some(path)))
+                    || path.is_some_and(|path| buffer.matches_editor_path(path)))
         })
         .map(Buffer::shared_view)
 }
@@ -552,6 +575,50 @@ fn shared_view<'a>(
 mod tests {
     use super::*;
     use nanobug::vim::Action;
+
+    #[test]
+    fn opening_a_comparison_first_does_not_disable_the_editor_viewer() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("table.csv");
+        std::fs::write(&path, "a,b\n1,2\n")?;
+        nanobug::document::set_preview_extensions(["csv".to_string()].into_iter());
+        let mut project = Project::new(directory.path().to_owned(), None);
+        let mut source = project.comparison_document(&path)?;
+        source.replace(0..1, "edited", true);
+        project.open_editor_file(path.clone(), 0.)?;
+        assert!(project.editor.is_file_surface());
+        assert!(project.editor.vim().is_read_only());
+        let reopened = project.comparison_document(&path)?;
+        assert_eq!(reopened.buffer_number(), source.buffer_number());
+        assert_eq!(reopened.text, "edited,b\n1,2\n");
+        nanobug::document::set_preview_extensions(std::iter::empty());
+        Ok(())
+    }
+
+    #[test]
+    fn text_preview_and_comparison_keep_independent_views_of_the_same_file() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("table.csv");
+        std::fs::write(&path, "a,b\n1,2\n")?;
+        let path = path.canonicalize()?;
+        nanobug::document::set_preview_extensions(["csv".to_string()].into_iter());
+        let mut project = Project::new(directory.path().to_owned(), None);
+        let number = project.list_unloaded_file(path.clone(), None);
+        assert!(project.select_session_buffer(number, 0.));
+        assert!(project.editor.is_file_surface());
+        let mut first = project.comparison_document(&path)?;
+        assert_eq!(first.text, "a,b\n1,2\n");
+        assert!(!first.is_file_surface());
+        first.replace(0..1, "new", true);
+        let second = project.comparison_document(&path)?;
+        assert_eq!(first.buffer_number(), second.buffer_number());
+        assert_eq!(second.text, "new,b\n1,2\n");
+        assert!(project.editor.is_file_surface());
+        assert!(project.editor.vim().is_read_only());
+        assert_eq!(std::fs::read_to_string(&path)?, "a,b\n1,2\n");
+        nanobug::document::set_preview_extensions(std::iter::empty());
+        Ok(())
+    }
 
     /// Lazy file labels, detached buffers and pane reuse all retain image identity and Ex number.
     #[test]

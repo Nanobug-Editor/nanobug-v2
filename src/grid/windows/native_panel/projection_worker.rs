@@ -22,9 +22,12 @@ mod tests {
     fn live_large_comparison_coalesces_edits_keeps_folds_and_never_rediffs_wheels(){
         let source=(0..20_000).map(|line|format!("line {line} 中文\n")).collect::<String>();
         let mut peer=Document::new(&source);
-        let view=two_way(ComparisonPane::new("local","Local",TextDocument{id:"shared".into(),binding:Some(7),..Default::default()}),
+        let mut view=two_way(ComparisonPane::new("local","Local",TextDocument{id:"shared".into(),binding:Some(7),..Default::default()}),
             ComparisonPane::new("old","Old",TextDocument{id:"old".into(),text:source.clone(),read_only:true,..Default::default()}),&[],"live")
             .with_unchanged_folding("Alt+z",3);
+        if let Content::Text { document } = &mut view.panes[0].content {
+            document.presentation.gutter = nanobug_plugin_sdk::panel::GutterSide::Left;
+        }
         let frame=Panel{id:"test".into(),focus:Some("local".into()),layout:view.layout,panes:view.panes,..Default::default()};frame.validate().unwrap();
         let mut native=NativePanel::new(&frame,1,"");native.layout(Rect{w:120,h:40,..Default::default()});
         native.bind_document("local",7,Some(peer.shared_view()));
@@ -33,6 +36,8 @@ mod tests {
         let queued=start.elapsed();native.finish_comparisons();
         assert!(native.comparisons.started<=2,"only active + latest queued");
         assert_eq!(native.hunks["live"].versions[0].1,peer.revision);
+        assert!(matches!(&native.frame.panes[0].content, Content::Text { document }
+            if document.presentation.gutter == nanobug_plugin_sdk::panel::GutterSide::Left));
         assert!(!native.panes["local"].editor.as_ref().unwrap().vim().doc.hidden_rows().is_empty());
         let spacing=TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()),gpui::FontId(0),16.,9.);
         let started=native.comparisons.started;
@@ -103,6 +108,7 @@ impl NativePanel {
         for (id,mut view) in completed.columns.into_iter().zip(completed.views){
             let Some(pane)=self.frame.panes.iter_mut().find(|pane|pane.id==id)else{continue;};
             let Content::Text{document}=&mut pane.content else{continue;};
+            view.gutter=document.presentation.gutter;
             view.unchanged_folding=document.presentation.unchanged_folding.clone();
             view.annotations=document.presentation.annotations.clone();
             document.presentation=view.clone();

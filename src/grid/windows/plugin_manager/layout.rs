@@ -4,7 +4,10 @@ use super::{ManagerView, ManagerWindow, Page, Prompt};
 use crate::ui::components::grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm};
 use crate::ui::components::grid_dialog::GridDialog;
 use crate::ui::components::grid_tab_bar::TitleTabs;
-use crate::ui::components::{grid_key_hints::GridKeyHints, grid_text_field::FieldLayout};
+use crate::ui::components::{
+    grid_key_hints::GridKeyHints,
+    grid_text_field::{BorderedField, FieldContent, FieldLayout},
+};
 use crate::{
     grid::render::{Frame, PromptRow, Rect, SEARCH_ICON},
     ui::{
@@ -16,18 +19,7 @@ use nanobug::i18n;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// List commands in display order, with the filter and exit keys first for narrow windows.
-const SHORTCUTS: &[(&str, &str)] = &[
-    ("plugin_manager.filter", "/"),
-    ("picker.hint_move", "j/k"),
-    ("plugin_manager.switch_pane", "Tab"),
-    ("plugin_manager.hint_tabs", "1-6"),
-    ("plugin_manager.confirm_hint", "Enter"),
-    ("picker.hint_back", "q/Esc"),
-    ("picker.hint_help", "?"),
-];
-
-/// Insets and text positions relative to the plugin window's outer border.
+/// Pane and text positions relative to the plugin browser.
 pub(in crate::grid) struct ListLayout {
     /// Body with tabs in its top rule and a header for the package columns when space permits.
     pub(in crate::grid) list: Rect,
@@ -38,8 +30,8 @@ pub(in crate::grid) struct ListLayout {
     pub(in crate::grid) entries: Rect,
     /// Fixed package title, actions and description above the right-hand tabs.
     pub(in crate::grid) summary: Rect,
-    /// Bottom row for shortcut hints or the active filter or path prompt.
-    pub(in crate::grid) footer: Rect,
+    /// Persistent filter at the top of the list, also used for development paths.
+    pub(in crate::grid) filter: BorderedField,
     /// Feedback row inside the list, or the header when the window is compact.
     feedback: Option<usize>,
     /// Name column after the command-mode caret.
@@ -65,27 +57,25 @@ impl ManagerWindow {
 
 impl ListLayout {
     /// Keep the right-hand tabs stable across packages and detail pages.
-    pub(in crate::grid) fn new(area: Rect, has_feedback: bool) -> Self {
-        let section = |y, h| Rect {
-            x: 2,
-            y,
-            w: area.w.saturating_sub(4),
-            h,
-        };
-        let inset = if area.w < 30 { 1 } else { 2 };
-        let footer = Rect {
-            x: inset,
-            y: area.h.saturating_sub(2),
-            w: area.w.saturating_sub(2 * inset),
-            h: usize::from(area.h >= 3),
-        };
-        let show_columns = area.h >= 7;
-        let list_border_rows = 2 + usize::from(show_columns);
-        let mut list = section(1, footer.y.saturating_sub(1));
+    pub(in crate::grid) fn new(
+        area: Rect,
+        has_feedback: bool,
+        spacing: &TextSpacing,
+        prompt: Option<&Prompt>,
+    ) -> Self {
+        let version_width = spacing
+            .columns(i18n::text("plugin_manager.column_version"))
+            .clamp(6, 10);
+        let status_width = spacing
+            .columns(i18n::text("plugin_manager.status_installed"))
+            .clamp(6, 11);
+        let mut list = Rect { x: 0, y: 0, ..area };
         let compact = list.w < 66;
         let mut detail = list;
         if !compact {
-            list.w = (list.w / 3).max(24);
+            // Four edge cells, a short name and two gaps beside the localized columns.
+            let minimum = (4 + 5 + 2 + version_width + status_width).max(24);
+            list.w = (list.w / 5).max(minimum);
             detail.x += list.w + 1;
             detail.w -= list.w + 1;
         }
@@ -97,27 +87,40 @@ impl ListLayout {
         };
         detail.y += summary.h;
         detail.h -= summary.h;
-        let pinned = list.h >= 7;
-        let feedback_rows =
-            usize::from(has_feedback && list.h > list_border_rows + 1 + 2 * usize::from(pinned));
+        // Leave the pane borders and at least one result row outside the input.
+        let filter = BorderedField::new(
+            Rect {
+                x: list.x + 1,
+                y: list.y + 1,
+                w: list.w.saturating_sub(2),
+                h: list.h.saturating_sub(3),
+            },
+            (!matches!(prompt, Some(Prompt::Development))).then_some(SEARCH_ICON),
+        );
+        let spare = list.h.saturating_sub(3 + filter.bounds().h);
+        let action_rows = spare.min(2);
+        let pinned = action_rows > 0;
+        let show_columns = spare >= 3;
+        let header_rows = filter.bounds().h + usize::from(show_columns);
+        let reserved = 2 + header_rows + action_rows;
+        let feedback_rows = usize::from(has_feedback && list.h > reserved + 1);
         let entries = Rect {
             x: list.x + 1,
-            y: list.y + list_border_rows - 1,
+            y: list.y + 1 + header_rows,
             w: list.w.saturating_sub(2),
-            h: list
-                .h
-                .saturating_sub(list_border_rows + feedback_rows + 2 * usize::from(pinned)),
+            h: list.h.saturating_sub(reserved + feedback_rows),
         };
         let left = entries.x + 1;
         let width = entries.w.saturating_sub(2);
         let right = left + width;
         let gap = 1 + usize::from(width >= 36);
-        let status_start = right - (width / 4).clamp(8, 11).min(width / 3);
-        let version_start = status_start - (width / 3).clamp(8, 11).min(width / 3);
+        let status_start = right - (width / 4).clamp(status_width, 11).min(width * 2 / 5);
+        let version_start =
+            status_start - (width / 3).clamp(version_width + 1, 11).min(width * 2 / 5);
         let feedback = if feedback_rows > 0 {
             Some(entries.y + entries.h)
         } else {
-            (has_feedback && show_columns).then_some(list.y + 1)
+            (has_feedback && show_columns).then_some(entries.y - 1)
         };
         Self {
             list,
@@ -126,7 +129,7 @@ impl ListLayout {
             pinned,
             entries,
             summary,
-            footer,
+            filter,
             feedback,
             name: left..version_start.saturating_sub(gap).max(left),
             version: version_start..status_start.saturating_sub(gap).max(version_start),
@@ -135,14 +138,19 @@ impl ListLayout {
         }
     }
 
-    /// Lay out `kind`'s bottom input and actions using `spacing`, with room for the search icon.
-    pub(in crate::grid) fn prompt(&self, kind: &Prompt, spacing: &TextSpacing) -> PromptRow {
-        let mut row = PromptRow::new(self.footer.x, self.footer.x + self.footer.w, spacing);
-        // Keep at least two input cells when the Enter and Esc buttons fill a narrow footer.
-        if matches!(kind, Prompt::Search { .. }) && row.input.len() >= 4 {
-            row.input.start += 2;
+    /// The fixed action row is shared by browsing and editing.
+    pub(in crate::grid) fn action_area(&self) -> Rect {
+        Rect {
+            x: self.list.x + 2,
+            y: self.list.y + self.list.h.saturating_sub(2),
+            w: self.list.w.saturating_sub(4),
+            h: usize::from(self.pinned),
         }
-        row
+    }
+
+    pub(in crate::grid) fn prompt_actions(&self, spacing: &TextSpacing) -> PromptRow {
+        let area = self.action_area();
+        PromptRow::new(area.x, area.x + area.w, spacing)
     }
 
     /// Measure visible source titles and their adjacent click targets using `spacing`.
@@ -170,7 +178,17 @@ impl ListLayout {
 impl ManagerView<'_> {
     /// Lay out the plugin list within `area` with room for any visible feedback.
     pub(in crate::grid) fn plugin_list_layout(&self, area: Rect) -> ListLayout {
-        ListLayout::new(area, !self.plugin_list_feedback().is_empty())
+        // The installation review is a modal and keeps its own navigation hints.
+        let mut panes = area;
+        if self.reading_review() {
+            panes.h = panes.h.saturating_sub(1);
+        }
+        ListLayout::new(
+            panes,
+            !self.plugin_list_feedback().is_empty(),
+            self.spacing,
+            self.manager.prompt.as_ref().map(|input| &input.kind),
+        )
     }
 
     /// Return the current manager message, with local input feedback taking priority.
@@ -191,20 +209,19 @@ impl ManagerView<'_> {
             && (self.data.view.review.is_none() || self.reading_review())
             && self.presentation.rows.is_none()
             && !self.data.view.waiting_for_operations
-            && manager.prompt.as_ref().is_none_or(|input| {
-                matches!(input.kind, Prompt::Search { .. } | Prompt::Development)
-            })
+            && manager
+                .prompt
+                .as_ref()
+                .is_none_or(|input| matches!(input.kind, Prompt::Search | Prompt::Development))
     }
 
-    /// Use the same clipped preedit and selection for the footer frame and its native caret.
-    pub(in crate::grid) fn plugin_list_prompt(&self, columns: usize) -> FieldLayout<'_> {
+    /// Use the same clipped preedit and selection for the filter field and its native caret.
+    pub(in crate::grid) fn plugin_list_prompt(&self, field: &BorderedField) -> FieldLayout<'_> {
         let input = self.manager.prompt.as_ref().expect("active list prompt");
-        input
-            .field
-            .layout(&input.value, &self.composition, columns, self.spacing)
+        field.layout(&input.field, &input.value, self.composition, self.spacing)
     }
 
-    /// Draw the package list, selected description and footer on `frame` using `layout`.
+    /// Draw the package list, filter and inspector on `frame` using `layout`.
     pub(in crate::grid) fn draw_plugin_list(
         &self,
         frame: &mut Frame,
@@ -218,14 +235,19 @@ impl ManagerView<'_> {
         if show_list {
             frame.section_border(
                 layout.list,
-                if focused { MUTED } else { ACCENT },
+                if focused || manager.prompt.is_some() {
+                    MUTED
+                } else {
+                    ACCENT
+                },
                 |frame, columns| {
                     self.draw_tabs(frame, layout.list.y, tabs, manager.page as usize)
                         .unwrap_or(columns.start)
                 },
             );
 
-            let header = layout.list.y + 1;
+            self.draw_filter(frame, layout);
+            let header = layout.entries.y - 1;
             let left = layout.name.start;
             let right = layout.status.end;
             if let Some(y) = layout.feedback {
@@ -266,7 +288,7 @@ impl ManagerView<'_> {
                 ..columns.end.saturating_sub(layout.entries.x)
         };
         for (offset, index) in visible.enumerate() {
-            let row=&rows[index];
+            let row = &rows[index];
             let y = offset;
             let color = if first + offset == selected {
                 body.tint(y, 0, layout.entries.w, SELECTION);
@@ -300,64 +322,67 @@ impl ManagerView<'_> {
             );
         }
 
-        self.draw_plugin_footer(frame, layout);
+        if self.reading_review() {
+            self.draw_plugin_hints(frame, layout.list.h, layout.detail.x + layout.detail.w);
+        }
         body
     }
 
-    /// Draw the active input or complete shortcut hints in `layout`'s footer on `frame`.
-    fn draw_plugin_footer(&self, frame: &mut Frame, layout: &ListLayout) {
-        if layout.footer.h == 0 {
-            return;
-        }
-        let footer = layout.footer;
-        let spacing = self.spacing;
-        if let Some(input) = &self.manager.prompt {
-            let slots = layout.prompt(&input.kind, spacing);
-            let text = self.plugin_list_prompt(slots.input.len());
-            let placeholder = match input.kind {
-                Prompt::Development => "plugin_manager.build_output_path",
-                _ => {
-                    if slots.input.start > footer.x {
-                        frame.icon(footer.x, footer.y, SEARCH_ICON);
-                    }
-                    "plugin_manager.filter"
-                }
-            };
-            if input.value.is_empty() && self.composition.is_empty() {
-                frame.label(
-                    footer.y,
-                    slots.input.clone(),
-                    i18n::text(placeholder),
-                    MUTED,
-                    spacing,
-                );
-            } else {
-                frame.text_field(footer.y, slots.input.clone(), &text, spacing);
-            }
-            slots.draw_buttons(frame, footer.y, spacing);
-            return;
-        }
-
-        if self.reading_review() {
-            let hints = GridKeyHints::fit(
-                footer.w,
-                [
-                    (i18n::text("picker.hint_move"), "j/k"),
-                    (i18n::text("picker.hint_back"), "q/Esc"),
-                ],
-                spacing,
-            );
-            frame.key_hints(footer.y, footer.x, &hints, (TEXT, TEXT), spacing);
-            return;
-        }
-        let hints = GridKeyHints::fit(
-            footer.w,
-            SHORTCUTS
-                .iter()
-                .map(|&(action, key)| (i18n::text(action), key)),
-            spacing,
+    /// Show the applied query until the user starts editing a draft.
+    fn draw_filter(&self, frame: &mut Frame, layout: &ListLayout) {
+        let placeholder = if matches!(
+            self.manager.prompt.as_ref().map(|input| &input.kind),
+            Some(Prompt::Development)
+        ) {
+            "plugin_manager.build_output_path"
+        } else {
+            "plugin_manager.filter"
+        };
+        let content = if self.manager.prompt.is_some() {
+            FieldContent::Editing(self.plugin_list_prompt(&layout.filter))
+        } else {
+            FieldContent::Value(&self.manager.search)
+        };
+        frame.bordered_text_field(
+            &layout.filter,
+            content,
+            i18n::text(placeholder),
+            self.spacing,
         );
-        frame.key_hints(footer.y, footer.x, &hints, (TEXT, TEXT), spacing);
+    }
+
+    /// The workspace owns the status line. Keep the browser's current bindings here.
+    pub(in crate::grid) fn draw_plugin_hints(&self, frame: &mut Frame, y: usize, width: usize) {
+        let mut hints = GridKeyHints::new(width.saturating_sub(2));
+        let mut push = |action, key| hints.push(i18n::text(action), key, self.spacing);
+        if self.reading_review() {
+            push("picker.hint_move", "j/k");
+            push("picker.hint_back", "q/Esc");
+        } else if self.manager.prompt.is_some() {
+            push("picker.hint_apply", "Enter");
+            push("picker.hint_cancel", "Esc");
+        } else {
+            let back = if self.manager.search.is_empty() {
+                "q/Esc"
+            } else {
+                push("picker.hint_clear_filter", "Esc");
+                "q"
+            };
+            for (action, key) in [
+                ("plugin_manager.filter", "/"),
+                ("picker.hint_move", "j/k"),
+                ("plugin_manager.switch_pane", "Tab"),
+                ("plugin_manager.hint_tabs", "1-6"),
+                ("plugin_manager.confirm_hint", "Enter"),
+                ("picker.hint_back", back),
+                ("picker.hint_help", "?"),
+            ] {
+                if !push(action, key) {
+                    break;
+                }
+            }
+        }
+        frame.key_hints(y, 1, &hints, (TEXT, TEXT), self.spacing);
     }
 }
 

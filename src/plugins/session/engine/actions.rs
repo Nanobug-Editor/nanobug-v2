@@ -11,8 +11,8 @@ impl Engine {
             }
             Action::LanguageFilesChanged { key, server, revision, changes } => self.receive_language_files(&key, server, revision, changes),
             Action::FilesChanged { key, generation, revision, root, batch } => self.receive_file_changes(key, generation, revision, root, batch),
-            Action::HighlightSyntax { project, request, reply } => {
-                self.highlight_syntax(project, request, preview_syntax::Answer::Public(reply));
+            Action::HighlightSyntax { context, project, request, reply } => {
+                self.highlight_syntax(project, request, preview_syntax::Answer::Public(reply, context));
             }
             Action::HighlightSnapshot { request, reply } => self.highlight_snapshot(request, reply),
             Action::HighlightPreview {

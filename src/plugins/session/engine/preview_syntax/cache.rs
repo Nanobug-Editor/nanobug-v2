@@ -25,8 +25,8 @@ pub(super) fn key<'a>(
     // Invalidate built-in token rules on host rebuilds even before the next application release.
     static RULES: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
         let mut h = Sha256::new();
-        h.update(include_bytes!("../../../../syntax/markdown/mod.rs"));
-        h.update(include_bytes!("../../../../syntax/markdown/code_blocks.rs"));
+        h.update(include_bytes!("../../../../../crates/syntax/src/markdown/mod.rs"));
+        h.update(include_bytes!("../../../../../crates/syntax/src/markdown/code_blocks.rs"));
         h.update(include_bytes!("markdown.rs"));
         h.update(include_bytes!(
             "../../../../../plugins/runtime/src/syntax/highlight.rs"

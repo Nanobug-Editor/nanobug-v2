@@ -13,17 +13,7 @@ impl Workspace {
             return;
         };
         match input.kind {
-            Prompt::Search {
-                original,
-                selection,
-                offset,
-            } => {
-                if cancel {
-                    self.plugins.manager.search = original;
-                    self.plugins.manager.selection = selection;
-                    self.plugins.manager.offset = offset;
-                }
-            }
+            Prompt::Search if !cancel => self.plugins.manager.apply_search(input.value),
             Prompt::Development if !cancel => {
                 let path = PathBuf::from(input.value.trim().trim_matches('"'));
                 self.plugins.send(Action::InspectDevelopment(path));

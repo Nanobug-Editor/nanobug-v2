@@ -11,6 +11,7 @@ let activate = button.matches(key) || (pointer_row == row && slot.contains(&poin
 ```
 
 - `numbered(caption, digit)` 在标题后为 0 到 9 的单个数字保留一列，绘制金色上标。
+- 纯图标按钮用 `GridShortcut::menu("", Some(letter))` 创建助记键，按住修饰键时把 `legend()` 作为金色上标放在图标右上角。调用方校验修饰键，再用同一项的 `matches(key)` 匹配字母。
 - 标题、助记键和括号使用同一条连续的排版坐标。绘制每段时按实际字宽衔接，整项测量完才向上取整到网格列。点击范围沿用整项占用的列。
 - `localized` 使用一个 `&` 标记字母。英文 `&Settings` 给词内 S 画金色下划线，中文 `设置(&S)` 将同一字母画成上标。中文文案含有合适的字母时也可写 `本地 &ZIP 安装`。旧插件的纯英文按钮如 `Save(&S)` 会复用词内已有的字母，避免重复显示。
 - `localized_button(caption)` 等价于 `localized(caption).button()`，保留外层方括号。动态标签如 `范围(&R): 本项目` 保留上标后的值。窄窗口优先显示助记键，空间允许时保留成对的方括号。`key_only()` 可用于紧凑按钮栏。按键匹配忽略 ASCII 大小写。

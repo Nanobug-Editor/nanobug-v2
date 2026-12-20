@@ -1,4 +1,4 @@
-//! Local page navigation and live filtering for the plugin browser.
+//! Local page navigation and confirmed filtering for the plugin browser.
 use super::{Detail, Input, ManagerWindow, Page, Prompt};
 use nanobug::plugins::session::Action;
 
@@ -84,6 +84,7 @@ impl ManagerWindow {
             if manager.page == page || !manager.list_tab_open(page) {
                 return None;
             }
+            manager.source_wheel = Default::default();
             manager.page = page;
             if page == Page::Marketplace {
                 action = Some(Action::OpenMarketplace);
@@ -93,27 +94,28 @@ impl ManagerWindow {
         self.offset = 0;
         action
     }
-    /// Start editing the current query in the footer, keeping the prior selection for Escape.
-    pub(in crate::grid) fn open_search(&mut self) {
-        let manager = self;
-        manager.prompt = Some(Input::new(
-            Prompt::Search {
-                original: manager.search.clone(),
-                selection: manager.selection,
-                offset: manager.offset,
-            },
-            manager.search.clone(),
-        ));
+
+    /// Navigation resumes following the selected row even if Home or End selects it again.
+    pub(in crate::grid) fn move_list_selection(&mut self, delta: isize, count: usize) {
+        if !self.showing_commands() {
+            self.source_wheel = Default::default();
+        }
+        self.selection =
+            crate::ui::components::grid_list::GridList::moved(self.selection, delta, count);
     }
-    /// Apply confirmed footer text and restart navigation at the first matching row.
-    pub(in crate::grid) fn live_search(&mut self) {
-        let manager = self;
-        if let Some(input) = &manager.prompt
-            && matches!(input.kind, Prompt::Search { .. })
-        {
-            manager.search.clone_from(&input.value);
-            manager.selection = 0;
-            manager.offset = 0;
+
+    /// Keep the draft in the text field until the user confirms it.
+    pub(in crate::grid) fn open_search(&mut self) {
+        self.focus_source();
+        self.prompt = Some(Input::new(Prompt::Search, self.search.clone()));
+    }
+
+    pub(in crate::grid) fn apply_search(&mut self, query: String) {
+        if self.search != query {
+            self.source_wheel = Default::default();
+            self.search = query;
+            self.selection = 0;
+            self.offset = 0;
         }
     }
 }

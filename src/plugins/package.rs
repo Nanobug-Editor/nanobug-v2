@@ -128,6 +128,9 @@ pub struct Module {
     /// File type overrides this module can consume through the host's document metadata.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub document_filetypes: BTreeSet<String>,
+    /// Restrict this provider's display features and opt into view-aware preview delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<crate::view::ViewRequest>,
 }
 
 impl Module {
@@ -183,6 +186,9 @@ pub struct CommandDecl {
     /// Opt into the focused editor/Explorer context menu; legacy commands remain shortcut-only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub context_menu: bool,
+    /// Optional project activity, invoked with the same permissions as a shortcut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_icon: Option<nanobug_plugin_sdk::ActivityIcon>,
     /// Empty means all non-text workspace contexts.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub contexts: BTreeSet<CommandContext>,
@@ -481,6 +487,14 @@ impl Manifest {
                         && self.permissions.contains(&Permission::ReadDocument),
                 "Document presentation requires a WASM module with document access"
             );
+            if let Some(view) = &module.view {
+                ensure!(
+                    module.provides.iter().any(|provider| matches!(provider,
+                        Provider::Preview | Provider::Document | Provider::Syntax | Provider::Diagnose))
+                        && !view.contexts.is_empty() && !view.capabilities.is_empty(),
+                    "A view declaration requires a display provider, contexts and capabilities"
+                );
+            }
             ensure!(
                 !module.provides.contains(&Provider::Preview)
                     || module.wasm.is_some()
@@ -1894,6 +1908,34 @@ pub(super) fn extract_zip(
 mod tests {
     use super::*;
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn view_contracts_require_a_provider_known_features_and_nonempty_scope() -> Result<()> {
+        let files = BTreeMap::from([("main.wasm".to_string(), "11".repeat(32))]);
+        let base = "name='Reader'\nid='reader'\nversion='1.0.0'\npermissions=['read_document']\n\
+            [engines]\nnanobug='*'\n[[modules]]\nid='reader'\nwasm='main.wasm'\n\
+            provides=['preview']\ndocument_extensions=['csv']\n";
+        let parse = |declaration: &str| -> Result<()> {
+            let manifest: Manifest = toml::from_str(&format!("{base}{declaration}"))?;
+            manifest.validate(&files)
+        };
+        parse("")?;
+        let valid = "[modules.view]\ncontexts=['diff']\ncapabilities=['compare_text']\n";
+        parse(valid)?;
+        for invalid in [
+            valid.replace("['diff']", "[]"),
+            valid.replace("['compare_text']", "[]"),
+            valid.replace("diff", "other"),
+            valid.replace("compare_text", "other"),
+            format!("{valid}override=true\n"),
+        ] {
+            assert!(parse(&invalid).is_err(), "{invalid}");
+        }
+        let mut manifest: Manifest = toml::from_str(&format!("{base}{valid}"))?;
+        manifest.modules[0].provides.clear();
+        assert!(manifest.validate(&files).is_err());
+        Ok(())
+    }
 
     #[test]
     fn native_panel_contract_upgrade_is_only_backward_compatible() -> Result<()> {

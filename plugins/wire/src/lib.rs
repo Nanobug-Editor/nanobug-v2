@@ -3,7 +3,9 @@ use nanobug_plugin_sdk::{
     DocumentSnapshot, Input, Instance, MAX_MESSAGE, Output, language,
 };
 mod document;
+mod preview;
 pub use document::DocumentDelta;
+pub use preview::SurfaceInput;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{

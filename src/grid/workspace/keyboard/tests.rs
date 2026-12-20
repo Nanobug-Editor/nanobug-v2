@@ -337,6 +337,7 @@ fn project_and_close_actions_resolve_in_panes_and_on_the_start_page() {
             Some(ShellShortcut::AwaitLeader(LeaderPrefix::new("p").unwrap()))
         );
         assert_eq!(command(project, "a"), Some(ShellShortcut::OpenStart));
+        assert_eq!(command(project, "r"), Some(ShellShortcut::RecentProjects));
         assert_eq!(command(project, "q"), None);
         assert_eq!(
             command(root, "shift-e"),

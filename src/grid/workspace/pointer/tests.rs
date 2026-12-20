@@ -685,7 +685,7 @@ fn drag_divider(
         match workspace.pane_resize {
             Some(PaneResize::Editor(hit, _)) => editor && hit.axis == axis,
             Some(PaneResize::Explorer(_)) => !editor,
-            None => false,
+            Some(PaneResize::Settings(_)) | None => false,
         },
         "the six-pixel band must capture its divider"
     );
@@ -894,7 +894,7 @@ fn native_six_pixel_dividers_capture_without_jumping() -> anyhow::Result<()> {
                                 match workspace.pane_resize {
                                     Some(PaneResize::Editor(_, _)) => editor,
                                     Some(PaneResize::Explorer(_)) => !editor,
-                                    None => false,
+                                    Some(PaneResize::Settings(_)) | None => false,
                                 },
                                 "both edges of the narrow-column band must capture"
                             );
@@ -1061,13 +1061,25 @@ fn native_middle_click_closes_the_hit_grid_title() -> anyhow::Result<()> {
                             false,
                         )
                     };
-                    let [(_, first), (_, last)] = help_titles(workspace);
+                    let [_, (_, first), (_, last)] = help_titles(workspace);
                     ensure!(!first.is_empty() && !last.is_empty());
                     middle(workspace, first.center(), window, cx);
                     ensure!(workspace.help.is_open());
-                    let [(_, first), (_, last)] = help_titles(workspace);
-                    ensure!(first.is_empty() && !last.is_empty());
+                    let [_, (_, first), (_, last)] = help_titles(workspace);
+                    ensure!(!first.is_empty() && !last.is_empty());
                     middle(workspace, last.center(), window, cx);
+                    ensure!(workspace.help.is_open());
+                    key(workspace, "/", window, cx)?;
+                    ensure!(workspace.help.is_filtering());
+                    use gpui::EntityInputHandler;
+                    workspace.replace_text_in_range(None, "测试筛选123", window, cx);
+                    ensure!(workspace.help.list.as_ref().unwrap().len() == 0);
+                    key(workspace, "escape", window, cx)?;
+                    ensure!(workspace.help.list.as_ref().unwrap().len() > 1);
+                    key(workspace, "j", window, cx)?;
+                    ensure!(workspace.help.list.as_ref().unwrap().selected == 1);
+                    ensure!(workspace.help.is_open() && !workspace.help.is_filtering());
+                    key(workspace, "q", window, cx)?;
                     ensure!(!workspace.help.is_open() && workspace.file_picker.is_some());
 
                     middle(workspace, title_padding(workspace, picker), window, cx);

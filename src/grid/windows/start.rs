@@ -52,20 +52,20 @@ struct LauncherItem {
 /// Launcher rows in display order.
 const ACTIONS: [LauncherItem; 4] = [
     LauncherItem {
-        action: StartAction::Open,
-        key: "o",
-        caption: "start.open",
-        icon: Icon::new(
-            include_bytes!("../../../assets/icons/start/open-project.svg"),
-            1.,
-        ),
-    },
-    LauncherItem {
         action: StartAction::Projects,
         key: "p",
         caption: "start.projects",
         icon: Icon::new(
             include_bytes!("../../../assets/icons/start/projects.svg"),
+            1.,
+        ),
+    },
+    LauncherItem {
+        action: StartAction::Open,
+        key: "o",
+        caption: "start.open",
+        icon: Icon::new(
+            include_bytes!("../../../assets/icons/start/open-project.svg"),
             1.,
         ),
     },
@@ -140,6 +140,8 @@ pub(in crate::grid) struct StartPage {
     menu_selection: usize,
     /// Picker shown in place of the launcher, with its own query and selection.
     pub(in crate::grid) picker: Option<Box<ProjectPicker>>,
+    /// A picker opened from a project returns directly to that project on dismissal.
+    pub(in crate::grid) temporary_picker: bool,
     /// Last message from a launcher or project action.
     pub(in crate::grid) status: String,
 }
@@ -414,7 +416,7 @@ mod tests {
             origin: point(px(0.), px(0.)),
         };
         let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 10.);
-        assert_eq!(page.selected_action(), StartAction::Open);
+        assert_eq!(page.selected_action(), StartAction::Projects);
         assert_eq!(StartAction::from_key("f"), None);
         assert_eq!(StartAction::from_key("n"), None);
         assert_eq!(StartAction::from_key("q"), Some(StartAction::Quit));
@@ -437,7 +439,8 @@ mod tests {
             i18n::Locale::English => "Open a project / file",
             i18n::Locale::SimplifiedChinese => "打开项目 / 文件",
         };
-        assert_eq!(i18n::text(ACTIONS[0].caption), caption);
+        assert_eq!(ACTIONS[0].action, StartAction::Projects);
+        assert_eq!(i18n::text(ACTIONS[1].caption), caption);
         for item in &ACTIONS {
             assert_eq!(StartAction::from_key(item.key), Some(item.action));
             assert_eq!(

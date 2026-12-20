@@ -2,16 +2,15 @@
 
 use crate::ui::components::grid_view::GridView;
 
-use super::{
-    super::{Shortcut, editor, manager},
-    HelpCommand, shortcuts,
-};
+use super::catalog;
 use nanobug::{animation::scroll::ScrollInput, i18n};
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Catalog currently displayed in the popup.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::grid) enum Scope {
+    Vim,
     /// Bindings of the pane that opened help.
     Window,
     /// Shared workspace bindings.
@@ -20,26 +19,26 @@ pub(in crate::grid) enum Scope {
 
 /// A browsing session over the opening pane's shortcuts and the global shortcuts.
 pub(in crate::grid) struct HelpList {
-    /// Shortcut rows for the window that opened help.
-    bindings: &'static [Shortcut],
+    /// Localized snapshots built once per open, including active plugin bindings.
+    catalogs: [Vec<(String, String)>; 3],
     /// Translation key of that window's help title.
     title: &'static str,
-    /// Whether the selected tab offers Explorer actions in the global catalog.
-    manager_available: bool,
     /// Current source of shortcut rows.
     scope: Scope,
-    /// The dismissed title, if the session is down to one catalog.
-    closed_scope: Option<Scope>,
+    /// Byte ranges in the original row, keeping separators identifiable across wraps.
+    pub(super) lines: Vec<(Range<usize>, Range<usize>)>,
+    starts: Vec<usize>,
+    width: Option<usize>,
+    pub(super) split: usize,
     /// Localized key labels and descriptions in filtered catalog order.
-    pub(super) rows: Vec<(&'static str, &'static str)>,
+    pub(super) rows: Vec<(String, String)>,
     /// Selected index in the filtered rows, or zero when there are no matches.
     pub(in crate::grid) selected: usize,
     /// Vertical motion in list rows.
     pub(in crate::grid) scroll: GridView,
     /// Committed filter text shared by both scopes.
     pub(super) query: String,
-    /// Query to restore on Escape; present only while editing the filter.
-    previous_query: Option<String>,
+    filtering: bool,
     /// Decimal prefix for the next row movement.
     pub(super) count: usize,
     /// Count before the first `g` in a pending `gg` motion.
@@ -51,36 +50,56 @@ impl HelpList {
     pub(super) fn new(manager: bool, manager_available: bool) -> Self {
         if manager {
             Self::for_window(
-                manager::shortcuts::SHORTCUTS,
+                catalog::explorer(),
                 "help.explorer_title",
                 manager_available,
             )
         } else {
-            Self::for_window(
-                editor::shortcuts::SHORTCUTS,
+            Self::build(
+                catalog::editor_commands(),
                 "help.editor_title",
                 manager_available,
+                true,
             )
         }
     }
 
     /// Build an unfiltered session from `bindings` and the window's `title` key.
     pub(super) fn for_window(
-        bindings: &'static [Shortcut],
+        bindings: Vec<(String, String)>,
         title: &'static str,
         manager_available: bool,
     ) -> Self {
+        Self::build(bindings, title, manager_available, false)
+    }
+
+    fn build(
+        bindings: Vec<(String, String)>,
+        title: &'static str,
+        manager_available: bool,
+        editor: bool,
+    ) -> Self {
         let mut list = Self {
-            bindings,
+            catalogs: [
+                if editor {
+                    super::catalog::vim()
+                } else {
+                    Vec::new()
+                },
+                bindings,
+                super::catalog::global(manager_available),
+            ],
             title,
-            manager_available,
-            scope: Scope::Window,
-            closed_scope: None,
+            scope: if editor { Scope::Vim } else { Scope::Window },
+            lines: Vec::new(),
+            starts: Vec::new(),
+            width: None,
+            split: 0,
             rows: Vec::new(),
             selected: 0,
             scroll: GridView::default(),
             query: String::new(),
-            previous_query: None,
+            filtering: false,
             count: 0,
             pending_g: None,
         };
@@ -88,14 +107,24 @@ impl HelpList {
         list
     }
 
-    /// Original window bindings, independent of the active scope and query.
-    fn window_rows(&self) -> &'static [Shortcut] {
-        self.bindings
+    pub(super) fn has_vim(&self) -> bool {
+        !self.catalogs[Scope::Vim as usize].is_empty()
     }
 
-    /// Largest catalog size, so filtering or switching scopes keeps the popup in place.
-    pub(super) fn capacity(&self) -> usize {
-        self.window_rows().len().max(shortcuts::GLOBAL.len())
+    pub(super) fn adjacent(&self, right: bool) -> Scope {
+        match (self.scope, right) {
+            (Scope::Vim, true) | (Scope::Global, false) => Scope::Window,
+            (Scope::Window, false) if self.has_vim() => Scope::Vim,
+            (Scope::Window, true) => Scope::Global,
+            _ => self.scope,
+        }
+    }
+
+    pub(super) fn extend(&mut self, scope: Scope, rows: Vec<(String, String)>) {
+        self.catalogs[scope as usize].extend(rows);
+        if self.scope == scope {
+            self.refilter(0.);
+        }
     }
 
     /// Border title for the pane that opened help.
@@ -108,27 +137,90 @@ impl HelpList {
         self.scope
     }
 
-    /// Whether `scope` still has a title in this browsing session.
-    pub(super) fn has_scope(&self, scope: Scope) -> bool {
-        self.closed_scope != Some(scope)
+    /// Rebuild visual lines only after a resize or a catalog change.
+    pub(in crate::grid) fn reflow(&mut self, width: usize, spacing: &crate::ui::text::TextSpacing) {
+        if self.width == Some(width) {
+            return;
+        }
+        self.width = Some(width);
+        self.split = self
+            .rows
+            .iter()
+            .map(|(k, _)| spacing.columns(k) + 3)
+            .max()
+            .unwrap_or(3)
+            .min((width / 3).max(3));
+        self.lines.clear();
+        self.starts.clear();
+        for (key, detail) in &self.rows {
+            // Center each rule in its own row, outside both adjacent selections.
+            if !self.starts.is_empty() {
+                self.lines.push((0..0, 0..0));
+            }
+            self.starts.push(self.lines.len());
+            let mut keys = wrap(key, self.split.saturating_sub(2), spacing);
+            let mut details = wrap(detail, width.saturating_sub(self.split + 1), spacing);
+            loop {
+                match (keys.next(), details.next()) {
+                    (None, None) => break,
+                    (k, d) => self
+                        .lines
+                        .push((k.unwrap_or_default(), d.unwrap_or_default())),
+                }
+            }
+        }
     }
 
-    /// Remove `scope` at `now` and switch to the other catalog, or close after the last title.
-    pub(super) fn close_scope(&mut self, scope: Scope, now: f64) -> HelpCommand {
-        if !self.has_scope(scope) {
-            return HelpCommand::Ignore;
+    pub(in crate::grid) fn line_count(&self) -> usize {
+        if self.width.is_some() {
+            self.lines.len()
+        } else {
+            self.len()
         }
-        if self.closed_scope.is_some() {
-            return HelpCommand::Close;
-        }
+    }
 
-        self.closed_scope = Some(scope);
-        let remaining = match scope {
-            Scope::Window => Scope::Global,
-            Scope::Global => Scope::Window,
-        };
-        self.select_scope(remaining, now);
-        HelpCommand::Update(ScrollInput::Advance)
+    pub(super) fn entry_at(&self, line: usize) -> usize {
+        if self.width.is_none() {
+            return line;
+        }
+        self.starts
+            .partition_point(|&start| start <= line)
+            .saturating_sub(1)
+    }
+
+    pub(in crate::grid) fn selected_line(&self) -> usize {
+        self.starts
+            .get(self.selected)
+            .copied()
+            .unwrap_or(self.selected)
+    }
+
+    /// Visual rows covered by the selected binding, including wrapped text.
+    pub(in crate::grid) fn selected_lines(&self) -> std::ops::Range<usize> {
+        let start = self.selected_line();
+        let end = self
+            .starts
+            .get(self.selected + 1)
+            .map(|&next| next - 1)
+            .unwrap_or_else(|| self.line_count());
+        start..end
+    }
+
+    /// Separator rows do not accept pointer selection.
+    pub(super) fn binding_at(&self, line: usize) -> Option<usize> {
+        let (key, detail) = self.lines.get(line)?;
+        (!key.is_empty() || !detail.is_empty()).then(|| self.entry_at(line))
+    }
+
+    /// Fractional offsets of visible boundaries between bindings.
+    pub(super) fn separators(&self, height: usize) -> impl Iterator<Item = f32> + '_ {
+        let top = self.scroll.y().position();
+        self.starts
+            .iter()
+            .skip(1)
+            .map(move |&line| line as f32 - 0.5 - top)
+            .skip_while(|&offset| offset <= 0.)
+            .take_while(move |&offset| offset < height as f32)
     }
 
     /// Number of rows in the filtered list.
@@ -139,7 +231,7 @@ impl HelpList {
     /// Select an open `scope`, preserving the filter and rebuilding rows at `now` if it changed.
     pub(in crate::grid) fn select_scope(&mut self, scope: Scope, now: f64) -> bool {
         self.cancel_navigation();
-        if self.scope == scope || !self.has_scope(scope) {
+        if self.scope == scope || (scope == Scope::Vim && !self.has_vim()) {
             return false;
         }
         self.scope = scope;
@@ -187,12 +279,24 @@ impl HelpList {
     ) -> (bool, f32) {
         let before = (self.selected, self.scroll.y().first_cell());
         // The prompt owns the caret, so a selection covered by the prompt cannot pull the list up.
-        let caret = (!self.is_filtering()).then_some(before.0);
-        let (caret, delta) =
-            self.scroll
-                .y_mut()
-                .track_rows(input, caret, height, self.rows.len(), now);
-        self.selected = caret.unwrap_or(before.0);
+        let caret = (!self.is_filtering()).then_some(self.selected_line());
+        let total = self.line_count();
+        let (caret, delta) = self
+            .scroll
+            .y_mut()
+            .track_rows(input, caret, height, total, now);
+        if let Some(line) = caret {
+            let entry = self.entry_at(line);
+            self.selected = if self
+                .starts
+                .get(entry)
+                .is_some_and(|&start| start < self.scroll.y().first_cell())
+            {
+                (entry + 1).min(self.len().saturating_sub(1))
+            } else {
+                entry
+            };
+        }
         (
             before != (self.selected, self.scroll.y().first_cell()),
             delta,
@@ -201,21 +305,17 @@ impl HelpList {
 
     /// Whether native text belongs to the filter prompt.
     pub(in crate::grid) fn is_filtering(&self) -> bool {
-        self.previous_query.is_some()
+        self.filtering
     }
 
-    /// Edit the current filter, retaining it so Escape can cancel the edit.
     pub(super) fn start_filter(&mut self) {
-        self.previous_query = Some(self.query.clone());
+        self.filtering = true;
     }
 
-    /// End editing, keeping the query or restoring it on `cancel` at animation time `now`.
     pub(in crate::grid) fn finish_filter(&mut self, cancel: bool, now: f64) {
-        if let Some(previous) = self.previous_query.take()
-            && cancel
-            && previous != self.query
-        {
-            self.query = previous;
+        self.filtering = false;
+        if cancel && !self.query.is_empty() {
+            self.query.clear();
             self.refilter(now);
         }
     }
@@ -240,30 +340,53 @@ impl HelpList {
 
     /// Rebuild matches against localized descriptions and reset list position at `now`.
     fn refilter(&mut self, now: f64) {
-        let source = match self.scope {
-            Scope::Window => self.window_rows(),
-            Scope::Global => shortcuts::GLOBAL,
-        };
+        let source = &self.catalogs[self.scope as usize];
         let query = self.query.trim().to_lowercase();
+        self.width = None;
+        self.lines.clear();
+        self.starts.clear();
         self.rows.clear();
-        self.rows
-            .extend(source.iter().filter_map(|(keys, description)| {
-                if self.scope == Scope::Global
-                    && !self.manager_available
-                    && matches!(
-                        *description,
-                        "global_shortcuts.toggle_manager"
-                            | "global_shortcuts.focus_horizontal"
-                            | "global_shortcuts.refresh"
-                    )
-                {
-                    return None;
-                }
-                let description = i18n::text(description);
-                (query.is_empty() || description.to_lowercase().contains(&query))
-                    .then(|| (keys.text(), description))
-            }));
+        self.rows.extend(
+            source
+                .iter()
+                .filter(|(_, description)| {
+                    query.is_empty() || description.to_lowercase().contains(&query)
+                })
+                .cloned(),
+        );
         self.selected = 0;
         self.scroll.y_mut().snap(0, now);
     }
+}
+
+/// Break at measured grapheme boundaries, preferring nearby word spaces.
+fn wrap(
+    mut text: &str,
+    columns: usize,
+    spacing: &crate::ui::text::TextSpacing,
+) -> impl Iterator<Item = Range<usize>> {
+    use crate::ui::text::UNITS_PER_COLUMN;
+    let total = text.len();
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let mut end = spacing
+            .fitting_cells(text, columns * UNITS_PER_COLUMN)
+            .last()
+            .map_or_else(
+                || text.graphemes(true).next().unwrap().len(),
+                |cell| cell.byte + cell.text.len(),
+            );
+        if end < text.len()
+            && !text[end..].starts_with(' ')
+            && let Some(space) = text[..end].rfind(' ').filter(|&i| i > end / 2)
+        {
+            end = space;
+        }
+        let start = total - text.len();
+        let (line, rest) = text.split_at(end);
+        text = rest.trim_start();
+        Some(start..start + line.trim_end().len())
+    })
 }

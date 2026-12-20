@@ -7,6 +7,9 @@ pub(crate) mod grid_confirm;
 pub(crate) mod grid_dialog;
 pub(crate) mod grid_file_row;
 pub(crate) mod grid_key_hints;
+// Optional interactive keyboard, currently not mounted by any window.
+#[allow(dead_code)]
+pub(crate) mod grid_keyboard;
 pub(crate) mod grid_list;
 pub(crate) mod grid_menu;
 pub(crate) mod grid_popover;
