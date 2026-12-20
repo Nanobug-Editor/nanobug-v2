@@ -1,11 +1,11 @@
 //! Workspace bindings shared by all panes.
 commands! {
-    "global_shortcuts.activity" => [ACTIVITY_FILES="Alt+e", ACTIVITY_HISTORY="Alt+t", ACTIVITY_PLUGINS="Alt+p", ACTIVITY_SETTINGS="Alt+s"];
+    "global_shortcuts.activity" => [ACTIVITY_FILES="Alt+e", ACTIVITY_HISTORY="Alt+h", ACTIVITY_PLUGINS="Alt+p", ACTIVITY_SETTINGS="Alt+s"];
     "global_shortcuts.focus_horizontal" => [FOCUS_LEFT="Ctrl+h", FOCUS_DOWN="Ctrl+j", FOCUS_UP="Ctrl+k", FOCUS_RIGHT="Ctrl+l"];
     "shortcut_guide.resize" => [GROW_HEIGHT="Ctrl+Up", SHRINK_HEIGHT="Ctrl+Down", SHRINK_WIDTH="Ctrl+Left", GROW_WIDTH="Ctrl+Right"];
     "global_shortcuts.toggle_terminal" => [TERMINAL="Ctrl+/"];
     "global_shortcuts.fullscreen_content" => [MAXIMIZE="Alt+f", FULLSCREEN="Alt+Shift+f"];
-    "global_shortcuts.switch_project" => [PREVIOUS="Alt+h", PREVIOUS_ALT="Alt+k", NEXT="Alt+l", NEXT_ALT="Alt+j"];
+    "global_shortcuts.switch_project" => [PREVIOUS="Alt+k", NEXT="Alt+l", NEXT_ALT="Alt+j"];
     "global_shortcuts.reorder_project" => [MOVE_LEFT="Ctrl+Alt+h", MOVE_LEFT_ALT="Ctrl+Alt+k", MOVE_RIGHT="Ctrl+Alt+l", MOVE_RIGHT_ALT="Ctrl+Alt+j"];
     "global_shortcuts.move_project_to_end" => [FIRST="Ctrl+Alt+Home", LAST="Ctrl+Alt+End"];
     "global_shortcuts.refresh" => [REFRESH="F5"];

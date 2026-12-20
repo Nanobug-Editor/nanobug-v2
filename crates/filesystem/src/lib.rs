@@ -9,6 +9,7 @@ pub use history::{HistoryOperation, TransferHistory};
 pub use listing::{DirectoryEntry, DirectoryOptions, read_directory};
 /// Durable raw-byte shelves shared with native helpers; restore decisions remain with each caller.
 pub use nanobug_change_store as shelf;
+pub use nanobug_ui_model::display_path;
 pub use transfer::{FileTransfers, TransferKind, move_exclusive};
 
 use std::path::{Path, PathBuf};

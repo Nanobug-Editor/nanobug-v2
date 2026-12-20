@@ -32,4 +32,4 @@ let body = window.body();
 
 单标题的 `Panel::title_at` 默认覆盖文字和左右各一格留白。多页签窗口用 [GridTabBar](grid_tab_bar.md) 模块的 `TitleTabs` 测量可见标题，通过 `visible()` 绘制，再用 `tab_at(column)` 或 `hit_columns(index)` 处理各自的点击。标题组最外侧留白属于点击范围；中间分隔槽始终不触发页签动作，常规布局占两列，紧凑布局占一列。
 
-组件入口在 [grid_window/mod.rs](../../src/ui/components/grid_window/mod.rs)。实际接入见[编辑区](../../src/grid/windows/editor/view.rs)和[文件管理器](../../src/grid/windows/manager/view.rs)。
+组件入口在 [grid_window/mod.rs](../../crates/nanobug/src/ui/components/grid_window/mod.rs)。实际接入见[编辑区](../../crates/nanobug/src/grid/windows/editor/view.rs)和[文件管理器](../../crates/nanobug/src/grid/windows/manager/view.rs)。

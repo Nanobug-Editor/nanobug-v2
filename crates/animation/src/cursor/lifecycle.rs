@@ -1,6 +1,7 @@
 //! Stage bindings and timed effects shared by the motion model and the native painter.
 use super::motion::{Effect, Vec2};
 use nanobug_i18n as i18n;
+use nanobug_plugin_sdk::files::display_path;
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
 
@@ -254,9 +255,8 @@ impl CursorConfig {
     pub fn load(root: &Path) -> anyhow::Result<Self> {
         let path = root.join("cursor-effects.toml");
         match std::fs::read_to_string(&path) {
-            Ok(source) => {
-                Self::parse(&source).map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
-            }
+            Ok(source) => Self::parse(&source)
+                .map_err(|error| anyhow::anyhow!("{}: {error}", display_path(&path))),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
         }

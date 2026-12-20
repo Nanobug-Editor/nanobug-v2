@@ -50,7 +50,7 @@
 
 `native_git_panel_opens_from_leader_without_changing_head` 在 0.1.44 两次都停于 `updated cached reference rows`；原始 0.1.43 通过。该原生链先退出隔离宿主，在仓库新增提交、`ui-publication-check` 标签和远程引用，再启动宿主打开 Git。当前包仍展示旧引用，pending 为 0、无运行时错误。
 
-失败断言在 [git_navigation_test.rs:23](../src/grid/workspace/plugins/git_navigation_test.rs#L23)。缓存恢复中若导航与数据引用不同，会留下 `history_switch`；打开时优先读取恢复内容或 `history_delta`，可能跳过后面的 `snapshot/check`，且完成后没有一次必达的仓库校验。**日志只记录请求计数，尚未证明本次唯一请求具体落在哪个分支**；不能只凭 service_requests=1 就归因到 `resume_investigation`。这条恢复需求属于 GH24／GH25，旧包通过也不等于仅新增函数有问题。
+失败断言在 [git_navigation_test.rs:23](../crates/nanobug/src/grid/workspace/plugins/git_navigation_test.rs#L23)。缓存恢复中若导航与数据引用不同，会留下 `history_switch`；打开时优先读取恢复内容或 `history_delta`，可能跳过后面的 `snapshot/check`，且完成后没有一次必达的仓库校验。**日志只记录请求计数，尚未证明本次唯一请求具体落在哪个分支**；不能只凭 service_requests=1 就归因到 `resume_investigation`。这条恢复需求属于 GH24／GH25，旧包通过也不等于仅新增函数有问题。
 
 证据：[当前包复跑](../test-output/git-plan-recheck-20261207/leader-current-repeat.err)、[旧包通过](../test-output/git-plan-recheck-20261207/compat-0.1.43.out)。
 
@@ -70,7 +70,7 @@
 
 `native_git_history_multiple_paths_and_root_scope` 共执行五次，**四败一过**，失败均为 `closed with marked paths`。不能标为通过，亦未证明是纯测试错误。
 
-[git_history_test.rs:452](../src/grid/workspace/plugins/git_history_test.rs#L452) 在同一 UI step 连发 Esc、q，没有等待筛选页退出。Esc 异步关闭筛选；随后的 q 可能仍携带已消失的 `query-message` 来源。宿主跨修订关闭仍要求来源 pane 存在并声明该动作，源码上构成竞态候选。现有日志没有逐事件接收／拒绝证据，尚不能确认实际进入该拒绝分支。后续应分别测试“等待已呈现返回状态后的关闭”与“用户快速 Esc、q”，保留后者作为输入稳定性验收，不能仅插入延时后把缺陷关闭。
+[git_history_test.rs:452](../crates/nanobug/src/grid/workspace/plugins/git_history_test.rs#L452) 在同一 UI step 连发 Esc、q，没有等待筛选页退出。Esc 异步关闭筛选；随后的 q 可能仍携带已消失的 `query-message` 来源。宿主跨修订关闭仍要求来源 pane 存在并声明该动作，源码上构成竞态候选。现有日志没有逐事件接收／拒绝证据，尚不能确认实际进入该拒绝分支。后续应分别测试“等待已呈现返回状态后的关闭”与“用户快速 Esc、q”，保留后者作为输入稳定性验收，不能仅插入延时后把缺陷关闭。
 
 ### T1：旧有测试与新契约脱节，后半段未获验证
 

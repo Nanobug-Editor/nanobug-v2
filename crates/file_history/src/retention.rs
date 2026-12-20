@@ -3,14 +3,13 @@
 use super::{
     HistoryStore, PruneReport, objects,
     state::State,
-    store::{event_files, now_ms},
+    store::{event_files, now_ms, write_json},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File},
-    io::Write,
+    fs,
 };
 
 /// A complete metadata baseline; immutable events after `state.sequence` extend it.
@@ -32,14 +31,15 @@ impl HistoryStore {
     /// Load the last atomic metadata baseline, or begin before the first operation.
     pub(super) fn load_checkpoint(&self) -> Result<State> {
         let path = self.root.join("index.json");
-        let file = match File::open(path) {
-            Ok(file) => file,
+        // Parsing directly from File would issue a system read for every JSON byte.
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(State::default());
             }
             Err(error) => return Err(error.into()),
         };
-        let checkpoint: Checkpoint = serde_json::from_reader(file)?;
+        let checkpoint: Checkpoint = serde_json::from_slice(&bytes)?;
         ensure!(checkpoint.version == 1, "Unsupported history index version");
         Ok(checkpoint.state)
     }
@@ -112,12 +112,10 @@ impl HistoryStore {
         let mut staged = tempfile::Builder::new()
             .prefix("staged-index-")
             .tempfile_in(&self.root)?;
-        serde_json::to_writer(&mut staged, &Checkpoint { version: 1, state })?;
-        staged.flush()?;
-        staged.as_file().sync_all()?;
+        write_json(staged.as_file_mut(), &Checkpoint { version: 1, state })?;
         staged.persist(self.root.join("index.json"))?;
         #[cfg(unix)]
-        File::open(&self.root)?.sync_all()?;
+        fs::File::open(&self.root)?.sync_all()?;
         for path in event_files(&self.root)? {
             let number = path
                 .file_stem()

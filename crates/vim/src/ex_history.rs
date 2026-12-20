@@ -2,6 +2,7 @@
 
 use super::{Action, Register, ScreenMotionResolver, Vim};
 use nanobug_i18n as i18n;
+use nanobug_plugin_sdk::files::display_path;
 use std::{collections::HashSet, fmt::Write as _};
 
 /// Undo commands available through the command line.
@@ -50,7 +51,7 @@ impl Vim {
                 .filter(|mark| !mark.path.as_os_str().is_empty())
             {
                 if visited.insert(&mark.path) {
-                    let _ = writeln!(listing, "{}: {}", visited.len(), mark.path.display());
+                    let _ = writeln!(listing, "{}: {}", visited.len(), display_path(&mark.path));
                 }
             }
             return Some(if listing.is_empty() {

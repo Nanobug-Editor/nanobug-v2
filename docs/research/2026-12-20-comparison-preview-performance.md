@@ -5,7 +5,7 @@
 ## 实现范围
 
 - **P0** 复用提交详情已有的父提交、原路径及重命名信息。Git 工具用一次 `git cat-file --batch` 读取两侧对象，较旧的 Git 或异常对象走兼容读取。大文本直接传输 UTF-8 正文。宿主复用完整快照和对齐索引，每次命中重新发放当前实例的访问句柄。
-- **P1** 由 Git 插件选择前后各两个可见文件，宿主的[共享缓存与预读服务](../../src/comparison_service/cache.rs)负责去重、按字节预算淘汰和取消。前台可直接接手同一不可变文件正在进行的预读。文件历史按同一文件的邻近版本预读。普通比较没有相邻文件列表，复用内容相同的对齐索引。
+- **P1** 由 Git 插件选择前后各两个可见文件，宿主的[共享缓存与预读服务](../../crates/nanobug/src/comparison_service/cache.rs)负责去重、按字节预算淘汰和取消。前台可直接接手同一不可变文件正在进行的预读。文件历史按同一文件的邻近版本预读。普通比较没有相邻文件列表，复用内容相同的对齐索引。
 - 预览协议和使用边界见[比较组件](../ui_components/comparison.md)及 [SDK](../../plugins/sdk/README.md)。语法着色沿用宿主异步通道。
 
 ## 选中文件到两侧正文绘制
@@ -56,7 +56,7 @@
 ## 复测与边界
 
 - 大文件来自 `nanobug-git-test` 的 `a2469f78` 和父提交 `34c836d4`，对应 `stress/large/` 下的 15,999,997 字节 Rust、4,560,026 字节 Markdown 和 4,195,456 字节长行文本。工作区额外保留已有的 150 个暂存和 450 个未暂存条目。普通小文件来自 Nanobug 的 `e9a6d068`。测试前后核对压力仓库的 HEAD 和 `git status --porcelain=v1`。
-- 使用 [Git 原生窗口测试](../../src/grid/workspace/plugins/git_diff_performance_test.rs) 与 [内置比较大文件测试](../../src/grid/windows/native_panel/large_fixture_tests.rs)。在 Windows 上让 Release 测试程序与匹配的 `nanobug-plugin-runtime.exe` 位于同一目录，设置 `NANOBUG_GIT_PLUGIN_ZIP` 和 `NANOBUG_GIT_STRESS_ROOT`。分别运行 `native_git_large_diff_switch_to_paint`、`native_git_live_preview_revalidates_after_same_size_edit`、`builtin_comparisons_read_complete_existing_large_files`，各加 `--ignored --nocapture --test-threads=1`。避免与其他编译或窗口测试并行计时。
+- 使用 [Git 原生窗口测试](../../crates/nanobug/src/grid/workspace/plugins/git_diff_performance_test.rs) 与 [内置比较大文件测试](../../crates/nanobug/src/grid/windows/native_panel/large_fixture_tests.rs)。在 Windows 上让 Release 测试程序与匹配的 `nanobug-plugin-runtime.exe` 位于同一目录，设置 `NANOBUG_GIT_PLUGIN_ZIP` 和 `NANOBUG_GIT_STRESS_ROOT`。分别运行 `native_git_large_diff_switch_to_paint`、`native_git_live_preview_revalidates_after_same_size_edit`、`builtin_comparisons_read_complete_existing_large_files`，各加 `--ignored --nocapture --test-threads=1`。避免与其他编译或窗口测试并行计时。
 - 通过编辑器 `Nanobug.exe --install-plugin` 安装 Git 0.1.59，日常配置与独立配置的安装报告各为成功 1、失败 0。已启用包的 SHA-256 为 `71c861b255c6befe5eed94614c8d243206e13dc9ef46d1ab86e4ead8d0875ad6`。两个配置的安装记录都为已启用，摘要一致。
 - 工作区与暂存区每次选中仍重新验证版本。临时仓库验证了同长度外部改动、暂存区变化、过滤器与预读拒绝写操作。在 252 个待提交文件的窗口内，键盘、单击、双击和返回流程均通过。
 - 额外检查中，`native_git_pointer_navigation_survives_cross_pane_clicks` 在读取复制的哈希时得到空值，`native_git_panel_opens_from_leader_without_changing_head` 未能粘贴搜索词。改动前后的程序都在相同步骤失败，未计作通过。

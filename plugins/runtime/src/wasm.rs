@@ -98,7 +98,7 @@ pub(super) fn engine(cache: Option<&Path>) -> Result<Engine> {
 fn compile(engine: &Engine, path: &Path) -> Result<Module> {
     let module = Module::from_file(engine, path)
         .map_err(anyhow::Error::from)
-        .with_context(|| format!("invalid WASM: {}", path.display()))?;
+        .with_context(|| format!("invalid WASM: {}", nanobug_plugin_sdk::files::display_path(path)))?;
     validate(module)
 }
 

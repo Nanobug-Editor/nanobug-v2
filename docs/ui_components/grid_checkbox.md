@@ -1,8 +1,8 @@
 # GridCheckbox
 
-公共三态复选框位于 `src/ui/components/grid_checkbox/`，由宿主现有 Canvas 使用路径绘制方框、勾和横杠，不使用字体字符、图片或额外窗口。
+公共三态复选框位于 `crates/nanobug/src/ui/components/grid_checkbox/`，由宿主现有 Canvas 使用路径绘制方框、勾和横杠，不使用字体字符、图片或额外窗口。
 
-`path` 返回宿主的 `nanobug::path::Path`。网格渲染器调用 `to_gpui` 提交给窗口，弹窗模糊背景使用同一路径的三角形数据。调用方只需传入槽位和字号，无需指定渲染后端或手工换算 DPI。
+`path` 返回宿主的 `nanobug::path::Path`。网格渲染器调用 `to_gpui` 提交给窗口，弹窗边缘的圆角裁剪使用同一路径的三角形数据。调用方只需传入槽位和字号，无需指定渲染后端或手工换算 DPI。
 
 `GridCheckbox { state, enabled }` 接受 `CheckState::Unchecked`、`Checked`、`Mixed`。`path(slot, font_size)` 在调用方预留的区域内生成居中正方形路径，包含描边的框高为正文字号的三分之二，描边宽度随尺寸缩放并限制在 0.8–1.2 逻辑像素；空间不足时缩至区域以内。`ink()` 返回主题颜色角色，`alpha()` 在禁用时返回 50% 不透明度。普通网格调用 `Frame::checkbox(column, row, checkbox)`，实时绘制及弹窗背景捕获使用同一几何，沿用所属面板的裁剪和平滑滚动。
 

@@ -1,5 +1,6 @@
 //! Cross-process storage and exact-byte revision retrieval.
 
+use nanobug_filesystem::display_path;
 use super::{
     ChangeInput, ChangeKind, ChangeSetInput, HistoryEntry, HistorySource, RestorePlan,
     RetentionPolicy, objects,
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -79,15 +80,15 @@ impl HistoryStore {
     /// Open or create `root` with the standard retention policy.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let path = root.as_ref().join("policy.json");
-        let policy = match File::open(&path) {
-            Ok(file) => serde_json::from_reader(file)
-                .with_context(|| format!("Read local history policy {}", path.display()))?,
+        let policy = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .with_context(|| format!("Read local history policy {}", display_path(&path)))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 RetentionPolicy::default()
             }
             Err(error) => {
                 return Err(error)
-                    .with_context(|| format!("Open local history policy {}", path.display()));
+                    .with_context(|| format!("Open local history policy {}", display_path(&path)));
             }
         };
         Self::with_policy(root, policy)
@@ -521,6 +522,19 @@ impl HistoryStore {
     /// Resolve the latest location of `entry`'s identity, including its last path after deletion.
     pub fn current_path(&self, entry: &HistoryEntry) -> Result<PathBuf> {
         let _lock = self.lock()?;
+        self.retained_path(entry)
+    }
+
+    /// Resolve and verify a preview under one lock, even if another editor is renaming files.
+    pub fn read_with_path(&self, entry: &HistoryEntry) -> Result<(PathBuf, Vec<u8>)> {
+        let _lock = self.lock()?;
+        let path = self.retained_path(entry)?;
+        let bytes = objects::read(&self.root, &entry.object, entry.size)?;
+        Ok((path, bytes))
+    }
+
+    /// The caller holds the store lock through any subsequent object read.
+    fn retained_path(&self, entry: &HistoryEntry) -> Result<PathBuf> {
         let state = self.load()?;
         ensure!(
             state.entries.iter().any(|retained| retained == entry),
@@ -598,8 +612,8 @@ impl HistoryStore {
             if sequence <= state.sequence {
                 continue;
             }
-            let group: ChangeSet = serde_json::from_reader(File::open(&file)?)
-                .with_context(|| format!("Read history operation {}", file.display()))?;
+            let group: ChangeSet = serde_json::from_slice(&fs::read(&file)?)
+                .with_context(|| format!("Read history operation {}", display_path(&file)))?;
             ensure!(
                 group.version == 1 && group.sequence == sequence && group.sequence > state.sequence,
                 "Unsupported or unordered history operation"
@@ -647,14 +661,21 @@ pub(super) fn now_ms() -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
+/// Coalesce the serializer's small writes, then durably flush before either kind of publication.
+pub(super) fn write_json(file: &mut File, value: &impl Serialize) -> Result<()> {
+    let mut writer = BufWriter::new(file);
+    serde_json::to_writer(&mut writer, value)?;
+    writer.flush()?;
+    writer.get_ref().sync_all()?;
+    Ok(())
+}
+
 /// Flush `value` then publish a new immutable `name` within `directory`.
 pub(super) fn publish_json(directory: &Path, name: &str, value: &impl Serialize) -> Result<()> {
     let mut staged = tempfile::Builder::new()
         .prefix("staged-")
         .tempfile_in(directory)?;
-    serde_json::to_writer(&mut staged, value)?;
-    staged.flush()?;
-    staged.as_file().sync_all()?;
+    write_json(staged.as_file_mut(), value)?;
     staged.persist_noclobber(directory.join(name))?;
     #[cfg(unix)]
     File::open(directory)?.sync_all()?;

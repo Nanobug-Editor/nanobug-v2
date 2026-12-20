@@ -1,6 +1,7 @@
 //! Portable history for Vim's numbered file marks.
 
 use anyhow::{Context, Result};
+use nanobug_ui_model::display_path;
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
@@ -30,11 +31,10 @@ pub fn path() -> Result<PathBuf> {
 /// Load the newest ten positions at `path`, or an empty history for a fresh installation.
 pub fn load(path: &Path) -> Result<Vec<Mark>> {
     let mut marks: Vec<Mark> = match fs::read(path) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).with_context(|| format!("Parse {}", path.display()))?
-        }
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .with_context(|| format!("Parse {}", display_path(path)))?,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error).with_context(|| format!("Read {}", path.display())),
+        Err(error) => return Err(error).with_context(|| format!("Read {}", display_path(path))),
     };
     marks.truncate(LIMIT);
     Ok(marks)
@@ -112,7 +112,7 @@ fn publish(path: &Path, marks: &[Mark]) -> Result<()> {
     staged.as_file().sync_all()?;
     staged
         .persist(path)
-        .with_context(|| format!("Save {}", path.display()))?;
+        .with_context(|| format!("Save {}", display_path(path)))?;
     Ok(())
 }
 

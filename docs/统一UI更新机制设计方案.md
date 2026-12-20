@@ -39,15 +39,15 @@
 
 | 现有能力 | 依据 | 迁移处理 |
 | --- | --- | --- |
-| 绘制 Frame 比较、滚动行缓存复用、未变化字形布局保留 | [Panel 绘制](../src/grid/render/panel.rs) | 保留并作为绘制适配器的内部能力 |
-| 以内容版本更新子场景缓存，解决状态已更新但像素未刷新 | [原生面板接入](../src/grid/workspace/plugins/native_panel.rs) | 收敛为公共失效规则；通过像素测试后再移除局部处理 |
-| Session 异步结果到工作区的同步、底栏、光标及输入法刷新 | [会话接入](../src/grid/workspace/plugins/session_link.rs) | 将发布顺序与调度集中管理，业务结果处理继续留在所属模块 |
-| 稳定 pane ID、焦点请求版本、草稿及导航保留 | [NativePanel](../src/grid/windows/native_panel/mod.rs) | 作为身份与宿主状态保留的既有实现 |
+| 绘制 Frame 比较、滚动行缓存复用、未变化字形布局保留 | [Panel 绘制](../crates/nanobug/src/grid/render/panel.rs) | 保留并作为绘制适配器的内部能力 |
+| 以内容版本更新子场景缓存，解决状态已更新但像素未刷新 | [原生面板接入](../crates/nanobug/src/grid/workspace/plugins/native_panel.rs) | 收敛为公共失效规则；通过像素测试后再移除局部处理 |
+| Session 异步结果到工作区的同步、底栏、光标及输入法刷新 | [会话接入](../crates/nanobug/src/grid/workspace/plugins/session_link.rs) | 将发布顺序与调度集中管理，业务结果处理继续留在所属模块 |
+| 稳定 pane ID、焦点请求版本、草稿及导航保留 | [NativePanel](../crates/nanobug/src/grid/windows/native_panel/mod.rs) | 作为身份与宿主状态保留的既有实现 |
 | 列表基线复用、追加、折叠与行状态覆盖 | [Panel 协议](../plugins/sdk/src/panel.rs)、[列表恢复](../crates/ui_model/src/panel/lists.rs) | 旧协议经适配器接入；新协议明确定义独立增量语义 |
-| 大文本内容保留、文档预期版本校验 | [Panel 协议](../plugins/sdk/src/panel.rs)、[保留内容](../src/grid/windows/native_panel/retained.rs) | 不因新视图树重新复制正文或覆盖草稿 |
-| Canvas 使用同一不可变场景绘制与命中 | [Canvas 接入](../src/grid/windows/plugin_surface/canvas.rs) | 纳入统一的展示提交，不缩减已有绘图能力 |
-| 平滑滚动与逐帧更新 | [视口调度](../src/grid/workspace/viewport.rs)、[滚动约定](光标与滚动动效.md#滚动与网格布局) | 保留唯一动画时钟和宿主输入快路径 |
-| UI 业务缓存与原生导航持久化 | [业务缓存](../src/plugins/session/engine/ui_state.rs)、[导航快照](../src/grid/windows/native_panel/session.rs) | 保持与实时绘制缓存分离 |
+| 大文本内容保留、文档预期版本校验 | [Panel 协议](../plugins/sdk/src/panel.rs)、[保留内容](../crates/nanobug/src/grid/windows/native_panel/retained.rs) | 不因新视图树重新复制正文或覆盖草稿 |
+| Canvas 使用同一不可变场景绘制与命中 | [Canvas 接入](../crates/nanobug/src/grid/windows/plugin_surface/canvas.rs) | 纳入统一的展示提交，不缩减已有绘图能力 |
+| 平滑滚动与逐帧更新 | [视口调度](../crates/nanobug/src/grid/workspace/viewport.rs)、[滚动约定](光标与滚动动效.md#滚动与网格布局) | 保留唯一动画时钟和宿主输入快路径 |
+| UI 业务缓存与原生导航持久化 | [业务缓存](../crates/nanobug/src/plugins/session/engine/ui_state.rs)、[导航快照](../crates/nanobug/src/grid/windows/native_panel/session.rs) | 保持与实时绘制缓存分离 |
 
 现有 `ListSnapshot.row_states` **每次是完整覆盖集合**：未列出的行恢复到基线状态。它不是“未提及项保持不变”的逐项补丁。旧适配器必须先按原协议恢复完整语义，再进入统一模块。
 
@@ -111,15 +111,15 @@ flowchart TD
 | 位置 | 职责与依赖 |
 | --- | --- |
 | `crates/ui_model/` | 共享类型、契约版本、结构校验、纯数据补丁应用；不依赖 GPUI、Workspace 或插件运行进程 |
-| `src/ui/update/` | 事务队列、版本与资源索引、失效计算、提交计划；不反向访问具体业务窗口 |
-| `src/grid/workspace/ui_updates/` | 将计划接入既有输入与逐帧调度，协调多个窗口并生成展示提交 |
-| `src/grid/render/` | 使用现有 Frame 与字形缓存应用绘制变化；GPUI 细节留在此处及既有绘制适配代码 |
-| `src/grid/windows/<功能>/` | 各自保留状态和输入，提供视图描述或专用内容投影 |
+| `crates/nanobug/src/ui/update/` | 事务队列、版本与资源索引、失效计算、提交计划；不反向访问具体业务窗口 |
+| `crates/nanobug/src/grid/workspace/ui_updates/` | 将计划接入既有输入与逐帧调度，协调多个窗口并生成展示提交 |
+| `crates/nanobug/src/grid/render/` | 使用现有 Frame 与字形缓存应用绘制变化；GPUI 细节留在此处及既有绘制适配代码 |
+| `crates/nanobug/src/grid/windows/<功能>/` | 各自保留状态和输入，提供视图描述或专用内容投影 |
 | `plugins/sdk/src/ui/` | 重导出共享契约，提供发布器与受控状态封装，自动维护已确认基线 |
-| `src/plugins/session/engine/` | 通道身份、实验能力协商、后台消息验证、资源归属和旧协议适配 |
+| `crates/nanobug/src/plugins/session/engine/` | 通道身份、实验能力协商、后台消息验证、资源归属和旧协议适配 |
 | `plugins/runtime/` | 现有消息传输及执行隔离，不另设绘制循环 |
 
-共享模型有宿主、SDK、runtime 多个真实使用方。`src/ui/update/` 对 Workspace 只返回更新计划，不调用 Workspace；具体窗口也不反向依赖 Workspace。实施时同步[源码组织说明](使用指南.md#源码组织)，避免旧同步实现与新模块长期并存。
+共享模型有宿主、SDK、runtime 多个真实使用方。`crates/nanobug/src/ui/update/` 对 Workspace 只返回更新计划，不调用 Workspace；具体窗口也不反向依赖 Workspace。实施时同步[源码组织说明](使用指南.md#源码组织)，避免旧同步实现与新模块长期并存。
 
 ## 5. 统一更新接口
 
@@ -605,9 +605,9 @@ P0 固定硬件、DPI、刷新率、字体、窗口尺寸、构建模式、样�
 
 现有入口包括：
 
-- [静止复选框像素回归](../src/grid/workspace/plugins/native_checkbox_tests.rs)。
-- [差异折叠与材质回归](../src/grid/workspace/plugins/native_panel.rs)。
-- [原生面板导航与状态测试](../src/grid/windows/native_panel/tests.rs)。
+- [静止复选框像素回归](../crates/nanobug/src/grid/workspace/plugins/native_checkbox_tests.rs)。
+- [差异折叠与材质回归](../crates/nanobug/src/grid/workspace/plugins/native_panel.rs)。
+- [原生面板导航与状态测试](../crates/nanobug/src/grid/windows/native_panel/tests.rs)。
 - [旧列表基线恢复与原子拒绝](../crates/ui_model/src/panel/lists.rs)。
 - [真实 Git 文件树](../plugins/runtime/tests/git_file_tree.rs)、[Git 加载](../plugins/runtime/tests/session/git_loading.rs)、[Git 增量](../plugins/runtime/tests/session/git_incremental.rs)。
 

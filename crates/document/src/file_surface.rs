@@ -2,6 +2,7 @@
 
 use super::{Document, DocumentContent};
 use anyhow::{Context, Result, ensure};
+use nanobug_filesystem::display_path;
 use nanobug_i18n as i18n;
 use nanobug_plugin_sdk::view::ViewContext;
 use std::path::{Path, PathBuf};
@@ -63,7 +64,7 @@ impl Document {
             .context(i18n::text("document.missing_filename"))?;
         ensure!(
             std::fs::metadata(path)?.is_file(),
-            i18n::format("document.not_a_file", &[("path", &path.display())])
+            i18n::format("document.not_a_file", &[("path", &display_path(path))])
         );
         self.replace_file_contents(Self::preview_placeholder(path.to_owned()));
         Ok(())

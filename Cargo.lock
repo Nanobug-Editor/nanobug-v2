@@ -4100,6 +4100,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs 5.0.1",
+ "nanobug-ui-model",
  "serde",
  "serde_json",
  "tempfile",
@@ -4197,6 +4198,7 @@ dependencies = [
  "globset",
  "nanobug-change-store",
  "nanobug-i18n",
+ "nanobug-ui-model",
  "notify",
  "rustix",
  "serde",

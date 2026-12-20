@@ -1,6 +1,7 @@
 //! Windows installation-specific history storage with an explicit private DACL.
 
 use anyhow::{Context, Result, ensure};
+use nanobug_ui_model::display_path;
 use std::{
     ffi::{OsStr, c_void},
     mem::size_of,
@@ -129,14 +130,14 @@ fn verify_directory(path: &Path) -> Result<()> {
     ensure!(
         attributes != INVALID_FILE_ATTRIBUTES,
         "Read file history directory {}: {}",
-        path.display(),
+        display_path(path),
         std::io::Error::last_os_error()
     );
     ensure!(
         attributes & FILE_ATTRIBUTE_DIRECTORY != 0
             && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
         "File history storage must be a real directory, not a link: {}",
-        path.display()
+        display_path(path)
     );
     Ok(())
 }

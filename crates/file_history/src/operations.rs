@@ -2,6 +2,7 @@
 
 use crate::{ChangeInput, ChangeSetInput, HistoryEntry, HistorySource, HistoryStore};
 use anyhow::{Context, Result, ensure};
+use nanobug_filesystem::display_path;
 use nanobug_filesystem::{
     HistoryOperation, TransferHistory, is_repository_metadata, is_transfer_staging,
 };
@@ -222,7 +223,7 @@ impl OperationHistory {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => {
                 return Err(error)
-                    .with_context(|| format!("Read history source {}", path.display()));
+                    .with_context(|| format!("Read history source {}", display_path(path)));
             }
         };
         if metadata.file_type().is_symlink() {

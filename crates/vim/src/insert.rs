@@ -176,7 +176,7 @@ impl Vim {
                 self.command_prompt
                     .thesaurus
                     .iter()
-                    .map(|path| path.to_string_lossy())
+                    .map(|path| nanobug_plugin_sdk::files::display_path(path))
                     .collect::<Vec<_>>()
                     .join(",")
             );

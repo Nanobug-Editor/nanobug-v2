@@ -1,5 +1,9 @@
 //! Host-owned comparison layouts built from the existing native text-pane contract.
 
+/// A newer selection replaced this capture. Retire its token without publishing an error.
+/// Keep the wire value compatible with hosts predating this constant.
+pub const CAPTURE_SUPERSEDED: &str = "比较请求已被新的文件选择替代";
+
 mod capture;
 #[cfg(not(target_arch = "wasm32"))]
 mod frame;

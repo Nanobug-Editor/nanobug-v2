@@ -1,5 +1,6 @@
 //! UTF-8 text, grapheme-safe coordinates, undo history and atomic file writes.
 
+use nanobug_filesystem::display_path;
 mod anchor;
 mod external;
 mod file_surface;
@@ -213,7 +214,7 @@ impl Document {
         if !metadata.is_file() {
             bail!(i18n::format(
                 "document.not_a_file",
-                &[("path", &path.display())]
+                &[("path", &display_path(path))]
             ));
         }
         if preview {
@@ -227,7 +228,9 @@ impl Document {
         fs::File::open(path)?
             .take(MAX_FILE_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
-            .with_context(|| i18n::format("document.read_failed", &[("path", &path.display())]))?;
+            .with_context(|| {
+                i18n::format("document.read_failed", &[("path", &display_path(path))])
+            })?;
         Self::decode_file_bytes(fs::canonicalize(path)?, bytes)
     }
 
@@ -886,7 +889,7 @@ fn write_contents(
         ".nanobug-{}-{nonce}-{serial}.tmp",
         std::process::id()
     ));
-    let error_context = || i18n::format("document.save_failed", &[("path", &path.display())]);
+    let error_context = || i18n::format("document.save_failed", &[("path", &display_path(path))]);
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -913,7 +916,7 @@ fn write_contents(
                 if metadata.permissions().readonly() {
                     bail!(i18n::format(
                         "document.read_only",
-                        &[("path", &path.display())]
+                        &[("path", &display_path(path))]
                     ));
                 }
                 fs::set_permissions(&temporary, metadata.permissions())?;

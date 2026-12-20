@@ -13,7 +13,7 @@
 
 ## 逐单交付与证据
 
-下表测试名省略 `native_git_history_` 前缀，定义在 [原生历史回归](../src/grid/workspace/plugins/git_history_test.rs)。最终日志为 `test-output/final-native_git_history_<名称>.out`。102 项工单验收按所属行及公共验证交叉核对；人工范围限制单独列出。
+下表测试名省略 `native_git_history_` 前缀，定义在 [原生历史回归](../crates/nanobug/src/grid/workspace/plugins/git_history_test.rs)。最终日志为 `test-output/final-native_git_history_<名称>.out`。102 项工单验收按所属行及公共验证交叉核对；人工范围限制单独列出。
 
 | 工单 | 交付行为 | 最终原生证据 |
 | --- | --- | --- |

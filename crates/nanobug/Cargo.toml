@@ -1,0 +1,134 @@
+[package]
+name = "nanobug"
+version = "0.1.1"
+edition = "2024"
+publish = false
+description = "Native character-grid editor with Vim-style modal editing"
+
+[features]
+plugin-probe = ["dep:nanobug-probe-wire"]
+
+[dependencies]
+base64 = "0.22.1"
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+anyhow = "1"
+async-channel = "2.5"
+nanobug-probe-wire = { path = "../../experiments/plugin-probe/wire", optional = true }
+dirs = "5.0.1"
+ego-tree = "0.11"
+gpui = { version = "=0.3.0", default-features = false }
+html5ever = "0.40"
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp", "bmp", "ico", "tiff"] }
+resvg = "=0.46.0"
+keyring = "=4.2.0"
+lyon_path = "=1.0.19"
+lyon_algorithms = "=1.0.22"
+lyon_tessellation = "=1.0.23"
+percent-encoding = "2.3"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+roxmltree = "0.20"
+rustybuzz = "=0.20.1"
+scraper = { version = "0.29", default-features = false }
+smallvec = "1"
+zeroize = "1"
+open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
+unicode-linebreak = "0.1.5"
+unicode-script = "0.5"
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
+url = "2.5.8"
+ureq = { version = "=3.4.2", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = { version = "1", features = ["serde"] }
+sha2 = "0.10.9"
+tempfile = "3.27.0"
+time = { version = "0.3", features = ["local-offset"] }
+toml = "0.8.23"
+toml_edit = { version = "0.22.27", features = ["serde"] }
+trash = "5.3.0"
+regex = "1"
+nanobug-plugin-sdk = { path = "../../plugins/sdk" }
+nanobug-plugin-wire = { path = "../../plugins/wire" }
+nanobug-animation = { path = "../animation" }
+nanobug-app-data = { path = "../app_data" }
+nanobug-comparison = { path = "../comparison" }
+nanobug-document = { path = "../document" }
+nanobug-file-history = { path = "../file_history" }
+nanobug-filesystem = { path = "../filesystem" }
+nanobug-i18n = { path = "../i18n" }
+nanobug-shortcuts = { path = "../shortcuts" }
+nanobug-syntax = { path = "../syntax" }
+nanobug-ui-model = { path = "../ui_model" }
+nanobug-vim = { path = "../vim" }
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+futures-channel = "=0.3.34"
+
+[target.'cfg(windows)'.dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
+gpui_windows = { package = "gpui_platform_windows", version = "=0.3.0", default-features = false, features = ["d3d11"] }
+keyring-core = "=1.0.1"
+raw-window-handle = "0.6.2"
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_System_Environment",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false }
+gpui_windows = { package = "gpui_platform_windows", version = "=0.3.0", default-features = false, features = ["test-support"] }
+
+[dev-dependencies]
+proc-macro2 = "1"
+syn = { version = "2", features = ["full", "visit"] }
+wat = "1"
+
+[build-dependencies]
+embed-resource = "=3.0.12"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1.1.5", features = ["fs", "process"] }
+
+[target.'cfg(not(windows))'.dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"] }
+gpui_linux = { package = "gpui_platform_linux", version = "=0.3.0", default-features = false, features = ["x11-modal-ime", "wayland-modal-ime"] }
+secret-service = { version = "=5.2.0", default-features = false }
+zbus = { version = "=5.19.0", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+libc = "0.2"
+security-framework = "=3.7.0"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui_platform_apple", version = "=0.3.0", default-features = false, features = ["font-kit", "test-support"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["CFDictionary"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+
+[[test]]
+name = "macos_svg_atlas"
+harness = false
+
+[[test]]
+name = "linux_svg_atlas"
+harness = false

@@ -17,6 +17,6 @@ let clicked = list.hit(pointer_y_in_rows);
 
 需要立即测量选中项的可见范围时，用 `GridList::reveal(count, height, first, selected)`。已有滚动模型时，直接传可视位置给 `scrolled`。过滤、选择值、补全排序和键盘首尾行为由调用方决定。
 
-[组件入口](../../src/ui/components/grid_list/mod.rs) · [最近项目](../../src/grid/windows/start/projects.rs) · [插件管理器](../../src/grid/windows/plugin_manager/view.rs) · [设置下拉](../../src/grid/windows/settings/selector.rs) · [补全候选](../../src/grid/windows/editor/completion.rs)
+[组件入口](../../crates/nanobug/src/ui/components/grid_list/mod.rs) · [最近项目](../../crates/nanobug/src/grid/windows/start/projects.rs) · [插件管理器](../../crates/nanobug/src/grid/windows/plugin_manager/view.rs) · [设置下拉](../../crates/nanobug/src/grid/windows/settings/selector.rs) · [补全候选](../../crates/nanobug/src/grid/windows/editor/completion.rs)
 
 滚动状态统一由 [GridView](grid_view.md) 持有，默认跟随上下第 4 行；可见范围和命中使用其 ViewRows 几何。

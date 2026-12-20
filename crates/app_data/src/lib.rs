@@ -1,5 +1,6 @@
 //! Locate writable editor and plugin data for portable and installed releases.
 
+use nanobug_ui_model::display_path;
 mod history;
 pub mod numbered_marks;
 pub mod settings;
@@ -52,7 +53,7 @@ pub fn recent_projects_file() -> Result<PathBuf> {
 fn import_history(editor: &Path, legacy: Option<&Path>) -> Result<PathBuf> {
     let path = directory_for(editor)?.join("recent-projects.json");
     import_history_snapshot(legacy, &path)
-        .with_context(|| format!("Import recent projects into {}", path.display()))?;
+        .with_context(|| format!("Import recent projects into {}", display_path(&path)))?;
     Ok(path)
 }
 
@@ -120,7 +121,7 @@ pub fn copy_missing_file(source: &Path, destination: &Path) -> Result<()> {
     ensure!(
         input.metadata()?.is_file(),
         "{} is not a file",
-        source.display()
+        display_path(source)
     );
     let parent = destination.parent().context("Data file has no parent")?;
     fs::create_dir_all(parent)?;

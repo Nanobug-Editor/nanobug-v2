@@ -62,8 +62,8 @@ if let Some(hit) = tree.hit(viewport.pixels(metrics), point, metrics.lh, scroll.
 
 `visible_rows` 适用于未启用吸顶的普通树，返回帧内行号，视口非空时会多提供下一行供平滑滚动裁剪；启用吸顶时使用上面的 `viewport` 分别取得两层。调用方用相应视口裁剪图层，并传入动画当前的偏移来命中。点击位于视口外或内容末尾下方的空白时返回 `None`。
 
-文件管理器在插槽内组合 `GridFileRow`，由它绘制文件图标与名称，并保留长文件名的跨窗格预览。设置页在插槽内绘制展开箭头与分类文字，插件文件行还可追加状态与勾选标记。通用布局位于 `src/ui/components/grid_tree/`；字符帧绘制适配位于 `src/grid/render/components.rs`，通用组件不依赖具体窗口。
+文件管理器在插槽内组合 `GridFileRow`，由它绘制文件图标与名称，并保留长文件名的跨窗格预览。设置页在插槽内绘制展开箭头与分类文字，插件文件行还可追加状态与勾选标记。通用布局位于 `crates/nanobug/src/ui/components/grid_tree/`；字符帧绘制适配位于 `crates/nanobug/src/grid/render/components.rs`，通用组件不依赖具体窗口。
 
 按键移动时，用 `position(id)` 查可见行号，再用 `offset(行号, 位移)` 取得目标节点 ID。位移会停在首末行，空树返回 `None`。文件管理器单击选中，双击原路径打开文件或展开目录。设置树单击分类即可折叠或展开，单击叶节点切换设置页面。
 
-文件系统扫描、分支的展开状态、选择、焦点和滚动动画都由窗口持有。[文件管理器](../../src/grid/windows/manager/tree.rs) · [设置页](../../src/grid/windows/settings/mod.rs) · [滚动与网格布局](../光标与滚动动效.md#滚动与网格布局)
+文件系统扫描、分支的展开状态、选择、焦点和滚动动画都由窗口持有。[文件管理器](../../crates/nanobug/src/grid/windows/manager/tree.rs) · [设置页](../../crates/nanobug/src/grid/windows/settings/mod.rs) · [滚动与网格布局](../光标与滚动动效.md#滚动与网格布局)

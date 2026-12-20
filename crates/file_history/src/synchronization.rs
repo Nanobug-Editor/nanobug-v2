@@ -5,6 +5,7 @@ use super::{
     HistoryStore, objects,
 };
 use anyhow::Result;
+use nanobug_filesystem::display_path;
 use nanobug_filesystem::{
     changes::{ChangeBatch, DiskVersion, FileObservation},
     normalized_path,
@@ -112,6 +113,8 @@ impl HistoryObserver {
         batch: &ChangeBatch,
     ) -> Result<Vec<nanobug_filesystem::changes::VerifiedMove>> {
         let mut errors = Vec::new();
+        // Measure adjacency from the observation, independent of per-file validation and I/O.
+        let observed_at = super::store::now_ms();
         self.stage_moves(store, scopes, batch);
         let moves = self.resolved_moves(store, &batch.moves);
         for scope in scopes {
@@ -127,7 +130,7 @@ impl HistoryObserver {
                 if let Some(destination) = change.destination(scope)
                     && let Err(error) = store.record_scope_move(scope, &destination)
                 {
-                    errors.push(format!("{}: {error:#}", scope.display()));
+                    errors.push(format!("{}: {error:#}", display_path(scope)));
                     continue;
                 }
                 for (path, (entry, _)) in &tracked {
@@ -157,7 +160,7 @@ impl HistoryObserver {
                         Ok(())
                     })();
                     if let Err(error) = result {
-                        errors.push(format!("{}: {error:#}", path.display()));
+                        errors.push(format!("{}: {error:#}", display_path(path)));
                     }
                 }
             }
@@ -214,7 +217,8 @@ impl HistoryObserver {
                             scope: scope.clone(),
                             source,
                             label: None,
-                            timestamp_ms: None,
+                            timestamp_ms: (source == HistorySource::ExternalChange)
+                                .then_some(observed_at),
                             changes: vec![change],
                         },
                         observation,
@@ -222,7 +226,7 @@ impl HistoryObserver {
                     Ok(())
                 })();
                 if let Err(error) = result {
-                    errors.push(format!("{}: {error:#}", observation.path.display()));
+                    errors.push(format!("{}: {error:#}", display_path(&observation.path)));
                 }
             }
         }
@@ -383,6 +387,36 @@ mod tests {
             HistoryObserver
                 .subscribed_paths(&store, &[after])?
                 .contains(&normalized_path(&moved))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn external_batch_uses_one_capture_time_across_independent_writes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let history = tempfile::tempdir()?;
+        let store = HistoryStore::open(history.path())?;
+        let mut batch = ChangeBatch::default();
+        for name in ["en.toml", "zh-CN.toml", "settings.toml"] {
+            let path = root.path().join(name);
+            std::fs::write(&path, b"base")?;
+            store.capture(root.path(), &path, b"base", HistorySource::Baseline, None)?;
+            std::fs::write(&path, name)?;
+            batch
+                .files
+                .push(FileObservation::read(normalized_path(&path), 1024));
+        }
+        HistoryObserver.apply_observations(&store, &[root.path().into()], &batch)?;
+        let external: Vec<_> = store
+            .list_scope(root.path(), None)?
+            .into_iter()
+            .filter(|e| e.source == HistorySource::ExternalChange)
+            .collect();
+        assert_eq!(external.len(), 3);
+        assert!(
+            external
+                .iter()
+                .all(|e| e.timestamp_ms == external[0].timestamp_ms)
         );
         Ok(())
     }

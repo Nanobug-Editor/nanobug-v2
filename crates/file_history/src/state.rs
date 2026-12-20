@@ -87,19 +87,7 @@ impl State {
 /// Normalize an absolute path without requiring the file to survive deletion.
 pub(super) fn absolute(path: &Path) -> Result<PathBuf> {
     ensure!(path.is_absolute(), "History paths must be absolute");
-    #[cfg(windows)]
-    let path = {
-        let raw = path.to_string_lossy();
-        if let Some(unc) = raw.strip_prefix("\\\\?\\UNC\\") {
-            PathBuf::from(format!("\\\\{unc}"))
-        } else if let Some(plain) = raw.strip_prefix("\\\\?\\") {
-            PathBuf::from(plain)
-        } else {
-            path.to_owned()
-        }
-    };
-    #[cfg(not(windows))]
-    let path = path.to_owned();
+    let path = nanobug_filesystem::normalized_path(path);
     let mut normalized = PathBuf::new();
     for part in path.components() {
         match part {

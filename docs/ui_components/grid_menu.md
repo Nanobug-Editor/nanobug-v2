@@ -1,6 +1,8 @@
 # GridMenu 公共级联菜单
 
-`GridMenu` 位于 `src/ui/components/grid_menu/`，供宿主及插件原生面板复用；不执行 Git 或文件操作。声明使用共享的 `nanobug_ui_model::menu::MenuTree`。宿主 Vim 菜单通过 `grid/windows/vim_menu.rs` 保留原有定义。
+宿主菜单和插件原生菜单共用原位淡入淡出过渡。`owns_layer` 用于区分菜单和被裁剪的底层面板。插件按原流程发布菜单即可，不需要发送动画帧。选择、关闭和焦点交还均即时执行。
+
+`GridMenu` 位于 `crates/nanobug/src/ui/components/grid_menu/`，供宿主及插件原生面板复用；不执行 Git 或文件操作。声明使用共享的 `nanobug_ui_model::menu::MenuTree`。宿主 Vim 菜单通过 `grid/windows/vim_menu.rs` 保留原有定义。
 
 ## 声明与所有权
 
@@ -12,10 +14,12 @@
 
 ## 调用流程
 
+工作区为各级菜单共用一个动画光标。展开子菜单、悬停切换或返回父菜单时，调用方在刷新后通过 `cursor_viewport()` 绑定当前层的行面板和滚动视口。光标随选中行跨层移动，父级保留选中行的高亮。关闭菜单后光标交还原窗口。
+
 1. `GridMenu::new(tree, anchor, hint)` 打开菜单。纯输入状态不需要 GPUI 上下文；锚点为字符格坐标，调用方提供扣除项目 Tab 和底部提示的内容视口。
-2. `refresh(viewport, spacing, metrics, cx)` 首次绘制时创建保留层，与 `layers(viewport, spacing, metrics)` 使用同一套矩形绘制和裁剪。子菜单优先靠右，空间不足靠左，纵向限制在内容区内。原生插件将底层网格交给 `layers_over(underlay, ...)`，自动裁掉所有菜单覆盖的内容；宿主合成器按 `areas(...)` 裁掉所有主/子菜单矩形。菜单之间也逐层裁剪，保留窗口原有背景，不能透出底层文字。
+2. `refresh(viewport, spacing, metrics, cx)` 首次绘制时创建保留层，随后调用 `layers(viewport, spacing, metrics, window, cx)`。子菜单优先靠右，空间不足靠左，纵向限制在内容区内。原生插件将底层网格交给 `layers_over(underlay, viewport, spacing, metrics, window, cx)`，宿主合成器通过 `masks(metrics, window, cx)` 获取各级菜单的可见轮廓。每级菜单的标题和边框共用一个外接矩形。子菜单与父菜单分开时，双方的文字与边框保持完整，间隙内的底层内容沿[普通弹窗配置](grid_dialog.md)启用的方向按每个底层面板的实际行高和滚动位置对齐到字符行边界，左右留空半个字符宽度。间隙不足时以相邻菜单边框为限。向左翻开时规则相同。空间不足而发生重叠时，子菜单主体仍遮挡下面的内容。
 3. 上下键调用 `move_selection`。Enter 或单击检查 `selected`，子菜单调用 `open_submenu`，叶子交给业务层；右方向键只调用 `open_submenu`。
-4. Esc 调用 `back`，无父级才关闭；Left 在根级仍被消费。外部单击关闭整组菜单且必须消费本次事件。
+4. Esc 调用 `back`，无父级才关闭。Left 在根级仍被消费。外部单击关闭整组菜单且必须消费本次事件。调用方只在 `root_active()` 返回真时处理根菜单专属快捷键，例如文件管理器的 `Delete`。
 5. 指针调用 `hover`，收到新令牌后建立一个可取消的 200 ms 定时任务，再调用 `finish_hover`。旧实例、移出或换项令牌失效。短暂三角通道允许斜向进入子菜单。
 6. 滚轮用 `wheel_rows` 确定所属菜单；`advance` 接入现有逐帧滚动路径。仅滚动命中的层级，不滚动底层视图。
 

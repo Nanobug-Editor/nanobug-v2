@@ -1,6 +1,7 @@
 //! Incremental repair snapshots only for file patterns explicitly registered by a consumer.
 
 use super::{DiskVersion, FileObservation, ScopeChange, ScopeChangeKind};
+use crate::display_path;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -285,7 +286,7 @@ impl Patterns {
                     if super::identity::FileIdentity::at(&path).is_none() && path.exists() {
                         scan.failed = Some(format!(
                             "{}: linked or inaccessible watch directory",
-                            path.display()
+                            display_path(&path)
                         ));
                         continue;
                     }
@@ -293,7 +294,7 @@ impl Patterns {
                         Ok(reading) => scan.reading = Some(reading),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(error) => {
-                            scan.failed = Some(format!("{}: {error}", path.display()));
+                            scan.failed = Some(format!("{}: {error}", display_path(&path)));
                             continue;
                         }
                     }
@@ -318,9 +319,9 @@ impl Patterns {
                 {
                     scan.failed = Some(format!(
                         "File watch repair exceeds its scan budget for {} ({:?}); narrow the registered pattern or configure {}",
-                        key.base.display(),
+                        display_path(&key.base),
                         key.glob,
-                        key.project_root.join(rules::CONFIG_PATH).display()
+                        display_path(&key.project_root.join(rules::CONFIG_PATH))
                     ));
                     done = true;
                     break;

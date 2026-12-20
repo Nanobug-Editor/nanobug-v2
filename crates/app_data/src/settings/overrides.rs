@@ -2,6 +2,7 @@
 
 use super::{RestoreFields, SettingsSnapshot, edit_fields, publish, read};
 use anyhow::{Context as _, Result, ensure};
+use nanobug_ui_model::display_path;
 use std::{
     fs,
     io::ErrorKind,
@@ -23,7 +24,7 @@ impl OverrideFile {
         let (doc, existed) = match fs::read_to_string(path) {
             Ok(text) => (
                 text.parse()
-                    .with_context(|| format!("Parse {}", path.display()))?,
+                    .with_context(|| format!("Parse {}", display_path(path)))?,
                 true,
             ),
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -64,7 +65,7 @@ impl OverrideFile {
                 self.applied.item(keys).map(undecorated) == current.item(keys).map(undecorated),
                 "{} changed since opening {}",
                 keys.join("."),
-                self.path.display()
+                display_path(&self.path)
             );
         }
         let baseline = Some(RestoreFields {

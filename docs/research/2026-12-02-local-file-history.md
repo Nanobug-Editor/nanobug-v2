@@ -94,11 +94,11 @@ Tracker 的文件操作监听只处理 MOVE：编辑器内移动/重命名会尝
 
 ## Nanobug 当前代码与公共差异模块
 
-当前撤销树保留有限的编辑状态，持久 undo 档案还要求当前文本摘要匹配；崩溃恢复按缓冲区原子替换最新草稿。两者均不能直接提供长期、独立可浏览的文件版本时间线。[撤销模型](../../src/document/history.rs)、[undo 档案](../../src/document/history/file.rs)、[恢复存储](../../src/grid/workspace/recovery/store.rs)
+当前撤销树保留有限的编辑状态，持久 undo 档案还要求当前文本摘要匹配；崩溃恢复按缓冲区原子替换最新草稿。两者均不能直接提供长期、独立可浏览的文件版本时间线。[撤销模型](../../src/document/history.rs)、[undo 档案](../../src/document/history/file.rs)、[恢复存储](../../crates/nanobug/src/grid/workspace/recovery/store.rs)
 
 常规保存具有磁盘基准检查和原子替换路径；历史应捕获本次实际写入的不可变内容，并在保存成功后登记“已保存”事件，不能等后台工作时再读取已经变化的缓冲区。首次覆盖前保留原磁盘基线；文本快照还须保留 BOM、换行格式等信息。[文档读写](../../src/document/mod.rs)
 
-Git 插件当前负责 Histogram 差异计算、对齐行和变化块，并生成 SDK 的文本投影；选择性提交还会再次计算变化块。宿主已有 Vim 文本窗、投影绘制和同步滚动。三栏当前由三个普通文本窗组成，冲突处理也在插件中。[差异计算](../../../nanobug-git-plugin/src/repository/diff.rs)、[选择性提交](../../../nanobug-git-plugin/src/repository/commit.rs)、[双栏视图](../../../nanobug-git-plugin/src/guest/view.rs)、[三栏视图](../../../nanobug-git-plugin/src/guest/merge.rs)、[冲突处理](../../../nanobug-git-plugin/src/conflict.rs)、[宿主投影](../../src/grid/windows/editor/native_presentation.rs)
+Git 插件当前负责 Histogram 差异计算、对齐行和变化块，并生成 SDK 的文本投影；选择性提交还会再次计算变化块。宿主已有 Vim 文本窗、投影绘制和同步滚动。三栏当前由三个普通文本窗组成，冲突处理也在插件中。[差异计算](../../../nanobug-git-plugin/src/repository/diff.rs)、[选择性提交](../../../nanobug-git-plugin/src/repository/commit.rs)、[双栏视图](../../../nanobug-git-plugin/src/guest/view.rs)、[三栏视图](../../../nanobug-git-plugin/src/guest/merge.rs)、[冲突处理](../../../nanobug-git-plugin/src/conflict.rs)、[宿主投影](../../crates/nanobug/src/grid/windows/editor/native_presentation.rs)
 
 按用户要求，后续实施应将职责收拢为：
 

@@ -493,6 +493,15 @@ pub enum Content {
     Buttons { items: Vec<MenuItem> },
 }
 
+/// A semantic file-name foreground. Independent of focus, selection and badges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+}
+
 /// One selectable tree/list row. Depth is visual hierarchy, never a filesystem path.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, Hash)]
 #[serde(default, deny_unknown_fields)]
@@ -519,6 +528,9 @@ pub struct Row {
     /// Explorer presentation metadata; never reads a path or grants filesystem access.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<FileRow>,
+    /// Local to this row, including historical paths that no longer exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_status: Option<FileStatus>,
     pub depth: usize,
     /// `Some` draws a disclosure marker; guests own the expanded rows.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -25,7 +25,7 @@
 
 - [x] **02　隔离旧包兼容字段**
 
-  编辑器 `f53725d`。移除 `Input::legacy_fields`。[宿主](../src/plugins/profiles.rs)校验名称、ID 和版本后在内部 `Open` 请求绑定策略。[运行时](../plugins/runtime/src/wasm.rs)仅在序列化时注入匹配旧包的当前方言别名。内部 `archive_*` 指令不再进入插件输入。
+  编辑器 `f53725d`。移除 `Input::legacy_fields`。[宿主](../crates/nanobug/src/plugins/profiles.rs)校验名称、ID 和版本后在内部 `Open` 请求绑定策略。[运行时](../plugins/runtime/src/wasm.rs)仅在序列化时注入匹配旧包的当前方言别名。内部 `archive_*` 指令不再进入插件输入。
 
   验证 B、C、D。未登记的包不启用别名。旧方言包及 SQL 0.1.0、0.1.1 到 0.2.1 的升级、查询高亮、离线格式化及加载失败回退通过。公共 API 标识保留 `1.0`，内部 `WIRE` 升至 5。编辑器和运行时需配套更新。
 
@@ -45,13 +45,13 @@
 
 - [x] **05　定义完整的语言适配器响应**
 
-  编辑器 `8ffee79`、`6e803c9`，Rust `f62a437`。[DiagnosticResponse](../plugins/sdk/src/language/adapter.rs) 与旧 JSON 互通。`cache` 和 `item` 省略保留、显式 `null` 清空。`method`、`params`、`state` 用于续发。[宿主](../src/plugins/tools/lsp/protocol.rs)限制许可方法、四次续发、原版本和截止时间。
+  编辑器 `8ffee79`、`6e803c9`，Rust `f62a437`。[DiagnosticResponse](../plugins/sdk/src/language/adapter.rs) 与旧 JSON 互通。`cache` 和 `item` 省略保留、显式 `null` 清空。`method`、`params`、`state` 用于续发。[宿主](../crates/nanobug/src/plugins/tools/lsp/protocol.rs)限制许可方法、四次续发、原版本和截止时间。
 
   验证 A、C、F。独立测试覆盖保留和清空诊断、非法对象、过期及超出次数的请求。真实 rust-analyzer 验证缺失入口、拼写错误和未保存文件中的补全、诊断、跳转。
 
 - [x] **06　把项目配置继承策略交还插件**
 
-  编辑器 `e607fe9`，Rust `24ee28a`。删除宿主 `ProjectValue` 查找逻辑。`FormatterResolver` 声明可读文件名和固定参数映射。[宿主](../src/plugins/tools/language/resolver.rs)检查项目授权、路径、文件预算和选项。[Rust 0.3.8](../../nanobug-rust-plugin/src/project/formatter.rs) 自行解析 Cargo edition 及 workspace 继承。登记的旧包由[冻结配置](../plugins/languages/compatibility.toml)和随附的 Rust 适配器处理。
+  编辑器 `e607fe9`，Rust `24ee28a`。删除宿主 `ProjectValue` 查找逻辑。`FormatterResolver` 声明可读文件名和固定参数映射。[宿主](../crates/nanobug/src/plugins/tools/language/resolver.rs)检查项目授权、路径、文件预算和选项。[Rust 0.3.8](../../nanobug-rust-plugin/src/project/formatter.rs) 自行解析 Cargo edition 及 workspace 继承。登记的旧包由[冻结配置](../plugins/languages/compatibility.toml)和随附的 Rust 适配器处理。
 
   验证 C、F。普通包、同文件与父工作区、显式路径、缺省 edition、非法配置及越界路径通过。Rust 0.3.7 和 0.3.8 均通过手动格式化、保存、另存、错误回退和项目隔离。测试使用 `Ctrl+S` 和插件保存入口，保留 Vim `:w` 的直接写入及 `:w 文件名` 的副本语义。9 个真实格式化工具均通过标准输入参数及源文件保护测试。
 
@@ -59,7 +59,7 @@
 
 - [x] **07　扩大架构边界测试范围**
 
-  编辑器 `ff5078e`。[边界测试](../tests/plugin_boundaries/api.rs)检查隐藏公开项、通配及别名转发、输入字段展开、相邻插件的生产源码、本地传递依赖和目标平台依赖。反例覆盖 01–04，正例保留预览、比较、语言适配、发布与导出宏所需的 WASM 辅助模块。
+  编辑器 `ff5078e`。[边界测试](../crates/nanobug/tests/plugin_boundaries/api.rs)检查隐藏公开项、通配及别名转发、输入字段展开、相邻插件的生产源码、本地传递依赖和目标平台依赖。反例覆盖 01–04，正例保留预览、比较、语言适配、发布与导出宏所需的 WASM 辅助模块。
 
   验证 A、E、G。7 项边界测试、7 个 WASM 示例和本机 20 个插件包均通过。[SDK 文档](../plugins/sdk/README.md)、[语言协议说明](plugin_language_profiles.md)及[源码组织](使用指南.md#源码组织)已更新。
 

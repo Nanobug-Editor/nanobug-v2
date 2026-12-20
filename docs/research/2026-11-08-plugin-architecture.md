@@ -71,12 +71,12 @@ Q80 最新修正：分发范围仅为官方插件和本地 ZIP；当前没有在
 
 | 核实项 | 当前证据与影响 |
 | --- | --- |
-| 编辑核心 | 自研 Rust `Document` 和简易 Vim，没有 Neovim 子进程；`Cargo.toml` 的 Neovim 描述过时。见 [main.rs](../../src/main.rs)、[lib.rs](../../src/lib.rs)、[使用指南](../使用指南.md)。 |
+| 编辑核心 | 自研 Rust `Document` 和简易 Vim，没有 Neovim 子进程；`Cargo.toml` 的 Neovim 描述过时。见 [main.rs](../../crates/nanobug/src/main.rs)、[lib.rs](../../crates/nanobug/src/lib.rs)、[使用指南](../使用指南.md)。 |
 | 插件底座 | 还没有插件加载器、WASM/JS 引擎、IPC 或进程监督；不能按已有插件实现做局部优化。见 [Cargo.toml](../../Cargo.toml) 和 [使用指南](../使用指南.md)。 |
 | GPUI | 已固定 `gpui-pre` / `gpui-pre-platform =0.3.10`，交接中的“版本待定”不再代表当前事实。 |
-| 启动链路 | `main` 调用 `app::run`，注册字体后进入 `Workspace::new`；构造时同步读取初始文档、光标配置、根目录首层。见 [启动入口](../../src/app/mod.rs)、[工作区初始化](../../src/grid/workspace/mod.rs)、[目录树](../../src/grid/windows/manager/tree.rs)。 |
+| 启动链路 | `main` 调用 `app::run`，注册字体后进入 `Workspace::new`；构造时同步读取初始文档、光标配置、根目录首层。见 [启动入口](../../crates/nanobug/src/app/mod.rs)、[工作区初始化](../../crates/nanobug/src/grid/workspace/mod.rs)、[目录树](../../crates/nanobug/src/grid/windows/manager/tree.rs)。 |
 | 文档真源 | `Document` 拥有正文、撤销和保存，并在修改/撤销时递增 `revision`；尚无插件文档订阅和版本化编辑接口。见 [document.rs](../../src/document/mod.rs)。 |
-| 绘图与区域 | 当前已有面板逐行排版缓存，但布局与焦点仍围绕固定文件管理器和编辑区；尚非通用插件区域注册机制。见 [工作区布局](../../src/grid/workspace/layout.rs)、[面板绘制](../../src/grid/render/panel.rs)。 |
+| 绘图与区域 | 当前已有面板逐行排版缓存，但布局与焦点仍围绕固定文件管理器和编辑区；尚非通用插件区域注册机制。见 [工作区布局](../../crates/nanobug/src/grid/workspace/layout.rs)、[面板绘制](../../crates/nanobug/src/grid/render/panel.rs)。 |
 | 性能证据 | 尚无完整启动与端到端输入延迟基线；历史微基准不包含插件 IPC、WASM 冷加载等。见 [需求总结的性能说明](../需求总结.md)。 |
 
 因此，首屏不等待插件是必要条件，仍需测量宿主自身的同步工作。同步读取出现在启动路径，不等于已经证明它是实际瓶颈。当前真实文件保存已实现，交接中“没有真实文件保存”描述的是旧独立 Demo。
@@ -284,7 +284,7 @@ Zed 的资源与 WASM 逻辑分离值得参考，但它的公开扩展能力不�
 | 裁剪与变换 | [with_content_mask](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/window.rs)、[路径变换](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/path_builder.rs) | 裁剪为矩形；部分原语支持变换，不能据此宣称所有文字、图片都支持统一任意旋转或任意路径裁剪。 |
 | shader、3D、外部纹理 | [canvas](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/elements/canvas.rs)、[paint_surface](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/window.rs) | canvas 提供原生闭包入口，不等于跨进程可直接提交任意 GPU 程序；`paint_surface` 使用平台特有对象且限 macOS/iOS，不能当作通用跨平台接口。 |
 
-Nanobug 当前已有[缓存文字与面板绘制](../../src/grid/render/panel.rs)、[光标曲线路径](../../src/grid/render/cursor.rs)、[图片图标](../../src/grid/windows/manager/icons.rs)。这些只能证明宿主具备对应绘制路径；插件侧的批次校验、资源归属、输入、故障恢复还需设计和验证。
+Nanobug 当前已有[缓存文字与面板绘制](../../crates/nanobug/src/grid/render/panel.rs)、[光标曲线路径](../../crates/nanobug/src/grid/render/cursor.rs)、[图片图标](../../src/grid/windows/manager/icons.rs)。这些只能证明宿主具备对应绘制路径；插件侧的批次校验、资源归属、输入、故障恢复还需设计和验证。
 
 ## 11. 第二轮决策记录
 
@@ -367,7 +367,7 @@ Q6 下表是基于第 10 节绘图能力与输入事件形成的表达能力分�
 | 阴影、透明度 | 有矩形/圆角矩形的内外阴影，以及颜色和元素透明度；普通 opacity 不等于先绘制独立图层再整体混合。见 [阴影](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/window.rs)、[opacity](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/window.rs)。 |
 | 图层与混合 | `paint_layer` 是绘制顺序和几何批次分组，不是通用离屏纹理图层。未找到为一般原语指定 multiply/screen 等模式的通用公开入口。见 [paint_layer](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/window.rs)、[场景原语](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/scene.rs)。 |
 | 裁剪、蒙版与统一变换 | 通用裁剪是矩形；路径/SVG 可变换，但没有找到作用于文字、图片和所有原语的统一变换栈，以及通用 alpha 蒙版/任意路径裁剪入口。见 [ContentMask](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/window.rs)、[PathBuilder](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/path_builder.rs)。 |
-| 滤镜 | 有图片灰度；阴影模糊和系统背景模糊各有专用含义，不能代替通用图片/图层滤镜链。Nanobug 的帮助背景另用 CPU 图片模糊后绘制。见 [图片灰度](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/elements/img.rs)、[当前背景处理](../../src/ui/backdrop.rs)。 |
+| 滤镜 | 有图片灰度；阴影模糊和系统背景模糊各有专用含义，不能代替通用图片/图层滤镜链。Nanobug 的帮助背景另用 CPU 图片模糊后绘制。见 [图片灰度](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/elements/img.rs)、[当前背景处理](../../crates/nanobug/src/ui/backdrop.rs)。 |
 | 像素操作 | 可以用 CPU 像素创建 `RenderImage` 并读取字节；当前帧的 `render_to_image` 受 test/test-support 限制且后端可能不支持，不能当作已具备通用 GPU 画布读写。见 [RenderImage](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/assets.rs)、[render_to_image](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/window.rs)。 |
 | 自定义 2D shader | 当前所查 Canvas/Window/Scene 公共入口没有通用自定义 shader 接口。shader 也可用于二维颜色、滤镜和混合，不应将其一概归为 3D。见 [canvas](C:/Users/Tmiracle/scoop/persist/rustup/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.10/src/elements/canvas.rs)、[Skia Runtime Effects 的二维用途](https://skia.org/docs/user/sksl/)。 |
 
@@ -385,7 +385,7 @@ Q6 下表是基于第 10 节绘图能力与输入事件形成的表达能力分�
 
 ### 当前能否直接调用
 
-目录重构后，网格窗口和绘制位于 `src/grid`，通用绘制辅助位于 `src/ui`。目前不能直接调用这些宿主内部模块。`ui` 在 [main.rs](../../src/main.rs) 中作为 binary 内部模块声明，[ui/mod.rs](../../src/ui/mod.rs) 的导出仅为 `pub(crate)`；[lib.rs](../../src/lib.rs) 公开 `animation`、`document` 和 `vim`。当前外部 crate 没有 `nanobug::ui::Panel` 这样的导入入口；内部类型自身写 `pub` 并不改变外层模块的可见性。[Cargo.toml](../../Cargo.toml) 也尚无独立 UI SDK package，插件加载器和跨进程绘图协议仍未实现。[使用指南](../使用指南.md:80)
+目录重构后，网格窗口和绘制位于 `src/grid`，通用绘制辅助位于 `src/ui`。目前不能直接调用这些宿主内部模块。`ui` 在 [main.rs](../../crates/nanobug/src/main.rs) 中作为 binary 内部模块声明，[ui/mod.rs](../../crates/nanobug/src/ui/mod.rs) 的导出仅为 `pub(crate)`；[lib.rs](../../crates/nanobug/src/lib.rs) 公开 `animation`、`document` 和 `vim`。当前外部 crate 没有 `nanobug::ui::Panel` 这样的导入入口；内部类型自身写 `pub` 并不改变外层模块的可见性。[Cargo.toml](../../Cargo.toml) 也尚无独立 UI SDK package，插件加载器和跨进程绘图协议仍未实现。[使用指南](../使用指南.md:80)
 
 此外，现有 `Panel`、`Cursor` 等依赖 GPUI `Window`、`Context`、视图实例和宿主字体系统。公开 Rust 模块并不能让另一个进程中的 WASM 插件直接使用这些对象；需要数据接口或专门的可移植 SDK。
 
@@ -393,19 +393,19 @@ Q6 下表是基于第 10 节绘图能力与输入事件形成的表达能力分�
 
 | 内容 | 实际职责 | 源码 |
 | --- | --- | --- |
-| `Frame` | 一个面板的字符/标签/底色/图标/树形导线/边框等绘制数据，不含完整控件行为 | [render/mod.rs](../../src/grid/render/mod.rs) |
-| `Panel` | 保留 Frame、识别变化行、缓存文字排版并用 GPUI canvas 绘制；还提供字宽与光标覆盖文字查询 | [panel.rs](../../src/grid/render/panel.rs) |
-| `Metrics`、`Rect`、`CloseGlyph` | 网格与像素坐标、矩形命中范围、关闭符号外观；关闭点击行为在 workspace 中 | [geometry.rs](../../src/grid/render/geometry.rs)、[点击处理](../../src/grid/workspace/view.rs) |
-| `Cursor`、`CursorCell`、`CursorText` | 全局动画光标、视口裁剪、覆盖文字重着色及特效数据；文档输入/IME 不由这些类型独自承担 | [cursor.rs](../../src/grid/render/cursor.rs)、[光标文字数据](../../src/grid/render/panel.rs) |
-| `TextSpacing`、`TextCell` | 字素显示位置、中文宽度缓存、截断/省略号、显示位置到字节偏移换算；使用宿主字体系统 | [text.rs](../../src/ui/text.rs) |
-| `BackdropRaster` | 将工作区文字、填充和图标栅格化并模糊，生成帮助弹层所需背景图片；不是任意通用滤镜图层 | [backdrop.rs](../../src/ui/backdrop.rs) |
-| `theme` | 颜色与字体描述常量；尚不是动态主题管理器 | [theme.rs](../../src/ui/theme.rs) |
+| `Frame` | 一个面板的字符/标签/底色/图标/树形导线/边框等绘制数据，不含完整控件行为 | [render/mod.rs](../../crates/nanobug/src/grid/render/mod.rs) |
+| `Panel` | 保留 Frame、识别变化行、缓存文字排版并用 GPUI canvas 绘制；还提供字宽与光标覆盖文字查询 | [panel.rs](../../crates/nanobug/src/grid/render/panel.rs) |
+| `Metrics`、`Rect`、`CloseGlyph` | 网格与像素坐标、矩形命中范围、关闭符号外观；关闭点击行为在 workspace 中 | [geometry.rs](../../crates/nanobug/src/grid/render/geometry.rs)、[点击处理](../../crates/nanobug/src/grid/workspace/view.rs) |
+| `Cursor`、`CursorCell`、`CursorText` | 全局动画光标、视口裁剪、覆盖文字重着色及特效数据；文档输入/IME 不由这些类型独自承担 | [cursor.rs](../../crates/nanobug/src/grid/render/cursor.rs)、[光标文字数据](../../crates/nanobug/src/grid/render/panel.rs) |
+| `TextSpacing`、`TextCell` | 字素显示位置、中文宽度缓存、截断/省略号、显示位置到字节偏移换算；使用宿主字体系统 | [text.rs](../../crates/nanobug/src/ui/text.rs) |
+| `BackdropRaster` | 将工作区文字、填充和图标栅格化并模糊，生成帮助弹层所需背景图片；不是任意通用滤镜图层 | [backdrop.rs](../../crates/nanobug/src/ui/backdrop.rs) |
+| `theme` | 颜色与字体描述常量；尚不是动态主题管理器 | [theme.rs](../../crates/nanobug/src/ui/theme.rs) |
 
 当前没有通用按钮、输入框、列表、文件树等完整独立控件库。已有文件管理器的状态、输入与帧生成在 `src/grid/windows/manager`，跨窗口协调在 `src/grid/workspace`；已有某项界面功能，不等于已经抽成可给插件使用的控件。
 
 ### 绘图的两层含义
 
-当前编辑器的实际路径是：具体网格窗口生成字符帧 → workspace 组合 → Nanobug `Frame` / `Panel` → GPUI canvas、文字排版和原生绘制。Nanobug 已封装字符网格和缓存；底层实际绘图仍调用 GPUI。[Panel::render](../../src/grid/render/panel.rs)
+当前编辑器的实际路径是：具体网格窗口生成字符帧 → workspace 组合 → Nanobug `Frame` / `Panel` → GPUI canvas、文字排版和原生绘制。Nanobug 已封装字符网格和缓存；底层实际绘图仍调用 GPUI。[Panel::render](../../crates/nanobug/src/grid/render/panel.rs)
 
 拟议插件路径是：插件自己的界面逻辑或可选 UI SDK → 绘制批次与资源句柄 → 宿主绘制适配器 → GPUI。插件看到的应是 Nanobug 维护兼容性的接口，而不是直接拿到宿主的 GPUI 对象和 Rust 闭包。跨 WASM/进程的数据需要明确序列化、顺序、资源归属、错误与预算；简单命令应在插件侧累积成批次，不设计成每画一个字符就同步跨进程往返。
 
@@ -422,11 +422,11 @@ Q6 下表是基于第 10 节绘图能力与输入事件形成的表达能力分�
 
 ### 当前源码事实
 
-- 宿主只有一个全局视觉 `Cursor`，`set` 接收目标矩形、可见性及块状状态，动画按需请求帧；输入和 IME 使用另外的逻辑位置。[Cursor](../../src/grid/render/cursor.rs)、[set](../../src/grid/render/cursor.rs)
-- 目前逻辑来源为管理器、文档与命令/搜索行；`update_cursor` 换算坐标并更新同一 Cursor。`Focus` 仍只有 Manager 和 Editor，没有插件区域身份。[CursorSpace / caret](../../src/grid/workspace/viewport.rs)、[update_cursor](../../src/grid/workspace/viewport.rs)、[Focus](../../src/grid/workspace/layout.rs)
-- 光标视图覆盖宿主窗口，帮助弹层打开时当前实现隐藏该光标；不能据此声称任意插件弹层已支持。[窗口组合](../../src/grid/workspace/view.rs)
-- IME 候选框锚定逻辑位置，不跟随视觉插值；当前文本输入仅面向编辑器的插入/命令/搜索模式。[IME 锚点](../../src/grid/workspace/ime.rs)、[文本输入条件](../../src/grid/workspace/ime.rs)
-- 覆盖文字重着色与周围文字波纹依赖宿主 `Panel` 及字形数据，不能自动作用于插件交来的一张图片。[set_viewport](../../src/grid/render/cursor.rs)、[文字特效](../../src/grid/render/cursor.rs)、[绘制时的文字读取](../../src/grid/render/cursor.rs)
+- 宿主只有一个全局视觉 `Cursor`，`set` 接收目标矩形、可见性及块状状态，动画按需请求帧；输入和 IME 使用另外的逻辑位置。[Cursor](../../crates/nanobug/src/grid/render/cursor.rs)、[set](../../crates/nanobug/src/grid/render/cursor.rs)
+- 目前逻辑来源为管理器、文档与命令/搜索行；`update_cursor` 换算坐标并更新同一 Cursor。`Focus` 仍只有 Manager 和 Editor，没有插件区域身份。[CursorSpace / caret](../../crates/nanobug/src/grid/workspace/viewport.rs)、[update_cursor](../../crates/nanobug/src/grid/workspace/viewport.rs)、[Focus](../../crates/nanobug/src/grid/workspace/layout.rs)
+- 光标视图覆盖宿主窗口，帮助弹层打开时当前实现隐藏该光标；不能据此声称任意插件弹层已支持。[窗口组合](../../crates/nanobug/src/grid/workspace/view.rs)
+- IME 候选框锚定逻辑位置，不跟随视觉插值；当前文本输入仅面向编辑器的插入/命令/搜索模式。[IME 锚点](../../crates/nanobug/src/grid/workspace/ime.rs)、[文本输入条件](../../crates/nanobug/src/grid/workspace/ime.rs)
+- 覆盖文字重着色与周围文字波纹依赖宿主 `Panel` 及字形数据，不能自动作用于插件交来的一张图片。[set_viewport](../../crates/nanobug/src/grid/render/cursor.rs)、[文字特效](../../crates/nanobug/src/grid/render/cursor.rs)、[绘制时的文字读取](../../crates/nanobug/src/grid/render/cursor.rs)
 
 ### 候选插件接入方式
 
@@ -477,9 +477,9 @@ WASM 侧使用协议定义的节点/布局句柄、文本偏移和必要的尺�
 ### 可复用的当前代码与待完成工作
 
 - 当前四种预设为 Fluid、Elastic、Afterglow、Ripple；底层有 Droplet、Stretch、Rebound、Afterimage、Ripple、Breath、Blink、Scale、Glow、Fade、ScrollDrag 共 11 种效果类型。`NearbyText / Both` 通过 Ripple 波纹应用到文字，并不表示全部效果都会变形正文；当前 Glow 是透明度脉冲，不是通用 GPU bloom。[预设](../../src/animation/cursor/motion.rs)、[效果类型](../../src/animation/cursor/lifecycle.rs)、[波纹分发](../../src/animation/cursor/lifecycle.rs)
-- `Run` 已保留原生排版、字素索引、位移、字体和原色；文字波纹在绘制时改变颜色/位置，不必逐帧重排文本。光标覆盖文字也从同一保留布局提取。[Run](../../src/grid/render/panel.rs)、[cursor_text](../../src/grid/render/panel.rs)、[绘制波纹](../../src/grid/render/panel.rs)
-- 现有 `PreparedRow::cluster_at` 仅查网格 runs，未查 label_runs；必须泛化成文本节点定位与效果作用区域，不能直接声称现有 Panel 已适配任何自由布局或 SDK 标签。[cluster_at](../../src/grid/render/panel.rs)
-- SDK 的焦点、滚动、显示/隐藏与输入活动必须接入光标生命周期；文字输入与 IME 需要标准化桥接。现有 IME 仍只服务内置编辑区域。[当前 IME](../../src/grid/workspace/ime.rs)
+- `Run` 已保留原生排版、字素索引、位移、字体和原色；文字波纹在绘制时改变颜色/位置，不必逐帧重排文本。光标覆盖文字也从同一保留布局提取。[Run](../../crates/nanobug/src/grid/render/panel.rs)、[cursor_text](../../crates/nanobug/src/grid/render/panel.rs)、[绘制波纹](../../crates/nanobug/src/grid/render/panel.rs)
+- 现有 `PreparedRow::cluster_at` 仅查网格 runs，未查 label_runs；必须泛化成文本节点定位与效果作用区域，不能直接声称现有 Panel 已适配任何自由布局或 SDK 标签。[cluster_at](../../crates/nanobug/src/grid/render/panel.rs)
+- SDK 的焦点、滚动、显示/隐藏与输入活动必须接入光标生命周期；文字输入与 IME 需要标准化桥接。现有 IME 仍只服务内置编辑区域。[当前 IME](../../crates/nanobug/src/grid/workspace/ime.rs)
 - SDK 支持的变换、裁剪与合成必须同样作用于保留布局和光标坐标。Q6 后续已确定完整覆盖当前 GPUI canvas 公开绘图能力；超出该版本公开能力的任意旋转、剪切、非矩形遮罩或离屏滤镜，不因保留原文而自动获得支持。
 
 ### 性能与验收目标
@@ -825,7 +825,7 @@ Q24 的 20 ms 只统计 JS 计算，宿主解析与筛选并非免费工作；�
 | 结构化字段查询 | JSON、TOML、YAML、CSV、XML 等各需相应格式解析与查询适配，不能因支持字段比较就宣称自动支持全部格式。JSON 的逐项解析机制与 TOML 当前整文档字符串接口不同，不能统一假定所有格式都能低内存流式查询。[Serde 数组示例](https://serde.rs/stream-array.html)、[toml 0.8.23 解析源码](https://github.com/toml-rs/toml/blob/toml-v0.8.23/crates/toml/src/de.rs) |
 | 专用格式理解 | 图片、PDF、压缩包、数据库等可以取得原始字节；要查询尺寸、正文、包内条目或数据库记录，另需专门能力。此处是分层设计说明，不是承诺首版内置全部格式解码器。 |
 
-现有 `Cargo.toml` 包含 `serde_json` 和 `toml 0.8.23`，它们目前服务于内置配置；存在依赖不等于已经提供插件查询接口，也不等于已验证任意大文件的资源上界。本轮按重组后的代码复核，当前仍没有本线程讨论的 JS 规则进程、插件启动底座或宿主条件查询实现。核心启动仍包含字体注册及初始文档等准备，正文加载使用 `fs::read`；不能把未来插件查询的后台设计当作当前启动性能已达标的证据。入口见 [app/mod.rs](../../src/app/mod.rs)、[grid/workspace/mod.rs](../../src/grid/workspace/mod.rs)、[document/mod.rs](../../src/document/mod.rs)。本轮未构建或运行性能实验。
+现有 `Cargo.toml` 包含 `serde_json` 和 `toml 0.8.23`，它们目前服务于内置配置；存在依赖不等于已经提供插件查询接口，也不等于已验证任意大文件的资源上界。本轮按重组后的代码复核，当前仍没有本线程讨论的 JS 规则进程、插件启动底座或宿主条件查询实现。核心启动仍包含字体注册及初始文档等准备，正文加载使用 `fs::read`；不能把未来插件查询的后台设计当作当前启动性能已达标的证据。入口见 [app/mod.rs](../../crates/nanobug/src/app/mod.rs)、[grid/workspace/mod.rs](../../crates/nanobug/src/grid/workspace/mod.rs)、[document/mod.rs](../../src/document/mod.rs)。本轮未构建或运行性能实验。
 
 首版可围绕实际需要的普通文本及项目配置格式制定支持清单；具体格式、编码、解析器、加载方式与大记录处理策略继续讨论。本次不新增源文件总大小门槛，不把格式不支持、解析错误、查询超时或资源不足误报为没有匹配。
 
@@ -923,7 +923,7 @@ Wasmtime 官方说明预编译可以将编译移出启动关键路径；使用�
 4. 列表底部用虚线框显示选中插件的简短描述，文本区域固定两行高度，超过两行省略；筛选后仍放在列表页面底部。
 5. Enter 进入插件详情，以 `xxx 详情` 窗口内容替换当前插件列表，`q` 或 Esc 返回列表并保留入口、搜索条件与选中项。撤回第二版按 Enter 在行内展开详情的方案。
 
-已核对搜索与导航参考源码：[帮助窗口输入](../../src/grid/windows/help/input.rs)、[搜索状态恢复](../../src/grid/windows/help/list.rs)。第三版仍为会话内独立样式预览：ZIP 交互只演示选择和安装状态，不安装真实插件；编辑器生产代码及正式插件 API 未修改。
+已核对搜索与导航参考源码：[帮助窗口输入](../../crates/nanobug/src/grid/windows/help/input.rs)、[搜索状态恢复](../../crates/nanobug/src/grid/windows/help/list.rs)。第三版仍为会话内独立样式预览：ZIP 交互只演示选择和安装状态，不安装真实插件；编辑器生产代码及正式插件 API 未修改。
 
 **后续语言与按钮修正：默认英文。** 用户要求插件管理界面默认使用英文，列表、详情、描述、帮助及 ZIP 安装预览同步采用英文。搜索按钮替换为 `[✓ Enter]`、`[✕ Esc]`，沿用现行快捷键弹窗仅给键名添加下划线的样式；继续保留 Enter 确认、Esc 取消并恢复先前查询与选中项的行为。本次只更新独立预览与设计记录。
 

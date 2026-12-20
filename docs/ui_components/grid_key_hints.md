@@ -18,4 +18,4 @@ frame.key_hints(row, columns.start, &hints, (TEXT, MUTED), spacing);
 
 调用方按当前模式提供本地化操作名、按键和优先顺序，并负责相应的按键处理。
 
-[组件入口](../../src/ui/components/grid_key_hints/mod.rs) · [最近项目](../../src/grid/windows/start/projects.rs) · [插件管理器](../../src/grid/windows/plugin_manager/layout.rs) · [文件选择器和预览](../../src/grid/workspace/file_picker/focused.rs)
+[组件入口](../../crates/nanobug/src/ui/components/grid_key_hints/mod.rs) · [最近项目](../../crates/nanobug/src/grid/windows/start/projects.rs) · [插件管理器](../../crates/nanobug/src/grid/windows/plugin_manager/layout.rs) · [文件选择器和预览](../../crates/nanobug/src/grid/workspace/file_picker/focused.rs)

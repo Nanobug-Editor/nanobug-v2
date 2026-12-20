@@ -21,6 +21,30 @@
 
 方言通过 `Input.document_profile` 传递。文档增量、旧包别名和工作进程的指令由宿主与运行时维护。插件用 `ui::UiPublisher`、`ui::UiTransaction`、`ui::UiReceipt` 和 `panel::PanelPublisher` 发布界面并处理回执。需要模拟宿主的本机测试可将 `nanobug-ui-model` 加入 `dev-dependencies`，在 `#[cfg(test)]` 中创建场景。生产代码通过 SDK 的 `ui`、`panel` 和 `preview` 模块声明组件。
 
+## 显示文件路径
+
+插件在标题、列表、提示或复制路径时使用 `files::display_path`。它返回 `Cow<'_, str>`，无需文件存在或读取权限。WebAssembly 插件也能处理宿主传入的 Windows 路径。
+
+```rust
+use nanobug_plugin_sdk::files::display_path;
+use std::path::Path;
+
+let file = Path::new(r"\\?\C:\项目\AGENTS.md");
+assert_eq!(display_path(file), r"C:\项目\AGENTS.md");
+```
+
+网络共享路径 `\\?\UNC\server\share` 显示为 `\\server\share`。设备路径、卷标识和相对路径保留原样。读写、身份判断、订阅和提交给宿主的请求继续使用原始路径。
+
+## 文件名状态
+
+面板可在带 `file` 的 `panel::Row` 上设置 `file_status: Some(panel::FileStatus::Added)`、`Modified` 或 `Deleted`。宿主只改变名称前景色，`file.decoration` 留给其他说明。历史行使用自身的状态，不覆盖工作区。
+
+需要为文件管理器和编辑器标题提供状态时，在清单的 `[file_status]` 中设置 `module`、随包工具名 `tool` 和 `watch`。例如 `watch = { path = ".", recursive = true }` 监听整个项目。该监听只触发宿主查询，插件面板如需收到文件变化事件，仍须单独订阅。可选的 `path_setting` 指向非保密的可执行文件设置。
+
+模块须声明下方的文件订阅协议，获得读取项目和运行工具的授权，并由用户允许项目执行。宿主在订阅生效及合并磁盘变化后于项目根目录异步调用包内工具，唯一参数为 `--file-status`。标准输入为 JSON 格式的可执行文件绝对路径或 `null`。
+
+标准输出为 `files::StatusSnapshot`，例如 `{"src/new.rs":"added","old.rs":"deleted","doc.md":"modified"}`。每次完整替换本项目快照，使用相对路径，可包含已删除路径。最多 100000 项、8 MiB，每条路径不超过 4096 字节。查询应只读取状态，避免修改工作区或依赖面板已打开。
+
 ## 磁盘文件变化订阅
 
 清单显式声明 `[experiments] file_changes = "file-changes-2026-12-05-1"`，并沿用现有 `ReadProject` 权限。宿主通过 `Input.file_changes_contract` 提供能力；未提供时保留旧宿主行为。`Output.file_subscriptions = Some(Vec<files::Watch>)` 替换模块订阅，`Some(vec![])` 取消，`None` 保留当前订阅。路径相对项目根，`.` 表示根；可配置递归、事件类型及相对排除前缀，每模块最多 32 个范围，禁止路径逃逸。

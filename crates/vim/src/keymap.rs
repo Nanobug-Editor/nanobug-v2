@@ -1,5 +1,6 @@
 //! Load Vim runtime keymap tables without sourcing executable Vimscript.
 
+use nanobug_plugin_sdk::files::display_path;
 use std::{
     borrow::Cow,
     collections::BTreeSet,
@@ -104,7 +105,7 @@ fn read_disk(path: &Path) -> Result<Option<Vec<u8>>, Error> {
         Err(error) => return Err(Error::File(error.to_string())),
     };
     if file.metadata().is_ok_and(|info| !info.is_file()) {
-        return Err(Error::File(path.display().to_string()));
+        return Err(Error::File(display_path(path).into_owned()));
     }
     let mut bytes = Vec::new();
     file.take(LIMIT + 1)

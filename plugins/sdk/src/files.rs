@@ -1,5 +1,6 @@
 //! Opt-in disk invalidations. A batch is a hint to requery, never a document edit or transaction log.
 
+pub use nanobug_ui_model::display_path;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
@@ -8,6 +9,23 @@ pub const CONTRACT: &str = "file-changes-2026-12-05-1";
 /// Bound per-instance demand and pending transport independently from project size.
 pub const MAX_SUBSCRIPTIONS: usize = 32;
 pub const MAX_CHANGES: usize = 256;
+
+/// Fixed, host-scheduled file decoration query. The guest cannot choose arguments or stdin.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusProvider {
+    pub module: String,
+    /// Static disk interest for the host query, independent of any open guest panel.
+    pub watch: Watch,
+    /// Bundled helper invoked with the single argument STATUS_ARGUMENT.
+    pub tool: String,
+    /// Optional user-configured executable passed as a JSON string on stdin.
+    pub path_setting: Option<String>,
+}
+
+pub const STATUS_ARGUMENT: &str = "--file-status";
+/// A complete replacement. Keys use project-relative paths, including deleted files.
+pub type StatusSnapshot = std::collections::BTreeMap<String, crate::panel::FileStatus>;
 
 /// A project-relative file or directory; explicit subscriptions bypass display/noise exclusions.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

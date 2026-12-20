@@ -44,21 +44,21 @@
 
 ### 1. 文件打开、命名与工作目录
 
-现有文件打开和路径解析可承接查找、重命名入口及磁盘状态检查。`view`、`sview` 需要允许编辑同时限制覆盖写盘。工作目录命令需要区分应用、Tabpage、窗口的路径作用域，项目根目录仍用于 Session 和语言服务。`drop` 需要确定焦点切换可跨到哪一层。 [Neovim 文件编辑](https://neovim.io/doc/user/editing/) · [Nanobug 文件跳转与路径解析](../../src/grid/workspace/commands.rs) · [磁盘版本检查](../../src/document/mod.rs#L554)
+现有文件打开和路径解析可承接查找、重命名入口及磁盘状态检查。`view`、`sview` 需要允许编辑同时限制覆盖写盘。工作目录命令需要区分应用、Tabpage、窗口的路径作用域，项目根目录仍用于 Session 和语言服务。`drop` 需要确定焦点切换可跨到哪一层。 [Neovim 文件编辑](https://neovim.io/doc/user/editing/) · [Nanobug 文件跳转与路径解析](../../crates/nanobug/src/grid/workspace/commands.rs) · [磁盘版本检查](../../src/document/mod.rs#L554)
 
 - **可直接接入（7）**　`:checktime`、`:ex`、`:file`、`:find`、`:pwd`、`:sfind`、`:tabfind`
 - **需新增能力或明确语义（9）**　`:cd`、`:chdir`、`:drop`、`:lcd`、`:lchdir`、`:sview`、`:tcd`、`:tchdir`、`:view`
 
 ### 2. 缓冲区与参数列表
 
-分屏版本的缓冲区和参数导航可复用现有列表及分屏操作。`badd`、`bunload`、`bwipeout` 和隐藏缓冲区命令涉及独立的缓冲区生命周期。`argglobal`、`arglocal` 需要在 Session 参数列表的基础上支持窗口局部列表。 [Neovim 缓冲区](https://neovim.io/doc/user/windows/) · [Nanobug Session 缓冲区](../../src/grid/workspace/projects/buffers.rs) · [参数列表](../../src/grid/workspace/argument_list.rs)
+分屏版本的缓冲区和参数导航可复用现有列表及分屏操作。`badd`、`bunload`、`bwipeout` 和隐藏缓冲区命令涉及独立的缓冲区生命周期。`argglobal`、`arglocal` 需要在 Session 参数列表的基础上支持窗口局部列表。 [Neovim 缓冲区](https://neovim.io/doc/user/windows/) · [Nanobug Session 缓冲区](../../crates/nanobug/src/grid/workspace/projects/buffers.rs) · [参数列表](../../crates/nanobug/src/grid/workspace/argument_list.rs)
 
 - **可直接接入（20）**　`:bmodified`、`:brewind`、`:sargument`、`:sbfirst`、`:sblast`、`:sbmodified`、`:sbnext`、`:sbNext`、`:sbprevious`、`:sbrewind`、`:sbuffer`、`:sfirst`、`:slast`、`:snext`、`:sNext`、`:sprevious`、`:srewind`、`:wnext`、`:wNext`、`:wprevious`
 - **需新增能力或明确语义（13）**　`:all`、`:argglobal`、`:arglocal`、`:badd`、`:ball`、`:balt`、`:bunload`、`:bwipeout`、`:hide`、`:sall`、`:sball`、`:sunhide`、`:unhide`
 
 ### 3. 窗口、Tabpage 与视口
 
-预览、重绘、窗格尺寸和视口定位可复用现有窗口能力。分屏放置修饰符需要传入被修饰命令，`fclose` 需要明确适用的浮动窗口类型，`syncbind` 需要跨窗口同步滚动。 [Neovim 窗口命令](https://neovim.io/doc/user/windows/) · [Tabpage](https://neovim.io/doc/user/tabpage/) · [Nanobug 分屏操作](../../src/grid/workspace/editing_panes.rs)
+预览、重绘、窗格尺寸和视口定位可复用现有窗口能力。分屏放置修饰符需要传入被修饰命令，`fclose` 需要明确适用的浮动窗口类型，`syncbind` 需要跨窗口同步滚动。 [Neovim 窗口命令](https://neovim.io/doc/user/windows/) · [Tabpage](https://neovim.io/doc/user/tabpage/) · [Nanobug 分屏操作](../../crates/nanobug/src/grid/workspace/editing_panes.rs)
 
 - **可直接接入（7）**　`:pbuffer`、`:redraw`、`:redrawstatus`、`:redrawtabline`、`:resize`、`:tabrewind`、`:z`
 - **需新增能力或明确语义（13）**　`:aboveleft`、`:belowright`、`:botright`、`:browse`、`:confirm`、`:fclose`、`:horizontal`、`:leftabove`、`:rightbelow`、`:syncbind`、`:tab`、`:topleft`、`:vertical`
@@ -91,14 +91,14 @@
 
 ### 8. 退出、重启与模式切换
 
-`quitall`、`xit` 可接现有退出命令。编辑模式切换和延时可复用现有输入状态。`cquit` 涉及进程退出码，`restart` 需要确定文件修改、Session 保存和重启之间的顺序。 [Neovim 退出](https://neovim.io/doc/user/starting/#exiting) · [`cquit`](https://neovim.io/doc/user/quickfix/#%3Acquit) · [Nanobug 延时](../../src/grid/workspace/sleep.rs) · [退出路由](../../src/grid/workspace/ex_commands.rs)
+`quitall`、`xit` 可接现有退出命令。编辑模式切换和延时可复用现有输入状态。`cquit` 涉及进程退出码，`restart` 需要确定文件修改、Session 保存和重启之间的顺序。 [Neovim 退出](https://neovim.io/doc/user/starting/#exiting) · [`cquit`](https://neovim.io/doc/user/quickfix/#%3Acquit) · [Nanobug 延时](../../crates/nanobug/src/grid/workspace/sleep.rs) · [退出路由](../../crates/nanobug/src/grid/workspace/ex_commands.rs)
 
 - **可直接接入（7）**　`:quitall`、`:sleep`、`:startgreplace`、`:startinsert`、`:startreplace`、`:stopinsert`、`:xit`
 - **需新增能力或明确语义（2）**　`:cquit`、`:restart`
 
 ### 9. 帮助与选项界面
 
-帮助窗口和现有选项可以承接说明、状态与帮助关闭命令。`helptags` 生成帮助主题索引，须与现有本地帮助加载协作。它与源码标签栈属于不同用途。 [Neovim 帮助系统](https://neovim.io/doc/user/helphelp/) · [Nanobug 帮助窗格](../../src/grid/workspace/help_code.rs)
+帮助窗口和现有选项可以承接说明、状态与帮助关闭命令。`helptags` 生成帮助主题索引，须与现有本地帮助加载协作。它与源码标签栈属于不同用途。 [Neovim 帮助系统](https://neovim.io/doc/user/helphelp/) · [Nanobug 帮助窗格](../../crates/nanobug/src/grid/workspace/help_code.rs)
 
 - **可直接接入（6）**　`:exusage`、`:helpclose`、`:intro`、`:options`、`:version`、`:viusage`
 - **需新增能力或明确语义（1）**　`:helptags`
@@ -112,7 +112,7 @@
 
 ### 11. Session、视图、配置导出与恢复
 
-`mksession` 导出的是可由 Ex 读回的会话脚本。Nanobug 已有项目 Session 快照，可以复用数据并为导出和加载定义映射。视图文件、配置导出及崩溃恢复各需要明确保存载体和恢复时机。 [Neovim 视图与 Session](https://neovim.io/doc/user/starting/#views-sessions) · [Nanobug 项目快照](../../src/grid/workspace/projects/session.rs) · [全局 Vim 配置](../../src/grid/workspace/vim_config.rs)
+`mksession` 导出的是可由 Ex 读回的会话脚本。Nanobug 已有项目 Session 快照，可以复用数据并为导出和加载定义映射。视图文件、配置导出及崩溃恢复各需要明确保存载体和恢复时机。 [Neovim 视图与 Session](https://neovim.io/doc/user/starting/#views-sessions) · [Nanobug 项目快照](../../crates/nanobug/src/grid/workspace/projects/session.rs) · [全局 Vim 配置](../../crates/nanobug/src/grid/workspace/vim_config.rs)
 
 - **需新增能力或明确语义（9）**　`:loadview`、`:mkexrc`、`:mksession`、`:mkview`、`:mkvimrc`、`:noswapfile`、`:preserve`、`:recover`、`:swapname`
 
@@ -131,14 +131,14 @@
 
 ### 14. 外部工具、语言服务与运行时
 
-显式 `:!` 可接入现有本地 Shell 执行通道。`compiler` 依赖构建结果和诊断适配。`lsp` 和 `checkhealth` 可调用 Nanobug 自身的服务管理和诊断。`runtime` 可面向 Nanobug 或用户提供的脚本路径，`trust` 需要明确哪些本地脚本进入信任记录。 [Neovim LSP](https://neovim.io/doc/user/lsp/) · [健康检查](https://neovim.io/doc/user/health/) · [脚本入口](https://neovim.io/doc/user/vimscript/) · [Nanobug 工作区 Shell 路由](../../src/grid/workspace/commands.rs)
+显式 `:!` 可接入现有本地 Shell 执行通道。`compiler` 依赖构建结果和诊断适配。`lsp` 和 `checkhealth` 可调用 Nanobug 自身的服务管理和诊断。`runtime` 可面向 Nanobug 或用户提供的脚本路径，`trust` 需要明确哪些本地脚本进入信任记录。 [Neovim LSP](https://neovim.io/doc/user/lsp/) · [健康检查](https://neovim.io/doc/user/health/) · [脚本入口](https://neovim.io/doc/user/vimscript/) · [Nanobug 工作区 Shell 路由](../../crates/nanobug/src/grid/workspace/commands.rs)
 
 - **可直接接入（1）**　`:!`
 - **需新增能力或明确语义（5）**　`:checkhealth`、`:compiler`、`:lsp`、`:runtime`、`:trust`
 
 ### 15. 终端模式映射与菜单
 
-这些命令要求终端模式的映射表和输入优先级，需与现有终端字符转发、原生输入及终端模式切换共同实现。 [Neovim 终端](https://neovim.io/doc/user/terminal/) · [Nanobug 终端输入路由](../../src/grid/workspace/terminal.rs)
+这些命令要求终端模式的映射表和输入优先级，需与现有终端字符转发、原生输入及终端模式切换共同实现。 [Neovim 终端](https://neovim.io/doc/user/terminal/) · [Nanobug 终端输入路由](../../crates/nanobug/src/grid/workspace/terminal.rs)
 
 - **需新增能力或明确语义（4）**　`:tmap`、`:tmapclear`、`:tnoremap`、`:tunmap`
 

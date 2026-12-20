@@ -1,6 +1,6 @@
 # GridShortcut
 
-[组件入口](../../src/ui/components/grid_shortcut/mod.rs)用于网格标题、确认框、字符按钮、菜单和临时选择栏。用同一个对象测量、绘制和匹配按键。窗口负责分配不冲突的按键、命中区域和实际动作。
+[组件入口](../../crates/nanobug/src/ui/components/grid_shortcut/mod.rs)用于网格标题、确认框、字符按钮、菜单和临时选择栏。用同一个对象测量、绘制和匹配按键。窗口负责分配不冲突的按键、命中区域和实际动作。
 
 ```rust
 let title = GridShortcut::numbered("README", 3);

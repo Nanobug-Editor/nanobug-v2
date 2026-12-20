@@ -1,5 +1,6 @@
 //! Shared paste transactions, with a private holding area for undone copies.
 use super::{HistoryOperation, PathChange, TransferHistory};
+use crate::display_path;
 use anyhow::{Context, Result, bail, ensure};
 use nanobug_i18n as i18n;
 use sha2::{Digest, Sha256};
@@ -93,7 +94,7 @@ impl<H> Paste<H> {
                 .context(i18n::text("manager.missing_destination"))?;
             ensure!(
                 fs::canonicalize(from)? == *from && fs::canonicalize(parent)? == parent,
-                i18n::format("manager.path_changed", &[("path", &to.display())])
+                i18n::format("manager.path_changed", &[("path", &display_path(to))])
             );
             require_vacant(to)?;
         }
@@ -104,7 +105,10 @@ impl<H> Paste<H> {
                 move_entry(from, to, self.cross_volume).with_context(|| {
                     i18n::format(
                         "manager.move_failed",
-                        &[("source", &from.display()), ("destination", &to.display())],
+                        &[
+                            ("source", &display_path(from)),
+                            ("destination", &display_path(to)),
+                        ],
                     )
                 })?;
                 moved += 1;
@@ -113,7 +117,7 @@ impl<H> Paste<H> {
                         fingerprint(to, !self.cross_volume)? == item.stamp,
                         i18n::format(
                             "manager.changed_during_replay",
-                            &[("path", &from.display())]
+                            &[("path", &display_path(from))]
                         )
                     );
                 }
@@ -127,8 +131,8 @@ impl<H> Paste<H> {
                 if let Err(error) = move_entry(new, old, self.cross_volume) {
                     rollback_errors.push(format!(
                         "{} → {} ({error})",
-                        new.display(),
-                        old.display()
+                        display_path(new),
+                        display_path(old)
                     ));
                 }
             }
@@ -312,7 +316,7 @@ impl<H: TransferHistory> FileTransfers<H> {
                 targets.insert(after.clone()),
                 i18n::format(
                     "manager.duplicate_destination",
-                    &[("path", &after.display())]
+                    &[("path", &display_path(&after))]
                 )
             );
             ensure!(
@@ -337,7 +341,7 @@ impl<H: TransferHistory> FileTransfers<H> {
             let before = if let Some(stage) = &stage {
                 let path = stage.path().join(index.to_string());
                 copy_entry(&source, &path).with_context(|| {
-                    i18n::format("manager.copy_failed", &[("path", &source.display())])
+                    i18n::format("manager.copy_failed", &[("path", &display_path(&source))])
                 })?;
                 path
             } else {
@@ -414,7 +418,7 @@ impl<H: TransferHistory> FileTransfers<H> {
                 from.pop();
                 bail!(i18n::format(
                     "manager.staged_items_changed",
-                    &[("path", &path.display())]
+                    &[("path", &display_path(&path))]
                 ));
             }
             from.pop();
@@ -456,18 +460,21 @@ impl<H: TransferHistory> FileTransfers<H> {
 /// Read metadata for a regular entry at `path`, without traversing links or Windows reparse points.
 fn entry_metadata(path: &Path) -> Result<Metadata> {
     let metadata = fs::symlink_metadata(path)
-        .with_context(|| i18n::format("document.read_failed", &[("path", &path.display())]))?;
+        .with_context(|| i18n::format("document.read_failed", &[("path", &display_path(path))]))?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         ensure!(
             metadata.file_attributes() & 0x400 == 0,
-            i18n::format("manager.unsupported_link", &[("path", &path.display())])
+            i18n::format("manager.unsupported_link", &[("path", &display_path(path))])
         );
     }
     ensure!(
         metadata.is_file() || metadata.is_dir(),
-        i18n::format("manager.unsupported_entry", &[("path", &path.display())])
+        i18n::format(
+            "manager.unsupported_entry",
+            &[("path", &display_path(path))]
+        )
     );
     Ok(metadata)
 }
@@ -559,7 +566,7 @@ fn move_across_volumes(source: &Path, target: &Path) -> Result<()> {
                 &[
                     (
                         "items",
-                        &format_args!("{} ({rollback})", staged_source.display())
+                        &format_args!("{} ({rollback})", display_path(&staged_source))
                     ),
                     ("error", &format_args!("{error:#}")),
                 ],
@@ -575,11 +582,12 @@ fn require_vacant(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(_) => bail!(i18n::format(
             "manager.destination_exists",
-            &[("path", &path.display())]
+            &[("path", &display_path(path))]
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error)
-            .with_context(|| i18n::format("manager.inspect_failed", &[("path", &path.display())])),
+        Err(error) => Err(error).with_context(|| {
+            i18n::format("manager.inspect_failed", &[("path", &display_path(path))])
+        }),
     }
 }
 

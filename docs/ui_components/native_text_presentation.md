@@ -29,4 +29,4 @@ editor.set_native_presentation(TextPresentation {
 
 插件负责版本、映射和业务状态；工作区负责焦点、IME 路由和滚动组；编辑窗负责布局、绘制、真实文本导航与滚动。只读差异窗用 `EditorWindow::read_only`，可编辑的合并结果窗使用正常编辑器路径。设置默认的空 `TextPresentation` 可移除投影。
 
-实现入口：[native_presentation.rs](../../src/grid/windows/editor/native_presentation.rs)。相关说明：[GridWindow](grid_window.md)、[滚动与网格布局](../光标与滚动动效.md#滚动与网格布局)。
+实现入口：[native_presentation.rs](../../crates/nanobug/src/grid/windows/editor/native_presentation.rs)。相关说明：[GridWindow](grid_window.md)、[滚动与网格布局](../光标与滚动动效.md#滚动与网格布局)。

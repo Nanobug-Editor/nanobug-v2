@@ -2,6 +2,63 @@
 
 use super::*;
 
+/// Exercise both the event log and the compacted index used by the history window.
+#[test]
+#[ignore = "wall-clock regression check on a local disk"]
+fn history_browser_latency() -> anyhow::Result<()> {
+    for compact in [false, true] {
+        measure_history_browser(compact)?;
+    }
+    Ok(())
+}
+
+fn measure_history_browser(compact: bool) -> anyhow::Result<()> {
+    use std::time::{Duration, Instant};
+
+    let fixture = tempfile::tempdir()?;
+    let scope = fixture.path().join("project");
+    let root = fixture.path().join("history");
+    let store = HistoryStore::open(&root)?;
+    store.commit(ChangeSetInput {
+        scope: scope.clone(),
+        source: HistorySource::Baseline,
+        label: None,
+        timestamp_ms: None,
+        changes: (0..200)
+            .map(|i| ChangeInput::snapshot(scope.join(format!("src/file{i}.rs")), b"saved".to_vec()))
+            .collect(),
+    })?;
+    if compact {
+        let now = Instant::now();
+        store.prune()?;
+        eprintln!("compact={:?}", now.elapsed());
+    }
+    let store = HistoryStore::open(&root)?;
+    let path = scope.join("src/file0.rs");
+    let start = Instant::now();
+    let entries = store.list_file(&scope, &path)?;
+    let list = start.elapsed();
+    let entry = &entries[0];
+    let now = Instant::now();
+    let (current_path, bytes) = store.read_with_path(entry)?;
+    assert_eq!(current_path, path);
+    assert_eq!(bytes, b"saved");
+    let compare = now.elapsed();
+    let now = Instant::now();
+    assert_eq!(store.list_scope(&scope, Some(&scope.join("src")))?.len(), 200);
+    assert_eq!(store.list_scope(&scope, None)?.len(), 200);
+    let scopes = now.elapsed();
+    let now = Instant::now();
+    let plan = store.prepare_restore(entry, b"current")?;
+    assert_eq!(store.restore_bytes(&plan, b"current")?, b"saved");
+    store.capture(&scope, &path, b"current", HistorySource::BeforeRestore, None)?;
+    let restore = now.elapsed();
+    let elapsed = start.elapsed();
+    eprintln!("compacted={compact} list={list:?} compare={compare:?} scopes={scopes:?} restore={restore:?} total={elapsed:?}");
+    assert!(elapsed < Duration::from_millis(250), "slow history browser: {elapsed:?}");
+    Ok(())
+}
+
 /// A revision survives reopening with its exact BOM, CRLF and UTF-8 bytes.
 #[test]
 fn captures_exact_bytes_and_reopens() -> anyhow::Result<()> {
@@ -133,6 +190,8 @@ fn retention_compacts_reopens_and_keeps_renamed_identity() -> anyhow::Result<()>
     assert_eq!(report.removed_entries, 1);
     assert_eq!(report.removed_objects, 1);
     assert!(store.read(&old).is_err());
+    assert!(store.read_with_path(&old).is_err());
+    assert_eq!(store.read_with_path(&rename)?, (moved.clone(), b"second".to_vec()));
     drop(store);
     let store = HistoryStore::with_policy(&root, policy)?;
     assert_eq!(store.list_file(&scope, &path)?.len(), 2);

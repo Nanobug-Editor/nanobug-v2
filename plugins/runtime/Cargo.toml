@@ -17,7 +17,7 @@ wasmtime = { version = "=50.0.0", default-features = false, features = ["anyhow"
 [dev-dependencies]
 nanobug-ui-model = { path = "../../crates/ui_model" }
 async-channel = "2.5"
-nanobug = { path = "../.." }
+nanobug = { path = "../../crates/nanobug" }
 tempfile = "3"
 wat = "1"
 zip = { version = "8.6", default-features = false }

@@ -7,6 +7,7 @@ description = "Application profiles, portable settings and durable application d
 
 [dependencies]
 anyhow = "1"
+nanobug-ui-model = { path = "../ui_model" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3.27.0"

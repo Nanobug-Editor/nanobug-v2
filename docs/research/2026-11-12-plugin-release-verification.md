@@ -183,7 +183,7 @@ cargo test --release --locked --offline -p nanobug-plugin-runtime --test session
 ### 行为与资源
 
 - 项目外规则文件逐条确认，已有 `ReadProject` 不扩大范围。真实 JS 和 WASM 用例验证读取类型、拒绝未批准和越界路径、依赖重查、更新授权和失败回退。最后一次 Windows Release 的真实 SMB 测试约 485 ms 报告占用，释放后约 970 ms 恢复；另验无回复的规则在 5 秒预算处结束。持续挂起的 SMB 内核读取未复现。[SDK 使用说明](../../plugins/sdk/README.md)
-- 配置提交中途若有外部写入，保留准确的被替换字节、外部版本、本机草稿和最后已应用的规则。完整对比可逐行查看，选择后仍需 Apply。Windows 验证真实替换及原生对比界面；Ubuntu 验证交换和中断恢复。操作系统不提供按文件内容比较后替换的原子操作，冲突时共享路径可短暂出现草稿，宿主仍报告冲突且不采用。没有物理断电样本。[配置恢复测试](../../src/plugins/session/engine/config.rs)
+- 配置提交中途若有外部写入，保留准确的被替换字节、外部版本、本机草稿和最后已应用的规则。完整对比可逐行查看，选择后仍需 Apply。Windows 验证真实替换及原生对比界面；Ubuntu 验证交换和中断恢复。操作系统不提供按文件内容比较后替换的原子操作，冲突时共享路径可短暂出现草稿，宿主仍报告冲突且不采用。没有物理断电样本。[配置恢复测试](../../crates/nanobug/src/plugins/session/engine/config.rs)
 - Windows DirectX 原生和 SDK 组合场景在 100%、125%、200% 逐像素一致；150% 下只有九个路径边缘像素各通道至多差 1。原生 Windows 工作区测试切换主题、内置字体、字号和用户缩放，检查正文与两类插件界面的度量、Canvas 字体与像素以及草稿保持；单独测试系统 DPI。真实 Release WASM 用例验证外观、语言及布局消息。编辑器外观设置在本次运行内生效。[原生外观测试](../../src/grid/workspace/plugin_manager/cursor_tests.rs)
 - 图片及 GIF 帧随替换画面释放。Windows 实际工作区四种缩放验证 SVG 图集回收和共享键保留。Ubuntu WSLg 的 Wayland 和 X11 分别通过 WGPU 软件渲染探针，验证替换画面后移除真实 SVG 缓存键；隐藏窗口用例直接调用计划中的回收处理，未测长时显示回调或显存；Apple 仍使用原绘制路径，Metal 原生回收与各平台长期显存趋势没有实测。[绘图及图集记录](2026-11-12-plugin-p0-gpui.md)
 - Rust 保持打开，Vue 反复开关 30 次。Windows Release 插件私有提交从基线 3,051,520 字节增加到双项目的 4,370,432 字节，各轮关闭 Vue 后回到基线；同一进程保留到 Rust 关闭。Ubuntu 独立采样中，私有驻留从 10,724 KiB 到第 30 轮关闭后的 10,736 KiB，共用驻留 10,436 KiB；最终 Linux Release 的生命周期用例也通过。两平台的实际内存压力均验证先清可重建缓存，再暂停超限插件，另一个插件保持响应。GPU 图集不计入进程数据。

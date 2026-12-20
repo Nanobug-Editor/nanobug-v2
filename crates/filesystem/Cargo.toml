@@ -10,6 +10,7 @@ anyhow = "1"
 globset = "=0.4.18"
 nanobug-change-store = { path = "../change_store" }
 nanobug-i18n = { path = "../i18n" }
+nanobug-ui-model = { path = "../ui_model" }
 notify = "=8.2.0"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10.9"

@@ -1,5 +1,7 @@
 # GridButtonRow
 
+使用 `Frame::button_enabled` 绘制时，宿主按按钮实际占用的行列给启用项添加悬停与选中底色过渡。禁用按钮不会注册悬停效果。调用方仍负责按原有布局处理命中和激活。
+
 `GridButtonRow<A>` 把本地化的字符按钮和业务动作配对。设置页用它排列五个底部动作，快捷键帮助和插件搜索输入用它绘制 Enter、Esc 按钮，各种确认提示通过 `GridConfirm` 复用同一套测量与命中规则。
 
 ```rust
@@ -28,4 +30,4 @@ let keyed = actions.key(&keystroke.key);
 
 设置窗口的程序路径字段也复用单行 `slots`：路径下一行放置“浏览 B / 识别安装位置 F”，与设置底部的 C、D、R、A、O 助记键互不冲突。设置窗口负责将行内坐标换成按钮的局部列，工作区负责暂停设置绘制、打开内置文件浏览器、恢复同一份草稿，并把后台验证结果送回原字段。按钮组件不拥有程序执行或设置持久化。
 
-[组件入口](../../src/ui/components/grid_button_row/mod.rs) · [设置页](../../src/grid/windows/settings/view.rs) · [搜索输入的按钮](../../src/grid/render/prompt.rs) · [GridConfirm](grid_confirm.md)
+[组件入口](../../crates/nanobug/src/ui/components/grid_button_row/mod.rs) · [设置页](../../crates/nanobug/src/grid/windows/settings/view.rs) · [搜索输入的按钮](../../crates/nanobug/src/grid/render/prompt.rs) · [GridConfirm](grid_confirm.md)

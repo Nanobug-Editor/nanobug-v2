@@ -27,4 +27,4 @@ for button in &slots {
 
 按钮的测量、绘制槽位和命中由 [GridButtonRow](grid_button_row.md) 提供。插件提示使用 `GridConfirm::enter_escape()`，`Enter` 接受、`Esc` 取消。调用方负责过滤长按、修饰键和重复点击，决定取消或点击外部的行为，并执行保存、移除或卸载。
 
-[组件入口](../../src/ui/components/grid_confirm/mod.rs) · [关闭编辑区](../../src/grid/workspace/editor_close.rs) · [最近项目](../../src/grid/windows/start/remove_project.rs) · [文件删除](../../src/grid/windows/file_picker/view.rs) · [插件确认](../../src/grid/workspace/plugins/manager_input.rs)
+[组件入口](../../crates/nanobug/src/ui/components/grid_confirm/mod.rs) · [关闭编辑区](../../crates/nanobug/src/grid/workspace/editor_close.rs) · [最近项目](../../crates/nanobug/src/grid/windows/start/remove_project.rs) · [文件删除](../../crates/nanobug/src/grid/windows/file_picker/view.rs) · [插件确认](../../crates/nanobug/src/grid/workspace/plugins/manager_input.rs)

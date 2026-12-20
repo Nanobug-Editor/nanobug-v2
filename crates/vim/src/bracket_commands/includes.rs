@@ -4,6 +4,7 @@ use super::{Action, Vim};
 use crate::pattern;
 use nanobug_document::Document;
 use nanobug_i18n as i18n;
+use nanobug_plugin_sdk::files::display_path;
 use std::{
     collections::HashSet,
     ops::{ControlFlow, Range},
@@ -477,7 +478,7 @@ impl<'a> Includes<'a> {
             };
             if let Some(path) = self.resolve_include(document, name) {
                 if all {
-                    output.push(path.display().to_string());
+                    output.push(display_path(&path).into_owned());
                 }
                 if let Some(header) = self.open_include(path) {
                     self.check_paths(&header, all, output);
@@ -486,7 +487,7 @@ impl<'a> Includes<'a> {
                 let owner = document
                     .path
                     .as_ref()
-                    .map_or("[No Name]".into(), |path| path.display().to_string());
+                    .map_or("[No Name]".into(), |path| display_path(path).into_owned());
                 output.push(format!("{owner}:{} {name}", row + 1));
             }
         }

@@ -1636,45 +1636,39 @@ fn open_target(target: impl AsRef<OsStr>) -> Result<()> {
     }
 }
 
+struct ExplorerItem(*mut Common::ITEMIDLIST);
+
+impl ExplorerItem {
+    fn parse(path: &Path) -> Result<Self> {
+        // The Shell rejects the verbatim drive prefix returned by canonicalize().
+        let path = dunce::simplified(path);
+        let mut item = std::ptr::null_mut();
+        unsafe { SHParseDisplayName(&HSTRING::from(path), None, &mut item, 0, None)? };
+        Ok(Self(item))
+    }
+}
+
+impl Drop for ExplorerItem {
+    fn drop(&mut self) {
+        unsafe { CoTaskMemFree(Some(self.0.cast())) };
+    }
+}
+
 fn open_target_in_explorer(target: &Path) -> Result<()> {
-    let dir = target.parent().context("No parent folder found")?;
-    let desktop = unsafe { SHGetDesktopFolder()? };
+    let Some(dir) = target.parent() else {
+        anyhow::ensure!(target.is_dir(), "No parent folder found");
+        return open_target(dunce::simplified(target));
+    };
 
-    let mut dir_item = std::ptr::null_mut();
-    unsafe {
-        desktop.ParseDisplayName(
-            HWND::default(),
-            None,
-            &HSTRING::from(dir),
-            None,
-            &mut dir_item,
-            std::ptr::null_mut(),
-        )?;
+    // With no child list, the Shell selects the absolute item in its parent.
+    let result = ExplorerItem::parse(target).and_then(|item| {
+        unsafe { SHOpenFolderAndSelectItems(item.0, None, 0) }.context("Selecting target")
+    });
+    match result {
+        Err(err) if dir.is_dir() => open_target(dunce::simplified(dir))
+            .with_context(|| format!("Opening parent folder after selection failed: {err:#}")),
+        result => result,
     }
-
-    let mut file_item = std::ptr::null_mut();
-    unsafe {
-        desktop.ParseDisplayName(
-            HWND::default(),
-            None,
-            &HSTRING::from(target),
-            None,
-            &mut file_item,
-            std::ptr::null_mut(),
-        )?;
-    }
-
-    let highlight = [file_item as *const _];
-    unsafe { SHOpenFolderAndSelectItems(dir_item as _, Some(&highlight), 0) }.or_else(|err| {
-        if err.code().0 == ERROR_FILE_NOT_FOUND.0 as i32 {
-            // On some systems, the above call mysteriously fails with "file not
-            // found" even though the file is there.  In these cases, ShellExecute()
-            // seems to work as a fallback (although it won't select the file).
-            open_target(dir).context("Opening target parent folder")
-        } else {
-            Err(anyhow::anyhow!("Can not open target path: {}", err))
-        }
-    })
 }
 
 fn file_open_dialog(
@@ -1964,6 +1958,21 @@ mod tests {
     use windows::core::{PCWSTR, PWSTR};
 
     use super::{encode_restart_arguments, username_and_password};
+
+    #[test]
+    fn explorer_parses_canonical_directory_and_file() -> anyhow::Result<()> {
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+        };
+
+        let file = std::env::current_exe()?.canonicalize()?;
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        let result = [file.parent().unwrap(), file.as_path()]
+            .into_iter()
+            .try_for_each(|path| super::ExplorerItem::parse(path).map(drop));
+        unsafe { CoUninitialize() };
+        result
+    }
 
     #[cfg(not(feature = "d3d11"))]
     #[test]

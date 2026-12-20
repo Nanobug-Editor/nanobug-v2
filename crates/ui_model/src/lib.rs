@@ -6,6 +6,8 @@ mod structure;
 pub use identity::EntityIdentities;
 mod frame;
 mod model;
+mod path;
+pub use path::display_path;
 mod publisher;
 mod rows;
 mod runtime;

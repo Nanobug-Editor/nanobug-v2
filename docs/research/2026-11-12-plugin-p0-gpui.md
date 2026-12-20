@@ -30,7 +30,7 @@ Canvas 先用样式申请布局，然后按顺序执行 `prepaint`、`paint`。�
 | `insert_hitbox`、`on_mouse_event`、`on_key_event`、`set_cursor_style` | 先准备命中，再注册对应交互；区域事件经宿主转交 | P0 点按聚焦和键盘经过工作区。待对照任意区域、命中和旧代次输入 |
 | `focus`、`handle_input`、`on_next_frame` | 焦点、文本/IME、光标和下一帧通知 | P0 用全局光标及原生输入完成中文候选验证。待对照多控件、滚动、缩放、选区和各平台 |
 
-核对入口见 [Window 固定版源码](https://docs.rs/crate/gpui-pre/0.3.10/source/src/window.rs)、[颜色与填充](https://docs.rs/crate/gpui-pre/0.3.10/source/src/color.rs)、[路径构造](https://docs.rs/crate/gpui-pre/0.3.10/source/src/path_builder.rs)和[本机网格绘制](../../src/grid/render/panel.rs)。发布声明以各平台逐项对照结果为准。
+核对入口见 [Window 固定版源码](https://docs.rs/crate/gpui-pre/0.3.10/source/src/window.rs)、[颜色与填充](https://docs.rs/crate/gpui-pre/0.3.10/source/src/color.rs)、[路径构造](https://docs.rs/crate/gpui-pre/0.3.10/source/src/path_builder.rs)和[本机网格绘制](../../crates/nanobug/src/grid/render/panel.rs)。发布声明以各平台逐项对照结果为准。
 
 ## Windows 试用版补充
 
@@ -58,14 +58,14 @@ cargo test --locked --offline -p nanobug --bin nanobug sdk_canvas_matches_native
 
 ### SVG 图集的释放边界
 
-Windows 隐藏窗口测试使用 GPUI 平台接口访问真实 DirectX 图集。两个不同的 SVG 键各占一个纹理槽。显式删除其中一个键后，第三个键复用了释放的槽，另一个键仍然命中缓存。再次请求已删除的键时会重新构建。[测试代码](../../tests/directx_svg_atlas.rs)
+Windows 隐藏窗口测试使用 GPUI 平台接口访问真实 DirectX 图集。两个不同的 SVG 键各占一个纹理槽。显式删除其中一个键后，第三个键复用了释放的槽，另一个键仍然命中缓存。再次请求已删除的键时会重新构建。[测试代码](../../crates/nanobug/tests/directx_svg_atlas.rs)
 
 ```powershell
 cargo test --locked --offline -p nanobug --test directx_svg_atlas -- --ignored --test-threads=1
 cargo test --locked --offline -p nanobug --bin nanobug canvas_svg_atlas_releases_retired_keys_in_real_workspace -- --ignored --test-threads=1
 ```
 
-Windows 和 Linux 的编辑器在创建原生窗口时通过 `PlatformWindow::sprite_atlas` 记录该窗口图集的弱引用。插件的 SVG 仍交给 `Window::paint_svg` 绘制。宿主跟踪插件自己的 SVG 键，并在后续帧确认旧画面已替换后移除无引用项。Windows 工作区实测 100%、125%、150%、200% 四轮开关，同画面共享的键保留到最后一个绘制引用移除。Linux 在 WSLg 的 Wayland 和 X11 上分别用 WGPU 软件适配器验证了真实 SVG 缓存项；替换画面完成后，通过直接调用已安排的回收处理确认缓存键移除。该隐藏窗口用例不测显示回调时间和显存总量。Apple Metal 使用 CPU 上传纹理，当前接口无法确认此前提交的 GPU 绘制已结束，Apple 的 SVG 图集回收与各平台长期显存字节趋势仍待验证。[宿主接入](../../src/ui/native_atlas.rs) · [Windows 工作区回归](../../src/grid/workspace/plugin_manager/cursor_tests.rs) · [GPUI Window 固定版源码](https://docs.rs/crate/gpui-pre/0.3.10/source/src/window.rs) · [DirectX 图集固定版源码](https://docs.rs/crate/gpui-pre-windows/0.3.10/source/src/directx_atlas.rs)
+Windows 和 Linux 的编辑器在创建原生窗口时通过 `PlatformWindow::sprite_atlas` 记录该窗口图集的弱引用。插件的 SVG 仍交给 `Window::paint_svg` 绘制。宿主跟踪插件自己的 SVG 键，并在后续帧确认旧画面已替换后移除无引用项。Windows 工作区实测 100%、125%、150%、200% 四轮开关，同画面共享的键保留到最后一个绘制引用移除。Linux 在 WSLg 的 Wayland 和 X11 上分别用 WGPU 软件适配器验证了真实 SVG 缓存项；替换画面完成后，通过直接调用已安排的回收处理确认缓存键移除。该隐藏窗口用例不测显示回调时间和显存总量。Apple Metal 使用 CPU 上传纹理，当前接口无法确认此前提交的 GPU 绘制已结束，Apple 的 SVG 图集回收与各平台长期显存字节趋势仍待验证。[宿主接入](../../crates/nanobug/src/ui/native_atlas.rs) · [Windows 工作区回归](../../src/grid/workspace/plugin_manager/cursor_tests.rs) · [GPUI Window 固定版源码](https://docs.rs/crate/gpui-pre/0.3.10/source/src/window.rs) · [DirectX 图集固定版源码](https://docs.rs/crate/gpui-pre-windows/0.3.10/source/src/directx_atlas.rs)
 
 ## 2026-11-13 平台补验
 

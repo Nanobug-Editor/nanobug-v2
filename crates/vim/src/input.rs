@@ -589,12 +589,16 @@ impl Vim {
         register: &Register,
     ) -> super::register::Contents {
         let text = match name {
-            Some('%') => self.doc.path.as_deref().map(|path| path.to_string_lossy()),
+            Some('%') => self
+                .doc
+                .path
+                .as_deref()
+                .map(nanobug_plugin_sdk::files::display_path),
             Some('#') => self
                 .command_prompt
                 .alternate_path
                 .as_deref()
-                .map(|path| path.to_string_lossy()),
+                .map(nanobug_plugin_sdk::files::display_path),
             Some('/') => self.search_pattern().map(std::borrow::Cow::Borrowed),
             _ => return register.read(name),
         };

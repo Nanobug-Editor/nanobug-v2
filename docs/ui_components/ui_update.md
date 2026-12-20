@@ -2,7 +2,7 @@
 
 `nanobug-ui-model` 定义宿主/插件共享的实验契约 `ui-update-1`，不依赖 GPUI、Workspace、文件系统或 Git。`OwnerContext` 由可信通道注入，`SurfaceHandle` 由宿主授予；不要从插件 JSON 接受 owner。
 
-`UiRuntime` 和 `UiPublisher` 位于 `crates/ui_model/`，宿主的 `src/ui/update/` 负责窗口适配。内存调用顺序是 `open → submit → accept_pending → begin_frame → finish_frame`。submit 返回关联 ticket；Accepted 仅表示逻辑基线接受。只有实际 paint 完成才调用 finish_frame，产生 Presented；尚未绘制且被整笔替代的事务产生 Superseded。当前帧结束不会清掉中途到达的下一批工作。
+`UiRuntime` 和 `UiPublisher` 位于 `crates/ui_model/`，宿主的 `crates/nanobug/src/ui/update/` 负责窗口适配。内存调用顺序是 `open → submit → accept_pending → begin_frame → finish_frame`。submit 返回关联 ticket；Accepted 仅表示逻辑基线接受。只有实际 paint 完成才调用 finish_frame，产生 Presented；尚未绘制且被整笔替代的事务产生 Superseded。当前帧结束不会清掉中途到达的下一批工作。
 
 视图事务可以包含多个 Surface，完整验证后一起接受；任意无效节点、资源或过期 guard 都保留旧视图。Snapshot 从序号 1 开始，Patch 使用精确 accepted sequence。属性补丁未提及字段保留；`Property::Reset` 恢复默认，区别于 `Set(None)`。
 

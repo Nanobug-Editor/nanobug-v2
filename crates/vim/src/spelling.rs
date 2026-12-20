@@ -4,6 +4,7 @@ use super::{Action, Mode, Pending, Vim, replay::Stroke};
 use anyhow::{Context, Result, anyhow};
 use nanobug_app_data as app_data;
 use nanobug_i18n as i18n;
+use nanobug_plugin_sdk::files::display_path;
 use spellbook::Dictionary;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -496,7 +497,7 @@ fn ex_dictionary_info() -> Result<String> {
         .len();
     Ok(format!(
         "en_US (bundled English) · {} ({} lists) · {temporary} temporary entries",
-        path.display(),
+        display_path(&path),
         lists.len()
     ))
 }

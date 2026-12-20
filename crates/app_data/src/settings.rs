@@ -1,5 +1,6 @@
 //! Read and atomically update the editor's portable settings file.
 
+use nanobug_ui_model::display_path;
 mod overrides;
 pub use overrides::OverrideFile;
 
@@ -22,9 +23,9 @@ pub fn read(path: &Path) -> Result<DocumentMut> {
     match fs::read_to_string(path) {
         Ok(contents) => contents
             .parse()
-            .with_context(|| format!("Parse {}", path.display())),
+            .with_context(|| format!("Parse {}", display_path(path))),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(DocumentMut::new()),
-        Err(error) => Err(error).with_context(|| format!("Read {}", path.display())),
+        Err(error) => Err(error).with_context(|| format!("Read {}", display_path(path))),
     }
 }
 
@@ -46,10 +47,10 @@ pub fn read_vim<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let table = item
         .into_table()
         .ok()
-        .with_context(|| format!("The vim setting in {} must be a table", path.display()))?;
+        .with_context(|| format!("The vim setting in {} must be a table", display_path(path)))?;
     toml_edit::de::from_document(DocumentMut::from(table))
         .map(Some)
-        .with_context(|| format!("Read Vim settings in {}", path.display()))
+        .with_context(|| format!("Read Vim settings in {}", display_path(path)))
 }
 
 /// Replace the `[vim]` table at `path` with `value`, retaining adjacent settings.
@@ -222,6 +223,6 @@ fn publish(path: &Path, contents: &str) -> Result<()> {
     staged.as_file().sync_all()?;
     staged
         .persist(path)
-        .with_context(|| format!("Save {}", path.display()))?;
+        .with_context(|| format!("Save {}", display_path(path)))?;
     Ok(())
 }

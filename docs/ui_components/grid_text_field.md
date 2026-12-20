@@ -39,4 +39,4 @@ frame.bordered_text_field(&input, content, placeholder, spacing);
 - 输入时使用 `input.byte_at(&layout, x, spacing)` 把窗口内的浮点列坐标换算为字节位置，再交给 `field.place`。组件已扣除边框与图标所占列。
 - `Value` 显示已确认的文本，`Editing` 高亮边框并显示选区和预编辑。空值显示调用方提供的本地化占位文本。窗口负责焦点切换、输入法启停、确认和取消。内嵌输入框只处理自身范围内的点击。点到其他控件时，窗口在同一次事件中结束输入并执行目标操作，避免用户重复点击。
 
-[插件管理器示例](../../src/grid/windows/plugin_manager/layout.rs) · [组件入口](../../src/ui/components/grid_text_field/mod.rs) · [文件选择器](../../src/grid/windows/file_picker/view.rs) · [最近项目](../../src/grid/windows/start/projects.rs) · [插件输入](../../src/grid/workspace/plugins/field.rs)
+[插件管理器示例](../../crates/nanobug/src/grid/windows/plugin_manager/layout.rs) · [组件入口](../../crates/nanobug/src/ui/components/grid_text_field/mod.rs) · [文件选择器](../../crates/nanobug/src/grid/windows/file_picker/view.rs) · [最近项目](../../crates/nanobug/src/grid/windows/start/projects.rs) · [插件输入](../../crates/nanobug/src/grid/workspace/plugins/field.rs)

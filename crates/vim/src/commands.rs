@@ -2,6 +2,7 @@
 
 use super::{Mode, Register, ScreenMotionResolver, Vim};
 use nanobug_i18n as i18n;
+use nanobug_plugin_sdk::files::display_path;
 use nanobug_shortcuts::vim::{insert, prompt};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -1401,7 +1402,7 @@ impl Vim {
                 let (line, column) = mark.location;
                 let file = mark.path.as_ref().map_or_else(
                     || i18n::text("editor.untitled").into(),
-                    |path| path.display().to_string(),
+                    |path| display_path(path).into_owned(),
                 );
                 let _ = writeln!(listing, " {name}   {:>5} {column:>4} {file}", line + 1);
             }

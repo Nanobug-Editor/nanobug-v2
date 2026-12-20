@@ -1,5 +1,6 @@
 //! Project-relative filters for bulk repair only; explicit file and metadata subscriptions bypass them.
 
+use crate::display_path;
 use serde::Deserialize;
 use std::{io::Read, path::Path, sync::Arc};
 
@@ -126,7 +127,7 @@ impl Rules {
         read().map_err(|error| {
             format!(
                 "{}: {error}; keeping the last valid file watch rules",
-                path.display()
+                display_path(&path)
             )
         })
     }

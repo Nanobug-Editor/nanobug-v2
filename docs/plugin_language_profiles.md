@@ -143,7 +143,7 @@ choices = { compact = "--style=compact", wide = "--style=wide" }
 
 ## 已发布插件的兼容性
 
-`src/plugins/profiles/archive.rs` 按包 ID、规范名称和版本范围匹配 `compatibility.toml`。匹配的旧包可继续使用已登记的服务名、旧布尔开关和格式化请求。新包在清单中声明所需能力。`plugins/languages/adapters/` 保存从 Rust、Vue 插件编译的适配器快照，Vue 快照也包含 TypeScript 转换。旧式服务别名、登记过的旧格式化请求以及完全匹配旧 `project_value` 声明的 Rust 版本可使用快照。新包按安装记录验证本包 WASM。宿主在内部工作进程打开实例时绑定兼容信息，运行时仅在序列化旧包输入时补齐已登记的方言别名。`archive_*` 指令留在内部，SDK 的 `Input` 不携带兼容字段。`grammars.json` 和 `injections.json` 为缺少策略的旧查询和内置语法操作提供默认数据。
+`crates/nanobug/src/plugins/profiles/archive.rs` 按包 ID、规范名称和版本范围匹配 `compatibility.toml`。匹配的旧包可继续使用已登记的服务名、旧布尔开关和格式化请求。新包在清单中声明所需能力。`plugins/languages/adapters/` 保存从 Rust、Vue 插件编译的适配器快照，Vue 快照也包含 TypeScript 转换。旧式服务别名、登记过的旧格式化请求以及完全匹配旧 `project_value` 声明的 Rust 版本可使用快照。新包按安装记录验证本包 WASM。宿主在内部工作进程打开实例时绑定兼容信息，运行时仅在序列化旧包输入时补齐已登记的方言别名。`archive_*` 指令留在内部，SDK 的 `Input` 不携带兼容字段。`grammars.json` 和 `injections.json` 为缺少策略的旧查询和内置语法操作提供默认数据。
 
 `plugins/languages/compatibility.toml` 是旧包的冻结声明，记录旧服务名、原偏好目录和提供者对应关系。新插件在自身清单中声明配置。旧版方言包仍可单独工作。新包加载失败或停用时，已有旧提供者可继续处理请求。
 

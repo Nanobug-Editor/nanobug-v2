@@ -23,4 +23,4 @@ let bounds = popover.pixel_bounds(body, caret.x, size(width, height));
 
 定义详情保留 Markdown、链接和滚动状态，补全菜单保留候选选择，设置表单保留草稿和多选状态。
 
-[组件入口](../../src/ui/components/grid_popover/mod.rs) · [定义详情](../../src/grid/windows/editor/hover.rs) · [插入补全](../../src/grid/windows/editor/completion.rs) · [设置下拉列表](../../src/grid/windows/settings/selector.rs)
+[组件入口](../../crates/nanobug/src/ui/components/grid_popover/mod.rs) · [定义详情](../../crates/nanobug/src/grid/windows/editor/hover.rs) · [插入补全](../../crates/nanobug/src/grid/windows/editor/completion.rs) · [设置下拉列表](../../crates/nanobug/src/grid/windows/settings/selector.rs)

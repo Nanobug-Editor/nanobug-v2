@@ -3,6 +3,7 @@
 use super::InputMappings;
 use crate::VimOptions;
 use nanobug_i18n as i18n;
+use nanobug_plugin_sdk::files::display_path;
 use std::{
     collections::BTreeMap,
     fs::OpenOptions,
@@ -192,7 +193,7 @@ impl InputMappings {
             let error = i18n::format(
                 "vim_verbose.log_failed",
                 &[
-                    ("file", &state.log_path.display()),
+                    ("file", &display_path(&state.log_path)),
                     ("error", &error.to_string()),
                 ],
             );
