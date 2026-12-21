@@ -82,11 +82,20 @@ impl Readers {
                 let thread = thread::Builder::new()
                     .name(format!("nanobug-file-read-{slot}"))
                     .spawn(move || {
+                        let mut stats = super::stats::ScanStats::default();
                         while let Ok(request) = requests.recv() {
                             if cancelled.load(Ordering::Acquire) {
                                 break;
                             }
                             let observation = read(&request, &cancelled);
+                            match &observation {
+                                Observation::File(file) => stats.record(&file.result),
+                                Observation::Directory(dir) => {
+                                    stats.directories += 1;
+                                    stats.errors += u64::from(dir.result.is_err());
+                                }
+                            }
+                            stats.report_if_due(false);
                             if cancelled.load(Ordering::Acquire)
                                 || outgoing
                                     .send(Completed {

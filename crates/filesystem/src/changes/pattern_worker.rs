@@ -19,6 +19,7 @@ struct Pending {
     hints: HashSet<PathBuf>,
     repair: bool,
     force: bool,
+    verify: bool,
     generation: u64,
 }
 
@@ -32,6 +33,7 @@ struct Running {
 #[derive(Default)]
 pub(super) struct PatternWorker {
     running: Option<Running>,
+    pub(super) excluded: Vec<PathBuf>,
 }
 
 impl PatternWorker {
@@ -50,7 +52,7 @@ impl PatternWorker {
             return;
         }
         if self.running.is_none() {
-            self.running = Some(Running::new());
+            self.running = Some(Running::new(self.excluded.clone()));
         }
         let running = self.running.as_ref().expect("active pattern worker");
         let mut pending = running.pending.lock().unwrap();
@@ -61,6 +63,12 @@ impl PatternWorker {
             pending.force = true;
         }
         running.thread.thread().unpark();
+    }
+
+    pub(super) fn verify_next(&self) {
+        if let Some(running) = &self.running {
+            running.pending.lock().unwrap().verify = true;
+        }
     }
 
     /// Coalesce requests without blocking the observation coordinator; loss always schedules replay.
@@ -82,6 +90,7 @@ impl PatternWorker {
             }
             if pending.hints.len() + hints.len() > 4096 {
                 pending.hints.clear();
+                pending.verify = true;
                 pending.repair = true;
                 pending.force = true;
             } else {
@@ -89,9 +98,12 @@ impl PatternWorker {
             }
             (pending.generation, pending.wanted.clone())
         };
-        running.thread.thread().unpark();
+        if repair || force || !hints.is_empty() {
+            running.thread.thread().unpark();
+        }
         let mut result = Vec::new();
         while let Ok((epoch, batch)) = running.result.try_recv() {
+            running.thread.thread().unpark();
             if epoch == generation {
                 result.extend(
                     batch
@@ -105,7 +117,7 @@ impl PatternWorker {
 }
 
 impl Running {
-    fn new() -> Self {
+    fn new(excluded: Vec<PathBuf>) -> Self {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let work = pending.clone();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -114,25 +126,33 @@ impl Running {
         let thread = thread::Builder::new()
             .name("nanobug-file-patterns".into())
             .spawn(move || {
-                let mut patterns = Patterns::default();
+                let mut patterns = Patterns::with_exclusions(excluded);
+                let mut current = Vec::new();
                 while !cancelled.load(Ordering::Acquire) {
-                    let (wanted, hints, repair, force, generation) = {
+                    let (wanted, hints, repair, force, verify, generation) = {
                         let mut pending = work.lock().unwrap();
                         (
                             pending.wanted.clone(),
                             std::mem::take(&mut pending.hints),
                             std::mem::take(&mut pending.repair),
                             std::mem::take(&mut pending.force),
+                            std::mem::take(&mut pending.verify),
                             pending.generation,
                         )
                     };
-                    patterns.set(&wanted);
+                    if current != wanted {
+                        patterns.set(&wanted);
+                        current = wanted;
+                    }
+                    if verify {
+                        patterns.verify_next();
+                    }
                     let batch = patterns
                         .advance(&hints, repair, force, &|| cancelled.load(Ordering::Acquire));
-                    if !batch.is_empty() && sender.try_send((generation, batch)).is_err() {
-                        let mut pending = work.lock().unwrap();
-                        pending.repair = true;
-                        pending.force = true;
+                    // Block only the background producer. A slow consumer is not event loss:
+                    // forcing a fresh replay here can keep large workspaces scanning forever.
+                    if !batch.is_empty() && sender.send((generation, batch)).is_err() {
+                        break;
                     }
                     if patterns.pending() {
                         thread::park_timeout(Duration::from_millis(20));
@@ -189,7 +209,9 @@ mod tests {
         while seen.len() < 600 {
             for observation in worker.advance(&HashSet::new(), false, false) {
                 assert!(observation.error.is_none());
-                seen.extend(observation.changes.into_iter().map(|change| change.path));
+                for change in observation.changes {
+                    assert!(seen.insert(change.path), "queue pressure replayed a file");
+                }
             }
             anyhow::ensure!(
                 Instant::now() < deadline,

@@ -1,5 +1,68 @@
 use super::*;
 
+#[test]
+fn shared_watch_reads_once_and_does_not_rescan_unrelated_writes() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = crate::normalized_path(dir.path());
+    files(
+        &root,
+        &["src/lib.rs", "Cargo.toml", "log.json", "dist/data/tmp.rs"],
+    )?;
+    let mut patterns = Patterns::with_exclusions(vec![root.join("dist/data")]);
+    let watches = ["**/*.rs", "src/*.rs", "**/*.toml"]
+        .map(|glob| PatternInterest::new(root.clone(), glob.into()));
+    patterns.set(&watches);
+    let initial = drain(&mut patterns, true);
+    assert_eq!(initial.len(), 3);
+    assert_eq!(patterns.stats.scans, 1);
+    assert_eq!(patterns.stats.reads, 2);
+    assert_eq!(patterns.stats.bytes, 20);
+    assert_eq!(patterns.stats.directories, 3);
+    assert!(drain(&mut patterns, false).is_empty());
+    assert_eq!((patterns.stats.hits, patterns.stats.reads), (2, 2));
+    let hints = HashSet::from([
+        root.join("log.json"),
+        root.join("dist/data/tmp.rs"),
+        root.join("gone.tmp"),
+    ]);
+    for _ in 0..30 {
+        assert!(patterns.advance(&hints, false, false, &|| false).is_empty());
+    }
+    assert_eq!((patterns.stats.scans, patterns.stats.reads), (2, 2));
+    let src = root.join("src/lib.rs");
+    let time = std::fs::metadata(&src)?.modified()?;
+    std::fs::write(&src, "0123456789")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&src)?
+        .set_modified(time)?;
+    let events = patterns.advance(&HashSet::from([src.clone()]), false, false, &|| false);
+    assert_eq!(events.len(), 2);
+    assert!(
+        events
+            .iter()
+            .all(|e| e.changes[0].kind == ScopeChangeKind::Changed)
+    );
+    assert_eq!((patterns.stats.scans, patterns.stats.reads), (2, 3));
+    std::fs::write(&src, "9876543210")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&src)?
+        .set_modified(time)?;
+    patterns.verify_next();
+    assert_eq!(drain(&mut patterns, false).len(), 2);
+    assert_eq!(patterns.stats.reads, 5);
+    std::fs::remove_dir_all(root.join("src"))?;
+    let changes = patterns.advance(&HashSet::from([root.join("src")]), false, false, &|| false);
+    assert_eq!(changes.len(), 2);
+    assert!(
+        changes
+            .iter()
+            .all(|e| e.changes[0].kind == ScopeChangeKind::Removed)
+    );
+    Ok(())
+}
+
 /// Drain bounded repair slices without relying on native notifications or worker scheduling.
 fn drain(patterns: &mut Patterns, force: bool) -> Vec<PatternObservation> {
     let mut observations = patterns.advance(&HashSet::new(), true, force, &|| false);

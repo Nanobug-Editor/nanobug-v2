@@ -126,7 +126,7 @@ pub(super) fn execute_input(run: Run, input: Option<String>) -> Result<Value> {
 /// Capture a negotiated native panel result without changing stdin, stderr or process limits.
 pub(super) fn execute_input_bounded(run: Run, input: Option<String>, output_limit: usize) -> Result<Value> {
     ensure!(output_limit <= 8 * 1024 * 1024, "Native tool output allowance exceeds 8 MiB");
-    execute_captured(run,input,output_limit,None,None)
+    execute_captured(run,input,output_limit,None,None,ReceiptPolicy::Record)
 }
 
 pub(super) struct ComparisonContext<'a> {
@@ -137,14 +137,26 @@ pub(super) struct ComparisonContext<'a> {
 
 /// Host-only capture budget. Source bodies must be removed before a reply enters the plugin runtime.
 pub(super) fn execute_comparison(run: Run, input: String, cancel: &crate::comparison_service::Cancellation, context: ComparisonContext<'_>) -> Result<Value> {
-    execute_captured(run,Some(input), 256 * 1024 * 1024,Some(cancel),Some(context))
+    execute_captured(run,Some(input), 256 * 1024 * 1024,Some(cancel),Some(context),ReceiptPolicy::Record)
 }
 
-fn execute_captured(run: Run, input: Option<String>, output_limit: usize, cancel: Option<&crate::comparison_service::Cancellation>, context: Option<ComparisonContext<'_>>) -> Result<Value> {
+enum ReceiptPolicy { Record, Status }
+
+/// Only the host's fixed status probe may omit an operation journal entry.
+/// Guest-supplied requests, even with identical arguments, always take the recorded path.
+pub(super) fn execute_status(mut run: Run, input: String) -> Result<Value> {
+    run.args = vec![nanobug_plugin_sdk::files::STATUS_ARGUMENT.into()];
+    execute_captured(run, Some(input), 8 * 1024 * 1024, None, None, ReceiptPolicy::Status)
+}
+
+fn execute_captured(run: Run, input: Option<String>, output_limit: usize, cancel: Option<&crate::comparison_service::Cancellation>, context: Option<ComparisonContext<'_>>, policy: ReceiptPolicy) -> Result<Value> {
     check_run(&run)?;
     ensure!(!cancel.is_some_and(|c| c.cancelled()), "Comparison capture cancelled");
     ensure!(input.as_ref().is_none_or(|text| text.len() <= 256 * 1024), "Native tool input exceeds 256 KiB");
-    let operation = receipt::Operation::start(&run.profile, &run.namespace, &run.tool)?;
+    let operation = match policy {
+        ReceiptPolicy::Record => Some(receipt::Operation::start(&run.profile, &run.namespace, &run.tool)?),
+        ReceiptPolicy::Status => None,
+    };
     let mut command = command(&run.executable, &run.project);
     let comparison = context.is_some();
     if let Some(context) = context {
@@ -157,13 +169,13 @@ fn execute_captured(run: Run, input: Option<String>, output_limit: usize, cancel
     }
     command.args(&run.args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::piped());
     let mut child = if run.closed.load(Ordering::Acquire) {
-        operation.not_started()?;
+        if let Some(op) = &operation { op.not_started()?; }
         anyhow::bail!("Project closed before tool start");
     } else {
         match command.spawn() {
             Ok(child) => child,
             Err(error) => {
-                operation.not_started()?;
+                if let Some(op) = &operation { op.not_started()?; }
                 return Err(error).context("Could not start declared native tool");
             }
         }
@@ -181,7 +193,10 @@ fn execute_captured(run: Run, input: Option<String>, output_limit: usize, cancel
         });
         Some(receive)
     } else { None };
-    let pending = || format!("Tool operation {}; result pending", operation.id());
+    let pending = || match &operation {
+        Some(op) => format!("Tool operation {}; result pending", op.id()),
+        None => "File status query interrupted".to_owned(),
+    };
     let (status, output) = collect(
         Process::own(child).with_context(pending)?,
         &run,
@@ -189,7 +204,7 @@ fn execute_captured(run: Run, input: Option<String>, output_limit: usize, cancel
         move |stdout| Ok(capture(stdout, limit)?),
         |status| {
             // Publish the exit before output collection or delivery to the requesting runtime.
-            operation.exited(status.code())
+            operation.as_ref().map_or(Ok(()), |op| op.exited(status.code()))
         },
     )
     .with_context(pending)?;
@@ -207,7 +222,7 @@ fn execute_captured(run: Run, input: Option<String>, output_limit: usize, cancel
         None => String::new(),
     };
     let mut reply = json!({
-        "operation": operation.id(), "state": "exited", "code": status.code(),
+        "operation": operation.as_ref().map(receipt::Operation::id), "state": "exited", "code": status.code(),
         "stderr": errors.as_ref().map(|data| String::from_utf8_lossy(&data[..data.len().min(OUTPUT_LIMIT)])).unwrap_or_default(),
         "truncated": truncated,
     });
@@ -549,6 +564,30 @@ pub(super) fn existing(root: &Path, path: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn only_host_status_queries_skip_persistent_receipts() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let namespace = "3".repeat(64);
+        let run = || Run {
+            profile: folder.path().join("profile"),
+            namespace: namespace.clone(),
+            tool: "fixture".into(),
+            project: folder.path().to_owned(),
+            executable: std::env::current_exe().unwrap(),
+            args: vec![nanobug_plugin_sdk::files::STATUS_ARGUMENT.into()],
+            closed: Arc::new(AtomicBool::new(false)),
+            timeout: Duration::from_secs(5),
+        };
+        // The test harness rejects this option. Even a failed probe must not write a receipt.
+        let profile = run().profile;
+        let status = execute_status(run(), String::new())?;
+        assert!(status["operation"].is_null());
+        assert!(!profile.exists());
+        let guest = execute_input(run(), Some(String::new()))?;
+        assert_eq!(review(&profile, &namespace)?[0].id, guest["operation"]);
+        Ok(())
+    }
 
     /// Child fixture emits enough data to exercise both pipe drains without a shell or script.
     #[test]

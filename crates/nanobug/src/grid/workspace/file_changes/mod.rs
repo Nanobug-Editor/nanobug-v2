@@ -222,8 +222,17 @@ impl Workspace {
                 return;
             };
             let history = store.map(|store| history::HistoryFeed::new(store, &executor));
-            let mut monitor = executor
-                .spawn(async move { FileMonitor::with_options(options) })
+            let (mut monitor, runtime_roots) = executor
+                .spawn(async move {
+                    let mut roots = Vec::new();
+                    if let Ok(exe) = std::env::current_exe()
+                        && let Ok(storage) = nanobug::app_data::storage_root_for(&exe)
+                    {
+                        roots.push(normalized_path(&storage.join("data")));
+                        roots.push(normalized_path(&storage.join("plugins")));
+                    }
+                    (FileMonitor::with_options(options), roots)
+                })
                 .await;
             let mut captures = Captures::new();
             let mut previous_owners = std::collections::HashSet::new();
@@ -235,6 +244,7 @@ impl Workspace {
                     resources,
                     plugin_targets,
                     language_targets,
+                    plugin_state,
                     mut force,
                 ))) = cx.update(|window, cx| {
                     view.update(cx, |workspace, cx| {
@@ -277,6 +287,7 @@ impl Workspace {
                             workspace.file_change_resources(cx),
                             workspace.file_plugin_targets(),
                             workspace.file_language_targets(),
+                            workspace.preview_session_view().operation_root.clone(),
                             std::mem::take(&mut workspace.file_changes.force),
                         )
                     })
@@ -319,8 +330,16 @@ impl Workspace {
                     .flat_map(|owner| owner.patterns.clone())
                     .collect();
                 let plugin_interests = plugins::interests(&plugin_targets);
+                let mut excluded = runtime_roots.clone();
+                if let Some(root) = plugin_state {
+                    let root = normalized_path(&root);
+                    if !excluded.iter().any(|dir| root.starts_with(dir)) {
+                        excluded.push(root);
+                    }
+                }
                 let (next, mut batch) = executor
                     .spawn(async move {
+                        monitor.set_runtime_roots(&excluded);
                         monitor.set_scopes(plugin_interests);
                         monitor.set_patterns(patterns);
                         let batch = monitor.observe(&paths, &interests, MAX_FILE_BYTES, force);

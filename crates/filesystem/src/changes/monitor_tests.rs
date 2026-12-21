@@ -2,6 +2,65 @@ use super::*;
 use std::fs;
 
 #[test]
+fn runtime_writes_do_not_invalidate_plugins_or_hide_explicit_reads() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let base = normalized_path(root.path());
+    let data = base.join("dist/data");
+    fs::create_dir_all(&data)?;
+    let path = data.join("state.json");
+    fs::write(&path, "old")?;
+    let paths = std::slice::from_ref(&path);
+    let mut monitor = FileMonitor::with_options(MonitorOptions {
+        native_notifications: false,
+        poll_interval: Duration::from_secs(60),
+    });
+    monitor.set_runtime_roots(&[data]);
+    monitor.set_scopes(vec![super::super::ScopeInterest {
+        path: base,
+        recursive: true,
+    }]);
+    let now = Instant::now();
+    assert!(has_text(&drain(&mut monitor, paths, &[], 128, now), b"old"));
+    fs::write(&path, "new")?;
+    monitor.sender.try_send(Ok(Event::new(EventKind::Modify(
+        notify::event::ModifyKind::Any,
+    ))
+    .add_path(path.clone())))?;
+    monitor.observe_at(paths, &[], 128, false, now + Duration::from_secs(1));
+    let batch = drain(&mut monitor, paths, &[], 128, now + Duration::from_secs(2));
+    assert!(batch.scopes.is_empty());
+    assert!(has_text(&batch, b"new"));
+    Ok(())
+}
+
+#[test]
+fn healthy_native_watches_avoid_short_interval_polling_but_loss_repairs_immediately()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = normalized_path(dir.path());
+    let mut monitor = FileMonitor::new();
+    monitor.set_scopes(vec![super::super::ScopeInterest {
+        path: root,
+        recursive: true,
+    }]);
+    let now = Instant::now();
+    monitor.observe_at(&[], &[], 0, false, now);
+    if monitor.watches_complete {
+        assert!(monitor.poll_at >= now + Duration::from_secs(30));
+        assert!(
+            monitor
+                .observe_at(&[], &[], 0, false, now + Duration::from_secs(3))
+                .scopes
+                .is_empty()
+        );
+        monitor.overflow.store(true, Ordering::Release);
+        let recovered = monitor.observe_at(&[], &[], 0, false, now + Duration::from_secs(4));
+        assert!(recovered.scopes.iter().any(|s| s.rescan));
+    }
+    Ok(())
+}
+
+#[test]
 fn file_sync_bulk_exclusions_preserve_open_files_and_explicit_git_scopes() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let base = normalized_path(root.path());

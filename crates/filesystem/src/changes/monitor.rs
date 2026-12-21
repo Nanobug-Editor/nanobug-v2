@@ -1,5 +1,6 @@
 //! Coalesce platform hints, retain only demanded snapshots, and repair missed notifications.
 
+use super::native_filter::NativeFilter;
 use super::{DirectoryInterest, DirectoryObservation, DiskVersion, FileObservation};
 use crate::normalized_path;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -7,7 +8,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
@@ -19,12 +20,12 @@ use std::{
 pub struct MonitorOptions {
     /// Enable platform hints; false uses internal receipts and controlled polling only.
     pub native_notifications: bool,
-    /// Maximum interval between repair scans of the current subscribed scope.
+    /// Repair interval when native notifications are disabled or incomplete.
     pub poll_interval: Duration,
 }
 
 impl Default for MonitorOptions {
-    /// Native hints with a two-second scoped repair interval.
+    /// Prefer native hints with a two-second fallback on failure.
     fn default() -> Self {
         Self {
             native_notifications: true,
@@ -75,6 +76,7 @@ pub struct FileMonitor {
     options: MonitorOptions,
     /// Optional native watcher; reconciliation still works when construction fails.
     watcher: Option<RecommendedWatcher>,
+    filter: Arc<RwLock<NativeFilter>>,
     /// At most 256 hints; their paths are candidates rather than authoritative operations.
     events: Receiver<notify::Result<Event>>,
     sender: SyncSender<notify::Result<Event>>,
@@ -82,6 +84,7 @@ pub struct FileMonitor {
     retry_at: Instant,
     retry_delay: Duration,
     watches_dirty: bool,
+    watches_complete: bool,
     /// Callback sets this flag instead of blocking or silently losing an overflowing queue.
     overflow: Arc<AtomicBool>,
     /// Nonrecursive directories watched for target and ancestor replacements.
@@ -125,9 +128,10 @@ impl FileMonitor {
     pub fn with_options(options: MonitorOptions) -> Self {
         let (sender, events) = mpsc::sync_channel(256);
         let overflow = Arc::new(AtomicBool::new(false));
+        let filter = Arc::new(RwLock::new(NativeFilter::default()));
         let watcher = options
             .native_notifications
-            .then(|| native_watcher(&sender, &overflow))
+            .then(|| native_watcher(&sender, &overflow, &filter))
             .flatten();
         Self {
             readers: super::reader::Readers::new(),
@@ -142,11 +146,13 @@ impl FileMonitor {
             committed_cursor: super::committed::current_sequence(),
             options,
             watcher,
+            filter,
             events,
             sender,
             retry_at: Instant::now() + Duration::from_secs(2),
             retry_delay: Duration::from_secs(2),
             watches_dirty: false,
+            watches_complete: false,
             overflow,
             watched: HashMap::new(),
             scopes: HashSet::new(),
@@ -166,6 +172,18 @@ impl FileMonitor {
             rename_from: HashSet::new(),
             rename_to: HashSet::new(),
         }
+    }
+
+    /// Ignore runtime state for bulk subscriptions only. Explicit file and directory
+    /// requests still receive native hints and exact reads under these paths.
+    pub fn set_runtime_roots(&mut self, roots: &[PathBuf]) {
+        if self.patterns.excluded == roots {
+            return;
+        }
+        self.patterns = Default::default();
+        self.patterns.excluded = roots.to_vec();
+        self.patterns.set(&self.pattern_interests);
+        self.scopes_changed = true;
     }
 
     /// Replace explicit metadata scopes; closed owners release their watches on the next pass.
@@ -239,7 +257,7 @@ impl FileMonitor {
         self.directories
             .retain(|interest, _| directories.contains(interest));
         if self.watcher.is_none() && self.options.native_notifications && now >= self.retry_at {
-            self.watcher = native_watcher(&self.sender, &self.overflow);
+            self.watcher = native_watcher(&self.sender, &self.overflow, &self.filter);
             self.retry_delay = if self.watcher.is_some() {
                 Duration::from_secs(2)
             } else {
@@ -248,8 +266,18 @@ impl FileMonitor {
             self.retry_at = now + self.retry_delay;
             self.watches_dirty = true;
         }
+        if self.options.native_notifications && (changed || self.scopes_changed) {
+            let filter = NativeFilter::new(
+                &paths,
+                &directories,
+                &self.scopes,
+                &self.pattern_interests,
+                &self.patterns.excluded,
+            );
+            *self.filter.write().unwrap() = filter;
+        }
         if changed || self.watches_dirty || self.scopes_changed || force || now >= self.poll_at {
-            self.update_watches(&paths, &directories);
+            self.update_watches(&paths, &directories, now);
         }
         let mut rescan = force || self.overflow.swap(false, Ordering::AcqRel);
         let (committed, gap) = super::committed::since(&mut self.committed_cursor);
@@ -334,24 +362,35 @@ impl FileMonitor {
                 }
             }
         }
+        if self.watcher.is_none() && self.watches_complete {
+            self.watches_complete = false;
+            self.poll_at = now;
+        }
         if self.pending.len() > 4096 {
             self.pending.clear();
             self.rename_from.clear();
             self.rename_to.clear();
             rescan = true;
         }
+        let native = self.watcher.is_some() && self.watches_complete;
+        let exact_repair = rescan || !native;
         let repair_scopes = rescan || self.scopes_changed || now >= self.scopes_poll_at;
         if repair_scopes {
             self.scopes_poll_at = now
-                + if self.watcher.is_some() {
-                    Duration::from_secs(20)
+                + if native {
+                    Duration::from_secs(60)
                 } else {
                     self.options.poll_interval.max(Duration::from_millis(100))
                 };
         }
         if now >= self.poll_at {
             rescan = true;
-            self.poll_at = now + self.options.poll_interval.max(Duration::from_millis(100));
+            self.poll_at = now
+                + if native {
+                    Duration::from_secs(30)
+                } else {
+                    self.options.poll_interval.max(Duration::from_millis(100))
+                };
         }
         let ready = rescan
             || repair_scopes
@@ -376,10 +415,24 @@ impl FileMonitor {
                 self.relocations.insert(normalized_path(&change.to), anchor);
             }
         }
+        let bulk =
+            (ready && !self.pending.is_empty() && !self.patterns.excluded.is_empty()).then(|| {
+                self.pending
+                    .iter()
+                    .filter(|path| {
+                        !self
+                            .patterns
+                            .excluded
+                            .iter()
+                            .any(|root| path.starts_with(root))
+                    })
+                    .cloned()
+                    .collect::<HashSet<_>>()
+            });
         let scope_observations = if ready {
             super::scopes::observe(
                 &self.scopes,
-                &self.pending,
+                bulk.as_ref().unwrap_or(&self.pending),
                 &self.created,
                 &committed,
                 repair_scopes,
@@ -511,8 +564,15 @@ impl FileMonitor {
         }
         batch.pending_epochs = self.readers.epochs().collect();
         let empty = HashSet::new();
+        if repair_scopes && exact_repair {
+            self.patterns.verify_next();
+        }
         batch.patterns = self.patterns.advance(
-            if ready { &self.pending } else { &empty },
+            if ready {
+                bulk.as_ref().unwrap_or(&self.pending)
+            } else {
+                &empty
+            },
             repair_scopes,
             force,
         );
@@ -579,6 +639,7 @@ impl FileMonitor {
         &mut self,
         paths: &HashSet<PathBuf>,
         directories: &HashSet<DirectoryInterest>,
+        now: Instant,
     ) {
         let mut wanted: HashMap<_, _> = paths
             .iter()
@@ -624,10 +685,20 @@ impl FileMonitor {
                 false
             }
         });
+        let complete = self.watches_complete;
+        self.watches_complete = true;
         for (path, mode) in wanted {
-            if !self.watched.contains_key(&path) && watcher.watch(&path, mode).is_ok() {
-                self.watched.insert(path, mode);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.watched.entry(path) {
+                if watcher.watch(slot.key(), mode).is_ok() {
+                    slot.insert(mode);
+                } else {
+                    self.watches_complete = false;
+                }
             }
+        }
+        if complete != self.watches_complete {
+            self.scopes_changed = true;
+            self.poll_at = now;
         }
     }
 }
@@ -636,12 +707,20 @@ impl FileMonitor {
 fn native_watcher(
     sender: &SyncSender<notify::Result<Event>>,
     overflow: &Arc<AtomicBool>,
+    filter: &Arc<RwLock<NativeFilter>>,
 ) -> Option<RecommendedWatcher> {
     let sender = sender.clone();
     let overflow = overflow.clone();
+    let filter = filter.clone();
     RecommendedWatcher::new(
         move |event: notify::Result<Event>| {
             if matches!(&event, Ok(event) if matches!(event.kind, EventKind::Access(_))) {
+                return;
+            }
+            if let Ok(event) = &event
+                && let Ok(current) = filter.try_read()
+                && !current.accepts(event)
+            {
                 return;
             }
             if sender.try_send(event).is_err() {

@@ -164,12 +164,11 @@ fn query(
         tool,
         project: source.project.clone(),
         executable: executable.path().to_owned(),
-        args: vec![files::STATUS_ARGUMENT.into()],
+        args: Vec::new(),
         closed: source.closed,
         timeout: Duration::from_secs(10),
     };
-    let output =
-        tools::execute_input_bounded(run, Some(serde_json::to_string(&path)?), 8 * 1024 * 1024)?;
+    let output = tools::execute_status(run, serde_json::to_string(&path)?)?;
     ensure!(
         output["code"] == 0 && output["truncated"] == false,
         "Incomplete file status"

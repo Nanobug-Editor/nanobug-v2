@@ -1,6 +1,6 @@
 //! Incremental repair snapshots only for file patterns explicitly registered by a consumer.
 
-use super::{DiskVersion, FileObservation, ScopeChange, ScopeChangeKind};
+use super::{DiskVersion, ScopeChange, ScopeChangeKind};
 use crate::display_path;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -9,6 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod cache;
+use cache::{Cached, Stamp};
 mod rules;
 use rules::{ProjectRules, Rules};
 
@@ -42,17 +44,20 @@ struct Scan {
     visited: usize,
     failed: Option<String>,
     replay: bool,
+    verify: bool,
     missing: Option<VecDeque<PathBuf>>,
 }
 
 struct Entry {
-    matcher: globset::GlobMatcher,
+    // The first registration is the map key. Peers share traversal, reads and versions.
+    members: Vec<(PatternInterest, globset::GlobMatcher)>,
     rules: Arc<Rules>,
-    versions: HashMap<PathBuf, DiskVersion>,
+    versions: HashMap<PathBuf, Cached>,
     scan: Option<Scan>,
     /// Initial baseline is silent; hints received during it are checked again afterwards.
     initialized: bool,
     again: bool,
+    verify: bool,
     replay: bool,
 }
 
@@ -61,6 +66,8 @@ pub(super) struct Patterns {
     entries: HashMap<PatternInterest, Entry>,
     projects: HashMap<PathBuf, ProjectRules>,
     cursor: usize,
+    pub(super) excluded: Vec<PathBuf>,
+    stats: super::stats::ScanStats,
 }
 
 impl PatternInterest {
@@ -82,6 +89,10 @@ impl PatternInterest {
         self
     }
 
+    pub(super) fn config_path(&self) -> PathBuf {
+        self.project_root.join(rules::CONFIG_PATH)
+    }
+
     pub fn matcher(&self) -> Result<globset::GlobMatcher, String> {
         if self.glob.len() > 4096 {
             return Err("File watch pattern is too long".into());
@@ -96,39 +107,72 @@ impl PatternInterest {
 }
 
 impl Patterns {
+    pub(super) fn with_exclusions(excluded: Vec<PathBuf>) -> Self {
+        Self {
+            excluded,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.entries
             .values()
             .any(|entry| entry.again || entry.scan.is_some())
     }
     pub(super) fn set(&mut self, wanted: &[PatternInterest]) {
-        self.entries.retain(|key, _| wanted.contains(key));
         self.projects
             .retain(|root, _| wanted.iter().any(|key| key.project_root == *root));
+        let mut groups = HashMap::new();
         for key in wanted {
-            if self.entries.contains_key(key) {
+            let group = (&key.project_root, &key.base, &key.exclude_dirs);
+            groups.entry(group).or_insert_with(Vec::new).push(key);
+        }
+        let mut old = std::mem::take(&mut self.entries);
+        for group in groups.into_values() {
+            let key = group[0];
+            if let Some(entry) = old.remove(key)
+                && entry
+                    .members
+                    .iter()
+                    .map(|(k, _)| k)
+                    .eq(group.iter().copied())
+            {
+                self.entries.insert(key.clone(), entry);
                 continue;
             }
-            if let Ok(matcher) = key.matcher() {
-                let rules = self
-                    .projects
-                    .entry(key.project_root.clone())
-                    .or_default()
-                    .rules
-                    .clone();
-                self.entries.insert(
-                    key.clone(),
-                    Entry {
-                        matcher,
-                        rules,
-                        versions: HashMap::new(),
-                        scan: None,
-                        initialized: false,
-                        again: true,
-                        replay: false,
-                    },
-                );
+            let members: Vec<_> = group
+                .into_iter()
+                .filter_map(|k| k.matcher().ok().map(|m| (k.clone(), m)))
+                .collect();
+            if members.is_empty() {
+                continue;
             }
+            let rules = self
+                .projects
+                .entry(key.project_root.clone())
+                .or_default()
+                .rules
+                .clone();
+            self.entries.insert(
+                key.clone(),
+                Entry {
+                    members,
+                    rules,
+                    versions: HashMap::new(),
+                    scan: None,
+                    initialized: false,
+                    again: true,
+                    replay: false,
+                    verify: false,
+                },
+            );
+        }
+    }
+
+    /// A lost native event or fallback polling requires exact reads, even for equal timestamps.
+    pub(super) fn verify_next(&mut self) {
+        for entry in self.entries.values_mut() {
+            entry.verify = true;
         }
     }
 
@@ -168,34 +212,59 @@ impl Patterns {
             let before_seen = entry.scan.as_ref().map_or(0, |scan| scan.seen.len());
             let mut changes = Vec::new();
             entry.replay |= force;
-            if repair
-                || hints.iter().any(|path| {
-                    key.base.starts_with(path)
-                        || path.starts_with(&key.base)
-                            && path.strip_prefix(&key.project_root).is_ok_and(|relative| {
-                                entry.rules.descends(relative, &key.exclude_dirs)
-                            })
-                })
-            {
-                entry.again = true;
-            }
-            // Hinted files are checked before bulk repair, including edits during initial scan.
-            let hinted: Vec<_> = hints
-                .iter()
-                .filter(|path| {
-                    path.strip_prefix(&key.base)
-                        .is_ok_and(|relative| entry.matcher.is_match(relative))
-                        && path.strip_prefix(&key.project_root).is_ok_and(|relative| {
-                            entry.rules.allows(relative, false, &key.exclude_dirs)
-                        })
-                })
-                .take(256)
-                .cloned()
-                .collect();
-            for path in &hinted {
-                if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) {
+            entry.again |= repair || force;
+            let mut hinted = Vec::new();
+            for path in hints {
+                if self.excluded.iter().any(|root| path.starts_with(root)) {
                     continue;
                 }
+                if key.base.starts_with(path) {
+                    entry.again = true;
+                    continue;
+                }
+                let (Ok(name), Ok(relative)) = (
+                    path.strip_prefix(&key.base),
+                    path.strip_prefix(&key.project_root),
+                ) else {
+                    continue;
+                };
+                if !entry.rules.descends(relative, &key.exclude_dirs)
+                    && !entry.rules.allows(relative, false, &key.exclude_dirs)
+                {
+                    continue;
+                }
+                let metadata = std::fs::symlink_metadata(path);
+                match &metadata {
+                    Ok(meta) if meta.is_dir() => {
+                        entry.again |= entry.rules.descends(relative, &key.exclude_dirs);
+                        continue;
+                    }
+                    Err(_)
+                        if entry
+                            .versions
+                            .keys()
+                            .any(|p| p != path && p.starts_with(path)) =>
+                    {
+                        entry.again = true;
+                        continue;
+                    }
+                    _ => {}
+                }
+                if entry
+                    .members
+                    .iter()
+                    .any(|(_, matcher)| matcher.is_match(name))
+                    && entry.rules.allows(relative, false, &key.exclude_dirs)
+                {
+                    if hinted.len() >= 256 {
+                        entry.again = true;
+                        entry.verify = true;
+                        break;
+                    }
+                    hinted.push((path, metadata.as_ref().ok().and_then(Stamp::new)));
+                }
+            }
+            for (path, stamp) in hinted {
                 // A registration may name an ordinary path; native hints must not turn a link
                 // created there into permission to read outside the registered project.
                 if path.exists() && super::identity::FileIdentity::at(path).is_none() {
@@ -204,30 +273,34 @@ impl Patterns {
                 if cancelled() {
                     return Vec::new();
                 }
-                if total_versions - before_versions + entry.versions.len() >= 32_768 {
+                if !entry.versions.contains_key(path)
+                    && total_versions - before_versions + entry.versions.len() >= 32_768
+                {
                     entry.again = true;
                     break;
                 }
-                if let Ok(snapshot) =
-                    FileObservation::read_cancellable(path.clone(), 0, cancelled).result
-                {
-                    update(
+                match self.stats.read(path, cancelled) {
+                    Ok(snapshot) => update(
                         entry,
                         path.clone(),
                         snapshot.version,
+                        stamp,
                         &mut changes,
                         true,
                         true,
-                    );
+                    ),
+                    Err(_) => entry.again = true,
                 }
             }
             if entry.scan.is_none() && entry.again {
                 entry.again = false;
+                self.stats.scans += 1;
                 entry.scan = Some(Scan {
-                    pending: if key
-                        .base
-                        .strip_prefix(&key.project_root)
-                        .is_ok_and(|relative| entry.rules.descends(relative, &key.exclude_dirs))
+                    pending: if !self.excluded.iter().any(|root| key.base.starts_with(root))
+                        && key
+                            .base
+                            .strip_prefix(&key.project_root)
+                            .is_ok_and(|relative| entry.rules.descends(relative, &key.exclude_dirs))
                     {
                         VecDeque::from([key.base.clone()])
                     } else {
@@ -237,6 +310,7 @@ impl Patterns {
                     seen: HashSet::new(),
                     visited: 0,
                     failed: None,
+                    verify: std::mem::take(&mut entry.verify),
                     replay: std::mem::take(&mut entry.replay),
                     missing: None,
                 });
@@ -268,11 +342,12 @@ impl Patterns {
                             break;
                         };
                         let replay = scan.replay;
-                        match FileObservation::read_cancellable(path.clone(), 0, cancelled).result {
+                        match self.stats.read(&path, cancelled) {
                             Ok(snapshot) => update(
                                 entry,
                                 path,
                                 snapshot.version,
+                                None,
                                 &mut changes,
                                 entry.initialized,
                                 replay,
@@ -290,6 +365,7 @@ impl Patterns {
                         ));
                         continue;
                     }
+                    self.stats.directories += 1;
                     match std::fs::read_dir(&path) {
                         Ok(reading) => scan.reading = Some(reading),
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -327,6 +403,9 @@ impl Patterns {
                     break;
                 }
                 let path = crate::normalized_path(&item.path());
+                if self.excluded.iter().any(|root| path.starts_with(root)) {
+                    continue;
+                }
                 let Ok(relative) = path.strip_prefix(&key.project_root) else {
                     continue;
                 };
@@ -337,6 +416,13 @@ impl Patterns {
                 } else {
                     !entry.rules.allows(relative, false, &key.exclude_dirs)
                 } {
+                    continue;
+                }
+                if !is_directory
+                    && !path
+                        .strip_prefix(&key.base)
+                        .is_ok_and(|name| entry.members.iter().any(|(_, m)| m.is_match(name)))
+                {
                     continue;
                 }
                 let meta = match item.metadata() {
@@ -360,20 +446,29 @@ impl Patterns {
                     scan.pending.push_back(path);
                     continue;
                 }
-                if !path
-                    .strip_prefix(&key.base)
-                    .is_ok_and(|relative| entry.matcher.is_match(relative))
-                {
+                if !meta.is_file() {
                     continue;
                 }
                 scan.seen.insert(path.clone());
-                match FileObservation::read_cancellable(path.clone(), 0, cancelled).result {
+                let stamp = Stamp::new(&meta);
+                if !scan.replay
+                    && !scan.verify
+                    && entry
+                        .versions
+                        .get(&path)
+                        .is_some_and(|cached| cached.fresh(stamp))
+                {
+                    self.stats.hits += 1;
+                    continue;
+                }
+                match self.stats.read(&path, cancelled) {
                     Ok(snapshot) => {
                         let replay = entry.scan.as_ref().unwrap().replay;
                         update(
                             entry,
                             path,
                             snapshot.version,
+                            stamp,
                             &mut changes,
                             entry.initialized || replay,
                             replay,
@@ -391,11 +486,25 @@ impl Patterns {
                 }
             }
             if !changes.is_empty() || error.is_some() {
-                result.push(PatternObservation {
-                    interest: key.clone(),
-                    changes,
-                    error,
-                });
+                for (interest, matcher) in &entry.members {
+                    let matching: Vec<_> = changes
+                        .iter()
+                        .filter(|change| {
+                            change
+                                .path
+                                .strip_prefix(&interest.base)
+                                .is_ok_and(|name| matcher.is_match(name))
+                        })
+                        .cloned()
+                        .collect();
+                    if !matching.is_empty() || error.is_some() {
+                        result.push(PatternObservation {
+                            interest: interest.clone(),
+                            changes: matching,
+                            error: error.clone(),
+                        });
+                    }
+                }
             }
             total_versions = total_versions - before_versions + entry.versions.len();
             total_directories = total_directories - before_directories
@@ -406,6 +515,7 @@ impl Patterns {
         if !keys.is_empty() {
             self.cursor = (self.cursor + 1) % keys.len();
         }
+        self.stats.report_if_due(false);
         result
     }
 
@@ -451,6 +561,7 @@ fn update(
     entry: &mut Entry,
     path: PathBuf,
     version: DiskVersion,
+    stamp: Option<Stamp>,
     changes: &mut Vec<ScopeChange>,
     publish: bool,
     replay: bool,
@@ -458,7 +569,7 @@ fn update(
     let previous = entry
         .versions
         .get(&path)
-        .copied()
+        .map(|cached| cached.version)
         .unwrap_or(DiskVersion::Missing);
     if publish && (previous != version || replay) {
         let kind = if version == DiskVersion::Missing {
@@ -473,5 +584,16 @@ fn update(
             kind,
         });
     }
-    entry.versions.insert(path, version);
+    if version == DiskVersion::Missing {
+        entry.versions.remove(&path);
+    } else {
+        entry.versions.insert(
+            path,
+            Cached {
+                version,
+                stamp,
+                verified: Instant::now(),
+            },
+        );
+    }
 }
