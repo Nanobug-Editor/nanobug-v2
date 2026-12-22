@@ -1,4 +1,5 @@
 [package]
+license-file = "../../LICENSE"
 name = "nanobug-probe-worker"
 version = "0.0.0"
 edition = "2024"
