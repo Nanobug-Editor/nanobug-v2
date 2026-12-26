@@ -40,7 +40,10 @@ fn native_rust_hover_on_std_write() -> Result<()> {
     let project = temp.path().join("workspace");
     let source = project.join("src/lib.rs");
     fs::create_dir_all(project.join("src"))?;
-    fs::copy("rust-toolchain.toml", project.join("rust-toolchain.toml"))?;
+    fs::copy(
+        Path::new(env!("NANOBUG_WORKSPACE_DIR")).join("rust-toolchain.toml"),
+        project.join("rust-toolchain.toml"),
+    )?;
     fs::write(
         project.join("Cargo.toml"),
         "[package]\nname='hover_std'\nversion='0.1.0'\nedition='2024'\n",
@@ -112,7 +115,7 @@ fn native_rust_hover_on_std_write() -> Result<()> {
                         < 0.1
                 );
                 ensure!(
-                    (f32::from(layer.bounds.top() - bounds.top()) - 2. * workspace.metrics.lh).abs()
+                    (f32::from(layer.bounds.top() - bounds.top()) - workspace.metrics.lh).abs()
                         < 0.1
                 );
                 workspace

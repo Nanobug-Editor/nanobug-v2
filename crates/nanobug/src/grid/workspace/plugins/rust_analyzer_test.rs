@@ -2317,10 +2317,16 @@ fn native_rust_analyzer_completes_diagnoses_and_navigates_unsaved_rust() -> Resu
                 let end = result_start + "Result".len();
                 ensure!(vim.doc.cursor == end);
 
+                // Rust expands Tab to the next tab stop when no completion menu is open.
+                let tabstop = vim.doc.tabstop();
+                let padding = tabstop - vim.doc.location(end).1 % tabstop;
                 keys(workspace, &["tab", "enter"], native, cx);
                 let vim = &mut workspace.projects.active_mut().editor.buffer_mut().vim;
-                ensure!(vim.doc.text[end..].starts_with("\t\n<(), ()>"));
-                vim.doc.replace(end..end + 2, "", true);
+                let after = end + padding + 1;
+                ensure!(vim.doc.cursor == after);
+                ensure!(vim.doc.text[end..after] == format!("{}\n", " ".repeat(padding)));
+                ensure!(vim.doc.text[after..].starts_with("<(), ()>"));
+                vim.doc.replace(end..after, "", true);
                 vim.set_cursor(result_start + "Res".len());
                 keys(workspace, &["ctrl-x", "ctrl-o"], native, cx);
                 Ok(())
