@@ -25,8 +25,19 @@ fn native_git_cached_project_navigation_remains_operable() -> Result<()> {
             let position = step(app, window, |workspace, native, cx| {
                 let panel = workspace.plugins.surface.native().context("cached Git panel")?;
                 let area = panel.pane_area(section).context("cached reference pane")?;
-                let row = usize::from(section == "remote");
-                let position = workspace.metrics.at(area.x as f32 + 5.5, area.y as f32 + row as f32 + 1.5);
+                // Real remotes may have multiple nested folders before their first branch.
+                let (_, scroll, _) = panel.list_navigation(section).context("reference scroll")?;
+                let row = panel.frame().panes.iter().find_map(|pane| {
+                    let Content::List { rows, .. } = &pane.content else { return None; };
+                    if pane.id != section { return None; }
+                    rows.iter().enumerate().find_map(|(index, row)| {
+                        let y = index as f32 - scroll;
+                        (y >= 0. && y < area.h.saturating_sub(2) as f32
+                            && row.expanded.is_none() && !row.disabled && row.id.starts_with("refs/"))
+                            .then_some(y)
+                    })
+                }).context("visible branch in cached reference tree")?;
+                let position = workspace.metrics.at(area.x as f32 + 5.5, area.y as f32 + row + 1.5);
                 workspace.mouse_down(&MouseDownEvent { button: MouseButton::Left, position,
                     click_count: 1, ..Default::default() }, native, cx);
                 Ok(position)
@@ -864,14 +875,37 @@ fn native_git_history_compares_unsaved_file_without_saving() -> Result<()> {
             panel.frame().panes.iter().any(|pane|pane.id=="new"&&matches!(&pane.content,Content::Text{document} if document.binding.is_some()&&!document.read_only))&&
             panel.frame().panes.iter().any(|pane|pane.id=="old"&&matches!(&pane.content,Content::Text{document} if document.read_only&&panel.pane_text(&pane.id).unwrap_or("")=="first version\n"))))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
-        until(app,window,"unsaved shared text",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.focus()=="new"&&panel.editor().is_some_and(|editor|editor.vim().doc.text.contains("unsaved prefix"))))).await?;
+        // A shared buffer can update before the guest acknowledges its focus change.
+        // Each return must start at the destination of the preceding action.
+        let settled = |workspace: &Workspace, focus: &str| {
+            workspace.plugins.view.runtime_status.get(&fixture.namespace)
+                .is_some_and(|status| status.pending == 0)
+                && workspace.plugins.surface.native().is_some_and(|panel| {
+                    panel.focus() == focus && panel.frame().focus.as_deref() == Some(focus)
+                })
+        };
+        let draft = step(app, window, |workspace, _, _| {
+            Ok(workspace.projects.active().editor.vim().doc.text.clone())
+        })?;
+        ensure!(draft.contains("unsaved prefix"));
+        let draft_visible = |workspace: &Workspace| {
+            settled(workspace, "new")
+                && workspace.projects.active().editor.vim().doc.text == draft
+                && workspace.plugins.surface.native().and_then(|panel| panel.editor())
+                    .is_some_and(|editor| editor.vim().doc.text == draft
+                        && editor.vim().mode == nanobug::vim::Mode::Normal
+                        && !editor.vim().awaiting_key())
+        };
+        until(app, window, "unsaved shared text", |workspace| Ok(draft_visible(workspace))).await?;
         step(app,window,|workspace,native,cx|{native_key(workspace,"i",native,cx)?;workspace.replace_text_in_range(None,"comparison edit",native,cx);native_key(workspace,"escape",native,cx)})?;
         until(app,window,"shared edit propagated",|workspace|Ok(workspace.projects.active().editor.vim().doc.text.contains("comparison edit"))).await?;
         step(app,window,|workspace,native,cx|native_key(workspace,"u",native,cx))?;
-        until(app,window,"shared undo preserves original dirty draft",|workspace|Ok(!workspace.projects.active().editor.vim().doc.text.contains("comparison edit")&&workspace.projects.active().editor.vim().doc.text.contains("unsaved prefix"))).await?;
-        for focus in ["local-files","history"]{
-            step(app,window,|workspace,native,cx|native_key(workspace,"escape",native,cx))?;
-            until(app,window,"return from local compare",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.focus()==focus))).await?;
+        until(app, window, "shared undo preserves original dirty draft", |workspace| {
+            Ok(draft_visible(workspace))
+        }).await?;
+        for focus in ["local-files", "history"] {
+            step(app, window, |workspace, native, cx| native_key(workspace, "escape", native, cx))?;
+            until(app, window, focus, |workspace| Ok(settled(workspace, focus))).await?;
         }
         ensure!(fs::read_to_string(fixture.project.join("first.txt"))?=="first version\n");
         ensure!(git(&fixture.project,&["rev-parse","HEAD"])?==fixture.ordinary);Ok(())

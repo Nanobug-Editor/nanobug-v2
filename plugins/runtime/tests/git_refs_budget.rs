@@ -32,7 +32,9 @@ struct Worker {
 impl Worker {
     /// Start the built WASM runtime and consume its version handshake.
     fn start() -> Result<Self> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_nanobug-plugin-runtime"));
+        let runtime = std::env::var_os("NANOBUG_TEST_RUNTIME")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_nanobug-plugin-runtime").into());
+        let mut command = Command::new(runtime);
         command
             .arg("wasm")
             .stdin(Stdio::piped())

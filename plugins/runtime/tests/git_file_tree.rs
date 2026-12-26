@@ -30,7 +30,9 @@ struct Worker {
 impl Worker {
     /// Start the built WASM runtime and consume its version handshake.
     fn start() -> Result<Self> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_nanobug-plugin-runtime"));
+        let runtime = std::env::var_os("NANOBUG_TEST_RUNTIME")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_nanobug-plugin-runtime").into());
+        let mut command = Command::new(runtime);
         command
             .arg("wasm")
             .stdin(Stdio::piped())
@@ -266,7 +268,10 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
             .as_ref()
             .context("file row lost native Explorer metadata")?;
         ensure!(
-            file.decoration == "M" && row.checked.is_none() && !row.current,
+            file.decoration.is_empty()
+                && row.file_status == Some(nanobug_plugin_sdk::panel::FileStatus::Modified)
+                && row.checked.is_none()
+                && !row.current,
             "status and persistent selection must remain independent of filenames"
         );
         published.insert(file.path.as_str());
@@ -399,7 +404,7 @@ fn real_git_deleted_file_in_large_commit_keeps_ui_responsive() -> Result<()> {
         3,
         response(
             history.services[0].token,
-            json!({"kind":"history","commits":[commit],"more":false}),
+            initial_history(&commit),
         ),
     )?;
     let detail = call(
@@ -496,49 +501,82 @@ fn real_git_deleted_file_in_large_commit_keeps_ui_responsive() -> Result<()> {
 #[test]
 #[ignore = "requires NANOBUG_GIT_PLUGIN_ZIP and NANOBUG_GIT_DIFF_REPLY"]
 fn real_git_diff_keeps_complete_content_and_responsive_ui() -> Result<()> {
-    replay_real_diff(false)
+    replay_real_diff(None)
 }
 
 /// Selecting 49,999 inserted lines must remain an ordinary 6M-fuel action and a bounded helper request.
 #[test]
 #[ignore = "requires NANOBUG_GIT_PLUGIN_ZIP and a 50k-insertion NANOBUG_GIT_DIFF_REPLY"]
 fn real_git_large_selection_fits_interactive_fuel_and_control_transport() -> Result<()> {
-    replay_real_diff(true)
+    replay_real_diff(Some(49_999..50_000))?;
+    replay_real_diff(Some(20_000..30_000))
 }
 
-/// Exercise either ordinary diff navigation or the same flow with a near-complete line selection.
-fn replay_real_diff(select_large: bool) -> Result<()> {
-    let archive = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("Git package")?;
-    let reply_path =
-        std::env::var_os("NANOBUG_GIT_DIFF_REPLY").context("captured helper response")?;
-    let response = std::fs::read_to_string(reply_path)?;
-    let value: serde_json::Value = serde_json::from_str(&response)?;
-    let diff = &value["result"]["Ok"]["diff"];
-    let path = diff["path"].as_str().context("diff path")?;
-    // Worktree captures use the same diff display; only history navigation needs a synthetic OID.
-    let oid = diff["source"]["commit"]
-        .as_str()
-        .unwrap_or("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    let commit = json!({"oid":oid,"subject":"large diff","message":"large diff", "author":"Test",
-        "time":"2026-12-02 00:00:00", "references":"", "parents":[]});
-    let temp = tempfile::tempdir()?;
-    let wasm = temp.path().join("git.wasm");
-    extract_guest(Path::new(&archive), &wasm)?;
-    let mut worker = Worker::start()?;
-    worker.result(
-        1,
-        Request::Open {
-            compatibility: None,
-            id: 1,
-            instance: instance(),
-            wasm,
-            interactive: true,
-            input: Box::new(input(PluginEvent::Command {
-                id: "open".into(),
-                argument: json!(null),
-            })),
+/// First-page replies carry authoritative order separately from new summaries.
+fn initial_history(commit: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "kind":"history_delta",
+        "entries":[{"oid":commit["oid"],"parents":commit["parents"],"references":commit["references"]}],
+        "commits":[commit],"more":false
+    })
+}
+
+/// A working diff has no commit identity. Feed it through the automatic preview
+/// for the selected index or worktree row, just as the installed helper does.
+fn open_working_diff(
+    worker: &mut Worker,
+    opened: &Output,
+    diff: &serde_json::Value,
+    row: &str,
+) -> Result<Output> {
+    let snapshot = json!({
+        "root":"C:/fixture", "head":"a".repeat(40), "branch":"main", "references":[],
+        "files":[{"path":diff["path"],"source":diff["source"],"version":diff["version"],"status":"M"}],
+        "remotes":[], "upstream":null, "merge":null,
+    });
+    let response = |token, reply| PluginEvent::ServiceResult {
+        result: ServiceResult {
+            token,
+            value: Ok(json!({"code":0,"truncated":false,"stderr":"",
+                "stdout":json!({"result":{"Ok":reply}}).to_string()})),
+        },
+    };
+    let token = opened.services.first().context("initial snapshot")?.token;
+    worker.call(
+        2,
+        response(token, json!({"kind":"snapshot","snapshot":snapshot})),
+    )?;
+    let work = worker.call(
+        3,
+        PluginEvent::Ui {
+            action: "section".into(),
+            argument: json!({"section":"commit"}),
         },
     )?;
+    let token = work.services.first().context("working preview")?.token;
+    let active = worker.call(
+        4,
+        PluginEvent::Ui {
+            action: "open-working-file".into(),
+            argument: json!({"pane":"work-files","id":row}),
+        },
+    )?;
+    ensure!(panel(&active)?.focus.as_deref() == Some("new"));
+    worker.call(5, response(token, json!({
+        "kind":"work_preview", "snapshot":snapshot, "diff":diff, "diff_error":null, "message":""
+    })))
+}
+
+/// Open a captured historical diff from its actual commit in the file list.
+fn open_history_diff(
+    worker: &mut Worker,
+    diff: &serde_json::Value,
+    path: &str,
+    response: String,
+) -> Result<Output> {
+    let oid = diff["source"]["commit"].as_str().context("history commit")?;
+    let commit = json!({"oid":oid,"subject":"large diff","message":"large diff", "author":"Test",
+        "time":"2026-12-02 00:00:00", "references":"", "parents":[]});
     let history = worker.call(
         2,
         PluginEvent::Ui {
@@ -548,7 +586,7 @@ fn replay_real_diff(select_large: bool) -> Result<()> {
     )?;
     worker.call(3, PluginEvent::ServiceResult { result: ServiceResult {
         token: history.services[0].token, value: Ok(json!({"code":0, "truncated":false,"stderr":"",
-            "stdout":json!({"result":{"Ok":{"kind":"history", "commits":[commit], "more":false}}}).to_string()})) } })?;
+            "stdout":json!({"result":{"Ok":initial_history(&commit)}}).to_string()})) } })?;
     let detail = worker.call(
         4,
         PluginEvent::Ui {
@@ -574,8 +612,7 @@ fn replay_real_diff(select_large: bool) -> Result<()> {
             argument: json!({"pane":"files", "id":path}),
         },
     )?;
-    let started = std::time::Instant::now();
-    let shown = worker.call(
+    worker.call(
         7,
         PluginEvent::ServiceResult {
             result: ServiceResult {
@@ -584,10 +621,54 @@ fn replay_real_diff(select_large: bool) -> Result<()> {
             "stderr":"","stdout":response})),
             },
         },
+    )
+}
+
+/// An optional omitted range describes the hole in an otherwise complete selection.
+fn replay_real_diff(omitted: Option<std::ops::Range<usize>>) -> Result<()> {
+    let archive = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("Git package")?;
+    let reply_path =
+        std::env::var_os("NANOBUG_GIT_DIFF_REPLY").context("captured helper response")?;
+    let response = std::fs::read_to_string(reply_path)?;
+    let response_size = response.len();
+    let value: serde_json::Value = serde_json::from_str(&response)?;
+    let diff = &value["result"]["Ok"]["diff"];
+    let path = diff["path"].as_str().context("diff path")?;
+    let source = diff["source"]["kind"].as_str().context("diff source")?;
+    let working = matches!(source, "unstaged" | "staged");
+    ensure!(omitted.is_none() || working, "line selection requires a working diff");
+    let (pane, row) = if working {
+        ("work-files", format!("{source}:{path}"))
+    } else {
+        ("files", path.to_owned())
+    };
+    let temp = tempfile::tempdir()?;
+    let wasm = temp.path().join("git.wasm");
+    extract_guest(Path::new(&archive), &wasm)?;
+    let mut worker = Worker::start()?;
+    let opened = worker.result(
+        1,
+        Request::Open {
+            compatibility: None,
+            id: 1,
+            instance: instance(),
+            wasm,
+            interactive: true,
+            input: Box::new(input(PluginEvent::Command {
+                id: "open".into(),
+                argument: json!(null),
+            })),
+        },
     )?;
+    let started = std::time::Instant::now();
+    let shown = if working {
+        open_working_diff(&mut worker, &opened, diff, &row)?
+    } else {
+        open_history_diff(&mut worker, diff, path, response)?
+    };
     eprintln!(
         "real diff: {} bytes, {:?}",
-        response.len(),
+        response_size,
         started.elapsed()
     );
     for (pane, side) in [("new", "new"), ("old", "old")] {
@@ -668,7 +749,7 @@ fn replay_real_diff(select_large: bool) -> Result<()> {
         9,
         PluginEvent::Ui {
             action: "select".into(),
-            argument: json!({"pane":"files", "id":path}),
+            argument: json!({"pane":pane, "id":row}),
         },
     )?;
     ensure_retained_diff(panel(&selected)?, panel(&shown)?)?;
@@ -684,30 +765,39 @@ fn replay_real_diff(select_large: bool) -> Result<()> {
         "large diff menu did not close"
     );
     ensure_retained_diff(panel(&closed)?, panel(&shown)?)?;
-    if select_large {
+    if let Some(omitted) = omitted {
         ensure!(
             diff["changes"]
                 .as_array()
                 .is_some_and(|changes| changes.len() == 50_000),
             "selection fixture must contain 50,000 independently selectable insertions"
         );
-        let added = worker.call(
-            12,
-            PluginEvent::Ui {
-                action: "add-lines".into(),
-                argument: json!({"pane":"new", "lines":[0, 49_999]}),
-            },
-        )?;
-        ensure_retained_diff(panel(&added)?, panel(&shown)?)?;
+        // Exercise edits to an existing large selection as well as the first mark.
+        for (id, action, start, end) in [
+            (11, "add-lines", 0, 49_999),
+            (12, "remove-lines", 20_000, 49_999),
+            (13, "add-lines", 20_000, 50_000),
+            (14, "remove-lines", omitted.start, omitted.end),
+        ] {
+            let changed = worker.call(
+                id,
+                PluginEvent::Ui {
+                    action: action.into(),
+                    argument: json!({"pane":"new", "lines":[start, end]}),
+                },
+            )?;
+            ensure_retained_diff(panel(&changed)?, panel(&shown)?)?;
+        }
         let mut committing = input(PluginEvent::Ui {
             action: "commit".into(),
             argument: json!({}),
         });
-        committing.draft = "all but the last line".into();
+        let message = format!("omit lines {}..{}", omitted.start, omitted.end);
+        committing.draft = message.clone();
         let requested = worker.result(
-            13,
+            15,
             Request::Call {
-                id: 13,
+                id: 15,
                 instance: instance(),
                 input: Box::new(committing),
                 interactive: true,
@@ -725,27 +815,42 @@ fn replay_real_diff(select_large: bool) -> Result<()> {
             "large selection exceeded the helper input limit"
         );
         let request: serde_json::Value = serde_json::from_str(stdin)?;
+        let operation = &request["operation"];
+        ensure!(operation["kind"] == "commit" && operation["message"] == message);
+        let selections = operation["selections"].as_array().context("selections")?;
         ensure!(
-            request["operation"]["selections"][0]["changes"].as_str()
-                == Some(format!("b:{}7", "f".repeat(12_499)).as_str()),
-            "large line selection lost or added changes"
+            selections.len() == 1
+                && selections[0]["path"] == path
+                && selections[0]["source"] == diff["source"]
+                && selections[0]["version"] == diff["version"],
+            "selection no longer identifies the displayed file version"
         );
-        eprintln!("49,999 selected lines: helper input {} bytes", stdin.len());
+        let changes = selections[0]["changes"].as_str().context("compact selection")?;
+        let expected = if omitted.end == 50_000 {
+            format!("r:0-{}", omitted.start)
+        } else {
+            format!("r:0-{},{}-50000", omitted.start, omitted.end)
+        };
+        ensure!(
+            changes == expected,
+            "selection must omit exactly {omitted:?}"
+        );
+        eprintln!("{} selected lines: helper input {} bytes", 50_000 - omitted.len(), stdin.len());
     }
-    let escaped = worker.call(
-        11,
-        PluginEvent::Ui {
-            action: "escape".into(),
-            argument: json!({}),
-        },
-    )?;
-    ensure!(
-        panel(&escaped)?
-            .panes
-            .iter()
-            .any(|pane| pane.id == "history"),
-        "Escape did not return to history"
-    );
+    let target = if working { "commit" } else { "history" };
+    for (id, focus, expected) in [(16, "new", pane), (17, pane, target)] {
+        let escaped = worker.call(
+            id,
+            PluginEvent::Ui {
+                action: "escape".into(),
+                argument: json!({"focus":focus}),
+            },
+        )?;
+        ensure!(
+            panel(&escaped)?.focus.as_deref() == Some(expected),
+            "Escape from {focus} did not focus {expected}"
+        );
+    }
     Ok(())
 }
 

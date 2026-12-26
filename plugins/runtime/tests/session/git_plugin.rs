@@ -189,16 +189,29 @@ fn installed_git_plugin_commits_selection_and_clears_only_successful_draft() {
         reply: None, timeout: Duration::from_secs(2),
     }).unwrap();
     activate("commit-files");
+    // The list can precede the automatic preview. Send the toggle against the
+    // displayed preview revision, after the draft has also reached the host.
     panel(&session, &key, |panel| panel.activity_command.as_deref() == Some("commit-files")
         && panel.focus.as_deref() == Some("work-files")
+        && panel.panes.iter().any(|pane| pane.id == "new" && matches!(&pane.content,
+            Content::Text { document } if document.text == "changed\n"))
         && panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
             Content::List { rows, .. } if rows.iter().any(|row| row.id == "unstaged:chosen.txt"))));
     session.send(Action::SetDraft(key.clone(), "只提交所选文件".into())).unwrap();
-    let view = panel(&session, &key, |panel| panel.panes.iter().any(|pane| pane.id == "commit-buttons"));
+    let view = wait(&session, |view| view.surfaces.get(&key).is_some_and(|surface|
+        surface.draft == "只提交所选文件" && surface.frame.panel.as_ref().is_some_and(|panel|
+            panel.panes.iter().any(|pane| pane.id == "commit-buttons"))));
     let native = view.surfaces[&key].frame.panel.as_ref().unwrap();
     assert!(native.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && item.disabled))));
     action(&session, &key, "work-files", "check-file", json!({"id":"unstaged:chosen.txt"}));
-    panel(&session, &key, |panel| panel.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items } if items.iter().any(|item| item.action == "commit" && !item.disabled))));
+    panel(&session, &key, |panel| {
+        panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
+            Content::List { rows, .. } if rows.iter().enumerate().any(|(index, row)|
+                row.id == "unstaged:chosen.txt" && panel.row(&pane.id, index, row).checkbox
+                    == Some(nanobug_plugin_sdk::panel::CheckState::Checked))))
+            && panel.panes.iter().any(|pane| matches!(&pane.content, Content::Buttons { items }
+                if items.iter().any(|item| item.action == "commit" && !item.disabled)))
+    });
     activate("open");
     panel(&session, &key, |panel| panel.activity_command.as_deref() == Some("open")
         && panel.panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content,

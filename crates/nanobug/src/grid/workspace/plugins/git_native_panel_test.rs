@@ -1960,6 +1960,14 @@ async fn observe_leader_labels(
         }) {
             return Ok(());
         }
+        // A smaller editor viewport can place plugin bindings on a later page.
+        // Page only a visible hint so a missing popup never scrolls the editor.
+        if labels.is_some() {
+            step(app, window, |workspace, _, cx| {
+                workspace.page_sequence_hint(1, cx);
+                Ok(())
+            })?;
+        }
         ensure!(
             std::time::Instant::now() < deadline,
             "mapped Leader hint missing {expected:?}: {labels:?}"

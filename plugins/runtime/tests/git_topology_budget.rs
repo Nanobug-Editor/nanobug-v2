@@ -118,6 +118,16 @@ impl Worker {
         self.ui_state_enabled=true;
     }
 
+    /// Resolve the host's acknowledged scene, including when a stale callback
+    /// was correctly ignored and therefore sent no replacement transaction.
+    fn current_scene(&mut self) -> Result<nanobug_plugin_sdk::GridSurface> {
+        let owner = OwnerContext::new(9, 1);
+        let grant = self.ui_grant.as_ref().context("missing UI grant")?;
+        let scene = self.ui_store.surface(owner, grant.surfaces[0]).context("missing Git scene")?;
+        let panel = self.ui_adapter.prepare(scene).map_err(anyhow::Error::msg)?;
+        Ok(nanobug_plugin_sdk::GridSurface { panel: Some(panel), ..Default::default() })
+    }
+
     /// Execute `request` and reject errors, including fuel exhaustion, instead of accepting a stale frame.
     fn result(&mut self, id: u64, request: Request) -> Result<Output> {
         let started = std::time::Instant::now();
@@ -159,9 +169,7 @@ impl Worker {
                             if !reply.ui_maintenance { complete=true; break; }
                         }
                         ensure!(complete,"UI cleanup did not quiesce");
-                        let handle = self.ui_grant.as_ref().unwrap().surfaces[0];
-                        let panel = self.ui_adapter.prepare(self.ui_store.surface(nanobug_ui_model::OwnerContext::new(9,1),handle).unwrap()).map_err(anyhow::Error::msg)?;
-                        output.surface = Some(nanobug_plugin_sdk::GridSurface { panel:Some(panel),..Default::default() });
+                        output.surface = Some(self.current_scene()?);
                         (self.last_compute_us,self.last_wire_bytes,self.last_history_rows)=metrics;
                     }
                     self.last_roundtrip=started.elapsed();
@@ -353,11 +361,10 @@ fn negotiated_git_pages_and_acknowledgements_keep_bounded_work() -> Result<()> {
     let opened=worker.open(wasm)?;
     worker.seed_repository(&opened)?;
     let requested=worker.ui("enter-reference",json!({"pane":"local","id":"refs/heads/main"}))?;
-    let mut token=requested.services.first().context("initial history delta")?.token;
+    let mut token=history_request(&requested, "refs/heads/main", 0)?;
     for start in (0..count).step_by(100) {
         let end=(start+100).min(count);
-        let reply=if start==0 { json!({"kind":"history_delta","entries":commits[start..end].iter().map(|commit| json!({"oid":commit["oid"],"parents":commit["parents"],"references":commit["references"]})).collect::<Vec<_>>(),"commits":commits[start..end],"more":end<count}) }
-            else { json!({"kind":"history","commits":commits[start..end],"more":end<count}) };
+        let reply = history_reply(&commits[start..end], start, end < count);
         let loaded=worker.service(token,reply).with_context(|| format!("page ending at {end}"))?;
         ensure!(list(&loaded,"history")?.0.len()==end,"missing page rows");
         if end%1000==0 { eprintln!("negotiated {end}: data compute={}us wire={}B",worker.last_compute_us,worker.last_wire_bytes); }
@@ -455,10 +462,16 @@ fn negotiated_git_directory_checks_remain_bounded() -> Result<()> {
         let output = worker.ui("check-file", json!({"pane":"work-files","id":"group:unstaged"}))?;
         let frame = panel(&output)?;
         let rows = list(&output,"work-files")?.0;
-        ensure!(rows.iter().enumerate().filter(|(_, row)| row.id.starts_with("unstaged:")).all(|(index,row)|
-            frame.row("work-files",index,row).checkbox == Some(if checked {
-                nanobug_plugin_sdk::panel::CheckState::Checked
-            } else { nanobug_plugin_sdk::panel::CheckState::Unchecked })), "incomplete batch selection");
+        let expected = if checked {
+            nanobug_plugin_sdk::panel::CheckState::Checked
+        } else {
+            nanobug_plugin_sdk::panel::CheckState::Unchecked
+        };
+        let matched = rows.iter().enumerate().filter(|(index, row)| {
+            row.id.starts_with("unstaged:")
+                && frame.row("work-files", *index, row).checkbox == Some(expected)
+        }).count();
+        ensure!(matched == count, "incomplete batch selection: {matched}/{count}");
         eprintln!("directory {count} checked={checked}: compute={}us wire={}B settled={:?}",worker.last_compute_us,worker.last_wire_bytes,worker.last_roundtrip);
         if checked {
             let refresh = worker.ui("refresh", json!({"pane":"work-files"}))?;
@@ -466,8 +479,17 @@ fn negotiated_git_directory_checks_remain_bounded() -> Result<()> {
             worker.ui("escape", json!({"pane":"work-files"}))?;
             let closed = worker.ui("close", json!({"pane":"commit"}))?;
             ensure!(panel(&closed)?.closed, "q did not close after a large selection");
-            let reopened = worker.call(PluginEvent::Command { id:"open".into(), argument:Value::Null })?;
+            // The history command leaves the working tree. Return through the commit
+            // activity and settle its automatic preview before toggling again.
+            let reopened = worker.call(PluginEvent::Command {
+                id: "commit-files".into(),
+                argument: Value::Null,
+            })?;
             ensure!(!panel(&reopened)?.closed, "large selection blocked reopening");
+            let preview = reopened.services.first().context("reopened work preview")?;
+            worker.service(preview.token, json!({
+                "kind":"work_preview","snapshot":snapshot,"diff":null,"diff_error":null,"message":""
+            }))?;
         }
     }
     Ok(())
@@ -536,7 +558,19 @@ fn assert_history(output: &Output, count: usize) -> Result<()> {
     Ok(())
 }
 
-/// Verify the next helper history request uses immutable `tip`, `skip`, and the real issued token.
+/// A branch switch reconciles identities and decorations. Only subsequent pages
+/// append a plain list of summaries anchored at the selected tip.
+fn history_reply(batch: &[Value], skip: usize, more: bool) -> Value {
+    if skip > 0 {
+        return json!({"kind":"history","commits":batch,"more":more});
+    }
+    let entries = batch.iter().map(|commit| json!({
+        "oid":commit["oid"], "parents":commit["parents"], "references":commit["references"]
+    })).collect::<Vec<_>>();
+    json!({"kind":"history_delta","entries":entries,"commits":batch,"more":more})
+}
+
+/// Verify the helper reference or immutable pagination tip and return its issued token.
 fn history_request(output: &Output, tip: &str, skip: usize) -> Result<u32> {
     ensure!(output.services.len() == 1, "one history request expected");
     let service = &output.services[0];
@@ -544,6 +578,15 @@ fn history_request(output: &Output, tip: &str, skip: usize) -> Result<u32> {
         bail!("expected helper input");
     };
     let request: Value = serde_json::from_str(stdin)?;
+    if skip == 0 {
+        let operation = &request["operation"];
+        ensure!(
+            operation["kind"] == "history_delta" && operation["reference"] == tip
+                && operation["known"].as_array().is_some_and(|known| known.len() <= 100),
+            "expected branch reconciliation for {tip}"
+        );
+        return Ok(service.token);
+    }
     ensure!(
         matches!(
             request["operation"]["kind"].as_str(),
@@ -586,28 +629,12 @@ fn real_git_thousand_commit_topology_keeps_interactive_fuel_budget() -> Result<(
         "enter-reference",
         json!({"pane":"local","id":"refs/heads/main"}),
     )?;
-    let initial = requested.services.first().context("initial history delta")?;
-    let Service::RunToolInput { stdin, .. } = &initial.operation else {
-        bail!("expected initial history request");
-    };
-    let operation = &serde_json::from_str::<Value>(stdin)?["operation"];
-    ensure!(
-        operation["kind"] == "history_delta" && operation["reference"] == "refs/heads/main",
-        "unexpected initial history request: {operation}"
-    );
-    let mut token = initial.token;
+    let mut token = history_request(&requested, "refs/heads/main", 0)?;
     let started = std::time::Instant::now();
     for page in 0..10 {
         let end = (page + 1) * 100;
         let batch = &commits[page * 100..end];
-        let reply = if page == 0 {
-            let entries = batch.iter().map(|commit| json!({
-                "oid":commit["oid"], "parents":commit["parents"], "references":commit["references"]
-            })).collect::<Vec<_>>();
-            json!({"kind":"history_delta","entries":entries,"commits":batch,"more":true})
-        } else {
-            json!({"kind":"history","commits":batch,"more":end < commits.len()})
-        };
+        let reply = history_reply(batch, page * 100, end < commits.len());
         let loaded = worker.service(token, reply)?;
         assert_history(&loaded, end)?;
         if end < commits.len() {
@@ -744,8 +771,7 @@ fn real_git_ten_thousand_commit_navigation_keeps_interactive_fuel_budget() -> Re
         let loaded = worker
             .service(
                 token,
-                json!({"kind":"history",
-            "commits":commits[page * 100..end], "more":end < commits.len()}),
+                history_reply(&commits[page * 100..end], page * 100, end < commits.len()),
             )
             .with_context(|| format!("append page {} at {end} commits", page + 1))?;
         let (rows, _) = list(&loaded, "history")?;
@@ -843,6 +869,9 @@ fn large_history_reference_activation(section: &str, reference: &str) -> Result<
     let commits = commits(count);
     let mut worker = Worker::start()?;
     worker.ui_state_enabled = true;
+    if std::env::var_os("NANOBUG_GIT_UI_PUBLICATION").is_some() {
+        worker.enable_publication();
+    }
     let opening = worker.open(wasm)?;
     worker.service(opening.services[0].token, json!({"kind":"snapshot","snapshot":{
         "root":"C:/fixture", "head":oid(0), "branch":"main", "references":[
@@ -860,7 +889,7 @@ fn large_history_reference_activation(section: &str, reference: &str) -> Result<
         let end = (start + 100).min(count);
         let loaded = worker.service(
             token,
-            json!({"kind":"history","commits":commits[start..end],"more":end<count}),
+            history_reply(&commits[start..end], start, end < count),
         )?;
         ensure!(
             list(&loaded, "history")?.0.len() == end,
@@ -881,16 +910,20 @@ fn large_history_reference_activation(section: &str, reference: &str) -> Result<
         panel(&entered)?.focus.as_deref() == Some("history"),
         "activation did not focus history"
     );
-    ensure!(
-        list(&entered, "history")?.0.is_empty(),
-        "previous reference rows remain visible"
-    );
+    // A pending, failed or superseded read must preserve the entire accepted list.
+    let verify_rows = |output: &Output, expected: &[Value]| -> Result<()> {
+        let rows = list(output, "history")?.0;
+        ensure!(rows.iter().map(|row| row.id.as_str()).eq(
+            expected.iter().map(|commit| commit["oid"].as_str().unwrap())
+        ), "branch switch lost, replaced or reordered visible commits");
+        Ok(())
+    };
+    verify_rows(&entered, &commits)?;
     eprintln!(
         "activate {reference} after {count} commits: compute={}us wire={}B roundtrip={:?}",
         worker.last_compute_us, worker.last_wire_bytes, worker.last_roundtrip
     );
-    // A second Enter can precede the first helper reply. Reclaiming the retired generation must
-    // also work on an obsolete success or a current failure without resurrecting its old rows.
+    // Race a second Enter with an obsolete success and a failure in both orders.
     let (other_section, other_reference) = if section == "tags" {
         ("remote", "refs/remotes/origin/topic")
     } else {
@@ -901,6 +934,7 @@ fn large_history_reference_activation(section: &str, reference: &str) -> Result<
         json!({"pane":other_section,"id":other_reference}),
     )?;
     let latest_token = history_request(&latest, other_reference, 0)?;
+    verify_rows(&latest, &commits)?;
     let failure = |worker: &mut Worker| {
         worker.call(PluginEvent::ServiceResult {
             result: ServiceResult {
@@ -912,34 +946,34 @@ fn large_history_reference_activation(section: &str, reference: &str) -> Result<
     if section == "tags" {
         // This tiny failure receives the minimum 60M data budget, independent of the old cache size.
         let failed = failure(&mut worker)?;
-        ensure!(
-            list(&failed, "history")?.0.is_empty(),
-            "failed replacement restored old rows"
-        );
+        verify_rows(&failed, &commits)?;
         eprintln!(
-            "first error callback reclaiming {count} commits: compute={}us wire={}B",
+            "first error callback retaining {count} commits: compute={}us wire={}B",
             worker.last_compute_us, worker.last_wire_bytes
         );
     }
-    let stale = worker.service(
-        stale_token,
-        json!({"kind":"history","commits":commits[..count.min(100)],"more":true}),
-    )?;
-    ensure!(
-        list(&stale, "history")?.0.is_empty(),
-        "obsolete history reply repopulated rows"
-    );
+    let replacement = |pane: &str| {
+        let start = if pane == "tags" { 100 } else { 200 };
+        &commits[start.min(count)..(start + 100).min(count)]
+    };
+    let mut stale = worker.service(stale_token, history_reply(replacement(section), 0, true))?;
+    if worker.ui_grant.is_some() && stale.surface.is_none() {
+        ensure!(
+            stale.services.is_empty() && stale.ui_state.is_empty(),
+            "obsolete reply started work or changed the checkpoint"
+        );
+        stale.surface = Some(worker.current_scene()?);
+    }
+    verify_rows(&stale, &commits)?;
     if section != "tags" {
         eprintln!(
-            "first obsolete success reclaiming {count} commits: compute={}us wire={}B",
+            "first obsolete success retaining {count} commits: compute={}us wire={}B",
             worker.last_compute_us, worker.last_wire_bytes
         );
         let failed = failure(&mut worker)?;
-        ensure!(
-            list(&failed, "history")?.0.is_empty(),
-            "failed replacement restored old rows"
-        );
+        verify_rows(&failed, &commits)?;
     }
+    let mut visible = commits.as_slice();
     for cycle in 0..8 {
         let (pane, reference) = if cycle % 2 == 0 {
             (section, reference)
@@ -948,6 +982,7 @@ fn large_history_reference_activation(section: &str, reference: &str) -> Result<
         };
         let requested = worker.ui("enter-reference", json!({"pane":pane,"id":reference}))?;
         let token = history_request(&requested, reference, 0)?;
+        verify_rows(&requested, visible)?;
         if cycle % 3 == 0 {
             let failed = worker.call(PluginEvent::ServiceResult {
                 result: ServiceResult {
@@ -955,19 +990,11 @@ fn large_history_reference_activation(section: &str, reference: &str) -> Result<
                     value: Err("fixture repeated read failed".into()),
                 },
             })?;
-            ensure!(
-                list(&failed, "history")?.0.is_empty(),
-                "failed cycle restored rows"
-            );
+            verify_rows(&failed, visible)?;
         } else {
-            let loaded = worker.service(
-                token,
-                json!({"kind":"history","commits":commits[..count.min(100)],"more":false}),
-            )?;
-            ensure!(
-                list(&loaded, "history")?.0.len() == count.min(100),
-                "successful cycle lost rows"
-            );
+            visible = replacement(pane);
+            let loaded = worker.service(token, history_reply(visible, 0, false))?;
+            verify_rows(&loaded, visible)?;
         }
     }
     Ok(())
@@ -1074,7 +1101,7 @@ fn preserved_history_reference_activation(section: &str, reference: &str) -> Res
     let request: Value = serde_json::from_str(stdin)?;
     ensure!(request["operation"]["kind"] == "history_delta"
         && request["operation"]["reference"] == reference
-        && request["operation"]["known"].as_array().is_some_and(|known| !known.is_empty()),
+        && request["operation"]["known"].as_array().is_some_and(|known| (1..=100).contains(&known.len())),
         "branch activation must reconcile the retained history");
     ensure!(
         panel(&entered)?.focus.as_deref() == Some("history"),
@@ -1088,11 +1115,7 @@ fn preserved_history_reference_activation(section: &str, reference: &str) -> Res
         // A controlled, disjoint branch result retires the large restored row baseline. Its receipt
         // is an ordinary-budget control event, just like a real helper continuation's acknowledgement.
         let replacements = commits(100);
-        let entries = replacements.iter().map(|commit| json!({
-            "oid":commit["oid"],"parents":commit["parents"],"references":commit["references"]
-        })).collect::<Vec<_>>();
-        let loaded = worker.service(entered.services[0].token,
-            json!({"kind":"history_delta","entries":entries,"commits":replacements,"more":true}))
+        let loaded = worker.service(entered.services[0].token, history_reply(&replacements, 0, true))
             .context("replace a large restored branch and acknowledge the new scene")?;
         ensure!(list(&loaded,"history")?.0.len() == 100, "branch result did not replace the accepted list");
     }
