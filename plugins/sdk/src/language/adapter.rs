@@ -54,9 +54,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        text_nodes: Option<Vec<Declaration>>,
+        text_nodes: Option<Box<[Declaration]>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        saved_nodes: Option<Vec<Declaration>>,
+        saved_nodes: Option<Box<[Declaration]>>,
     },
     Forward {
         params: Value,
@@ -137,6 +137,24 @@ impl DiagnosticResponse {
             state,
             ..Default::default()
         }
+    }
+}
+
+#[test]
+fn diagnostic_declarations_preserve_wire_arrays_and_omitted_lists() {
+    use serde_json::json;
+    for extra in [
+        json!({}),
+        json!({"text_nodes": [], "saved_nodes": [["run", 1, 10, [4, 7]]]}),
+        json!({"text_nodes": [["main", 0, 8, null]], "saved_nodes": []}),
+    ] {
+        let mut data =
+            json!({"hook": "diagnostic", "uri": "file:///lib.rs", "state": null, "cache": {}});
+        data.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let request: Request = serde_json::from_value(data.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), data);
     }
 }
 

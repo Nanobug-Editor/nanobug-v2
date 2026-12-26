@@ -190,6 +190,8 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 
 在语言服务器的 `client.hooks` 声明 `"diagnostic"`，用 `export_language_adapter!` 导出 `fn(serde_json::Value) -> serde_json::Value`。`language::adapter::Request::Diagnostic` 首轮给出 URI、当前文本、可用的磁盘文本和缓存。续发请求会带回上一轮的 `state` 及服务器的 `result`。语法节点的范围用 UTF-8 字节表示，返回的 LSP 诊断范围用 UTF-16 列表示。
 
+`text_nodes` 和 `saved_nodes` 是只读声明列表。Rust 侧用 `Option<Box<[Declaration]>>` 保存，可用 `.as_deref()` 借用切片。手动构造请求时，可用 `Some(nodes.into_boxed_slice())` 传入已有向量。JSON 中仍使用数组，缺省字段与空数组的含义保持不变。
+
 | `DiagnosticResponse` 字段 | 省略 | 显式 `null` | 其他值 |
 | --- | --- | --- | --- |
 | `cache` | 保持缓存 | 清空缓存 | 替换缓存，可为布尔值 |
