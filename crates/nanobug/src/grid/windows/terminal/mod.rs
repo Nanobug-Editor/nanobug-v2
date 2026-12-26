@@ -2,6 +2,8 @@
 
 mod input;
 mod search;
+#[cfg(windows)]
+mod shell_process;
 mod view;
 
 use crate::ui::components::grid_view::GridView;
@@ -120,6 +122,9 @@ struct TerminalSession {
     screen: Arc<FairMutex<Term<Events>>>,
     /// Input, resize and shutdown lane of the PTY.
     io: EventLoopSender,
+    /// Last-resort cleanup if ConPTY shuts down before the shell has attached.
+    #[cfg(windows)]
+    shell: Option<shell_process::ShellProcess>,
     /// Worker-owned signal published after draining final PTY output.
     exited: Arc<AtomicBool>,
     revision: Arc<AtomicU64>,
@@ -195,6 +200,8 @@ impl Terminal {
             ..Options::default()
         };
         let pty = tty::new(&config, size.window(), 0)?;
+        #[cfg(windows)]
+        let shell = shell_process::ShellProcess::watch(&pty);
         let screen = Arc::new(FairMutex::new(Term::new(
             Config::default(),
             &size,
@@ -214,6 +221,8 @@ impl Terminal {
                 Arc::new(TerminalSession {
                     screen,
                     io,
+                    #[cfg(windows)]
+                    shell,
                     exited: exit_signal,
                     revision,
                 }),
@@ -372,6 +381,10 @@ impl Drop for TerminalSession {
     /// Stop the reader and close the console when the shared process is released.
     fn drop(&mut self) {
         let _ = self.io.send(Msg::Shutdown);
+        #[cfg(windows)]
+        if let Some(shell) = self.shell.take() {
+            shell.finish();
+        }
     }
 }
 
