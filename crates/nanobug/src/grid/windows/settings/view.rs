@@ -266,17 +266,14 @@ impl Settings {
     pub(super) fn body_rows(&self) -> Vec<BodyRow> {
         let form = &self.forms[self.page];
         let mut rows = Vec::new();
-        for row in 0..form.page.fields.len() {
-            if matches!(form.page.fields[row].kind, Kind::Notice | Kind::Info) {
-                let count = form.page.fields[row]
-                    .value
-                    .as_str()
-                    .map_or(0, |s| s.lines().count());
+        for (row, field) in form.page.fields.iter().enumerate() {
+            if matches!(field.kind, Kind::Notice | Kind::Info) {
+                let count = field.value.as_str().map_or(0, |s| s.lines().count());
                 rows.extend((0..count).map(|line| BodyRow::Notice(row, line)));
                 continue;
             }
             rows.push(BodyRow::Field(row));
-            if matches!(form.page.fields[row].kind, Kind::Executable(_)) {
+            if matches!(field.kind, Kind::Executable(_)) {
                 rows.push(BodyRow::ExecutableActions(row));
             }
             if self.row == row && self.accepts_text() && !self.error.is_empty() {
@@ -944,10 +941,9 @@ fn paint_preview(
             .and_then(Value::as_str)
             .and_then(|v| v.strip_prefix('#'))
             .filter(|s| s.len() == 6)
+            && let Ok(color) = u32::from_str_radix(hex, 16)
         {
-            if let Ok(color) = u32::from_str_radix(hex, 16) {
-                style.foreground = Some(color);
-            }
+            style.foreground = Some(color);
         }
         frame.highlighted_text(
             2,

@@ -61,11 +61,11 @@ impl Requests {
     fn begin(&mut self, path: PathBuf) {
         self.documents.retain(|document| document != &path);
         self.documents.push_back(path.clone());
-        if self.documents.len() > 256 {
-            if let Some(retired) = self.documents.pop_front() {
-                self.dependencies.remove(&retired);
-                self.revisions.remove(&retired);
-            }
+        if self.documents.len() > 256
+            && let Some(retired) = self.documents.pop_front()
+        {
+            self.dependencies.remove(&retired);
+            self.revisions.remove(&retired);
         }
         self.dependencies.insert(path, HashSet::new());
     }
@@ -314,7 +314,7 @@ mod tests {
         requests.begin(a.clone());
         requests.begin(b.clone());
         requests.retain_owner(&[a.clone(), b.clone()], &first);
-        requests.retain_owner(&[b.clone()], &second);
+        requests.retain_owner(std::slice::from_ref(&b), &second);
         requests.retain_owner(&[], &first);
         assert!(!requests.dependencies.contains_key(&a));
         assert!(requests.dependencies.contains_key(&b));

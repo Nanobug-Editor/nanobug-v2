@@ -97,7 +97,7 @@ fn tab_insertion(address: &str, project: &Project) -> Option<usize> {
             let magnitude = relative[1..]
                 .parse::<usize>()
                 .ok()
-                .or(Some(1).filter(|_| relative.len() == 1))?;
+                .or((relative.len() == 1).then_some(1))?;
             if relative.starts_with('+') {
                 current.checked_add(magnitude)?
             } else {

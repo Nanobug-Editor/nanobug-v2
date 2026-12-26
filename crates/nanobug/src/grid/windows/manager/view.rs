@@ -30,55 +30,6 @@ pub(in crate::grid) struct ManagerFrames {
     pub preview: Option<(Rect, Frame)>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::text::TextSpacing;
-    use gpui::{FontId, NoopTextSystem};
-    use std::sync::Arc;
-
-    /// The extension uses the same selection role as the row and leaves existing row tint alone.
-    #[test]
-    fn overflowing_name_uses_the_same_tint_as_the_selected_tree_row() -> anyhow::Result<()> {
-        let project = tempfile::tempdir()?;
-        std::fs::write(project.path().join("Markdown-Preview-Notices.txt"), "")?;
-        let mut manager = ManagerWindow::new(project.path().into());
-        assert!(manager.select_path(&project.path().join("Markdown-Preview-Notices.txt")));
-        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
-        let context = WindowFrame {
-            area: Rect {
-                x: 3,
-                y: 1,
-                w: 18,
-                h: 8,
-            },
-            selected: true,
-            modal_open: false,
-            controls_hovered: false,
-            spacing: &spacing,
-        };
-        let frames = manager.frames(context, 80, None, |_| {
-            Some(nanobug_plugin_sdk::panel::FileStatus::Modified)
-        });
-        let (area, preview) = frames
-            .preview
-            .expect("long name should extend over the pane");
-        assert_eq!(preview.label_ink("Markdown-Preview-Notices.txt"), Some((crate::ui::theme::DIFF_MODIFIED, false)));
-        let tree = ManagerWindow::body(context.area);
-        let edge = tree.x + tree.w - area.x;
-        assert!(area.w > edge && edge > 0);
-        assert_eq!(preview.cell_paint_at(0, edge - 1).background, 0);
-        assert_eq!(
-            preview.cell_paint_at(0, edge).background,
-            frames
-                .body
-                .cell_paint_at(area.y - tree.y, tree.w - 1)
-                .background,
-        );
-        Ok(())
-    }
-}
-
 impl ManagerWindow {
     /// Lay out Explorer in `area`; GridTree divides its body into fixed and scrolling rows.
     pub(in crate::grid) fn grid_window(area: Rect) -> GridWindow {
@@ -219,5 +170,57 @@ impl ManagerWindow {
             pinned,
             preview: tree_name_preview,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::text::TextSpacing;
+    use gpui::{FontId, NoopTextSystem};
+    use std::sync::Arc;
+
+    /// The extension uses the same selection role as the row and leaves existing row tint alone.
+    #[test]
+    fn overflowing_name_uses_the_same_tint_as_the_selected_tree_row() -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        std::fs::write(project.path().join("Markdown-Preview-Notices.txt"), "")?;
+        let mut manager = ManagerWindow::new(project.path().into());
+        assert!(manager.select_path(&project.path().join("Markdown-Preview-Notices.txt")));
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        let context = WindowFrame {
+            area: Rect {
+                x: 3,
+                y: 1,
+                w: 18,
+                h: 8,
+            },
+            selected: true,
+            modal_open: false,
+            controls_hovered: false,
+            spacing: &spacing,
+        };
+        let frames = manager.frames(context, 80, None, |_| {
+            Some(nanobug_plugin_sdk::panel::FileStatus::Modified)
+        });
+        let (area, preview) = frames
+            .preview
+            .expect("long name should extend over the pane");
+        assert_eq!(
+            preview.label_ink("Markdown-Preview-Notices.txt"),
+            Some((crate::ui::theme::DIFF_MODIFIED, false))
+        );
+        let tree = ManagerWindow::body(context.area);
+        let edge = tree.x + tree.w - area.x;
+        assert!(area.w > edge && edge > 0);
+        assert_eq!(preview.cell_paint_at(0, edge - 1).background, 0);
+        assert_eq!(
+            preview.cell_paint_at(0, edge).background,
+            frames
+                .body
+                .cell_paint_at(area.y - tree.y, tree.w - 1)
+                .background,
+        );
+        Ok(())
     }
 }

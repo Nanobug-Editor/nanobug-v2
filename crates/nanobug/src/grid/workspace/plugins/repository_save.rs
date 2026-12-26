@@ -52,7 +52,12 @@ impl Workspace {
             match request.request{
                 nanobug_plugin_sdk::WorkspaceRequest::ChooseDirectory{initial}=>{
                     let opened=self.choose_directory(initial.map(std::path::PathBuf::from),move|workspace,path,_,_|{if let Some(session)=&workspace.plugins.session{let _=session.send(Action::WorkspaceResult(id,Ok(serde_json::json!({"path":path}))));}},window,cx);
-                    if !opened{if let Some(session)=&self.plugins.session{let _=session.send(Action::WorkspaceResult(id,Err("文件浏览器正在使用中".into())));}}
+                    if !opened && let Some(session) = &self.plugins.session {
+                        let _ = session.send(Action::WorkspaceResult(
+                            id,
+                            Err("文件浏览器正在使用中".into()),
+                        ));
+                    }
                 },
                 nanobug_plugin_sdk::WorkspaceRequest::OpenProject{path}=>{
                     let result=std::fs::canonicalize(&path).map_err(|e|e.to_string()).and_then(|root|{if !root.is_dir(){return Err("项目路径不是目录".into());}self.open_project_path(root,None,window,cx);Ok(serde_json::json!({"path":path}))});

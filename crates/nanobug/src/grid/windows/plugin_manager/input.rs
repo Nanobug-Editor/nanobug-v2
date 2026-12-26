@@ -7,35 +7,7 @@ pub(in crate::grid) enum ListTabClose {
     /// Close the browser after its last page.
     Window,
     /// A surviving page is visible and may need data from the plugin session.
-    Page(Option<Action>),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Closing a title preserves other pages and the last visible title owns the window close.
-    #[test]
-    fn closes_only_the_selected_list_title() {
-        let mut manager = ManagerWindow::default();
-        assert!(manager.select_tab(2).is_none());
-        assert!(manager.page == Page::Installed);
-        assert!(matches!(
-            manager.close_list_tab(Page::Installed),
-            ListTabClose::Page(Some(Action::OpenMarketplace))
-        ));
-        assert!(manager.page == Page::Marketplace);
-        assert!(matches!(
-            manager.close_list_tab(Page::Marketplace),
-            ListTabClose::Window
-        ));
-        manager.reset_list_tabs();
-        assert!(
-            Page::ALL
-                .into_iter()
-                .all(|page| manager.list_tab_open(page))
-        );
-    }
+    Page(Option<Box<Action>>),
 }
 
 impl ManagerWindow {
@@ -69,7 +41,7 @@ impl ManagerWindow {
         } else {
             None
         };
-        ListTabClose::Page(action)
+        ListTabClose::Page(action.map(Box::new))
     }
 
     /// Switch the visible tab and return any session action needed to populate it.
@@ -117,5 +89,33 @@ impl ManagerWindow {
             self.selection = 0;
             self.offset = 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Closing a title preserves other pages and the last visible title owns the window close.
+    #[test]
+    fn closes_only_the_selected_list_title() {
+        let mut manager = ManagerWindow::default();
+        assert!(manager.select_tab(2).is_none());
+        assert!(manager.page == Page::Installed);
+        assert!(matches!(
+            manager.close_list_tab(Page::Installed),
+            ListTabClose::Page(Some(action)) if matches!(*action, Action::OpenMarketplace)
+        ));
+        assert!(manager.page == Page::Marketplace);
+        assert!(matches!(
+            manager.close_list_tab(Page::Marketplace),
+            ListTabClose::Window
+        ));
+        manager.reset_list_tabs();
+        assert!(
+            Page::ALL
+                .into_iter()
+                .all(|page| manager.list_tab_open(page))
+        );
     }
 }

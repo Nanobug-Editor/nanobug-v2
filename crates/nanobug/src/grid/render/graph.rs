@@ -55,10 +55,13 @@ impl GraphPrimitive {
     }
 }
 
+#[cfg(test)]
+type GraphGeometry = ((usize, usize), Option<(usize, usize)>, Rect);
+
 impl Frame {
     /// Inspect actual retained geometry in layout regressions without exposing mutable primitives.
     #[cfg(test)]
-    pub(in crate::grid) fn graph_geometry(&self) -> Vec<((usize, usize), Option<(usize, usize)>, Rect)> {
+    pub(in crate::grid) fn graph_geometry(&self) -> Vec<GraphGeometry> {
         self.graphs.iter().map(|graph| (graph.from, graph.to, graph.clip)).collect()
     }
 

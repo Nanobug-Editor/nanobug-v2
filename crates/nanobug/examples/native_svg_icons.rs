@@ -17,11 +17,23 @@ fn main() -> anyhow::Result<()> {
         let icon = icons::Icon::svg(&source);
         anyhow::ensure!(icon == icons::Icon::svg(&source), "Identical SVGs must reuse cache identity");
         for edge in [16, 24, 48] {
-            let raster = icon.rasterize(&renderer, edge).ok_or_else(|| anyhow::anyhow!("Cannot rasterize {name} at {edge}px"))?;
-            let data = raster.as_bytes(0).ok_or_else(|| anyhow::anyhow!("Missing icon pixels"))?;
-            anyhow::ensure!(data.chunks_exact(4).any(|pixel| pixel[3] > 0), "Empty icon: {name}");
+            let raster = icon
+                .rasterize(&renderer, edge)
+                .ok_or_else(|| anyhow::anyhow!("Cannot rasterize {name} at {edge}px"))?;
+            let data = raster
+                .as_bytes(0)
+                .ok_or_else(|| anyhow::anyhow!("Missing icon pixels"))?;
+            anyhow::ensure!(
+                data.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0),
+                "Empty icon: {name}"
+            );
             if edge == 48 {
-                let rgba: Vec<u8> = data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+                let rgba: Vec<u8> = data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|p| [p[2], p[1], p[0], p[3]])
+                    .collect();
                 let image = image::RgbaImage::from_raw(48, 48, rgba).unwrap();
                 image::imageops::overlay(&mut preview, &image, (index * 120 + 36) as i64, 26);
             }

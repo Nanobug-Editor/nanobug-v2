@@ -1,7 +1,7 @@
 //! Keep the full navigation index while materializing native glyphs only around the viewport.
 use super::*;
 use gpui::SharedString;
-use std::rc::Weak;
+use std::sync::Weak;
 
 /// Compact, immutable drawing instructions after the background measurement pass.
 pub(super) struct TextPlan {
@@ -116,24 +116,24 @@ impl TextPlan {
 pub(in crate::grid::windows::editor::markdown) struct Viewport {
     source: Weak<PreviewLayout>,
     covered: Option<Range<Pixels>>,
-    frame: Option<Rc<PreviewLayout>>,
+    frame: Option<Arc<PreviewLayout>>,
 }
 
 impl Viewport {
     pub(in crate::grid::windows::editor::markdown) fn frame(
         &mut self,
-        layout: &Rc<PreviewLayout>,
+        layout: &Arc<PreviewLayout>,
         offset: Pixels,
         height: Pixels,
         window: &Window,
-    ) -> Rc<PreviewLayout> {
+    ) -> Arc<PreviewLayout> {
         if layout.deferred.is_empty() {
             return layout.clone();
         }
         let same = self
             .source
             .upgrade()
-            .is_some_and(|old| Rc::ptr_eq(&old, layout));
+            .is_some_and(|old| Arc::ptr_eq(&old, layout));
         if same
             && self
                 .covered
@@ -190,8 +190,8 @@ impl Viewport {
             bytes: 0,
         };
         frame.bytes = frame.measure_bytes();
-        let frame = Rc::new(frame);
-        self.source = Rc::downgrade(layout);
+        let frame = Arc::new(frame);
+        self.source = Arc::downgrade(layout);
         self.covered = Some(top..bottom);
         self.frame = Some(frame.clone());
         frame

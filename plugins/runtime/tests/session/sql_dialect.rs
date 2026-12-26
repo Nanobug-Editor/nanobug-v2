@@ -1296,12 +1296,12 @@ fn sql_project_prelaunch_uses_the_authorized_saved_dialect() {
             })
     };
     editor.send(Action::SetProjectExecution(1, true)).unwrap();
-    wait(&editor, &prelaunched);
+    wait(&editor, prelaunched);
     drop(editor);
 
     let reopened = session(&profile, false);
     reopened.projects(Some(1), vec![project.clone()]);
-    wait(&reopened, &prelaunched);
+    wait(&reopened, prelaunched);
 
     let path = project.root.join("fixture.sql");
     fs::write(&path, "SELECT 1;\n").unwrap();
@@ -1340,7 +1340,7 @@ fn sql_project_prelaunch_uses_the_authorized_saved_dialect() {
 
     project.document = Some(readme);
     reopened.projects(Some(1), vec![project]);
-    wait(&reopened, &prelaunched);
+    wait(&reopened, prelaunched);
     set_dialect(&reopened, None);
     wait(&reopened, |view| {
         view.modules.get(&tsql) == Some(&State::Unmatched)

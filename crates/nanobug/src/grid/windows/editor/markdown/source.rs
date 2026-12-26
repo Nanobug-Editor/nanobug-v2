@@ -11,12 +11,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+type ParsedPreview = ((u64, u64), Arc<super::parser::Markdown>);
+
 /// Retain analysis of the editable Markdown source until the document changes.
 #[derive(Default)]
 pub(in crate::grid::windows::editor) struct MarkdownSource {
     cache: RefCell<SourceMarkup>,
     pending: Arc<Mutex<ParseJob>>,
-    preview: RefCell<Option<((u64, u64), Arc<super::parser::Markdown>)>>,
+    preview: RefCell<Option<ParsedPreview>>,
     /// Syntax completion only invalidates wrapping when list indentation actually changed.
     layout_changed: Cell<bool>,
 }

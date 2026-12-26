@@ -201,6 +201,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ShortcutContext;
     use super::*;
     use nanobug::plugins::session::View;
     use nanobug::plugins::{
@@ -283,10 +284,12 @@ mod tests {
         let key = gpui::Keystroke::parse("g").unwrap();
         let resolve = |mode| {
             ShellShortcut::resolve(
-                Some(crate::grid::workspace::layout::Focus::Editor),
-                mode,
-                None,
-                (false, false),
+                ShortcutContext {
+                    focus: Some(crate::grid::workspace::layout::Focus::Editor),
+                    mode,
+                    hidden_pane: None,
+                    split: (false, false),
+                },
                 LeaderAvailability::default(),
                 Some(PendingPrefix::Leader(git.prefix)),
                 &key,

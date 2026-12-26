@@ -130,7 +130,7 @@ fn native_shift_wheel_browses_buffer_titles_without_changing_selection() -> anyh
                         Some(HeaderTarget::Overflow(id)) => Some(id),
                         _ => None,
                     })
-                    .last();
+                    .next_back();
                 let next = editor.buffer_index(*before.last().unwrap()).unwrap() + 1;
                 ensure!(
                     last == Some(editor.buffers()[next].id),
@@ -156,11 +156,13 @@ fn native_shift_wheel_browses_buffer_titles_without_changing_selection() -> anyh
                 let area = workspace.active_editor_area();
                 let editor = &workspace.projects.active().editor;
                 let header = editor.header(area, &workspace.spacing, workspace.layout.visible_cols);
-                let partial = (area.x..area.x + area.w).filter_map(|x| {
-                    match header.target_at(x, area.y) {
-                        Some(HeaderTarget::Overflow(id)) => Some(id), _ => None,
-                    }
-                }).last().context("right overflow target")?;
+                let partial = (area.x..area.x + area.w)
+                    .filter_map(|x| match header.target_at(x, area.y) {
+                        Some(HeaderTarget::Overflow(id)) => Some(id),
+                        _ => None,
+                    })
+                    .next_back()
+                    .context("right overflow target")?;
                 let column = (area.x..area.x + area.w).find(|&x| {
                     header.target_at(x, area.y) == Some(HeaderTarget::Buffer(partial))
                 }).context("the adjacent hidden title must expose a clickable slice")?;
@@ -196,7 +198,7 @@ fn native_shift_wheel_browses_buffer_titles_without_changing_selection() -> anyh
                             Some(HeaderTarget::Overflow(id)) => Some(id),
                             _ => None,
                         })
-                        .last()
+                        .next_back()
                         .unwrap();
                     let expected = editor.buffers()[editor.buffer_index(last).unwrap() + 1].id;
                     let top = pane_border_offsets(
@@ -247,7 +249,7 @@ fn native_shift_wheel_browses_buffer_titles_without_changing_selection() -> anyh
                         Some(HeaderTarget::Overflow(id)) => Some(id),
                         _ => None,
                     })
-                    .last();
+                    .next_back();
                 ensure!(
                     last == Some(expected),
                     "one Windows wheel notch must browse one title in the hovered split"

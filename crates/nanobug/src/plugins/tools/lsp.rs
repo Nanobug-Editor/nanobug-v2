@@ -125,6 +125,13 @@ struct Documents {
 
 type Snapshots = Arc<Mutex<Option<Documents>>>;
 
+/// Inputs consumed by the project worker while its analyzer handle remains live.
+struct WorkerInputs {
+    snapshots: Snapshots,
+    files: watch_files::Shared,
+    queries: Receiver<Query>,
+}
+
 /// Nonblocking handle for a project's LSP process.
 pub(in crate::plugins) struct Analyzer {
     files: watch_files::Shared,
@@ -167,10 +174,13 @@ impl Analyzer {
     ) -> io::Result<Self> {
         let snapshots = Snapshots::default();
         let files = watch_files::Shared::default();
-        let worker_files = files.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let (queries, incoming) = mpsc::sync_channel(24);
-        let latest = snapshots.clone();
+        let inputs = WorkerInputs {
+            snapshots: snapshots.clone(),
+            files: files.clone(),
+            queries: incoming,
+        };
         let stopped = stop.clone();
         let worker = thread::Builder::new()
             .name(format!("nanobug-{}", server.name()))
@@ -183,9 +193,7 @@ impl Analyzer {
                         server,
                         &root,
                         settings.as_ref(),
-                        latest,
-                        worker_files,
-                        incoming,
+                        inputs,
                         cancelled,
                         &event,
                     )
@@ -453,12 +461,15 @@ fn run(
     server: Server,
     root: &Path,
     settings: Option<&ProjectSettings>,
-    snapshots: Snapshots,
-    files: watch_files::Shared,
-    queries: Receiver<Query>,
+    inputs: WorkerInputs,
     cancelled: impl Fn() -> bool,
     event: &impl Fn(Event),
 ) -> Result<()> {
+    let WorkerInputs {
+        snapshots,
+        files,
+        queries,
+    } = inputs;
     let root_uri = file_uri(root).context("Unsupported language server project path")?;
     if cancelled() {
         return Ok(());

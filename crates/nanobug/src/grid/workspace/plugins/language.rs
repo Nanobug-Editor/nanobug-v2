@@ -557,13 +557,12 @@ impl Workspace {
             .as_ref()
             .is_some_and(|popup| !popup.candidates().is_empty());
         let (scope, doc) = self.completion_target().expect("eligible editor");
-        if let Some(current) = popup.as_mut() {
-            if !retain
+        if let Some(current) = popup.as_mut()
+            && (!retain
                 || current.prefix_start.is_some()
-                || !current.rebase_after_caret_edit(scope, doc, previous)
-            {
-                popup = None;
-            }
+                || !current.rebase_after_caret_edit(scope, doc, previous))
+        {
+            popup = None;
         }
         let stamp = (
             scope,

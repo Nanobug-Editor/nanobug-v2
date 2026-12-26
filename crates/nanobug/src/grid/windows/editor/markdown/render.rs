@@ -58,6 +58,29 @@ pub(in crate::grid::windows) struct PreviewLayout {
     bytes: usize,
 }
 
+/// Both immediate and deferred layouts use the same text column and margins.
+struct ShapeGeometry {
+    column: Column,
+    padding: Pixels,
+    em: Pixels,
+}
+
+impl ShapeGeometry {
+    fn preview(key: &super::LayoutKey, system: &WindowTextSystem) -> Self {
+        let em = px(key.font_size);
+        let padding = (em * 1.5).min(key.width * 0.10);
+        let inset = key.split.then(|| {
+            let font = system.resolve_font(&GRID_CHINESE_FONT);
+            system.advance(font, em, '中').map_or(em, |size| size.width)
+        });
+        Self {
+            column: Column::preview(key.width, em, padding, inset),
+            padding,
+            em,
+        }
+    }
+}
+
 impl PreviewLayout {
     /// Reuse the glyphs and baseline from the Markdown line underneath a block caret.
     pub(in crate::grid::windows::editor) fn cursor_text(
@@ -107,37 +130,21 @@ impl PreviewLayout {
         self.text.iter().find_map(|line| text_foreground(&line.line.text, &line.styles, needle))
             .or_else(|| self.deferred.iter().find_map(|line| line.foreground_of(needle)))
     }
-    /// Shape `markdown` at the pane's `width` and user font size using `window` and `cx`.
-    /// In `split` mode, leave one Chinese character of space inside the pane beyond the divider column.
-    /// Resolve relative images from `document_path` and load remote images asynchronously.
-    /// `syntax` supplies source-mapped code colors for this exact Markdown revision.
+    /// Use the same key for shaping, resolving images and caching the finished layout.
     pub(super) fn new(
         markdown: &Markdown,
-        width: Pixels,
-        split: bool,
-        font_size: f32,
-        document_path: Option<&Path>,
+        key: &super::LayoutKey,
         syntax: CodeSyntax,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        let em = px(font_size);
-        let padding = (em * 1.5).min(width * 0.10);
-        let theme = style(cx).for_component(ThemeComponent::Editor);
         let system = Rc::clone(window.text_system());
-        let split_inset = split.then(|| {
-            let font = system.resolve_font(&GRID_CHINESE_FONT);
-            system.advance(font, em, '中').map_or(em, |size| size.width)
-        });
-        let column = Column::preview(width, em, padding, split_inset);
-        let mut images = Images::new(document_path, window, cx);
+        let mut images = Images::new(key.path.as_deref(), window, cx);
         let mut lookup = |url: &str| images.get(url);
         Self::shape_index(
             markdown,
-            column,
-            padding,
-            em,
-            theme,
+            ShapeGeometry::preview(key, &system),
+            key.style.for_component(ThemeComponent::Editor),
             &system,
             Some(&mut lookup),
             LayoutMode::Standard,
@@ -153,12 +160,16 @@ impl PreviewLayout {
 
     /// Prepare a complete immutable layout on a worker with its own shaper cache.
     pub(super) fn prepared(markdown: &Markdown, key: &super::LayoutKey, system: &WindowTextSystem, images: HashMap<String, ImageState>, syntax: CodeSyntax) -> Self {
-        let em = px(key.font_size);
-        let padding = (em * 1.5).min(key.width * 0.10);
-        let inset = key.split.then(|| system.advance(system.resolve_font(&GRID_CHINESE_FONT), em, '中').map_or(em, |size| size.width));
         let mut lookup = |url: &str| images.get(url).cloned().unwrap_or(ImageState::Failed);
-        Self::shape_index(markdown, Column::preview(key.width, em, padding, inset), padding, em,
-            key.style.for_component(ThemeComponent::Editor), system, Some(&mut lookup), LayoutMode::Deferred, syntax)
+        Self::shape_index(
+            markdown,
+            ShapeGeometry::preview(key, system),
+            key.style.for_component(ThemeComponent::Editor),
+            system,
+            Some(&mut lookup),
+            LayoutMode::Deferred,
+            syntax,
+        )
     }
 
     /// Conservatively account retained geometry, text and links; raster bytes belong to ImageCache.
@@ -189,12 +200,14 @@ impl PreviewLayout {
     ) -> Self {
         Self::shape_index(
             markdown,
-            Column {
-                left: px(0.),
-                width,
+            ShapeGeometry {
+                column: Column {
+                    left: px(0.),
+                    width,
+                },
+                padding: px(0.),
+                em: px(font_size),
             },
-            px(0.),
-            px(font_size),
             theme,
             window.text_system(),
             None,
@@ -207,9 +220,11 @@ impl PreviewLayout {
     /// the `theme`, the text `system`, and any `images` available to this view.
     fn shape_index<'a>(
         markdown: &'a Markdown,
-        column: Column,
-        padding: Pixels,
-        em: Pixels,
+        ShapeGeometry {
+            column,
+            padding,
+            em,
+        }: ShapeGeometry,
         theme: Style,
         system: &'a WindowTextSystem,
         images: Option<&'a mut dyn FnMut(&str) -> ImageState>,
@@ -306,7 +321,7 @@ impl PreviewLayout {
 
     /// Paint the scrolled document in `viewport`, restricted to the unobscured `clip`.
     pub(super) fn element(
-        self: &Rc<Self>,
+        self: &Arc<Self>,
         viewport: Bounds<Pixels>,
         clip: Bounds<Pixels>,
         offset: Pixels,
@@ -317,7 +332,7 @@ impl PreviewLayout {
 
     /// Paint a documentation viewport at `offset`, with its background supplied by the popup.
     pub(in crate::grid::windows) fn snippet_element(
-        self: &Rc<Self>,
+        self: &Arc<Self>,
         viewport: Bounds<Pixels>,
         offset: Pixels,
     ) -> AnyElement {
@@ -377,14 +392,14 @@ impl PreviewLayout {
     /// Paint retained shapes in `viewport` at vertical `offset`, within `clip`.
     /// With `paint_background`, apply the editor component's background inside the viewport.
     fn viewport_element(
-        self: &Rc<Self>,
+        self: &Arc<Self>,
         viewport: Bounds<Pixels>,
         clip: Bounds<Pixels>,
         offset: Pixels,
         paint_background: bool,
         painted: Option<Box<dyn Fn()>>,
     ) -> AnyElement {
-        let layout = Rc::clone(self);
+        let layout = Arc::clone(self);
         canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
@@ -1413,7 +1428,7 @@ impl LayoutBuilder<'_> {
         y: Pixels,
         type_style: Typography,
     ) -> Pixels {
-        if self.measuring.is_some() && self.shapes.deferred.len() % 256 == 0 {
+        if self.measuring.is_some() && self.shapes.deferred.len().is_multiple_of(256) {
             self.measuring = Some(WindowTextSystem::new(Arc::clone(self.system)));
         }
         let text_is_empty = line.text.is_empty();

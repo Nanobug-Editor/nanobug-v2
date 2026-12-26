@@ -31,6 +31,13 @@ impl SurfaceScene {
     }
 }
 
+/// The receipt needed to recognize an identical retry of an accepted transaction.
+struct AcceptedTransaction {
+    id: u64,
+    fingerprint: [u8; 32],
+    surfaces: Vec<(SurfaceHandle, u64)>,
+}
+
 #[derive(Default)]
 struct Owner {
     openings: BTreeMap<u64, u64>,
@@ -41,7 +48,7 @@ struct Owner {
     versions: BTreeMap<String, (u64, ResourceKind)>,
     /// Release removes a publisher binding; scenes and paint leases keep consuming the same budget.
     retained: BTreeMap<ResourceRef, Weak<Resource>>,
-    dedupe: VecDeque<(u64, [u8; 32], Vec<(SurfaceHandle, u64)>)>,
+    dedupe: VecDeque<AcceptedTransaction>,
 }
 
 /// Pure reconciliation and authorization state shared by host and runtime adapters.
@@ -132,13 +139,11 @@ impl SceneStore {
             return reject(reason);
         }
         let fingerprint = crate::fingerprint::transaction(&(transaction, prepared));
-        if let Some((_, previous, surfaces)) =
-            state.dedupe.iter().find(|(old_id, _, _)| *old_id == id)
-        {
-            return if *previous == fingerprint {
+        if let Some(previous) = state.dedupe.iter().find(|entry| entry.id == id) {
+            return if previous.fingerprint == fingerprint {
                 UiReceipt::Duplicate {
                     id,
-                    surfaces: surfaces.clone(),
+                    surfaces: previous.surfaces.clone(),
                 }
             } else {
                 reject("transaction id reused with different content")
@@ -502,9 +507,11 @@ impl SceneStore {
             .collect();
         state.versions = versions;
         self.next_instance = next_instance;
-        state
-            .dedupe
-            .push_back((transaction.id, fingerprint, accepted.clone()));
+        state.dedupe.push_back(AcceptedTransaction {
+            id: transaction.id,
+            fingerprint,
+            surfaces: accepted.clone(),
+        });
         if state.dedupe.len() > 256 {
             state.dedupe.pop_front();
         }

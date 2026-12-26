@@ -15,6 +15,8 @@ use std::{
     sync::Arc,
     time::SystemTime,
 };
+#[cfg(test)]
+use std::{fs::File, io::Read};
 use url::Url;
 
 /// Maximum encoded bytes read from one image.
@@ -274,6 +276,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-use std::{fs::File, io::Read};

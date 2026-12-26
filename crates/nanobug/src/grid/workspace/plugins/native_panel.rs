@@ -883,12 +883,23 @@ impl Workspace {
                             )
                     })
                 }))
-                .child(gpui::canvas(|_, _, _| (), move |_, _, window, cx| {
-                    if let Some(hits) = &hits { hits.finish(cx); }
-                    if let Some(publication) = &publication {
-                        if publication.finish() { window.refresh(); }
-                    }
-                }).absolute().size_full())
+                .child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, _, window, cx| {
+                            if let Some(hits) = &hits {
+                                hits.finish(cx);
+                            }
+                            if let Some(publication) = &publication
+                                && publication.finish()
+                            {
+                                window.refresh();
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 .into_any_element(),
         )
     }

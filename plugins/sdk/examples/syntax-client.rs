@@ -1,4 +1,6 @@
 //! A plugin asks the host for Markdown colors without needing a document or native tool permission.
+#![cfg(target_arch = "wasm32")]
+
 use nanobug_plugin_sdk::{
     DocumentSnapshot, Input, Output, PluginEvent, Service, ServiceRequest,
     syntax::{SyntaxRequest, SyntaxResponse, SyntaxStatus},

@@ -390,15 +390,15 @@ impl Workspace {
                 self.sync(window, cx);
                 return;
             }
-            if matches!(raw, "enter" | "right" | "l") {
-                if !event.is_held
-                    && (raw == "enter" || menu.menu.selected().is_some_and(|item|
-                        matches!(item.kind, nanobug_ui_model::menu::MenuKind::Submenu { .. })))
-                {
-                    self.held_close_key = Some(raw.into());
-                    self.activate_vim_menu(window, cx);
-                }
-                return;
+            if matches!(raw, "enter" | "right" | "l")
+                && !event.is_held
+                && (raw == "enter"
+                    || menu.menu.selected().is_some_and(|item| {
+                        matches!(item.kind, nanobug_ui_model::menu::MenuKind::Submenu { .. })
+                    }))
+            {
+                self.held_close_key = Some(raw.into());
+                self.activate_vim_menu(window, cx);
             }
         }
     }

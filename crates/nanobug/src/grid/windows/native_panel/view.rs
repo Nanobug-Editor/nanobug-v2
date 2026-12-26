@@ -477,7 +477,6 @@ impl NativePanel {
                             list_tree::paint_row(
                                 &mut frame,
                                 offset,
-                                body.w,
                                 row,
                                 &tree_row,
                                 (row_selected && state.selected.as_ref() == Some(&row.id))

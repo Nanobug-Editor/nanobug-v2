@@ -49,6 +49,15 @@ struct Budget {
 }
 
 impl Budget {
+    fn new(deadline: Instant, cancelled: Arc<AtomicBool>) -> Self {
+        Self {
+            deadline,
+            cancelled,
+            active: Cell::new(None),
+            used: Cell::new(Duration::ZERO),
+        }
+    }
+
     fn check(&self) -> Result<(), RuleError> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err((ErrorKind::Cancelled, "Rule evaluation cancelled".into()));
@@ -207,17 +216,11 @@ fn evaluate(
     source: &str,
     module_id: Option<&str>,
     context: Option<Value>,
-    deadline: Instant,
-    cancelled: Arc<AtomicBool>,
+    budget: Budget,
     data: mpsc::Receiver<Data>,
     output: &Output,
 ) -> Result<Reply, RuleError> {
-    let budget = Rc::new(Budget {
-        deadline,
-        cancelled,
-        active: Cell::new(None),
-        used: Cell::new(Duration::ZERO),
-    });
+    let budget = Rc::new(budget);
     let runtime = Runtime::new().map_err(js_error)?;
     runtime.set_memory_limit(8 * 1024 * 1024);
     let clock = Rc::clone(&budget);
@@ -370,8 +373,7 @@ pub(super) fn serve(mut input: impl BufRead, output: Output) -> anyhow::Result<(
                 &source,
                 module.as_deref(),
                 context,
-                deadline,
-                worker_cancelled,
+                Budget::new(deadline, worker_cancelled),
                 data,
                 &output,
             );

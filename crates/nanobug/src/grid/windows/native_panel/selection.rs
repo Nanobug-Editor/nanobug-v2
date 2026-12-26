@@ -103,15 +103,31 @@ impl NativePanel {
     }
 
     /// Only menu invocations serialize the set, in current baseline order rather than OID order.
-    pub(super) fn attach_selection(&self,argument:&mut Value) {
-        let Some(group)=self.frame.selection_groups.get(&self.focus) else{return};
-        let Some(baseline)=self.panes.get(group) else{return};
-        let mut members:Vec<_>=self.selections.get(group).into_iter().flat_map(|selection|selection.ids.iter())
-            .filter_map(|id|baseline.row_indices.get(id).map(|index|(*index,id))).collect();
-        if self.selections.get(group).is_none() && let Some(id)=self.panes.get(&self.focus).and_then(|pane|pane.selected.as_ref())
-            && let Some(index)=baseline.row_indices.get(id) { members.push((*index,id)); }
-        members.sort_unstable_by_key(|(index,_)|*index);
-        argument["selected_ids"]=json!(members.into_iter().map(|(_,id)|id).collect::<Vec<_>>());
+    pub(super) fn attach_selection(&self, argument: &mut Value) {
+        let Some(group) = self.frame.selection_groups.get(&self.focus) else {
+            return;
+        };
+        let Some(baseline) = self.panes.get(group) else {
+            return;
+        };
+        let mut members: Vec<_> = self
+            .selections
+            .get(group)
+            .into_iter()
+            .flat_map(|selection| selection.ids.iter())
+            .filter_map(|id| baseline.row_indices.get(id).map(|index| (*index, id)))
+            .collect();
+        if !self.selections.contains_key(group)
+            && let Some(id) = self
+                .panes
+                .get(&self.focus)
+                .and_then(|pane| pane.selected.as_ref())
+            && let Some(index) = baseline.row_indices.get(id)
+        {
+            members.push((*index, id));
+        }
+        members.sort_unstable_by_key(|(index, _)| *index);
+        argument["selected_ids"] = json!(members.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
     }
 
     /// New row data prunes missing identities once; ordinary focus and paint updates do no scan.

@@ -80,7 +80,6 @@ impl Project {
                 position,
                 SplitDocument::SessionBuffer(number),
                 area,
-                now,
             )? {
                 return Ok(false);
             }

@@ -269,7 +269,7 @@ fn release_image_plugin_publishes_policy_through_normal_installation() {
     assert_eq!(first.rect, [280., 180., 240., 240.]);
     assert_eq!(first.texture.size, [256, 256]);
     assert_eq!(pixels.len(), 1);
-    assert!(pixels[0].chunks_exact(4).any(|p| p[3] == 255));
+    assert!(pixels[0].as_chunks::<4>().0.iter().any(|p| p[3] == 255));
     assert!(first.hint.contains("WASD"));
     update.state = first.state.clone();
     update.retained = Some(first.texture);

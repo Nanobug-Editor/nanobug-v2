@@ -286,6 +286,14 @@ pub(crate) struct Workspace {
     probe: Option<probe::Probe>,
 }
 
+/// Plugin profile and diagnostics for a single workspace launch.
+pub(crate) struct PluginStartup {
+    pub options: nanobug::plugins::session::Options,
+    pub trace: Option<nanobug::plugins::session::Trace>,
+    #[cfg(feature = "plugin-probe")]
+    pub probe: Option<crate::plugin_probe::Options>,
+}
+
 impl Workspace {
     /// Open `projects` in `window` through `cx`, measuring `glyphs` with the startup `appearance`.
     pub(crate) fn new(
@@ -294,15 +302,13 @@ impl Workspace {
         appearance: AppearanceSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
-        plugins: nanobug::plugins::session::Options,
-        plugin_trace: Option<nanobug::plugins::session::Trace>,
-        #[cfg(feature = "plugin-probe")] probe: Option<crate::plugin_probe::Options>,
+        plugins: PluginStartup,
     ) -> Self {
         #[cfg(feature = "plugin-probe")]
-        let isolated = probe.is_some();
+        let isolated = plugins.probe.is_some();
         #[cfg(not(feature = "plugin-probe"))]
         let isolated = false;
-        let isolate_data = isolated || plugins.isolated();
+        let isolate_data = isolated || plugins.options.isolated();
         let numbered_marks_path = (!isolate_data)
             .then(|| nanobug::app_data::numbered_marks::path().ok())
             .flatten();
@@ -518,13 +524,13 @@ impl Workspace {
             pane_resize: None,
             wheel: 0.,
             plugins: plugins::PluginCoordinator::new(
-                (!isolated).then_some(plugins),
-                plugin_trace,
+                (!isolated).then_some(plugins.options),
+                plugins.trace,
                 metrics,
                 cx,
             ),
             #[cfg(feature = "plugin-probe")]
-            probe: probe.map(|options| probe::Probe::new(options, metrics, cx)),
+            probe: plugins.probe.map(|options| probe::Probe::new(options, metrics, cx)),
         };
         workspace.load_vim_config();
         workspace.start_recovery(window, cx);

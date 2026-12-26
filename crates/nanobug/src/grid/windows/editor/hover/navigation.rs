@@ -5,7 +5,7 @@ use crate::ui::{
     ime::Composition,
 };
 use nanobug::shortcuts::editor::scroll::*;
-use std::{cell::RefCell, rc::Weak};
+use std::{cell::RefCell, rc::Rc, sync::Weak};
 
 #[derive(Default)]
 pub(in crate::grid) struct HoverNavigation {
@@ -78,13 +78,13 @@ impl HoverNavigation {
     fn reading(&self, popup: &DefinitionHoverPopup) -> Rc<ReadingText> {
         let mut cache = self.cache.borrow_mut();
         if let Some((layout, text)) = cache.as_ref()
-            && layout.as_ptr() == Rc::as_ptr(&popup.layout)
+            && layout.as_ptr() == Arc::as_ptr(&popup.layout)
         {
             return text.clone();
         }
         let (text, cells) = popup.layout.navigation_text();
         let reading = Rc::new(ReadingText { text, cells });
-        *cache = Some((Rc::downgrade(&popup.layout), reading.clone()));
+        *cache = Some((Arc::downgrade(&popup.layout), reading.clone()));
         reading
     }
 

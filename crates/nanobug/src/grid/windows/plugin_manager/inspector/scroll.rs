@@ -136,8 +136,10 @@ mod tests {
             height: 8,
             document: false,
         };
-        let mut manager = ManagerWindow::default();
-        manager.detail_page = Detail::Logs;
+        let mut manager = ManagerWindow {
+            detail_page: Detail::Logs,
+            ..Default::default()
+        };
         manager.open_search();
         manager.advance_browser(state(), 0.);
         let target = |pane| WheelTarget {

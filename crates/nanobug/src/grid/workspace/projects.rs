@@ -300,7 +300,7 @@ impl Project {
             source,
             SplitDocument::Current | SplitDocument::SessionBuffer(_)
         );
-        let mut editor = self.new_editor(source, now)?;
+        let mut editor = self.new_editor(source)?;
         if copy_view {
             editor.inherit_window_options(&self.editor);
             editor.inherit_jumps(&self.editor);
@@ -628,7 +628,7 @@ impl Project {
         switched || changed || !focused
     }
 
-    /// Split the current editor along `axis` in `area`, preparing `source` at `now`.
+    /// Split the current editor along `axis` in `area`, preparing `source` before changing the layout.
     /// `new_first` places the new editor above or to the left of the original.
     /// A failed load or a layout with too little space leaves the previous state intact.
     pub(super) fn open_split(
@@ -637,7 +637,6 @@ impl Project {
         new_first: bool,
         source: SplitDocument,
         area: Rect,
-        now: f64,
     ) -> anyhow::Result<bool> {
         self.open_split_positioned(
             super::window_modifiers::SplitPosition {
@@ -647,7 +646,6 @@ impl Project {
             },
             source,
             area,
-            now,
         )
     }
 
@@ -657,10 +655,9 @@ impl Project {
         position: super::window_modifiers::SplitPosition,
         source: SplitDocument,
         area: Rect,
-        now: f64,
     ) -> anyhow::Result<bool> {
         let inherit_jumps = !matches!(source, SplitDocument::ReadOnly(_));
-        let mut editor = self.new_editor(source, now)?;
+        let mut editor = self.new_editor(source)?;
         let old = self.active_editor_id();
         let id = self.next_pane;
         let splits = self.splits_mut();
@@ -711,8 +708,8 @@ impl Project {
         self.splits_mut().retain_active();
     }
 
-    /// Prepare an independent view of the requested `source` at `now`.
-    fn new_editor(&mut self, source: SplitDocument, now: f64) -> anyhow::Result<EditorWindow> {
+    /// Prepare an independent view of the requested `source`.
+    fn new_editor(&mut self, source: SplitDocument) -> anyhow::Result<EditorWindow> {
         match source {
             SplitDocument::SharedView(view) => Ok(EditorWindow::with_buffer(*view)),
             SplitDocument::Help(doc) => Ok(EditorWindow::help(doc)),
@@ -772,7 +769,7 @@ impl Project {
                 let source = path.map_or(SplitDocument::Current, |path| {
                     SplitDocument::File(path, None)
                 });
-                let mut editor = self.new_editor(source, now)?;
+                let mut editor = self.new_editor(source)?;
                 let row = row.min(editor.vim().line_count() - 1);
                 let range = editor.vim().doc.line_range(row);
                 editor.edit(|vim, _| {
@@ -1354,14 +1351,15 @@ impl WorkspaceTabs {
         if own_file && view.vim.file_read_only() {
             anyhow::bail!(i18n::text("ex.read_only_file"));
         }
-        if !own_file && let Some(target) = target {
-            if self.indexed().any(|(index, project)| {
+        if !own_file
+            && let Some(target) = target
+            && self.indexed().any(|(index, project)| {
                 project
                     .number_for_path(&target)
                     .is_some_and(|owner| owner != number || index != tab)
-            }) {
-                anyhow::bail!(i18n::text("editor_close.path_open"));
-            }
+            })
+        {
+            anyhow::bail!(i18n::text("editor_close.path_open"));
         }
         let doc = self
             .project_mut(tab)
@@ -1404,13 +1402,13 @@ impl WorkspaceTabs {
         if own_file && vim.file_read_only() && !force {
             anyhow::bail!(i18n::text("ex.read_only_file"));
         }
-        if !own_file && let Some(target) = target {
-            if self
+        if !own_file
+            && let Some(target) = target
+            && self
                 .ordered()
                 .any(|project| project.number_for_path(&target).is_some())
-            {
-                anyhow::bail!(i18n::text("editor_close.path_open"));
-            }
+        {
+            anyhow::bail!(i18n::text("editor_close.path_open"));
         }
         let project = self.project_mut(tab);
         let editor = project

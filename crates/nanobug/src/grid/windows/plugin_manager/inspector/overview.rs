@@ -7,7 +7,6 @@ use crate::grid::{
 use gpui::{AnyElement, App, Bounds, Pixels, Window, px};
 use std::{
     cell::{RefCell, RefMut},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -48,7 +47,7 @@ impl Overview {
 
 /// Position the retained shapes inside the pane without changing its background.
 pub(in crate::grid) struct OverviewLayer {
-    layout: Rc<PreviewLayout>,
+    layout: Arc<PreviewLayout>,
     bounds: Bounds<Pixels>,
     offset: Pixels,
 }

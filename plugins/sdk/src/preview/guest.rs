@@ -14,15 +14,12 @@ pub fn allocate(len: u32) -> u32 {
     Box::into_raw(vec![0u8; len as usize].into_boxed_slice()) as *mut u8 as u32
 }
 
+/// Rendering entry point supplied by the preview plugin.
+type RenderHandler = fn(Update, Option<&[u8]>, Option<ViewGrant>) -> Result<Drawing, String>;
+
 /// # Safety
 /// Both regions must be live inputs created by the runtime using the module's allocators.
-pub unsafe fn render(
-    ptr: u32,
-    len: u32,
-    source: u32,
-    size: u32,
-    handler: fn(Update, Option<&[u8]>, Option<ViewGrant>) -> Result<Drawing, String>,
-) -> u64 {
+pub unsafe fn render(ptr: u32, len: u32, source: u32, size: u32, handler: RenderHandler) -> u64 {
     if ptr == 0 || len as usize > MAX_CONTROL || size as usize > MAX_SOURCE {
         return 0;
     }

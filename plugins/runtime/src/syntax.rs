@@ -32,6 +32,15 @@ const MAX_CACHED: usize = 12;
 const PARSE_BUDGET: Duration = Duration::from_millis(500);
 type Key = (String, u64, u64);
 
+/// A grammar and its parsed text. All node offsets refer to this exact source slice.
+#[derive(Clone, Copy)]
+struct ParsedSource<'a> {
+    name: &'a str,
+    grammar: &'a Language,
+    root: Node<'a>,
+    text: &'a str,
+}
+
 /// A view of the same versioned Tree-sitter tree.
 enum Projection<'a> {
     /// Legacy node details for plugins.
@@ -183,14 +192,17 @@ impl Syntax {
         };
         let result = (|| {
             let mut result = capture(&entry.2, root, doc, deadline)?;
+            let parsed = ParsedSource {
+                name: language,
+                grammar,
+                root,
+                text: &doc.text,
+            };
             let rich = source.starts_with(HIGHLIGHT_QUERY_PREFIX);
             if rich {
                 result.complete &= self.highlights.enrich(
-                    language,
+                    parsed,
                     entry.3.rules(language),
-                    grammar,
-                    root,
-                    &doc.text,
                     &mut result.captures,
                     deadline,
                 );
@@ -202,7 +214,7 @@ impl Syntax {
                     .iter()
                     .any(|setting| setting.key.as_ref() == "nanobug.embedded")
             }) {
-                self.append_embedded(language, &entry.3, root, &doc.text, &mut result, deadline, rich);
+                self.append_embedded(parsed, &entry.3, &mut result, deadline, rich);
             }
             Ok(serde_json::to_value(result)?)
         })();
@@ -213,15 +225,16 @@ impl Syntax {
     /// Project embedded captures back into the enclosing document.
     fn append_embedded(
         &mut self,
-        language: &str,
+        parsed: ParsedSource<'_>,
         policy: &policy::Policy,
-        root: Node<'_>,
-        text: &str,
         result: &mut SyntaxQuery,
         deadline: Instant,
         rich: bool,
     ) {
-        let rules = policy.rules(language);
+        let ParsedSource {
+            name, root, text, ..
+        } = parsed;
+        let rules = policy.rules(name);
         if rules.regions.is_empty() { return; }
         let mut regions = descendants(root)
             .take_while(|_| Instant::now() < deadline)
@@ -261,11 +274,13 @@ impl Syntax {
             );
             if rich {
                 result.complete &= self.highlights.enrich(
-                    grammar_name,
+                    ParsedSource {
+                        name: grammar_name,
+                        grammar: &grammar,
+                        root: tree.root_node(),
+                        text: &text[range.clone()],
+                    },
                     policy.embedded_rules(grammar_name),
-                    &grammar,
-                    tree.root_node(),
-                    &text[range.clone()],
                     &mut captures,
                     deadline,
                 );
@@ -607,11 +622,12 @@ mod tests {
     fn rich_roles_reach_source_tokens_in_each_family() {
         use nanobug_plugin_sdk::language::{DocumentFeatures, SyntaxKind::*};
         let mut worker = Syntax::default();
-        let cases: &[(
-            &str,
-            &str,
-            &[(&str, nanobug_plugin_sdk::language::SyntaxKind)],
-        )] = &[
+        type TokenCase<'a> = (
+            &'a str,
+            &'a str,
+            &'a [(&'a str, nanobug_plugin_sdk::language::SyntaxKind)],
+        );
+        let cases: &[TokenCase<'_>] = &[
             (
                 "rust",
                 r#"/// TODO explain

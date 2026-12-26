@@ -22,12 +22,14 @@ use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+type GlyphBounds = HashMap<(FontId, GlyphId), Option<Bounds<f32>>>;
+
 /// Native font metrics shared with shaping, with reusable design-unit glyph bounds.
 struct TitleTextSystem {
     /// The same platform text system that owns the shaped font and glyph IDs.
     native: Arc<dyn PlatformTextSystem>,
     /// Successful or unavailable glyph bounds, independent of font size and DPI.
-    bounds: RefCell<HashMap<(FontId, GlyphId), Option<Bounds<f32>>>>,
+    bounds: RefCell<GlyphBounds>,
 }
 
 impl Global for TitleTextSystem {}

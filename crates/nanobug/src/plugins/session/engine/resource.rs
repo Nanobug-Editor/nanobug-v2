@@ -231,11 +231,22 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
     size_of::<nanobug_plugin_sdk::panel::Panel>()
         + panel.id.capacity()
         + panel.hints.capacity()
-        + panel.svg_icons.iter().map(|(key, svg)| size_of::<(String, String)>() + key.capacity() + svg.capacity()).sum::<usize>()
-        + panel.notice.as_ref().map_or(0, |notice| notice.message.capacity())
-        + panel.list_snapshots.iter().map(|(id, _)| {
-            size_of::<(String, nanobug_plugin_sdk::panel::ListSnapshot)>() + id.capacity()
-        }).sum::<usize>()
+        + panel
+            .svg_icons
+            .iter()
+            .map(|(key, svg)| size_of::<(String, String)>() + key.capacity() + svg.capacity())
+            .sum::<usize>()
+        + panel
+            .notice
+            .as_ref()
+            .map_or(0, |notice| notice.message.capacity())
+        + panel
+            .list_snapshots
+            .keys()
+            .map(|id| {
+                size_of::<(String, nanobug_plugin_sdk::panel::ListSnapshot)>() + id.capacity()
+            })
+            .sum::<usize>()
         + string_bytes(&panel.focus)
         + string_bytes(&panel.on_escape)
         + layout(&panel.layout)

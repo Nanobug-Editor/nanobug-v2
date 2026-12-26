@@ -1,4 +1,5 @@
 //! Native document-save coordination precedes explicit repository tools, on the same owner.
+use super::services::ToolCall;
 use super::*;
 use crate::plugins::session::RepositoryTool;
 use anyhow::{Result, ensure};
@@ -8,10 +9,12 @@ impl Engine {
     /// Check permissions before any editor save; retain a bounded immutable command until ack.
     pub(super) fn prepare_repository_tool(
         &mut self,
-        key: Key,
-        generation: u64,
-        token: u32,
-        user_event: bool,
+        ToolCall {
+            key,
+            generation,
+            token,
+            user_event,
+        }: ToolCall,
         root: String,
         tool: String,
         args: Vec<String>,
@@ -136,10 +139,12 @@ impl Engine {
         }
         match result {
             Ok(()) => self.run_tool(
-                request.owner,
-                request.generation,
-                request.token,
-                true,
+                ToolCall {
+                    key: request.owner,
+                    generation: request.generation,
+                    token: request.token,
+                    user_event: true,
+                },
                 request.tool,
                 request.args,
                 Some(request.stdin),

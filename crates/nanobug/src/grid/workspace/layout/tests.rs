@@ -2,6 +2,23 @@
 
 use super::*;
 use crate::grid::workspace::editor_splits::SplitAxis;
+use gpui::Point;
+
+/// Test `position` near `area`'s controls, adding the help target when `include_help` is true.
+/// `metrics` converts the grid slots to window-local pixels.
+fn near_corner_controls(
+    area: Rect,
+    include_help: bool,
+    metrics: Metrics,
+    position: Point<Pixels>,
+) -> bool {
+    const CORNER_HOVER_SLOP: f32 = 3.;
+    area.corner_controls(include_help).is_some_and(|controls| {
+        let bounds = controls.area().pixels(metrics);
+        let slop = point(px(CORNER_HOVER_SLOP), px(CORNER_HOVER_SLOP));
+        Bounds::from_corners(bounds.origin - slop, bounds.bottom_right() + slop).contains(&position)
+    })
+}
 
 /// Resize bands stay six logical pixels wide and follow the painted pane edges at every font size.
 #[test]

@@ -328,10 +328,19 @@ fn native_resource_append_preserves_prefix_index_and_large_text_storage() {
     let receipt = store.apply(owner,&transaction);
     assert!(matches!(receipt,UiReceipt::Accepted { .. }));
     publisher.acknowledge(&receipt).unwrap();
-    let frame = adapter.prepare(&store.surface(owner,handle).unwrap()).unwrap();
-    let mut native = NativePanel::new(&frame,1,"");
-    let first_index = native.panes["history"].row_indices.get_key_value("commit-0").unwrap().0.as_ptr();
-    let Content::Text { document } = &native.frame.panes[1].content else { panic!() };
+    let frame = adapter
+        .prepare(store.surface(owner, handle).unwrap())
+        .unwrap();
+    let mut native = NativePanel::new(&frame, 1, "");
+    let first_index = native.panes["history"]
+        .row_indices
+        .get_key_value("commit-0")
+        .unwrap()
+        .0
+        .as_ptr();
+    let Content::Text { document } = &native.frame.panes[1].content else {
+        panic!()
+    };
     let body = document.text.as_ptr();
     source.list_snapshots.get_mut("history").unwrap().revision=2;
     source.list_snapshots.get_mut("history").unwrap().append_from=Some(1);
@@ -339,7 +348,7 @@ fn native_resource_append_preserves_prefix_index_and_large_text_storage() {
     *rows=vec![nanobug_plugin_sdk::panel::Row { id:"commit-1000".into(),text:"Next".into(),..Default::default() }].into();
     let transaction=publisher.update(source,vec![]).unwrap().unwrap();
     assert!(matches!(store.apply(owner,&transaction),UiReceipt::Accepted { .. }));
-    let frame=adapter.prepare(&store.surface(owner,handle).unwrap()).unwrap();
+    let frame=adapter.prepare(store.surface(owner,handle).unwrap()).unwrap();
     assert_eq!(frame.row_appends["history"].1,1000);
     native.sync(&frame,1,"");
     assert_eq!(native.panes["history"].row_indices.len(),1001);

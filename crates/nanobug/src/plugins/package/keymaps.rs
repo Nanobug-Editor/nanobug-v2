@@ -84,7 +84,7 @@ impl KeymapBinding {
 /// Parse canonical package sequences, preserving case and punctuation after the Leader token.
 pub fn parse_leader_keys(value: &str) -> Option<String> {
     let suffix = value.strip_prefix("<leader>")?;
-    (suffix.len() >= 1
+    (!suffix.is_empty()
         && suffix.len() <= 8
         && suffix
             .bytes()

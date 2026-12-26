@@ -193,7 +193,13 @@ impl IconRaster {
                 return None;
             }
             let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
-            for (offset, pixel) in pixels.chunks_exact(4).take(width * height).enumerate() {
+            for (offset, pixel) in pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .take(width * height)
+                .enumerate()
+            {
                 if pixel[3] == 0 {
                     continue;
                 }

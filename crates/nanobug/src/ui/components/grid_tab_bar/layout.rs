@@ -11,7 +11,9 @@ pub(crate) enum TabGrowth {
     RetainRange(Range<usize>),
 }
 
+#[derive(Default)]
 pub(crate) enum TabAlign {
+    #[default]
     Start,
     End,
     Fill,
@@ -65,21 +67,10 @@ fn counter(count: usize) -> usize {
 }
 
 impl GridTabBar {
-    /// Measure only adjacent candidate widths; the active tab may be shortened in a narrow viewport.
-    pub(crate) fn fit(
-        count: usize,
-        width: impl Fn(usize) -> usize,
-        active: usize,
-        columns: Range<usize>,
-        options: TabOptions,
-    ) -> Self {
-        Self::fit_in_units(count, width, active, columns, options, 1)
-    }
-
     /// Fit `count` tabs with measured `width`, zero-based `active` and placement `options`.
     /// `columns`, widths and option distances share the same units; `units_per_column` is positive
     /// and scales overflow counters and the separator's inert center for fractional-column layouts.
-    pub(crate) fn fit_in_units(
+    pub(crate) fn fit(
         count: usize,
         width: impl Fn(usize) -> usize,
         active: usize,
@@ -100,7 +91,7 @@ impl GridTabBar {
     }
 
     /// Fit tabs using the caller's measured `counter` width for a hidden count (zero means absent).
-    /// Other arguments use the same units and semantics as `fit_in_units`.
+    /// Other arguments use the same units and semantics as `fit`.
     pub(crate) fn fit_with_counter(
         count: usize,
         width: impl Fn(usize) -> usize,

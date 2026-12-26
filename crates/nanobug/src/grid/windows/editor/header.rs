@@ -342,6 +342,7 @@ impl EditorHeader {
     }
 
     /// Return the action for the screen-relative title cell (`x`, `y`), including label padding.
+    #[cfg(test)]
     pub(in crate::grid) fn target_at(&self, x: usize, y: usize) -> Option<HeaderTarget> {
         if !self.title.contains(x, y) {
             return None;

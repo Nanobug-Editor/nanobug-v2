@@ -133,6 +133,51 @@ fn number_value(number: f64) -> Value {
     }
 }
 
+impl AppearanceSettings {
+    /// Load appearance from `path`, using the default for each missing or invalid field.
+    pub(crate) fn load(path: &Path) -> Result<Self> {
+        let mut appearance = Self::default();
+        settings::read_ui(path, |ui| {
+            for (group, _, feather) in appearance.feathers.groups() {
+                for (edge, _, _) in feather.edges() {
+                    let key = format!("{group}_feather_{edge}");
+                    if let Some(value) = ui.get(&key).and_then(Item::as_bool) {
+                        appearance.feathers.update(&key, &serde_json::json!(value));
+                    }
+                }
+            }
+            appearance.reduce_motion = ui
+                .get("reduce_motion")
+                .and_then(Item::as_bool)
+                .unwrap_or(false);
+            appearance.tab_close_buttons = ui
+                .get("tab_close_buttons")
+                .and_then(Item::as_bool)
+                .unwrap_or(true);
+            for change in [
+                ui.get("theme")
+                    .and_then(Item::as_str)
+                    .and_then(AppearanceChange::theme),
+                ui.get("font")
+                    .and_then(Item::as_str)
+                    .and_then(AppearanceChange::font),
+                ui.get("font_size")
+                    .and_then(number)
+                    .and_then(AppearanceChange::font_size),
+                ui.get("zoom")
+                    .and_then(number)
+                    .and_then(AppearanceChange::zoom),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                change.apply(&mut appearance);
+            }
+        })?;
+        Ok(appearance)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,44 +242,5 @@ mod tests {
         assert!(AppearanceChange::from_command("fontsize", "nan").is_none());
         assert!(AppearanceChange::from_command("zoom", "151%").is_none());
         Ok(())
-    }
-}
-
-impl AppearanceSettings {
-    /// Load appearance from `path`, using the default for each missing or invalid field.
-    pub(crate) fn load(path: &Path) -> Result<Self> {
-        let mut appearance = Self::default();
-        settings::read_ui(path, |ui| {
-            for (group, _, feather) in appearance.feathers.groups() {
-                for (edge, _, _) in feather.edges() {
-                    let key = format!("{group}_feather_{edge}");
-                    if let Some(value) = ui.get(&key).and_then(Item::as_bool) {
-                        appearance.feathers.update(&key, &serde_json::json!(value));
-                    }
-                }
-            }
-            appearance.reduce_motion = ui.get("reduce_motion").and_then(Item::as_bool).unwrap_or(false);
-            appearance.tab_close_buttons = ui.get("tab_close_buttons").and_then(Item::as_bool).unwrap_or(true);
-            for change in [
-                ui.get("theme")
-                    .and_then(Item::as_str)
-                    .and_then(AppearanceChange::theme),
-                ui.get("font")
-                    .and_then(Item::as_str)
-                    .and_then(AppearanceChange::font),
-                ui.get("font_size")
-                    .and_then(number)
-                    .and_then(AppearanceChange::font_size),
-                ui.get("zoom")
-                    .and_then(number)
-                    .and_then(AppearanceChange::zoom),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                change.apply(&mut appearance);
-            }
-        })?;
-        Ok(appearance)
     }
 }

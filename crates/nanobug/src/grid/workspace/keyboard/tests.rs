@@ -12,10 +12,12 @@ fn shell_shortcut(
 ) -> Option<ShellShortcut> {
     let key = Keystroke::parse(key).unwrap();
     ShellShortcut::resolve(
-        Some(focus),
-        mode,
-        hidden_pane,
-        (false, false),
+        ShortcutContext {
+            focus: Some(focus),
+            mode,
+            hidden_pane,
+            split: (false, false),
+        },
         LeaderAvailability {
             manager: true,
             help: true,
@@ -160,10 +162,12 @@ fn leader_letter_case_requires_shift() {
         key.key_char = Some(text.into());
         key.modifiers.shift = shift;
         ShellShortcut::resolve(
-            Some(Focus::Editor),
-            Mode::Normal,
-            None,
-            (false, false),
+            ShortcutContext {
+                focus: Some(Focus::Editor),
+                mode: Mode::Normal,
+                hidden_pane: None,
+                split: (false, false),
+            },
             LeaderAvailability {
                 manager: true,
                 help: true,
@@ -210,10 +214,12 @@ fn question_mark_requires_the_leader_and_a_help_target() {
     for (help, expected) in [(false, None), (true, Some(ShellShortcut::OpenHelp))] {
         assert_eq!(
             ShellShortcut::resolve(
-                None,
-                Mode::Normal,
-                None,
-                (false, false),
+                ShortcutContext {
+                    focus: None,
+                    mode: Mode::Normal,
+                    hidden_pane: None,
+                    split: (false, false),
+                },
                 LeaderAvailability {
                     manager: false,
                     help,
@@ -287,10 +293,12 @@ fn popup_leader_only_closes_the_popup() {
     let command = |key| {
         let key = Keystroke::parse(key).unwrap();
         ShellShortcut::resolve(
-            None,
-            Mode::Normal,
-            None,
-            (false, false),
+            ShortcutContext {
+                focus: None,
+                mode: Mode::Normal,
+                hidden_pane: None,
+                split: (false, false),
+            },
             availability,
             Some(PendingPrefix::Leader(LeaderPrefix::ROOT)),
             &key,
@@ -313,10 +321,12 @@ fn project_and_close_actions_resolve_in_panes_and_on_the_start_page() {
         let command = |prefix, key| {
             let key = Keystroke::parse(key).unwrap();
             ShellShortcut::resolve(
-                focus,
-                Mode::Normal,
-                None,
-                (false, false),
+                ShortcutContext {
+                    focus,
+                    mode: Mode::Normal,
+                    hidden_pane: None,
+                    split: (false, false),
+                },
                 LeaderAvailability {
                     manager: focus.is_some(),
                     help: focus.is_some(),
@@ -368,10 +378,12 @@ fn standalone_editor_omits_explorer_bindings() {
     let command = |prefix, key| {
         let key = Keystroke::parse(key).unwrap();
         ShellShortcut::resolve(
-            Some(Focus::Editor),
-            Mode::Normal,
-            None,
-            (false, false),
+            ShortcutContext {
+                focus: Some(Focus::Editor),
+                mode: Mode::Normal,
+                hidden_pane: None,
+                split: (false, false),
+            },
             availability,
             prefix,
             &key,
@@ -447,10 +459,12 @@ fn markdown_view_bindings_require_a_markdown_editor() {
     let command = |mode, availability, prefix, key| {
         let key = Keystroke::parse(key).unwrap();
         ShellShortcut::resolve(
-            Some(Focus::Editor),
-            mode,
-            None,
-            (false, false),
+            ShortcutContext {
+                focus: Some(Focus::Editor),
+                mode,
+                hidden_pane: None,
+                split: (false, false),
+            },
             availability,
             Some(PendingPrefix::Leader(prefix)),
             &key,

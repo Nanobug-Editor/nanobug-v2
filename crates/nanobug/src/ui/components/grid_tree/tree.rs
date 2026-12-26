@@ -40,6 +40,15 @@ impl GridTree {
     /// Index `rows` as visible (node ID, depth) pairs in preorder. Roots have depth zero,
     /// without incoming connectors; each child follows its parent or a sibling's subtree.
     pub(crate) fn from_preorder(rows: impl IntoIterator<Item = (usize, usize)>) -> Self {
+        Self::from_preorder_with_sticky(rows, [])
+    }
+
+    /// Set sticky rows by owner ID while indexing, without a second walk over the tree.
+    pub(crate) fn from_preorder_with_sticky(
+        rows: impl IntoIterator<Item = (usize, usize)>,
+        ids: impl IntoIterator<Item = usize>,
+    ) -> Self {
+        let sticky: HashSet<_> = ids.into_iter().collect();
         let rows = rows.into_iter();
         let mut nodes: Vec<Node> = Vec::with_capacity(rows.size_hint().0);
         let mut ancestors: Vec<usize> = Vec::new();
@@ -59,7 +68,7 @@ impl GridTree {
                 parent,
                 later_sibling: false,
                 end: 0,
-                sticky: false,
+                sticky: sticky.contains(&id),
             });
         }
         for index in ancestors {
@@ -68,19 +77,17 @@ impl GridTree {
         Self { nodes }
     }
 
-    /// Enable sticky positioning for owner `ids` at any depth; unlisted nodes scroll normally.
-    /// Reapply this configuration after rebuilding the visible hierarchy.
-    pub(crate) fn with_sticky_nodes(mut self, ids: impl IntoIterator<Item = usize>) -> Self {
-        let ids: HashSet<_> = ids.into_iter().collect();
-        for node in &mut self.nodes {
-            node.sticky = ids.contains(&node.id);
-        }
-        self
-    }
-
     /// Flatten `nodes` as (parent ID, expanded) pairs in sibling insertion order. IDs are input
     /// indices and parents precede children, including when separate subtrees interleave.
     pub(crate) fn from_parents(nodes: impl IntoIterator<Item = (Option<usize>, bool)>) -> Self {
+        Self::from_parents_with_sticky(nodes, [])
+    }
+
+    /// Apply the same sticky IDs when flattening a parent-indexed hierarchy.
+    pub(crate) fn from_parents_with_sticky(
+        nodes: impl IntoIterator<Item = (Option<usize>, bool)>,
+        ids: impl IntoIterator<Item = usize>,
+    ) -> Self {
         let mut children: Vec<(bool, Vec<usize>)> = Vec::new();
         let mut top = Vec::new();
         for (id, (parent, open)) in nodes.into_iter().enumerate() {
@@ -100,7 +107,7 @@ impl GridTree {
             }
             Some((id, depth))
         });
-        Self::from_preorder(preorder)
+        Self::from_preorder_with_sticky(preorder, ids)
     }
 
     /// Number of rows contributing to the scroll range.

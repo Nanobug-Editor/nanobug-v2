@@ -117,7 +117,7 @@ pub(in crate::grid) struct MarkdownCache {
     /// Parsed source and the opening/revision that produced it.
     parsed: Option<((u64, u64), Arc<parser::Markdown>)>,
     /// Width-dependent text and background geometry.
-    layout: Option<(LayoutKey, Rc<PreviewLayout>)>,
+    layout: Option<(LayoutKey, Arc<PreviewLayout>)>,
     pending: preparation::Preparation,
     /// Native glyphs for the visible page and a small scroll overscan only.
     viewport: render::Viewport,
@@ -156,7 +156,7 @@ pub(in crate::grid) struct MarkdownSnippet {
     /// Parsed document blocks reused when the panel resizes.
     parsed: parser::Markdown,
     /// Most recent layout and the metrics that produced it.
-    layout: RefCell<Option<(SnippetLayoutKey, Rc<PreviewLayout>)>>,
+    layout: RefCell<Option<(SnippetLayoutKey, Arc<PreviewLayout>)>>,
 }
 
 /// Geometry and palette that affect a documentation panel's layout.
@@ -249,7 +249,7 @@ impl MarkdownSnippet {
         window: &Window,
         cx: &App,
         syntax: Option<(&Arc<DocumentSyntax>, &InputMappings)>,
-    ) -> Rc<PreviewLayout> {
+    ) -> Arc<PreviewLayout> {
         let theme = style(cx).for_component(crate::ui::theme::ThemeComponent::Editor);
         let key = SnippetLayoutKey {
             width,
@@ -264,7 +264,7 @@ impl MarkdownSnippet {
         if let Some((_, layout)) = cached.as_ref().filter(|(old, _)| *old == key) {
             return layout.clone();
         }
-        let layout = Rc::new(PreviewLayout::snippet(
+        let layout = Arc::new(PreviewLayout::snippet(
             &self.parsed,
             self.mode,
             width,
@@ -291,9 +291,9 @@ pub(in crate::grid) struct MarkdownPreview {
     /// Current animated offset in logical pixels.
     offset: Pixels,
     /// Shaped content shared by all clipped pieces of the viewport.
-    layout: Rc<PreviewLayout>,
+    layout: Arc<PreviewLayout>,
     /// Full navigation geometry remains separate from the bounded paint resource.
-    navigation: Rc<PreviewLayout>,
+    navigation: Arc<PreviewLayout>,
 }
 
 impl MarkdownPreview {
@@ -336,47 +336,6 @@ impl MarkdownPreview {
     /// Resolve a URL `fragment` to the preview scroll offset in logical pixels.
     pub(in crate::grid) fn anchor_top(&self, fragment: &str) -> Option<usize> {
         self.navigation.anchor_top(fragment)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nanobug::document::Document;
-
-    /// Keep source geometry and Markdown mode independent across Tabpages sharing a buffer.
-    #[test]
-    fn markdown_layout_belongs_to_the_page_view() {
-        let area = Rect {
-            x: 4,
-            y: 3,
-            w: 50,
-            h: 20,
-        };
-        let mut doc = Document::new("# Title");
-        doc.path = Some("README.MD".into());
-        let read_only = EditorWindow::read_only(doc.saved_version());
-        let full_source = read_only.text_area(area);
-        assert!(read_only.markdown_preview_area(area).is_none());
-        let mut editor = EditorWindow::new(doc);
-        assert_eq!(editor.markdown_view_mode(), Some(MarkdownViewMode::Split));
-        let source = editor.text_area(area);
-        let preview = editor.markdown_preview_area(area).unwrap();
-        assert_eq!((source.y, source.h), (preview.y, preview.h));
-        assert_eq!(source.x + source.w + 2, preview.x);
-        assert_eq!(preview.x + preview.w, area.x + area.w - 1);
-        let narrow = Rect { w: 12, ..area };
-        assert_eq!(editor.text_area(narrow).w, 2);
-        assert!(editor.set_markdown_view_mode(MarkdownViewMode::Edit));
-        let other = EditorWindow::new(editor.vim().doc.fork());
-        assert_eq!(other.markdown_view_mode(), Some(MarkdownViewMode::Split));
-        assert_eq!(editor.markdown_view_mode(), Some(MarkdownViewMode::Edit));
-        assert!(editor.text_area(area) == full_source);
-        assert!(editor.set_markdown_view_mode(MarkdownViewMode::Preview));
-        assert_eq!(editor.text_area(area).h, 0);
-        assert!(editor.markdown_preview_area(area) == Some(EditorWindow::body(area)));
-        assert_eq!(other.markdown_view_mode(), Some(MarkdownViewMode::Split));
-        assert_eq!(other.vim().doc.text, "# Title");
     }
 }
 
@@ -497,9 +456,15 @@ impl EditorWindow {
                     styles: key.syntax_styles.clone(),
                 };
                 let prepared = if doc.text.len() >= source::BACKGROUND_BYTES {
-                    cache.pending.prepare(key.clone(), blocks.clone(), syntax, window, cx)
-                } else { Some(PreviewLayout::new(blocks, key.width, key.split, key.font_size, key.path.as_deref(), syntax, window, cx)) };
-                if let Some(layout) = prepared { cache.layout = Some((key, Rc::new(layout))); }
+                    cache
+                        .pending
+                        .prepare(key.clone(), blocks.clone(), syntax, window, cx)
+                } else {
+                    Some(PreviewLayout::new(blocks, &key, syntax, window, cx))
+                };
+                if let Some(layout) = prepared {
+                    cache.layout = Some((key, Arc::new(layout)));
+                }
             }
         }
         let (displayed_key, layout) = cache.layout.as_ref()?;
@@ -666,5 +631,46 @@ impl EditorWindow {
             && (self.markdown_view_mode() == Some(MarkdownViewMode::Preview)
                 || self.source_follows_markdown_preview(area))
             && (view.scroll.is_active() || view.source_sync_pending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nanobug::document::Document;
+
+    /// Keep source geometry and Markdown mode independent across Tabpages sharing a buffer.
+    #[test]
+    fn markdown_layout_belongs_to_the_page_view() {
+        let area = Rect {
+            x: 4,
+            y: 3,
+            w: 50,
+            h: 20,
+        };
+        let mut doc = Document::new("# Title");
+        doc.path = Some("README.MD".into());
+        let read_only = EditorWindow::read_only(doc.saved_version());
+        let full_source = read_only.text_area(area);
+        assert!(read_only.markdown_preview_area(area).is_none());
+        let mut editor = EditorWindow::new(doc);
+        assert_eq!(editor.markdown_view_mode(), Some(MarkdownViewMode::Split));
+        let source = editor.text_area(area);
+        let preview = editor.markdown_preview_area(area).unwrap();
+        assert_eq!((source.y, source.h), (preview.y, preview.h));
+        assert_eq!(source.x + source.w + 2, preview.x);
+        assert_eq!(preview.x + preview.w, area.x + area.w - 1);
+        let narrow = Rect { w: 12, ..area };
+        assert_eq!(editor.text_area(narrow).w, 2);
+        assert!(editor.set_markdown_view_mode(MarkdownViewMode::Edit));
+        let other = EditorWindow::new(editor.vim().doc.fork());
+        assert_eq!(other.markdown_view_mode(), Some(MarkdownViewMode::Split));
+        assert_eq!(editor.markdown_view_mode(), Some(MarkdownViewMode::Edit));
+        assert!(editor.text_area(area) == full_source);
+        assert!(editor.set_markdown_view_mode(MarkdownViewMode::Preview));
+        assert_eq!(editor.text_area(area).h, 0);
+        assert!(editor.markdown_preview_area(area) == Some(EditorWindow::body(area)));
+        assert_eq!(other.markdown_view_mode(), Some(MarkdownViewMode::Split));
+        assert_eq!(other.vim().doc.text, "# Title");
     }
 }

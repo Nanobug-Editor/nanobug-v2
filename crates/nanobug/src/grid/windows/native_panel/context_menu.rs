@@ -9,15 +9,6 @@ fn valid_web_url(value:&str)->Option<String>{
     (matches!(url.scheme(),"https"|"http") && url.host_str().is_some() && url.username().is_empty() && url.password().is_none()).then(||url.to_string())
 }
 
-#[cfg(test)]
-mod web_url_tests {
-    use super::valid_web_url;
-    #[test]
-    fn menu_web_links_reject_native_handlers_and_credentials(){
-        assert!(valid_web_url("https://github.com/a/b/commit/abc").is_some());
-        for value in ["file:///C:/secret","javascript:alert(1)","ms-settings:privacy","https://u:p@github.com/a/b"]{assert!(valid_web_url(value).is_none());}
-    }
-}
 use crate::ui::components::grid_menu::{GridMenu, HoverTicket};
 use nanobug_plugin_sdk::panel::{ContextMenu, MenuAnchor, MenuKind, MenuTree, MenuLevel, ContextMenuEntry};
 use std::time::Instant;
@@ -258,5 +249,22 @@ impl NativePanel {
         self.attach_selection(&mut argument);
         argument["menu_anchor"] = json!({"type":"pointer","column":x,"row":y});
         vec![Effect::Action { pane: id, action: binding.action, argument }]
+    }
+}
+
+#[cfg(test)]
+mod web_url_tests {
+    use super::valid_web_url;
+    #[test]
+    fn menu_web_links_reject_native_handlers_and_credentials() {
+        assert!(valid_web_url("https://github.com/a/b/commit/abc").is_some());
+        for value in [
+            "file:///C:/secret",
+            "javascript:alert(1)",
+            "ms-settings:privacy",
+            "https://u:p@github.com/a/b",
+        ] {
+            assert!(valid_web_url(value).is_none());
+        }
     }
 }

@@ -31,7 +31,6 @@ fn quickfix_windows_are_transient_and_leave_the_source_layout_intact() -> Result
         false,
         SplitDocument::SharedView(Box::new(list)),
         area,
-        0.
     )?);
     project
         .editor
@@ -153,7 +152,6 @@ fn restores_project_pages_panes_and_file_views_without_drafts() -> Result<()> {
         true,
         SplitDocument::File(readme.clone(), None),
         area,
-        0.,
     )?);
     let second = project.active_editor_id();
     let buffer = project.editor.buffer_mut();
@@ -169,7 +167,6 @@ fn restores_project_pages_panes_and_file_views_without_drafts() -> Result<()> {
         true,
         SplitDocument::File(source.clone(), None),
         area,
-        0.,
     )?);
     project.sidebar = 33;
     project.open_page(Some(source.clone()), 0.)?;
@@ -250,7 +247,6 @@ fn restored_sql_panes_share_buffer_dialect() -> Result<()> {
             w: 120,
             h: 40,
         },
-        0.,
     )?);
     let second = project.active_editor_id();
     assert_ne!(second, first);

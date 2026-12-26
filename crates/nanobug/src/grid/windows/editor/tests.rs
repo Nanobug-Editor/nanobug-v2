@@ -361,7 +361,7 @@ fn markdown_folds_follow_parsed_sections_and_blocks() {
         }
         assert_eq!(
             editor.vim().doc.hidden_rows(),
-            &[row + 1..last + 1],
+            std::slice::from_ref(&(row + 1..last + 1)),
             "{header}"
         );
         fold_test_key(&mut editor, "enter", area, &spacing);

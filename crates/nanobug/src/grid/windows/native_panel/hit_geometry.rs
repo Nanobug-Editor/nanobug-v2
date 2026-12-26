@@ -8,6 +8,41 @@ pub(in crate::grid) struct HitGeometry {
     context: Vec<(String, Option<usize>, u32)>,
 }
 
+impl NativePanel {
+    pub(in crate::grid) fn hit_geometry(&self) -> HitGeometry {
+        HitGeometry {
+            context: self
+                .context_menu
+                .as_ref()
+                .filter(|_| self.context_open())
+                .map_or_else(Vec::new, |menu| menu.hit_signature()),
+            panes: self
+                .areas
+                .iter()
+                .filter_map(|(id, area)| {
+                    let state = self.panes.get(id)?;
+                    let scroll = state
+                        .editor
+                        .as_ref()
+                        .map(|editor| &editor.buffer().scroll)
+                        .unwrap_or(&state.scroll);
+                    Some((
+                        id.clone(),
+                        *area,
+                        u64::from(scroll.x().position().to_bits()),
+                        u64::from(scroll.y().position().to_bits()),
+                    ))
+                })
+                .collect(),
+            menu: (
+                self.menu_open(),
+                u64::from(self.menu_scroll.y().position().to_bits()),
+                self.menu_selected,
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,36 +88,5 @@ mod tests {
             before != panel.hit_geometry(),
             "same-row translation must invalidate old pixel hit testing"
         );
-    }
-}
-impl NativePanel {
-    pub(in crate::grid) fn hit_geometry(&self) -> HitGeometry {
-        HitGeometry {
-            context: self.context_menu.as_ref().filter(|_| self.context_open())
-                .map_or_else(Vec::new, |menu| menu.hit_signature()),
-            panes: self
-                .areas
-                .iter()
-                .filter_map(|(id, area)| {
-                    let state = self.panes.get(id)?;
-                    let scroll = state
-                        .editor
-                        .as_ref()
-                        .map(|editor| &editor.buffer().scroll)
-                        .unwrap_or(&state.scroll);
-                    Some((
-                        id.clone(),
-                        *area,
-                        u64::from(scroll.x().position().to_bits()),
-                        u64::from(scroll.y().position().to_bits()),
-                    ))
-                })
-                .collect(),
-            menu: (
-                self.menu_open(),
-                u64::from(self.menu_scroll.y().position().to_bits()),
-                self.menu_selected,
-            ),
-        }
     }
 }

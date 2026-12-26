@@ -376,7 +376,7 @@ fn ordinary_provider_contracts_remain_public() {
     let _ = std::mem::size_of::<sdk::comparison::CaptureInput>();
     let _ = DiagnosticResponse::default();
     let _ = sdk::ui::UiPublisher::new([]);
-    assert!(sdk::MAX_DOCUMENT_BYTES > 0);
+    const { assert!(sdk::MAX_DOCUMENT_BYTES > 0) }
     sdk::export_plugin!(handle);
     sdk::export_preview!(preview);
     sdk::export_language_adapter!(adapt);

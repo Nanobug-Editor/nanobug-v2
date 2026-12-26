@@ -210,7 +210,7 @@ impl Workspace {
         let position = self.ex_split_position(SplitAxis::Rows, false);
         self.finish_editor_input(window, cx);
         let project = self.projects.active_mut();
-        match project.open_split_positioned(position, SplitDocument::File(path, None), area, now) {
+        match project.open_split_positioned(position, SplitDocument::File(path, None), area) {
             Ok(true) => {
                 let preview = project.active_editor_id();
                 project.mark_preview_pane(preview);
@@ -299,7 +299,7 @@ impl Workspace {
         match self
             .projects
             .active_mut()
-            .open_split_positioned(position, source, area, now)
+            .open_split_positioned(position, source, area)
         {
             Ok(true) => {
                 let project = self.projects.active_mut();

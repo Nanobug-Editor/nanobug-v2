@@ -1,4 +1,5 @@
 //! Link native tool work to the installed plugin, project, and current module.
+use super::services::ToolCall;
 
 use super::{Backoff, CallKind, Engine, Key, ResultEvent};
 use crate::plugins::{
@@ -278,10 +279,12 @@ impl Engine {
 
     pub(super) fn run_tool(
         &mut self,
-        key: Key,
-        generation: u64,
-        token: u32,
-        user_event: bool,
+        ToolCall {
+            key,
+            generation,
+            token,
+            user_event,
+        }: ToolCall,
         tool: String,
         args: Vec<String>,
         stdin: Option<String>,

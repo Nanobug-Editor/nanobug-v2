@@ -815,7 +815,7 @@ impl Workspace {
                 self.projects.active_mut().editor.end_window_selection();
                 self.close_grid_window(ShellWindow::Pane(pane), window, cx);
             }
-            WindowCommand::Rotate { .. } if both && count.unwrap_or(1) % 2 != 0 => {
+            WindowCommand::Rotate { .. } if both && !count.unwrap_or(1).is_multiple_of(2) => {
                 let project = self.projects.active_mut();
                 project.editor.end_window_selection();
                 project.editor_first = !project.editor_first;

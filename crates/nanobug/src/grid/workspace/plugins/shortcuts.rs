@@ -143,7 +143,7 @@ pub(in crate::grid::workspace) fn bindings(
             let title = record
                 .release
                 .command_title(command, nanobug::i18n::locale().tag());
-            let stroke = parse(&shortcut);
+            let stroke = parse(shortcut);
             let key = Key {
                 namespace: namespace.clone(),
                 instance: Instance {

@@ -197,7 +197,6 @@ impl Workspace {
                     position,
                     SplitDocument::SharedView(Box::new(view)),
                     area,
-                    now,
                 ) {
                     Ok(true) => {
                         let preview = project.active_editor_id();

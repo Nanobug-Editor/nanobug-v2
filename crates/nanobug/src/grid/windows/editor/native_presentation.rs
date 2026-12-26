@@ -762,7 +762,7 @@ mod tests {
             let (numbers, text) = editor.content_frames(context, |_| None);
             let actual: Vec<_> = (0..9).map(|row| numbers.row_text(row).trim().to_owned()).collect();
             assert_eq!(actual, ["5", "", "", "4", "3", "2", "1", "14", "1"]);
-            assert_eq!(text.hatched_rows(), &[1..3]);
+            assert_eq!(text.hatched_rows(), std::slice::from_ref(&(1..3)));
             assert!(text.row_text(3).trim().is_empty(), "real empty lines remain ordinary content");
             assert!(text.row_text(5).starts_with("⋯ 9 ⋯"));
             editor.edit(|vim, register| { vim.move_to_row(3); vim.key("j", register) });

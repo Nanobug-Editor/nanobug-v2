@@ -161,10 +161,12 @@ impl ExecutableSetting {
                 break;
             }
             let candidate = directory.join(&filename);
-            if candidate.is_absolute() && candidate.is_file() && seen.insert(candidate.clone()) {
-                if let Ok(version) = self.validate(&candidate) {
-                    return Ok((candidate, version));
-                }
+            if candidate.is_absolute()
+                && candidate.is_file()
+                && seen.insert(candidate.clone())
+                && let Ok(version) = self.validate(&candidate)
+            {
+                return Ok((candidate, version));
             }
         }
         bail!(

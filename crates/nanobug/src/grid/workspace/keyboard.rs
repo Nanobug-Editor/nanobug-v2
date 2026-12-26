@@ -530,21 +530,32 @@ enum ListSearch {
     Location,
 }
 
+/// Focus and pane geometry at the time the key was pressed.
+struct ShortcutContext {
+    /// Start pages have no focused pane.
+    focus: Option<Focus>,
+    mode: Mode,
+    hidden_pane: Option<Focus>,
+    /// Whether panes are stacked and whether the editor comes first.
+    split: (bool, bool),
+}
+
 impl ShellShortcut {
-    /// Resolve `key` and its printable `character` after `prefix`; a start page has no pane `focus`.
-    /// `mode` gates editor shortcuts, `split` describes pane ordering and orientation,
-    /// and `availability` and `hidden_pane` describe the available targets.
+    /// Resolve `key` and its printable `character` after `prefix` against the available targets.
     fn resolve(
-        focus: Option<Focus>,
-        mode: Mode,
-        hidden_pane: Option<Focus>,
-        split: (bool, bool),
+        context: ShortcutContext,
         availability: LeaderAvailability,
         prefix: Option<PendingPrefix>,
         key: &Keystroke,
         character: Option<&str>,
         menu: Option<&LeaderMenu>,
     ) -> Option<Self> {
+        let ShortcutContext {
+            focus,
+            mode,
+            hidden_pane,
+            split,
+        } = context;
         let modifiers = key.modifiers;
         let uppercase = matches!(character.map(str::as_bytes), Some([b'A'..=b'Z']));
         let editing = focus == Some(Focus::Editor) && mode.accepts_text();
@@ -1230,10 +1241,12 @@ impl Workspace {
             None
         } else {
             ShellShortcut::resolve(
-                Some(focus),
-                mode,
-                project.hidden_pane,
-                (project.stacked, project.editor_first),
+                ShortcutContext {
+                    focus: Some(focus),
+                    mode,
+                    hidden_pane: project.hidden_pane,
+                    split: (project.stacked, project.editor_first),
+                },
                 availability,
                 self.prefix,
                 &event.keystroke,
@@ -1605,10 +1618,12 @@ impl Workspace {
         let pending = matches!(self.prefix, Some(PendingPrefix::Leader(_)));
         let leader_menu = self.pending_leader_menu();
         let shortcut = ShellShortcut::resolve(
-            focus,
-            Mode::Normal,
-            None,
-            (false, false),
+            ShortcutContext {
+                focus,
+                mode: Mode::Normal,
+                hidden_pane: None,
+                split: (false, false),
+            },
             self.leader_availability(),
             self.prefix,
             key,

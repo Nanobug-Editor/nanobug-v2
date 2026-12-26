@@ -108,10 +108,10 @@ fn validate_state(row: &Row, state: &ListRowState) -> Result<(), &'static str> {
     if state.checkbox.is_some() && row.checkbox.is_none() {
         return Err("checkbox patch needs an existing checkbox");
     }
-    if let Some(text) = &state.decoration {
-        if row.file.is_none() || text.len() > 256 || text.chars().any(char::is_control) {
-            return Err("invalid row decoration");
-        }
+    if let Some(text) = &state.decoration
+        && (row.file.is_none() || text.len() > 256 || text.chars().any(char::is_control))
+    {
+        return Err("invalid row decoration");
     }
     Ok(())
 }

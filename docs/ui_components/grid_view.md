@@ -6,6 +6,8 @@
 
 ## 方向属性
 
+`GridView::default()` 在创建时为两个轴指定下表的默认策略。只需为要覆盖的方向调用 `scroll_x` 或 `scroll_y`。
+
 | 属性 | 默认值 | 可选值 |
 | --- | --- | --- |
 | `scroll_x` | `none` | `none` / `auto` / `scroll` |
@@ -21,9 +23,7 @@
 use crate::ui::components::grid_view::{GridView, ScrollMode};
 use nanobug::animation::scroll::ScrollInput;
 
-let mut view = GridView::default()
-    .scroll_x(ScrollMode::Auto)
-    .scroll_y(ScrollMode::Auto);
+let mut view = GridView::default().scroll_x(ScrollMode::Auto);
 
 let (next_row, row_delta) = view.y_mut().track_rows(
     ScrollInput::Reveal, Some(selected_row), height, total_rows, now,

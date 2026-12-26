@@ -91,7 +91,7 @@ impl Workspace {
                 match self.plugins.manager.close_list_tab(page) {
                     ListTabClose::Window => self.plugin_back(),
                     ListTabClose::Page(Some(action)) => {
-                        self.plugins.send(action);
+                        self.plugins.send(*action);
                     }
                     ListTabClose::Page(None) => {}
                 }

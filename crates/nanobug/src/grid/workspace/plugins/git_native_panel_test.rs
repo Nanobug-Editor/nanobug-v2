@@ -545,17 +545,15 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
                     "native panel must use the editor allocation without losing the last row"
                 );
                 ensure!(!workspace.accepts_native_text());
-                for key in ["k"] {
-                    workspace.key_down(
-                        &KeyDownEvent {
-                            keystroke: Keystroke::parse(key)?,
-                            is_held: false,
-                            prefer_character_input: false,
-                        },
-                        native,
-                        cx,
-                    );
-                }
+                workspace.key_down(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse("k")?,
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    native,
+                    cx,
+                );
                 ensure!(
                     workspace
                         .plugins
@@ -2159,9 +2157,9 @@ fn verify_nested_history(
         ensure!(
             part.w > 0
                 && part.h > 0
-                && part.x >= outer.x + 1
+                && part.x > outer.x
                 && part.y >= summary.y + summary.h
-                && part.x + part.w <= outer.x + outer.w - 1
+                && part.x + part.w < outer.x + outer.w
                 && part.y + part.h <= detail_bottom,
             "detail content must stay directly inside the history window: {outer:?} / {part:?}"
         );

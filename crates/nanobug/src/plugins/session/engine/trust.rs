@@ -316,7 +316,10 @@ impl Engine {
         if self.trust.reported_error != self.trust.error {
             self.trust.reported_error = self.trust.error.clone();
             if let Some(error) = &self.trust.error {
-                self.message(crate::i18n::format("plugin_feedback.read_trust", &[("error", &format!("{error}"))]));
+                self.message(crate::i18n::format(
+                    "plugin_feedback.read_trust",
+                    &[("error", &error.to_string())],
+                ));
             }
         }
         let statuses = self

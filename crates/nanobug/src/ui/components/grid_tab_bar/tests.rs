@@ -47,8 +47,9 @@ fn tight_strips_leave_a_clickable_active_tab_before_reserving_arrows() {
                         hit_padding: 1,
                         minimum: 1,
                         growth,
-                        align: TabAlign::Start,
+                        align: TabAlign::default(),
                     },
+                    1,
                 );
                 assert!(bar.visible.contains(&active));
                 let selected = bar

@@ -7,4 +7,4 @@ mod workspace;
 pub(crate) use windows::file_picker::{
     FilePreviewProvider, PluginPreview, PreviewHighlighter, PreviewShortcut,
 };
-pub(crate) use workspace::{Workspace, WorkspaceTabs};
+pub(crate) use workspace::{PluginStartup, Workspace, WorkspaceTabs};

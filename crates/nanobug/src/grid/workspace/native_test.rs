@@ -162,10 +162,12 @@ pub(super) fn run_async_with_tabs(
                         Default::default(),
                         window,
                         cx,
-                        options,
-                        None,
-                        #[cfg(feature = "plugin-probe")]
-                        None,
+                        crate::grid::PluginStartup {
+                            options,
+                            trace: None,
+                            #[cfg(feature = "plugin-probe")]
+                            probe: None,
+                        },
                     );
                     workspace.appearance_settings_path = Some(settings_path);
                     initialize(&mut workspace);

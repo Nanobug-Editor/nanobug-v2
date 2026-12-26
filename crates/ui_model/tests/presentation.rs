@@ -27,7 +27,7 @@ fn native_paint_completion_does_not_wait_for_supervisor_preparation() {
     let immediate = answer.recv_timeout(std::time::Duration::from_millis(200));
     drop(preparing);
     paint.join().unwrap();
-    assert_eq!(immediate.unwrap(), true);
+    assert!(immediate.unwrap());
 }
 
 #[test]

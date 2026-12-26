@@ -75,10 +75,9 @@ impl GridShortcut<'_> {
                 x = frame.styled_label_units(
                     y,
                     x..end,
-                    text,
+                    (text, style),
                     if accent { GOLD } else { ink },
                     spacing,
-                    style,
                     !enabled,
                 );
             }

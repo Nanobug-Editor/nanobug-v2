@@ -109,7 +109,6 @@ fn retained_tabpage_editor_rects_use_their_own_layout() {
                 false,
                 SplitDocument::Empty,
                 active_region,
-                0.
             )
             .unwrap()
     );

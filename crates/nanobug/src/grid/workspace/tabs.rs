@@ -262,10 +262,19 @@ impl Workspace {
     }
 }
 
+/// Changes to any of these inputs invalidate measured tab and overflow positions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TabLayoutKey {
+    cols: usize,
+    revision: u64,
+    pages: (usize, usize),
+    standalone_buffer: Option<u64>,
+    locale: Locale,
+}
+
 /// Plain project labels and a right-aligned page-number layer with animated selection.
 pub(super) struct TabBar {
-    /// Width, project revision, page state, selected standalone buffer and locale at the last layout.
-    layout: Option<(usize, u64, (usize, usize), Option<u64>, Locale)>,
+    layout: Option<TabLayoutKey>,
     /// Destinations of visible project tabs and overflow arrows, in fixed-point text units.
     targets: Vec<(usize, Range<usize>)>,
     /// Page labels with adjacent padding and overflow targets, in fixed-point text units.
@@ -339,13 +348,13 @@ impl TabBar {
             .active_project()
             .filter(|project| project.manager.is_none())
             .map(|project| project.editor.buffer().id);
-        let key = (
+        let key = TabLayoutKey {
             cols,
-            projects.revision,
+            revision: projects.revision,
             pages,
             standalone_buffer,
-            i18n::locale(),
-        );
+            locale: i18n::locale(),
+        };
         if self.layout == Some(key) {
             return;
         }
@@ -411,7 +420,7 @@ impl TabBar {
             let text = &text[..last.byte + last.text.len()];
             let inset = slot.start % UNITS_PER_COLUMN;
             let cells = slot.start / UNITS_PER_COLUMN..slot.end.div_ceil(UNITS_PER_COLUMN);
-            labels.inset_label(0, cells, inset, text, color, spacing, LabelStyle::Text);
+            labels.inset_label(0, cells, inset, (text, LabelStyle::Text), color, spacing);
             last.end
         };
         for slot in bar.slots {
@@ -516,7 +525,7 @@ impl TabBar {
             .backdrop_revision()
             .hash(&mut hash);
         f32::from(self.page_offset).to_bits().hash(&mut hash);
-        self.layout.map(|layout| layout.0).hash(&mut hash);
+        self.layout.map(|layout| layout.cols).hash(&mut hash);
         self.project_cols.hash(&mut hash);
         self.page_target.is_some().hash(&mut hash);
         for target in self.page_target.into_iter().flatten() {
@@ -529,7 +538,7 @@ impl TabBar {
     /// Only numbered pages have a selection block, shared by normal and backdrop painting.
     fn page_selection(&self, metrics: Metrics, bounds: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         let [start, end] = self.page_target?;
-        let cols = self.layout?.0 as f64;
+        let cols = self.layout?.cols as f64;
         let left = start.clamp(self.project_cols as f64, cols);
         let right = end.clamp(left, cols);
         let block = Bounds::from_corners(
@@ -547,7 +556,7 @@ impl TabBar {
         window: &Window,
         cx: &App,
     ) -> impl gpui::IntoElement {
-        let cols = self.layout.map_or(0, |layout| layout.0);
+        let cols = self.layout.map_or(0, |layout| layout.cols);
         let now = self.epoch.elapsed().as_secs_f64();
         if cx.reduce_motion() {
             self.page_fade = Tween::settled(1.);
@@ -590,7 +599,7 @@ impl TabBar {
 
 /// Fit measured `widths` in text units into `cols` whole columns, retaining `first` until `active` needs room.
 fn project_tabs(widths: &[usize], cols: usize, first: usize, active: usize) -> GridTabBar {
-    GridTabBar::fit_in_units(
+    GridTabBar::fit(
         widths.len(),
         |i| widths[i] + 2 * TAB_PADDING,
         active,

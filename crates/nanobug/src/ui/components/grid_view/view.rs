@@ -10,9 +10,11 @@ pub(crate) struct GridView {
 
 impl Default for GridView {
     fn default() -> Self {
-        let mut viewport = ScrollViewport::default();
-        viewport.set_scroll_x(ScrollMode::None, 0.);
-        Self { viewport }
+        Self {
+            viewport: ScrollViewport::default(),
+        }
+        .scroll_x(ScrollMode::None)
+        .scroll_y(ScrollMode::Auto)
     }
 }
 

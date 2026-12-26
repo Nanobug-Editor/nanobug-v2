@@ -44,7 +44,7 @@ fn install_git(session: &Session) -> String {
 }
 
 /// Return published list rows for `pane`, without inspecting guest state or rendering internals.
-fn rows<'a>(panel: &'a Panel, pane: &str) -> Option<Vec<Row>> {
+fn rows(panel: &Panel, pane: &str) -> Option<Vec<Row>> {
     panel.panes.iter().find_map(|entry| {
         if entry.id == pane
             && let Content::List { rows, .. } = &entry.content
@@ -376,14 +376,11 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
     complete_panel.validate().unwrap();
 
     // The same geometry applies near the end and at the root.
-    for index in 105..108 {
-        let id = &complete_rows[index].id;
+    for row in &complete_rows[105..108] {
+        let id = &row.id;
         action(&session, &key, "history", "open-commit", json!({"id":id}));
         let last = panel(&session, &key, |panel| has_detail(panel, id));
-        assert_expanded(
-            last.surfaces[&key].frame.panel.as_ref().unwrap(),
-            &complete_rows[index],
-        );
+        assert_expanded(last.surfaces[&key].frame.panel.as_ref().unwrap(), row);
         action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
         panel(&session, &key, |panel| {
             panel.focus.as_deref() == Some("history") && panel.panes.iter().any(|pane| {

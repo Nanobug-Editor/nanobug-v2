@@ -213,10 +213,15 @@ impl NativePanel {
         self.list_press = None;
         if self.context_open() {
             let viewport = self.context_viewport();
-            if let ScrollInput::Wheel(delta) = rows {
-                if self.context_menu.as_mut().unwrap().wheel_rows(position, delta as f32, viewport, spacing, metrics).is_none() {
-                    return Vec::new();
-                }
+            if let ScrollInput::Wheel(delta) = rows
+                && self
+                    .context_menu
+                    .as_mut()
+                    .unwrap()
+                    .wheel_rows(position, delta as f32, viewport, spacing, metrics)
+                    .is_none()
+            {
+                return Vec::new();
             }
             self.advance(spacing, rows, ScrollInput::Advance, now);
             return Vec::new();

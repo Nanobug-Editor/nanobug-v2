@@ -105,8 +105,7 @@ impl Workspace {
             self.active_editor_area(),
             self.metrics,
             &self.spacing,
-            details,
-            &hover.scroll,
+            (details, &hover.scroll),
             window,
             cx,
         )

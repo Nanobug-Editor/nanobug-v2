@@ -1,4 +1,6 @@
 //! Negotiated Canvas fixture with prepared image reuse and atomic invalid-scene rejection.
+#![cfg(target_arch = "wasm32")]
+
 use nanobug_plugin_sdk::{
     Input, Output, PluginEvent,
     canvas::{Canvas, Draw, Hit},
@@ -26,8 +28,8 @@ fn scene(version: u64, invalid: bool) -> Canvas {
         draw: vec![Draw::Svg {
             bounds: [16., 16., 80., 64.],
             asset: "image.svg".into(),
-            color: if version % 2 == 0 {
-                0x55ffaaFF
+            color: if version.is_multiple_of(2) {
+                0x55ffaaff
             } else {
                 0xffaa55ff
             },
@@ -124,5 +126,4 @@ fn run(input: Input) -> Output {
         ..Default::default()
     }
 }
-#[cfg(target_arch = "wasm32")]
 nanobug_plugin_sdk::export_plugin!(run);

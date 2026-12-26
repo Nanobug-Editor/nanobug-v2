@@ -1,12 +1,15 @@
 //! Enrich presentation queries with the bundled grammar's captures and contextual token roles.
 
 use super::policy;
-use nanobug_bundled_languages::colors::{atomic as atomic_token, builtin_query, contextual, grammar_role, symbol_kind};
-use nanobug_plugin_sdk::language::policy::Rules;
 use super::{
-    ByteRange, Capture, Instant, Language, MAX_CAPTURES, Node, Query, descendants, query_captures,
+    ByteRange, Capture, Instant, Language, MAX_CAPTURES, ParsedSource, Query, descendants,
+    query_captures,
+};
+use nanobug_bundled_languages::colors::{
+    atomic as atomic_token, builtin_query, contextual, grammar_role, symbol_kind,
 };
 use nanobug_plugin_sdk::language::SyntaxKind::{self, *};
+use nanobug_plugin_sdk::language::policy::Rules;
 use std::collections::{BTreeMap, HashMap};
 
 /// Reuse compiled built-in queries independently from untrusted plugin query strings.
@@ -19,14 +22,36 @@ impl GrammarHighlights {
         Ok(())
     }
     /// Reuse grammar captures on the complete tree while returning only a bounded viewport.
-    pub(super) fn viewport(&mut self, name: &str, grammar: &Language, root: Node<'_>,
-        text: &str, range: std::ops::Range<usize>, captures: &mut Vec<Capture>, deadline: Instant) -> bool {
-        if !self.0.contains_key(name) {
-            if let Ok(query) = Query::new(grammar, &builtin_query(name)) { self.0.insert(name.into(), query); }
+    pub(super) fn viewport(
+        &mut self,
+        parsed: ParsedSource<'_>,
+        range: std::ops::Range<usize>,
+        captures: &mut Vec<Capture>,
+        deadline: Instant,
+    ) -> bool {
+        let ParsedSource {
+            name,
+            grammar,
+            root,
+            text,
+        } = parsed;
+        if !self.0.contains_key(name)
+            && let Ok(query) = Query::new(grammar, &builtin_query(name))
+        {
+            self.0.insert(name.into(), query);
         }
-        let Some(query) = self.0.get(name) else { return false; };
-        let (items, complete) = super::query_captures_in(query, root, text.as_bytes(), 0,
-            MAX_CAPTURES.saturating_sub(captures.len()), deadline, range.clone());
+        let Some(query) = self.0.get(name) else {
+            return false;
+        };
+        let (items, complete) = super::query_captures_in(
+            query,
+            root,
+            text.as_bytes(),
+            0,
+            MAX_CAPTURES.saturating_sub(captures.len()),
+            deadline,
+            range.clone(),
+        );
         for cap in items {
             if cap.range.start >= range.end || cap.range.end <= range.start { continue; }
             if let Some(kind) = text.get(cap.range.start..cap.range.end).and_then(|s| grammar_role(policy::defaults(name), &cap.name, s)) {
@@ -39,14 +64,17 @@ impl GrammarHighlights {
     /// Replace lexical captures with finer roles, retaining folds and outline entries in document coordinates.
     pub(super) fn enrich(
         &mut self,
-        name: &str,
+        parsed: ParsedSource<'_>,
         rules: &Rules,
-        grammar: &Language,
-        root: Node<'_>,
-        text: &str,
         captures: &mut Vec<Capture>,
         deadline: Instant,
     ) -> bool {
+        let ParsedSource {
+            name,
+            grammar,
+            root,
+            text,
+        } = parsed;
         let mut roles = BTreeMap::<(usize, usize), (u8, SyntaxKind)>::new();
         let mut insert = |start, end, rank, kind| {
             if start < end {

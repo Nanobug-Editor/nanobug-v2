@@ -1,4 +1,6 @@
 //! A real worker fixture for bounded backpressure, resynchronization and close control.
+#![cfg(target_arch = "wasm32")]
+
 use nanobug_plugin_sdk::{
     Input, Output, PluginEvent,
     panel::{Panel, PanelPublisher},
@@ -144,5 +146,4 @@ fn run(input: Input) -> Output {
         _ => Output::default(),
     }
 }
-#[cfg(target_arch = "wasm32")]
 nanobug_plugin_sdk::export_plugin!(run);

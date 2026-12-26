@@ -954,7 +954,7 @@ impl<'a> LineSource<'a> {
     }
 
     /// Trim trailing space from a fold header unless the caret can edit that space.
-    pub(super) fn fold_header<'b>(self, row: usize, line: &'b str) -> &'b str {
+    pub(super) fn fold_header(self, row: usize, line: &str) -> &str {
         let prefix = line.trim_end();
         let doc = &self.0.doc;
         let range = doc.line_range(row);

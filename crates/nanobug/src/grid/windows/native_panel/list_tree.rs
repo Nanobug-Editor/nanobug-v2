@@ -38,6 +38,103 @@ pub(super) fn tree<'a>(rows: impl IntoIterator<Item = &'a Row, IntoIter: Clone>)
     ))
 }
 
+/// Paint `row` at frame-relative `y` within the row width, sharing `tree_row`'s content slot.
+/// `selection` distinguishes active and modal-retained rows; `spacing` clips labels and `svg` is validated artwork.
+pub(super) fn paint_row(
+    frame: &mut Frame,
+    y: usize,
+    row: &Row,
+    tree_row: &TreeRow<'_>,
+    selection: Option<bool>,
+    spacing: &TextSpacing,
+    svg: Option<&str>,
+) {
+    let width = frame.row_columns(y);
+    if file_tree::paint_row(frame, y, width, row, tree_row, selection, spacing) {
+        return;
+    }
+    // Preserve the leading gutter for the shared row cursor even in a narrow tree pane.
+    let slot = tree_row.content_columns(width, 6);
+    let slot = slot.start.max(1).min(width)..slot.end;
+    frame.tree_row(y, tree_row, slot, |frame, mut slot| {
+        if let Some(active) = selection
+            && let Some(tint) = FileRowState::selection(active).tint()
+        {
+            frame.tint(y, 0, width, tint);
+        }
+        // Mirror the leading one-cell content gutter at the trailing current-reference marker.
+        if row.current && width > 2 {
+            frame.styled_label(
+                y,
+                width - 2..width - 1,
+                "●",
+                ACCENT,
+                spacing,
+                if row.disabled {
+                    LabelStyle::Dimmed
+                } else {
+                    LabelStyle::Text
+                },
+            );
+            slot.end = width.saturating_sub(3).max(slot.start);
+        }
+        let mut inset = 0;
+        if let Some(state) = row.checkbox
+            && let Some(columns) = super::checkbox::columns(width, row, tree_row, spacing)
+        {
+            super::checkbox::paint(frame, columns.start, y, state, !row.disabled);
+            slot.start = columns.end;
+            if row.icon.is_some() || svg.is_some() {
+                inset = super::checkbox::ICON_GAP;
+            }
+        }
+        if let Some(nanobug_plugin_sdk::panel::HostIcon::Folder) = row.icon {
+            if slot.len() >= 3 {
+                frame.inset_icon(
+                    slot.start,
+                    y,
+                    EntryIcon::folder(row.expanded == Some(true)).image(),
+                    inset,
+                );
+                slot.start += 2;
+            }
+        } else if let Some(svg) = svg
+            && slot.len() >= 3
+        {
+            frame.inset_icon(slot.start, y, crate::ui::icons::Icon::svg(svg), inset);
+            slot.start += 2;
+        }
+        let text = format!(
+            "{}{}{}",
+            row.expanded
+                .filter(|_| row.icon.is_none() && svg.is_none())
+                .map_or("", |open| if open { "▾ " } else { "▸ " }),
+            row.checked
+                .map_or("", |checked| if checked { "[x] " } else { "[ ] " }),
+            row.text,
+        );
+        let label =
+            spacing.ellipsize_units(&text, (slot.len() * UNITS_PER_COLUMN).saturating_sub(inset));
+        let style = if row.disabled {
+            LabelStyle::Dimmed
+        } else {
+            LabelStyle::Text
+        };
+        frame.inset_label(
+            y,
+            slot,
+            inset,
+            (&label, style),
+            if selection == Some(true) {
+                ACCENT
+            } else {
+                TEXT
+            },
+            spacing,
+        );
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,7 +153,15 @@ mod tests {
         for (width, current) in [0, 1, 2, 6, 30].into_iter().flat_map(|width| [(width, false), (width, true)]) {
             let row = Row { current, ..row.clone() };
             let mut actual = Frame::new(width, 1);
-            paint_row(&mut actual, 0, width, &row, &tree_row, Some(true), &spacing, Some(svg));
+            paint_row(
+                &mut actual,
+                0,
+                &row,
+                &tree_row,
+                Some(true),
+                &spacing,
+                Some(svg),
+            );
             let slot = tree_row.content_columns(width, 6);
             let mut slot = slot.start.max(1).min(width)..slot.end;
             let mut expected = Frame::new(width, 1);
@@ -84,7 +189,7 @@ mod tests {
             let tree = GridTree::from_preorder([(0, 0)]);
             let (_, tree_row) = tree.visible_rows(0, 1).next().unwrap();
             let mut actual = Frame::new(30, 1);
-            paint_row(&mut actual, 0, 30, &row, &tree_row, Some(true), &spacing, None);
+            paint_row(&mut actual, 0, &row, &tree_row, Some(true), &spacing, None);
             let slot = tree_row.content_columns(30, 6);
             let mut expected = Frame::new(30, 1);
             expected.tint(0, 0, 30, SELECTION);
@@ -93,80 +198,4 @@ mod tests {
             assert!(actual == expected, "folder open={expanded}");
         }
     }
-}
-
-/// Paint `row` at frame-relative `y` within `width`, sharing `tree_row`'s content slot.
-/// `selection` distinguishes active and modal-retained rows; `spacing` clips labels and `svg` is validated artwork.
-pub(super) fn paint_row(
-    frame: &mut Frame,
-    y: usize,
-    width: usize,
-    row: &Row,
-    tree_row: &TreeRow<'_>,
-    selection: Option<bool>,
-    spacing: &TextSpacing,
-    svg: Option<&str>,
-) {
-    if file_tree::paint_row(frame, y, width, row, tree_row, selection, spacing) {
-        return;
-    }
-    // Preserve the leading gutter for the shared row cursor even in a narrow tree pane.
-    let slot = tree_row.content_columns(width, 6);
-    let slot = slot.start.max(1).min(width)..slot.end;
-    frame.tree_row(y, tree_row, slot, |frame, mut slot| {
-        if let Some(active) = selection
-            && let Some(tint) = FileRowState::selection(active).tint()
-        {
-            frame.tint(y, 0, width, tint);
-        }
-        // Mirror the leading one-cell content gutter at the trailing current-reference marker.
-        if row.current && width > 2 {
-            frame.styled_label(y, width - 2..width - 1, "●", ACCENT, spacing,
-                if row.disabled { LabelStyle::Dimmed } else { LabelStyle::Text });
-            slot.end = width.saturating_sub(3).max(slot.start);
-        }
-        let mut inset = 0;
-        if let Some(state) = row.checkbox
-            && let Some(columns) = super::checkbox::columns(width, row, tree_row, spacing) {
-            super::checkbox::paint(frame, columns.start, y, state, !row.disabled);
-            slot.start = columns.end;
-            if row.icon.is_some() || svg.is_some() { inset = super::checkbox::ICON_GAP; }
-        }
-        if let Some(nanobug_plugin_sdk::panel::HostIcon::Folder) = row.icon {
-            if slot.len() >= 3 {
-                frame.inset_icon(slot.start, y, EntryIcon::folder(row.expanded == Some(true)).image(), inset);
-                slot.start += 2;
-            }
-        } else if let Some(svg) = svg {
-            if slot.len() >= 3 {
-                frame.inset_icon(slot.start, y, crate::ui::icons::Icon::svg(svg), inset);
-                slot.start += 2;
-            }
-        }
-        let text = format!(
-            "{}{}{}",
-            row.expanded.filter(|_| row.icon.is_none() && svg.is_none())
-                .map_or("", |open| if open { "▾ " } else { "▸ " }),
-            row.checked
-                .map_or("", |checked| if checked { "[x] " } else { "[ ] " }),
-            row.text,
-        );
-        frame.inset_label(
-            y,
-            slot.clone(),
-            inset,
-            &spacing.ellipsize_units(&text, (slot.len() * UNITS_PER_COLUMN).saturating_sub(inset)),
-            if selection == Some(true) {
-                ACCENT
-            } else {
-                TEXT
-            },
-            spacing,
-            if row.disabled {
-                LabelStyle::Dimmed
-            } else {
-                LabelStyle::Text
-            },
-        );
-    });
 }

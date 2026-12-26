@@ -98,7 +98,7 @@ fn background_tab_range_excludes_pins_and_other_panes() {
     let saved = projects.active_mut().editor.retain_document(Document::open(&path).unwrap());
     assert_eq!(BufferRange::Saved.indices(&projects.active().editor, id).collect::<Vec<_>>(), [saved]);
     assert!(projects.active_mut().open_split(SplitAxis::Columns, false, SplitDocument::Empty,
-        Rect { w:100,h:36,..Default::default() },0.).unwrap());
+        Rect { w:100,h:36,..Default::default() }).unwrap());
     edit_active(&mut projects);
     let target = CloseTarget::BufferRange(pane, pinned, BufferRange::All);
     let mut close = EditorClose::new(&projects, target).unwrap();
@@ -126,7 +126,7 @@ fn split_close_uses_the_addressed_pane() {
     assert!(
         projects
             .active_mut()
-            .open_split(SplitAxis::Columns, true, SplitDocument::Empty, area, 0.)
+            .open_split(SplitAxis::Columns, true, SplitDocument::Empty, area)
             .unwrap()
     );
     let sibling = projects.active().active_editor_id();
@@ -161,7 +161,7 @@ fn editor_title_close_scopes_the_draft_to_its_split() {
     };
     assert!(
         project
-            .open_split(SplitAxis::Columns, true, SplitDocument::Empty, area, 0.)
+            .open_split(SplitAxis::Columns, true, SplitDocument::Empty, area)
             .unwrap()
     );
     let focused = project.active_editor_id();
@@ -225,7 +225,6 @@ fn native_last_editor_title_stays_closed_after_reopening_the_editor() -> anyhow:
                             w: 100,
                             h: 30
                         },
-                        0.,
                     )?);
                     let sibling = project.active_editor_id();
                     let sibling_title = project.editor.buffer().id;

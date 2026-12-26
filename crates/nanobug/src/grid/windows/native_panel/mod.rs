@@ -369,10 +369,10 @@ impl NativePanel {
         let retained: BTreeSet<_> = frame
             .panes
             .iter()
-            .filter_map(|pane| {
+            .filter(|pane| {
                 matches!(&pane.content, Content::Text { document } if document.retain_content)
-                    .then(|| pane.id.clone())
             })
+            .map(|pane| pane.id.clone())
             .collect();
         let resolved = match self.resolve_retained(frame) {
             Ok(frame) => frame,
@@ -543,25 +543,31 @@ impl NativePanel {
                             .document
                             .as_ref()
                             .is_some_and(|(_, old)| *old != document.revision)
+                        && let Some(editor) = &mut state.editor
                     {
-                        if let Some(editor) = &mut state.editor {
-                            if document.expected_revision == Some(editor.vim().doc.revision) {
-                                let text = document.text.clone();
-                                editor.edit(|vim, _| {
-                                    vim.doc.replace(0..vim.doc.text.len(), &text, true);
-                                    nanobug::vim::Action::None
-                                });
-                            } else if editor.vim().doc.text != document.text {
-                                rejected = true;
-                                self.error =
-                                    Some("文本已更新，未覆盖新的手动修改；请刷新后重试".into());
-                            }
-                            if let Some(action) = &document.on_change {
-                                self.pending_effects.push(Effect::Action {
-                                    pane: pane.id.clone(), action: action.clone(),
-                                    argument: json!({"pane":pane.id,"focus":self.focus,"document_id":document.id,"document_revision":editor.vim().doc.revision,"text":editor.vim().doc.text}),
-                                });
-                            }
+                        if document.expected_revision == Some(editor.vim().doc.revision) {
+                            let text = document.text.clone();
+                            editor.edit(|vim, _| {
+                                vim.doc.replace(0..vim.doc.text.len(), &text, true);
+                                nanobug::vim::Action::None
+                            });
+                        } else if editor.vim().doc.text != document.text {
+                            rejected = true;
+                            self.error =
+                                Some("文本已更新，未覆盖新的手动修改；请刷新后重试".into());
+                        }
+                        if let Some(action) = &document.on_change {
+                            self.pending_effects.push(Effect::Action {
+                                pane: pane.id.clone(),
+                                action: action.clone(),
+                                argument: json!({
+                                    "pane": pane.id,
+                                    "focus": self.focus,
+                                    "document_id": document.id,
+                                    "document_revision": editor.vim().doc.revision,
+                                    "text": editor.vim().doc.text
+                                }),
+                            });
                         }
                     }
                     if !rejected {
@@ -596,20 +602,18 @@ impl NativePanel {
                             opening:editor.vim().doc.opening,revision:editor.vim().doc.revision,rows:annotations.clone()}));
                     }
                     if let Some(line) = document.reveal_line.filter(|_| {
-                        source_attached
-                            && state.reveal_revision != Some(document.reveal_revision)
-                    }) {
-                        if let Some(editor) = &mut state.editor {
-                            let offset = editor
-                                .vim()
-                                .doc
-                                .starts
-                                .get(line)
-                                .copied()
-                                .unwrap_or(editor.vim().doc.text.len());
-                            editor.jump_to(offset);
-                            state.reveal_pending = true;
-                        }
+                        source_attached && state.reveal_revision != Some(document.reveal_revision)
+                    }) && let Some(editor) = &mut state.editor
+                    {
+                        let offset = editor
+                            .vim()
+                            .doc
+                            .starts
+                            .get(line)
+                            .copied()
+                            .unwrap_or(editor.vim().doc.text.len());
+                        editor.jump_to(offset);
+                        state.reveal_pending = true;
                     }
                     if source_attached {
                         state.reveal_revision = Some(document.reveal_revision);
@@ -623,17 +627,17 @@ impl NativePanel {
         for pane in &mut accepted.panes {
             if stale_presentations.contains(&pane.id)
                 && let Content::Text { document } = &mut pane.content
-            {
-                if let Some(Content::Text { document: previous }) = self
+                && let Some(Content::Text { document: previous }) = self
                     .frame
                     .panes
                     .iter()
                     .find(|previous| previous.id == pane.id)
                     .map(|previous| &previous.content)
-                {
-                    let annotations=document.presentation.annotations.clone();
-                    document.presentation = previous.presentation.clone();
-                    if annotations.is_some() { document.presentation.annotations=annotations; }
+            {
+                let annotations = document.presentation.annotations.clone();
+                document.presentation = previous.presentation.clone();
+                if annotations.is_some() {
+                    document.presentation.annotations = annotations;
                 }
             }
         }

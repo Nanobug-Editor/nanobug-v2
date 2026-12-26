@@ -641,8 +641,13 @@ impl Engine {
                 {
                     self.publish_presentation(&key, runtime.generation, call.version, features);
                 }
-                if call.kind != CallKind::User {
-                    if let Some(panel) = output.surface.as_mut().and_then(|surface| surface.panel.as_mut()) { panel.open_file = None; }
+                if call.kind != CallKind::User
+                    && let Some(panel) = output
+                        .surface
+                        .as_mut()
+                        .and_then(|surface| surface.panel.as_mut())
+                {
+                    panel.open_file = None;
                 }
                 if let Some(path) = output.open_file.take()
                     && let Err(error) = self.open_file_intent(&key, runtime.generation, id, path, call.kind == CallKind::User && !rejected_settings) {

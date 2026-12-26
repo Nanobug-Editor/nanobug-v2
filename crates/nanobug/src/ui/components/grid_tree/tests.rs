@@ -4,15 +4,22 @@ use gpui::{Bounds, point, px, size};
 
 /// Children of each root arrive interleaved, as backend settings pages can.
 fn forest(open: bool) -> GridTree {
-    GridTree::from_parents([
-        (None, open),
-        (Some(0), true),
-        (None, true),
-        (Some(2), true),
-        (Some(1), false),
-        (Some(0), false),
-        (Some(3), false),
-    ])
+    forest_with_sticky(open, [])
+}
+
+fn forest_with_sticky(open: bool, ids: impl IntoIterator<Item = usize>) -> GridTree {
+    GridTree::from_parents_with_sticky(
+        [
+            (None, open),
+            (Some(0), true),
+            (None, true),
+            (Some(2), true),
+            (Some(1), false),
+            (Some(0), false),
+            (Some(3), false),
+        ],
+        ids,
+    )
 }
 
 #[test]
@@ -98,18 +105,20 @@ fn fractional_hits_respect_viewport_edges_and_visible_ids() {
 /// Sticky ancestors stack only within their own subtree and release when a sibling reaches them.
 #[test]
 fn sticky_nodes_follow_nested_and_sibling_subtrees() {
-    let tree = GridTree::from_preorder([
-        (0, 0),
-        (1, 1),
-        (2, 2),
-        (3, 3),
-        (4, 3),
-        (5, 1),
-        (6, 2),
-        (7, 2),
-        (8, 0),
-    ])
-    .with_sticky_nodes([0, 1, 2, 5]);
+    let tree = GridTree::from_preorder_with_sticky(
+        [
+            (0, 0),
+            (1, 1),
+            (2, 2),
+            (3, 3),
+            (4, 3),
+            (5, 1),
+            (6, 2),
+            (7, 2),
+            (8, 0),
+        ],
+        [0, 1, 2, 5],
+    );
     let pinned = |scroll| {
         tree.viewport(scroll, 6)
             .pinned_rows()
@@ -149,24 +158,22 @@ fn sticky_nodes_follow_nested_and_sibling_subtrees() {
 /// Optional sticky configuration works at skipped depths, after collapse and in short viewports.
 #[test]
 fn sticky_configuration_is_optional_and_survives_visible_tree_rebuilds() {
-    let tree = forest(true).with_sticky_nodes([1]);
+    let tree = forest_with_sticky(true, [1]);
     assert_eq!(tree.viewport(0., 4).pinned_count(), 0);
     assert_eq!(tree.viewport(1., 4).pinned_rows().next().unwrap().1.id(), 1);
     assert_eq!(tree.viewport(3., 4).pinned_count(), 0);
     assert_eq!(
-        forest(false)
-            .with_sticky_nodes([1])
+        forest_with_sticky(false, [1])
             .viewport(1., 4)
             .pinned_count(),
         0
     );
-    let tree = forest(true).with_sticky_nodes([0, 1, 4]);
+    let tree = forest_with_sticky(true, [0, 1, 4]);
     assert_eq!(tree.viewport(0., 2).pinned_count(), 1);
     assert_eq!(tree.viewport(0., 1).pinned_count(), 0);
     assert_eq!(tree.viewport(0., 0).pinned_count(), 0);
     assert!(
-        GridTree::from_preorder([])
-            .with_sticky_nodes([0])
+        GridTree::from_preorder_with_sticky([], [0])
             .viewport(0., 4)
             .hit(0.)
             .is_none()
@@ -177,8 +184,8 @@ fn sticky_configuration_is_optional_and_survives_visible_tree_rebuilds() {
 #[test]
 fn wheel_bursts_keep_fourth_row_below_sticky_root() {
     use nanobug::animation::scroll::ScrollInput;
-    let tree = GridTree::from_preorder((0..500).map(|id| (id, usize::from(id > 0))))
-        .with_sticky_nodes([0]);
+    let tree =
+        GridTree::from_preorder_with_sticky((0..500).map(|id| (id, usize::from(id > 0))), [0]);
     for (start, step, expected_y) in [(0, 3, 4.), (100, 3, 4.), (100, -3, 36.)] {
         for interval in [12, 1] {
             let mut scroll = GridView::default();
@@ -214,7 +221,7 @@ fn wheel_bursts_keep_fourth_row_below_sticky_root() {
 fn sticky_scroll_preserves_selection_and_reveals_content() {
     use nanobug::animation::scroll::ScrollInput;
     let tree =
-        GridTree::from_preorder((0..30).map(|id| (id, usize::from(id > 0)))).with_sticky_nodes([0]);
+        GridTree::from_preorder_with_sticky((0..30).map(|id| (id, usize::from(id > 0))), [0]);
     let mut scroll = GridView::default();
     assert_eq!(
         tree.track_scroll(&mut scroll, ScrollInput::Wheel(6), Some(0), 8, 0.)
@@ -240,7 +247,7 @@ fn deep_sticky_navigation_keeps_each_selected_row_visible() {
     let depths = [
         0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 8, 8, 8, 1, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2,
     ];
-    let tree = GridTree::from_preorder(depths.into_iter().enumerate()).with_sticky_nodes(0..8);
+    let tree = GridTree::from_preorder_with_sticky(depths.into_iter().enumerate(), 0..8);
     for height in [1, 2, 4, 10] {
         let mut scroll = GridView::default();
         let mut now = 0.;

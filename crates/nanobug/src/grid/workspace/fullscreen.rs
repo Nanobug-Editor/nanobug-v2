@@ -154,10 +154,11 @@ impl Workspace {
                         })
                 }
             });
-        if !valid && let Some(state) = self.fullscreen.take() {
-            if state.restore_native {
-                window.toggle_fullscreen();
-            }
+        if !valid
+            && let Some(state) = self.fullscreen.take()
+            && state.restore_native
+        {
+            window.toggle_fullscreen();
         }
         let panes = self
             .fullscreen

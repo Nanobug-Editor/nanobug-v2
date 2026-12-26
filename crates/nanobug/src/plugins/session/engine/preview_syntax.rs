@@ -15,6 +15,15 @@ mod cache;
 pub(super) mod large;
 mod markdown;
 
+/// A document and its fenced snippets share the same provider snapshot and work budget.
+#[derive(Clone, Copy)]
+struct HighlightContext<'a> {
+    store: &'a InstallStore,
+    providers: &'a [ProviderInput],
+    reply: &'a Answer,
+    deadline: Instant,
+}
+
 /// One bounded lane reuses compiled guests and content caches; parsers never attach an LSP.
 #[derive(Default)]
 pub(super) struct PreviewSyntax {
@@ -218,11 +227,13 @@ impl Engine {
             let mut id = id;
             let response = preview.lock().unwrap().highlight(
                 &mut id,
-                &store,
-                &providers,
+                HighlightContext {
+                    store: &store,
+                    providers: &providers,
+                    reply: &reply,
+                    deadline: Instant::now() + PREPARE_TIMEOUT,
+                },
                 request,
-                &reply,
-                Instant::now() + PREPARE_TIMEOUT,
                 true,
             );
             reply.send(response);
@@ -241,18 +252,20 @@ impl PreviewSyntax {
         }
     }
     /// Cache theme-independent spans by source and provider configuration, never caller version IDs.
-    /// Parent and child `request`s share protocol `id`, captured `providers`, `store`, cancellation
-    /// through `reply` and the overall `deadline`; `embedded` allows one level of fenced code.
+    /// Parent and child requests share a protocol counter. Only the parent expands fences.
     fn highlight(
         &mut self,
         id: &mut u64,
-        store: &InstallStore,
-        providers: &[ProviderInput],
+        context: HighlightContext<'_>,
         request: SyntaxRequest,
-        reply: &Answer,
-        deadline: Instant,
         embedded: bool,
     ) -> SyntaxResponse {
+        let HighlightContext {
+            store,
+            providers,
+            reply,
+            ..
+        } = context;
         // The compatibility API retains its installed-provider-only contract.
         let include_builtins = !matches!(reply, Answer::Preview(..));
         let key = cache::key(
@@ -314,13 +327,11 @@ impl PreviewSyntax {
             }
             let result = self.provider(
                 id,
-                store,
+                context,
                 &mut parser,
                 selected,
                 &document,
                 request.filetype.clone(),
-                deadline,
-                reply,
             );
             self.parser = parser;
             if self.close(id).is_err()
@@ -354,17 +365,7 @@ impl PreviewSyntax {
                 response.highlights = crate::syntax::markdown::parse(&document.text).spans;
                 response.provider = Some("builtin:markdown".into());
                 response.status = SyntaxStatus::Ready;
-                if embedded
-                    && self.markdown_fences(
-                        id,
-                        store,
-                        providers,
-                        &request,
-                        reply,
-                        deadline,
-                        &mut response,
-                    )
-                {
+                if embedded && self.markdown_fences(id, context, &request, &mut response) {
                     failure = Some("Some fenced code could not be highlighted".into());
                 }
             } else if let Some(grammar) = contributed.clone().or_else(|| {
@@ -431,14 +432,18 @@ impl PreviewSyntax {
     fn provider(
         &mut self,
         id: &mut u64,
-        store: &InstallStore,
+        context: HighlightContext<'_>,
         syntax: &mut Syntax,
         provider: ProviderInput,
         document: &DocumentSnapshot,
         filetype: Option<String>,
-        deadline: Instant,
-        reply: &Answer,
     ) -> anyhow::Result<Option<(Vec<Highlight>, bool)>> {
+        let HighlightContext {
+            store,
+            reply,
+            deadline,
+            ..
+        } = context;
         let wasm = store.verified_asset(&provider.record.release, &provider.wasm)?;
         if self.worker.is_none() {
             self.worker = Some(Worker::start(

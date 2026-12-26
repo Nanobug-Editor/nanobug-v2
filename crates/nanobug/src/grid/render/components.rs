@@ -139,8 +139,19 @@ impl Frame {
         match row.label(spacing, overflow_width) {
             FileRowLabel::Inline(name) => {
                 let (ink, dim) = row.ink();
-                self.inset_label(y, row.name_columns.clone(), row.content_inset, &name, ink, spacing,
-                    if dim { LabelStyle::Dimmed } else { LabelStyle::Text });
+                let style = if dim {
+                    LabelStyle::Dimmed
+                } else {
+                    LabelStyle::Text
+                };
+                self.inset_label(
+                    y,
+                    row.name_columns.clone(),
+                    row.content_inset,
+                    (&name, style),
+                    ink,
+                    spacing,
+                );
                 None
             }
             FileRowLabel::Overflow(name) => Some(name),

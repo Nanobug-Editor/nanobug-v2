@@ -2,12 +2,25 @@
 
 use super::*;
 
+/// An outstanding request is scoped to one module instance and worker generation.
+type ServiceToken = (Key, u64, u32);
+/// Whether the call originated from user input, its remaining callbacks and expiration.
+pub(super) type ServiceAuthority = (bool, u8, Instant);
+
+/// Identity and input provenance carried across a tool's optional editor-save step.
+pub(super) struct ToolCall {
+    pub(super) key: Key,
+    pub(super) generation: u64,
+    pub(super) token: u32,
+    pub(super) user_event: bool,
+}
+
 /// State retained by the requests workflow across supervisor ticks.
 #[derive(Default)]
 pub(super) struct Requests {
     /// Every in-flight token is reserved, including background reads, so a later user call
     /// cannot lend its authority to an earlier reply. The flag preserves user/read provenance.
-    pub(super) continuations: BTreeMap<(Key, u64, u32), Option<(bool, u8, Instant)>>,
+    pub(super) continuations: BTreeMap<ServiceToken, Option<ServiceAuthority>>,
     /// Native text measurements awaiting a version-bound editor reply.
     pub(super) pending_measurements: BTreeMap<u64, (Key, usize)>,
     /// Outstanding host requests counted per package before replacement.
@@ -117,15 +130,47 @@ impl Engine {
                 return;
             }
             Service::RunTool { tool, args } => {
-                self.run_tool(key, generation, token, user_event, tool, args, None);
+                self.run_tool(
+                    ToolCall {
+                        key,
+                        generation,
+                        token,
+                        user_event,
+                    },
+                    tool,
+                    args,
+                    None,
+                );
                 return;
             }
             Service::RunToolInput { tool, args, stdin } => {
-                self.run_tool(key, generation, token, user_event, tool, args, Some(stdin));
+                self.run_tool(
+                    ToolCall {
+                        key,
+                        generation,
+                        token,
+                        user_event,
+                    },
+                    tool,
+                    args,
+                    Some(stdin),
+                );
                 return;
             }
             Service::RunRepositoryTool { root, tool, args, stdin, operation_id_field } => {
-                self.prepare_repository_tool(key, generation, token, user_event, root, tool, args, stdin, operation_id_field);
+                self.prepare_repository_tool(
+                    ToolCall {
+                        key,
+                        generation,
+                        token,
+                        user_event,
+                    },
+                    root,
+                    tool,
+                    args,
+                    stdin,
+                    operation_id_field,
+                );
                 return;
             }
             Service::StartBackgroundTool { tool } => {

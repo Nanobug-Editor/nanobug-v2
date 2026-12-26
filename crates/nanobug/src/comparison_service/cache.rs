@@ -208,10 +208,10 @@ impl<K: Eq + Clone + Send + 'static, V: Send + Sync + 'static> PreviewCache<K, V
             state = self.0.state.lock().unwrap();
             state.active = None;
             let panicked = result.is_err();
-            if !token.cancelled() {
-                if let Ok(Some((value, weight))) = result {
-                    state.insert(key, value, weight);
-                }
+            if !token.cancelled()
+                && let Ok(Some((value, weight))) = result
+            {
+                state.insert(key, value, weight);
             }
             if let Some(remaining) = &mut state.pending
                 && remaining.load.is_none()

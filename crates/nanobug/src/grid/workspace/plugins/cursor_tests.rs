@@ -2264,10 +2264,12 @@ fn canvas_atlas_keeps_open_images_and_releases_all_frames_when_last_scene_closes
                     Default::default(),
                     window,
                     cx,
-                    options,
-                    None,
-                    #[cfg(feature = "plugin-probe")]
-                    None,
+                    crate::grid::PluginStartup {
+                        options,
+                        trace: None,
+                        #[cfg(feature = "plugin-probe")]
+                        probe: None,
+                    },
                 );
                 workspace.plugins.options = None;
                 workspace

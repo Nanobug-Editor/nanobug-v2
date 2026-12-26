@@ -294,17 +294,17 @@ impl NativePanel {
                 return Vec::new();
             }
         }
-        if normal && let Content::Buttons { items } = &pane.content {
-            if let Some(index) = buttons(items)
+        if normal
+            && let Content::Buttons { items } = &pane.content
+            && let Some(index) = buttons(items)
                 .key(&token)
                 .filter(|index| !items[*index].disabled)
-            {
-                return vec![Effect::Action {
-                    pane: pane.id.clone(),
-                    action: items[index].action.clone(),
-                    argument: self.argument(&items[index].action, items[index].argument.clone()),
-                }];
-            }
+        {
+            return vec![Effect::Action {
+                pane: pane.id.clone(),
+                action: items[index].action.clone(),
+                argument: self.argument(&items[index].action, items[index].argument.clone()),
+            }];
         }
         if normal {
             let mut binding = pane.bindings.iter().find(|binding| binding.key == token);
@@ -357,9 +357,15 @@ impl NativePanel {
                 let revision = editor.vim().doc.revision;
                 let yank = editor.register().yank_revision();
                 let result = editor.key(key, area, spacing, directory, false);
-                if self.frame.panes.iter().any(|pane|pane.id==self.focus && matches!(&pane.content,Content::Text{document} if document.binding.is_some() && !document.read_only))
-                    && result.as_ref().is_some_and(|result|matches!(result.edit.action,nanobug::vim::Action::Save(None))) {
-                    if let Err(error)=editor.save(0,None,false){self.error=Some(format!("保存失败：{error:#}"));}
+                if self.frame.panes.iter().any(|pane| {
+                    pane.id == self.focus
+                        && matches!(&pane.content, Content::Text { document }
+                            if document.binding.is_some() && !document.read_only)
+                }) && result.as_ref().is_some_and(|result| {
+                    matches!(result.edit.action, nanobug::vim::Action::Save(None))
+                }) && let Err(error) = editor.save(0, None, false)
+                {
+                    self.error = Some(format!("保存失败：{error:#}"));
                 }
                 let rows = result
                     .as_ref()

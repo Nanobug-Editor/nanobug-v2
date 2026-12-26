@@ -90,7 +90,7 @@ pub(super) enum CallKind {
 }
 
 impl CallKind {
-    pub(super) fn service_authority(self) -> Option<(bool, u8, Instant)> {
+    pub(super) fn service_authority(self) -> Option<super::services::ServiceAuthority> {
         match self {
             Self::User => Some((true,16, Instant::now() + Duration::from_secs(300))),
             Self::UserContinuation { remaining, expires } if remaining > 0 && Instant::now() < expires => Some((true,remaining, expires)),
@@ -259,17 +259,16 @@ impl Engine {
                         (false, State::Disabled)
                     } else if let Err(error) = &compatible {
                         (false, State::Failed(error.to_string()))
-                    } else if unified_module
+                    } else if (unified_module
                         && !unified.is_some_and(|route| {
                             &route.namespace == namespace && route.accepts(module)
-                        })
-                    {
-                        (false, State::Unmatched)
-                    } else if previous_module
-                        && ((!module.accepts_filetype(path, active_filetype)
-                            && !prelaunch)
-                            || family_key.as_ref().and_then(|k| providers.get(k))
-                                .is_some_and(|selected| selected.as_ref() != Some(namespace)))
+                        }))
+                        || (previous_module
+                            && ((!module.accepts_filetype(path, active_filetype) && !prelaunch)
+                                || family_key
+                                    .as_ref()
+                                    .and_then(|k| providers.get(k))
+                                    .is_some_and(|selected| selected.as_ref() != Some(namespace))))
                     {
                         (false, State::Unmatched)
                     } else {

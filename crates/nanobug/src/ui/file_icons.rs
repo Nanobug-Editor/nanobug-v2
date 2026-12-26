@@ -23,6 +23,7 @@ struct Theme {
     folder: String,
     folder_expanded: String,
     /// Default icon for the always expanded Explorer root.
+    #[cfg(test)]
     root_folder_expanded: String,
     /// File associations by name and by dot-separated suffix.
     file_names: Associations,
@@ -31,6 +32,7 @@ struct Theme {
     folder_names: Associations,
     folder_names_expanded: Associations,
     /// Expanded workspace root associations by directory name.
+    #[cfg(test)]
     root_folder_names_expanded: Associations,
     /// Byte index for each upstream icon identifier.
     icons: HashMap<String, SvgAsset>,
@@ -96,7 +98,8 @@ impl EntryIcon {
     }
 
     /// Select the expanded workspace root icon for `path`.
-    pub(crate) fn root(path: &Path) -> Self {
+    #[cfg(test)]
+    fn root(path: &Path) -> Self {
         let name = path
             .file_name()
             .unwrap_or_default()

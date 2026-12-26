@@ -54,11 +54,11 @@ pub(super) fn list_slots(
 fn column_gap(width: usize, count: usize, after_graph: bool) -> usize {
     let gaps = count.saturating_sub(1) + usize::from(after_graph);
     let preferred = if after_graph { 1 } else { 2 };
-    if gaps == 0 {
-        0
-    } else {
-        (width.saturating_sub(count * 2) / gaps).min(preferred)
-    }
+    width
+        .saturating_sub(count * 2)
+        .checked_div(gaps)
+        .unwrap_or_default()
+        .min(preferred)
 }
 
 /// Reserve the row cursor's leading cell and up to two blank cells between independent columns.
@@ -144,6 +144,207 @@ fn column_slots_with_gap(
             slot
         })
         .collect()
+}
+
+/// A single traversal shares the panel's geometry buffers and the split/graph caches.
+struct LayoutPass<'a> {
+    panel: &'a Panel,
+    areas: &'a mut BTreeMap<String, Rect>,
+    footers: &'a mut BTreeMap<String, String>,
+    inline: &'a mut BTreeSet<String>,
+    fixed_panes: &'a mut BTreeMap<String, (usize, Option<local_graph::Rows>)>,
+    frames: &'a mut Vec<FrameArea>,
+    bridges: &'a mut Vec<expanded::Bridge>,
+    graph_cache: &'a mut BTreeMap<String, local_graph::Cache>,
+    columns: &'a mut resize::Columns,
+}
+
+impl LayoutPass<'_> {
+    fn visit(&mut self, layout: &Layout, area: Rect) {
+        match layout {
+            Layout::Pane { id } => {
+                self.areas.insert(id.clone(), area);
+            }
+            Layout::PaneWithFooter { id, footer, rows } => {
+                self.areas.insert(id.clone(), area);
+                let body = inset(area, 1, 1);
+                let height = (*rows).min(body.h);
+                self.areas.insert(
+                    footer.clone(),
+                    Rect {
+                        y: body.y + body.h.saturating_sub(height),
+                        h: height,
+                        ..body
+                    },
+                );
+                self.footers.insert(id.clone(), footer.clone());
+                self.inline.insert(footer.clone());
+            }
+            Layout::Inline { id } => {
+                self.inline.insert(id.clone());
+                self.areas.insert(id.clone(), area);
+            }
+            Layout::Frame { title, child } => {
+                // Keep the declared one-row layout on tiny frames. Otherwise the
+                // flexible child receives the whole interior, including its header.
+                let mut content = child.as_ref();
+                let mut toolbar = None;
+                if area.w >= 30
+                    && area.h >= 2
+                    && let Layout::Split {
+                        axis: Axis::Vertical,
+                        children,
+                    } = content
+                    && let [bar, body] = children.as_slice()
+                    && bar.size == Size::Fixed(1)
+                    && matches!(body.size, Size::Flex(_))
+                    && let Layout::Inline { id } = &bar.node
+                    && self.panel.frame_toolbars.contains_key(id)
+                {
+                    let slot = area.border_title_columns(None);
+                    let start = slot.start + 10;
+                    self.areas.insert(
+                        id.clone(),
+                        Rect {
+                            x: area.x + start,
+                            y: area.y,
+                            w: slot.end - start,
+                            h: 1,
+                        },
+                    );
+                    self.inline.insert(id.clone());
+                    toolbar = Some(id.clone());
+                    content = &body.node;
+                }
+                self.frames.push(FrameArea {
+                    toolbar,
+                    title: title.clone(),
+                    area,
+                });
+                // Border strokes sit at cell centers, leaving half-cell side clearance.
+                self.visit(content, inset(area, 1, 1));
+            }
+            Layout::ExpandedRow { row, next, child } => {
+                let allocation = expanded::allocate(
+                    self.panel,
+                    area,
+                    row,
+                    next.as_deref(),
+                    self.graph_cache.entry(row.clone()).or_default(),
+                );
+                self.areas.insert(row.clone(), allocation.top);
+                self.inline.insert(row.clone());
+                self.fixed_panes.insert(
+                    row.clone(),
+                    (
+                        allocation.graph_lanes,
+                        allocation
+                            .projection
+                            .as_ref()
+                            .map(|projection| local_graph::Rows {
+                                projection: projection.clone(),
+                                first: 0,
+                            }),
+                    ),
+                );
+                if let (Some(next), Some(bounds)) = (next, allocation.next) {
+                    self.areas.insert(next.clone(), bounds);
+                    self.inline.insert(next.clone());
+                    self.fixed_panes.insert(
+                        next.clone(),
+                        (
+                            allocation.graph_lanes,
+                            allocation
+                                .projection
+                                .as_ref()
+                                .map(|projection| local_graph::Rows {
+                                    projection: projection.clone(),
+                                    first: 1,
+                                }),
+                        ),
+                    );
+                }
+                if let Some(bridge) = allocation.bridge {
+                    self.bridges.push(bridge);
+                }
+                self.visit(child, allocation.details);
+            }
+            Layout::Split { axis, children } => {
+                let total = match axis {
+                    Axis::Horizontal => area.w,
+                    Axis::Vertical => area.h,
+                };
+                let fixed = children
+                    .iter()
+                    .map(|child| match child.size {
+                        Size::Fixed(size) => size,
+                        _ => 0,
+                    })
+                    .sum::<usize>();
+                let weight = children
+                    .iter()
+                    .map(|child| match child.size {
+                        Size::Flex(weight) => weight,
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+                    .max(1);
+                let gap = match axis {
+                    Axis::Horizontal => PANE_COLUMN_GAP,
+                    Axis::Vertical => 0,
+                };
+                let gaps = gap * children.len().saturating_sub(1);
+                let available = total.saturating_sub(fixed.saturating_add(gaps));
+                // A remainder must not turn the right comparison into a wider text viewport.
+                // Keep fewer than one cell per column at the outside edge of this split.
+                let available = if matches!(axis, Axis::Horizontal)
+                    && equal_comparison_columns(children, self.panel)
+                {
+                    available / children.len() * children.len()
+                } else {
+                    available
+                };
+                let mut used = 0;
+                let mut allocated_weight = 0;
+                let mut widths = Vec::with_capacity(children.len());
+                for child in children {
+                    let amount = match child.size {
+                        Size::Fixed(size) => size,
+                        Size::Flex(size) => {
+                            let before = available * allocated_weight / weight;
+                            allocated_weight += size;
+                            available * allocated_weight / weight - before
+                        }
+                    }
+                    .min(total.saturating_sub(used));
+                    widths.push(amount);
+                    used = (used + amount).saturating_add(gap).min(total);
+                }
+                let widths = if matches!(axis, Axis::Horizontal) {
+                    self.columns.allocate(children, widths)
+                } else {
+                    widths
+                };
+                used = 0;
+                for (child, amount) in children.iter().zip(widths) {
+                    let bounds = match axis {
+                        Axis::Horizontal => Rect {
+                            x: area.x + used,
+                            w: amount,
+                            ..area
+                        },
+                        Axis::Vertical => Rect {
+                            y: area.y + used,
+                            h: amount,
+                            ..area
+                        },
+                    };
+                    self.visit(&child.node, bounds);
+                    used = (used + amount).saturating_add(gap).min(total);
+                }
+            }
+        }
+    }
 }
 
 impl NativePanel {
@@ -277,239 +478,19 @@ impl NativePanel {
         self.frames.clear();
         self.graph_bridges.clear();
         let mut fixed_panes = BTreeMap::new();
-        fn visit(
-            layout: &Layout,
-            area: Rect,
-            panel: &Panel,
-            output: &mut BTreeMap<String, Rect>,
-            footers: &mut BTreeMap<String, String>,
-            inline: &mut BTreeSet<String>,
-            fixed_panes: &mut BTreeMap<String, (usize, Option<local_graph::Rows>)>,
-            frames: &mut Vec<FrameArea>,
-            bridges: &mut Vec<expanded::Bridge>,
-            graph_cache: &mut BTreeMap<String, local_graph::Cache>,
-            columns: &mut resize::Columns,
-        ) {
-            match layout {
-                Layout::Pane { id } => {
-                    output.insert(id.clone(), area);
-                }
-                Layout::PaneWithFooter { id, footer, rows } => {
-                    output.insert(id.clone(), area);
-                    let body = inset(area, 1, 1);
-                    let height = (*rows).min(body.h);
-                    output.insert(
-                        footer.clone(),
-                        Rect {
-                            y: body.y + body.h.saturating_sub(height),
-                            h: height,
-                            ..body
-                        },
-                    );
-                    footers.insert(id.clone(), footer.clone());
-                    inline.insert(footer.clone());
-                }
-                Layout::Inline { id } => {
-                    inline.insert(id.clone());
-                    output.insert(id.clone(), area);
-                }
-                Layout::Frame { title, child } => {
-                    // Keep the declared one-row layout on tiny frames. Otherwise the
-                    // flexible child receives the whole interior, including its header.
-                    let mut content = child.as_ref();
-                    let mut toolbar = None;
-                    if area.w >= 30 && area.h >= 2
-                        && let Layout::Split { axis: Axis::Vertical, children } = content
-                        && let [bar, body] = children.as_slice()
-                        && bar.size == Size::Fixed(1) && matches!(body.size, Size::Flex(_))
-                        && let Layout::Inline { id } = &bar.node
-                        && panel.frame_toolbars.contains_key(id)
-                    {
-                        let slot = area.border_title_columns(None);
-                        let start = slot.start + 10;
-                        output.insert(id.clone(), Rect {
-                            x: area.x + start, y: area.y, w: slot.end - start, h: 1,
-                        });
-                        inline.insert(id.clone());
-                        toolbar = Some(id.clone());
-                        content = &body.node;
-                    }
-                    frames.push(FrameArea {
-                        toolbar,
-                        title: title.clone(),
-                        area,
-                    });
-                    // Border strokes sit at cell centers, leaving half-cell side clearance.
-                    visit(
-                        content,
-                        inset(area, 1, 1),
-                        panel,
-                        output,
-                        footers,
-                        inline,
-                        fixed_panes,
-                        frames,
-                        bridges,
-                        graph_cache,
-                        columns,
-                    );
-                }
-                Layout::ExpandedRow { row, next, child } => {
-                    let allocation = expanded::allocate(
-                        panel,
-                        area,
-                        row,
-                        next.as_deref(),
-                        graph_cache.entry(row.clone()).or_default(),
-                    );
-                    output.insert(row.clone(), allocation.top);
-                    inline.insert(row.clone());
-                    fixed_panes.insert(
-                        row.clone(),
-                        (
-                            allocation.graph_lanes,
-                            allocation
-                                .projection
-                                .as_ref()
-                                .map(|projection| local_graph::Rows {
-                                    projection: projection.clone(),
-                                    first: 0,
-                                }),
-                        ),
-                    );
-                    if let (Some(next), Some(bounds)) = (next, allocation.next) {
-                        output.insert(next.clone(), bounds);
-                        inline.insert(next.clone());
-                        fixed_panes.insert(
-                            next.clone(),
-                            (
-                                allocation.graph_lanes,
-                                allocation.projection.as_ref().map(|projection| {
-                                    local_graph::Rows {
-                                        projection: projection.clone(),
-                                        first: 1,
-                                    }
-                                }),
-                            ),
-                        );
-                    }
-                    if let Some(bridge) = allocation.bridge {
-                        bridges.push(bridge);
-                    }
-                    visit(
-                        child,
-                        allocation.details,
-                        panel,
-                        output,
-                        footers,
-                        inline,
-                        fixed_panes,
-                        frames,
-                        bridges,
-                        graph_cache,
-                        columns,
-                    );
-                }
-                Layout::Split { axis, children } => {
-                    let total = match axis {
-                        Axis::Horizontal => area.w,
-                        Axis::Vertical => area.h,
-                    };
-                    let fixed = children
-                        .iter()
-                        .map(|child| match child.size {
-                            Size::Fixed(size) => size,
-                            _ => 0,
-                        })
-                        .sum::<usize>();
-                    let weight = children
-                        .iter()
-                        .map(|child| match child.size {
-                            Size::Flex(weight) => weight,
-                            _ => 0,
-                        })
-                        .sum::<usize>()
-                        .max(1);
-                    let gap = match axis {
-                        Axis::Horizontal => PANE_COLUMN_GAP,
-                        Axis::Vertical => 0,
-                    };
-                    let gaps = gap * children.len().saturating_sub(1);
-                    let available = total.saturating_sub(fixed.saturating_add(gaps));
-                    // A remainder must not turn the right comparison into a wider text viewport.
-                    // Keep fewer than one cell per column at the outside edge of this split.
-                    let available = if matches!(axis, Axis::Horizontal)
-                        && equal_comparison_columns(children, panel)
-                    {
-                        available / children.len() * children.len()
-                    } else {
-                        available
-                    };
-                    let mut used = 0;
-                    let mut allocated_weight = 0;
-                    let mut widths = Vec::with_capacity(children.len());
-                    for child in children {
-                        let amount = match child.size {
-                            Size::Fixed(size) => size,
-                            Size::Flex(size) => {
-                                let before = available * allocated_weight / weight;
-                                allocated_weight += size;
-                                available * allocated_weight / weight - before
-                            }
-                        }
-                        .min(total.saturating_sub(used));
-                        widths.push(amount);
-                        used = (used + amount).saturating_add(gap).min(total);
-                    }
-                    let widths = if matches!(axis, Axis::Horizontal) {
-                        columns.allocate(children, widths)
-                    } else { widths };
-                    used = 0;
-                    for (child, amount) in children.iter().zip(widths) {
-                        let bounds = match axis {
-                            Axis::Horizontal => Rect {
-                                x: area.x + used,
-                                w: amount,
-                                ..area
-                            },
-                            Axis::Vertical => Rect {
-                                y: area.y + used,
-                                h: amount,
-                                ..area
-                            },
-                        };
-                        visit(
-                            &child.node,
-                            bounds,
-                            panel,
-                            output,
-                            footers,
-                            inline,
-                            fixed_panes,
-                            frames,
-                            bridges,
-                            graph_cache,
-                            columns,
-                        );
-                        used = (used + amount).saturating_add(gap).min(total);
-                    }
-                }
-            }
-        }
         let fullscreen = self.fullscreen_layout();
-        visit(
-            fullscreen.as_ref().unwrap_or(&self.frame.layout),
-            area,
-            &self.frame,
-            &mut self.areas,
-            &mut self.footers,
-            &mut self.inline,
-            &mut fixed_panes,
-            &mut self.frames,
-            &mut self.graph_bridges,
-            &mut self.local_graph_cache,
-            &mut self.columns,
-        );
+        LayoutPass {
+            panel: &self.frame,
+            areas: &mut self.areas,
+            footers: &mut self.footers,
+            inline: &mut self.inline,
+            fixed_panes: &mut fixed_panes,
+            frames: &mut self.frames,
+            bridges: &mut self.graph_bridges,
+            graph_cache: &mut self.local_graph_cache,
+            columns: &mut self.columns,
+        }
+        .visit(fullscreen.as_ref().unwrap_or(&self.frame.layout), area);
         self.local_graph_cache
             .retain(|id, _| fixed_panes.contains_key(id));
         // Clipped boundaries must keep their first graph row attached to the neighboring lane.

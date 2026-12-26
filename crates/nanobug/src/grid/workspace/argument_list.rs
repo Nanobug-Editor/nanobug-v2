@@ -30,30 +30,6 @@ struct Arguments {
     positions: HashMap<PaneId, usize>,
 }
 
-#[cfg(test)]
-mod scope_tests {
-    use super::*;
-
-    /// Split windows share a local list until a window chooses another scope.
-    #[test]
-    fn local_argument_lists_inherit_and_detach_independently() {
-        let mut list = ArgumentList::default();
-        list.push_startup_file("global.txt".into());
-        list.set_scope(0, true, None);
-        assert_eq!(list.get(0, 0), Some(Path::new("global.txt")));
-        list.inherit_pane(0, 1);
-        list.replace_for_pane(1, vec!["local.txt".into()]);
-        assert_eq!(list.get(0, 0), Some(Path::new("local.txt")));
-        assert_eq!(list.get(2, 0), Some(Path::new("global.txt")));
-        list.set_scope(1, false, None);
-        list.replace_for_pane(1, vec!["changed.txt".into()]);
-        assert_eq!(list.get(2, 0), Some(Path::new("changed.txt")));
-        assert_eq!(list.get(0, 0), Some(Path::new("local.txt")));
-        list.forget_pane(0);
-        assert!(list.lists.is_empty());
-    }
-}
-
 impl ArgumentList {
     fn for_pane(&self, pane: PaneId) -> &Arguments {
         self.local
@@ -464,5 +440,29 @@ fn normalize_separators(path: &str) -> std::borrow::Cow<'_, str> {
         path.replace('\\', "/").into()
     } else {
         path.into()
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    /// Split windows share a local list until a window chooses another scope.
+    #[test]
+    fn local_argument_lists_inherit_and_detach_independently() {
+        let mut list = ArgumentList::default();
+        list.push_startup_file("global.txt".into());
+        list.set_scope(0, true, None);
+        assert_eq!(list.get(0, 0), Some(Path::new("global.txt")));
+        list.inherit_pane(0, 1);
+        list.replace_for_pane(1, vec!["local.txt".into()]);
+        assert_eq!(list.get(0, 0), Some(Path::new("local.txt")));
+        assert_eq!(list.get(2, 0), Some(Path::new("global.txt")));
+        list.set_scope(1, false, None);
+        list.replace_for_pane(1, vec!["changed.txt".into()]);
+        assert_eq!(list.get(2, 0), Some(Path::new("changed.txt")));
+        assert_eq!(list.get(0, 0), Some(Path::new("local.txt")));
+        list.forget_pane(0);
+        assert!(list.lists.is_empty());
     }
 }

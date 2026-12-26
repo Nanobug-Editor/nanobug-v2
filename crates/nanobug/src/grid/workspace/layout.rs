@@ -6,11 +6,9 @@ use crate::grid::render::{
     Metrics, PANE_BOTTOM_INSET_ROWS, PANE_COLUMN_GAP, Rect, solid_stroke_width, stacked_path_insets,
 };
 use crate::ui::components::grid_dialog::GridDialog;
-use gpui::{Bounds, Context, Pixels, Point, Window, point, px};
+use gpui::{Bounds, Context, Pixels, Window, point, px};
 use std::ops::Range;
 
-/// Extra pointer tolerance around the corner controls, in logical pixels.
-const CORNER_HOVER_SLOP: f32 = 3.;
 /// Fixed logical-pixel thickness of every pane's mouse resize target.
 const DIVIDER_HIT_SIZE: f32 = 6.;
 /// Outer inset for the footer and the horizontal edges of the workspace chrome.
@@ -476,21 +474,6 @@ impl Workspace {
             f32::from(origin.y) / self.metrics.lh,
         )
     }
-}
-
-/// Test `position` near `area`'s controls, adding the help target when `include_help` is true.
-/// `metrics` converts the grid slots to window-local pixels.
-pub(super) fn near_corner_controls(
-    area: Rect,
-    include_help: bool,
-    metrics: Metrics,
-    position: Point<Pixels>,
-) -> bool {
-    area.corner_controls(include_help).is_some_and(|controls| {
-        let bounds = controls.area().pixels(metrics);
-        let slop = point(px(CORNER_HOVER_SLOP), px(CORNER_HOVER_SLOP));
-        Bounds::from_corners(bounds.origin - slop, bounds.bottom_right() + slop).contains(&position)
-    })
 }
 
 #[cfg(test)]

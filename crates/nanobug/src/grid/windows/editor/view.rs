@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     grid::{
-        render::{CellPaint, Frame, LabelStyle, Metrics, Rect},
+        render::{CellPaint, Frame, LabelStyle, LinePaint, Metrics, Rect},
         windows::WindowFrame,
     },
     ui::{
@@ -640,8 +640,10 @@ impl EditorWindow {
                     .map(|mut cell|{cell.start+=horizontal_units;cell.end+=horizontal_units;cell}),
                 left..right,
                 indent_units,
-                tint,
-                end_paint,
+                LinePaint {
+                    tint,
+                    end: end_paint,
+                },
                 |bytes| {
                     let byte = bytes.start;
                     if let Some(suffix) = painted

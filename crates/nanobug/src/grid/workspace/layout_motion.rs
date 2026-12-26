@@ -94,8 +94,10 @@ mod tests {
         Bounds::from_corners(point(px(left), px(top)), point(px(right), px(bottom)))
     }
 
+    type TestPanes = Vec<(PaneKey, Bounds<Pixels>)>;
+
     /// Supply two panes sharing `edge`, plus a six-pixel divider around that edge.
-    fn split(edge: f32) -> (Vec<(PaneKey, Bounds<Pixels>)>, Vec<Bounds<Pixels>>) {
+    fn split(edge: f32) -> (TestPanes, Vec<Bounds<Pixels>>) {
         (
             vec![
                 (PaneKey::Manager, rect(0., 0., edge, 200.)),

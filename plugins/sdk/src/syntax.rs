@@ -70,6 +70,21 @@ pub struct SyntaxResponse {
     pub message: Option<String>,
 }
 
+impl SyntaxResponse {
+    /// Create an empty, version-bound result for an unavailable or failed request.
+    pub fn empty(document: &DocumentSnapshot, status: SyntaxStatus) -> Self {
+        Self {
+            opening: document.opening,
+            revision: document.revision,
+            status,
+            provider: None,
+            highlights: Vec::new(),
+            truncated: false,
+            message: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,20 +126,5 @@ mod tests {
         let size = serde_json::to_vec(&output).unwrap().len();
         assert_eq!(output.validate_syntax_wire_budget(false, size), Ok(false));
         assert!(output.validate_wire_budget(false, size).is_err());
-    }
-}
-
-impl SyntaxResponse {
-    /// Create an empty, version-bound result for an unavailable or failed request.
-    pub fn empty(document: &DocumentSnapshot, status: SyntaxStatus) -> Self {
-        Self {
-            opening: document.opening,
-            revision: document.revision,
-            status,
-            provider: None,
-            highlights: Vec::new(),
-            truncated: false,
-            message: None,
-        }
     }
 }

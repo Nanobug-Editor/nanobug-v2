@@ -117,8 +117,8 @@ impl Workspace {
                 delivery.changes.clear();
                 delivery.rescan = true;
             }
-            if delivery.rescan || !delivery.changes.is_empty() {
-                if session
+            if (delivery.rescan || !delivery.changes.is_empty())
+                && session
                     .send(PluginAction::FilesChanged {
                         key: key.clone(),
                         generation: owner.generation,
@@ -127,9 +127,8 @@ impl Workspace {
                         batch: delivery,
                     })
                     .is_err()
-                {
-                    self.file_changes.force = true;
-                }
+            {
+                self.file_changes.force = true;
             }
         }
     }

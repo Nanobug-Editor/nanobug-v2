@@ -86,9 +86,8 @@ impl<const N: usize> TitleTabs<N> {
             .into_iter()
             .zip(&self.slots)
             .enumerate()
-            .filter_map(|(index, (caption, columns))| {
-                (!columns.is_empty()).then(|| (index, caption, columns.clone()))
-            })
+            .filter(|(_, (_, columns))| !columns.is_empty())
+            .map(|(index, (caption, columns))| (index, caption, columns.clone()))
     }
 
     /// Pointer columns of the tab at `index`, keeping the separator slot inert.

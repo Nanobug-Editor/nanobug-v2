@@ -61,11 +61,8 @@ impl PreviewSyntax {
     pub(super) fn markdown_fences(
         &mut self,
         id: &mut u64,
-        store: &InstallStore,
-        providers: &[ProviderInput],
+        context: HighlightContext<'_>,
         request: &SyntaxRequest,
-        reply: &Answer,
-        deadline: Instant,
         response: &mut SyntaxResponse,
     ) -> bool {
         let mut failed = false;
@@ -75,7 +72,7 @@ impl PreviewSyntax {
             .filter(|block| block.language.is_some())
             .enumerate()
         {
-            if index >= 128 || Instant::now() >= deadline || reply.is_closed() {
+            if index >= 128 || Instant::now() >= context.deadline || context.reply.is_closed() {
                 response.truncated = true;
                 return true;
             }
@@ -100,7 +97,7 @@ impl PreviewSyntax {
                 },
                 filetype: Some(language.to_owned()),
             };
-            let colors = self.highlight(id, store, providers, child, reply, deadline, false);
+            let colors = self.highlight(id, context, child, false);
             failed |= matches!(
                 colors.status,
                 SyntaxStatus::Failed | SyntaxStatus::Busy | SyntaxStatus::TooLarge

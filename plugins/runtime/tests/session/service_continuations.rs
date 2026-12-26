@@ -36,7 +36,7 @@ fn background_read_chain_progresses_without_a_gesture_but_stops_at_its_budget(){
     editor.send(Action::Invoke{key:key(&namespace,1),event:PluginEvent::Command{id:"measure".into(),argument:json!(null)},reply:Some(reply),timeout:Duration::from_secs(3)}).unwrap();
     answer.recv_blocking().unwrap().unwrap();
     let view=wait(&editor,|view|!view.text_measurements.is_empty());
-    let id=*view.text_measurements.keys().next().unwrap();
+    let id = *view.text_measurements.keys().next().unwrap();
     let drained=editor.drain_for_close(Some(1)).unwrap();
     editor.send(Action::Invoke{key:key(&namespace,1),event:PluginEvent::Command{id:"probe-sealed".into(),argument:json!(null)},reply:None,timeout:Duration::from_secs(3)}).unwrap();
     wait(&editor,|view|view.message=="Project is waiting for confirmed plugin commands to finish");
@@ -85,7 +85,7 @@ fn background_service_cannot_consume_a_later_user_requests_authority() {
     editor.projects(Some(1),vec![project(temp.path(),1)]);
     let namespace=install(&editor,archive,"1.0.0");
     let view=wait(&editor,|view|!view.text_measurements.is_empty());
-    let mut measurement=*view.text_measurements.keys().next().unwrap();
+    let mut measurement = *view.text_measurements.keys().next().unwrap();
     if mismatch {
         use nanobug::plugins::session::ConfigEdit;
         let identity=view.installed[0].release.manifest.identity();
@@ -98,7 +98,7 @@ fn background_service_cannot_consume_a_later_user_requests_authority() {
         let retired=measurement;
         set_rule("return true;");
         let view=wait(&editor,|view|!view.text_measurements.is_empty());
-        measurement=*view.text_measurements.keys().next().unwrap();
+        measurement = *view.text_measurements.keys().next().unwrap();
         assert_ne!(measurement,retired);
         // A late native reply for the canceled ID must not consume the replacement's token.
         editor.send(Action::TextMeasured(retired,json!({"width":999}))).unwrap();

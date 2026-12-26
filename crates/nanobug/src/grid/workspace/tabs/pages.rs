@@ -50,7 +50,7 @@ pub(super) fn draw(
     if width(active) > budget {
         return layout;
     }
-    let bar = GridTabBar::fit_in_units(
+    let bar = GridTabBar::fit(
         count,
         |index| width(index) + 2 * TAB_PADDING,
         active,
@@ -92,19 +92,17 @@ pub(super) fn draw(
             0,
             cells.clone(),
             inset,
-            &text,
+            (&text, LabelStyle::Text),
             ink,
             spacing,
-            LabelStyle::Text,
         );
         covered.inset_label(
             0,
             cells,
             inset,
-            &text,
+            (&text, LabelStyle::Text),
             CURSOR_TEXT,
             spacing,
-            LabelStyle::Text,
         );
     }
     layout

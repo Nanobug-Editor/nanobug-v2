@@ -115,7 +115,7 @@ mod tests {
         for row in 0..100_000 {
             frame.hatch_row(row);
         }
-        assert_eq!(frame.hatched_rows(), &[0..40]);
+        assert_eq!(frame.hatched_rows(), std::slice::from_ref(&(0..40)));
         let metrics = Metrics {
             origin: point(px(0.), px(0.)),
             cw: 9.5,

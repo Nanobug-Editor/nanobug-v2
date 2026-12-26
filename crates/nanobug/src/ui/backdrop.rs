@@ -634,7 +634,14 @@ mod tests {
         raster.protect(Bounds::new(point(px(6.), px(0.)), size(px(2.), px(60.))));
         let feather = &popup.regions(strip, 1.5)[0].feather;
         let output = raster.finish_strip(feather).unwrap();
-        for (i, pixel) in output.as_bytes(0).unwrap().chunks_exact(4).enumerate() {
+        for (i, pixel) in output
+            .as_bytes(0)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let x = (i % 90) as i32;
             let y = 42 + (i / 90) as i32;
             let alpha = if (9..12).contains(&x) { 1. } else { feather.alpha(x, y, 1.5) };
@@ -654,6 +661,12 @@ mod tests {
         let bytes = output.as_bytes(0).unwrap();
         assert_eq!(bytes[3], 128);
         assert_eq!(bytes.last(), Some(&0));
-        assert!(bytes.chunks_exact(4).all(|pixel| matches!(pixel[3], 0 | 128)));
+        assert!(
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| matches!(pixel[3], 0 | 128))
+        );
     }
 }

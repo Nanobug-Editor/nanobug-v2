@@ -7,10 +7,10 @@
 | 用法 | 源码 | 接入示例 | 交互与调用方职责 |
 | --- | --- | --- | --- |
 | [网格窗口](grid_window.md) | [grid_window](../../crates/nanobug/src/ui/components/grid_window/mod.rs) | 传入外框与标题，按返回的内容区布局。 | 分屏后不要让滚轮命中相邻窗口。 |
-| [滚动视口](grid_view.md) | [grid_view](../../crates/nanobug/src/ui/components/grid_view/mod.rs) | 向视口提交目标偏移并在帧更新时取可见位置。 | 换向后保持原输入归属，在首尾停靠。 |
-| [标题组与标签](grid_tab_bar.md) | [grid_tab_bar](../../crates/nanobug/src/ui/components/grid_tab_bar/mod.rs) | 按标题实际字宽布局，保留独立的关闭热区。 | 切换、拖动和悬停使用相同的标签身份。 |
+| [滚动视口](grid_view.md) | [grid_view](../../crates/nanobug/src/ui/components/grid_view/mod.rs) | 默认纵向按需滚动，横向关闭。逐帧读取可见偏移。 | 换向后保持原输入归属，在首尾停靠。 |
+| [标题组与标签](grid_tab_bar.md) | [grid_tab_bar](../../crates/nanobug/src/ui/components/grid_tab_bar/mod.rs) | 按列或更细的文本单位布局，保留独立的关闭热区。 | 切换、拖动和悬停使用相同的标签身份。 |
 | [列表](grid_list.md) | [grid_list](../../crates/nanobug/src/ui/components/grid_list/mod.rs) | 给出可见行和选中项，例如打开项目列表。 | 按键移动和鼠标定位都映射到业务项。 |
-| [树形结构](grid_tree.md) | [grid_tree](../../crates/nanobug/src/ui/components/grid_tree/mod.rs) | 把展开状态投影为带缩进的可见行。 | 分别处理展开图标和行选择，折叠后修正焦点。 |
+| [树形结构](grid_tree.md) | [grid_tree](../../crates/nanobug/src/ui/components/grid_tree/mod.rs) | 构建可见行时计算缩进，按需指定吸顶节点。 | 分别处理展开图标和行选择，折叠后修正焦点。 |
 | [文件行](grid_file_row.md) | [grid_file_row](../../crates/nanobug/src/ui/components/grid_file_row/mod.rs) | 文件选择器与历史树共用路径、图标和状态颜色。 | 导航与打开由外层列表处理。 |
 
 ## 输入与命令
@@ -20,7 +20,7 @@
 | [单行输入](grid_text_field.md) | [grid_text_field](../../crates/nanobug/src/ui/components/grid_text_field/mod.rs) | 让搜索框保存光标、选区和横向偏移。 | 取得文本焦点后启用输入法，退出时清理预编辑。 |
 | [按钮组](grid_button_row.md) | [grid_button_row](../../crates/nanobug/src/ui/components/grid_button_row/mod.rs) | 将本地化标签和动作配对，保留禁用状态。 | 点击区域与助记键触发同一动作。 |
 | [三态选择框](grid_checkbox.md) | [grid_checkbox](../../crates/nanobug/src/ui/components/grid_checkbox/mod.rs) | 把子项聚合为选中、未选或部分选中。 | 由调用方更新子项，再提交新状态。 |
-| [助记键](grid_shortcut.md) | [grid_shortcut](../../crates/nanobug/src/ui/components/grid_shortcut/mod.rs) | 从译文提取助记键并按显示宽度测量。 | 校验同一作用域的键位冲突。 |
+| [助记键](grid_shortcut.md) | [grid_shortcut](../../crates/nanobug/src/ui/components/grid_shortcut/mod.rs) | 从译文提取助记键，按文字和样式逐段测量与绘制。 | 校验同一作用域的键位冲突。 |
 | [底部按键提示](grid_key_hints.md) | [grid_key_hints](../../crates/nanobug/src/ui/components/grid_key_hints/mod.rs) | 提供当前模式的操作名和按键。 | 仅用于展示，切换模式同步重建提示。 |
 | [键盘示意](grid_keyboard.md) | [grid_keyboard](../../crates/nanobug/src/ui/components/grid_keyboard/mod.rs) | 演示修饰键组合或检查键帽显示。 | 键帽示例不负责实际按键分派。 |
 

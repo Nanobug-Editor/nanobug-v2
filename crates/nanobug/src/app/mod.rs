@@ -8,7 +8,7 @@ mod startup;
 pub(crate) use startup::prepare as prepare_startup_for_test;
 
 use crate::{
-    grid::Workspace,
+    grid::{PluginStartup, Workspace},
     ui::{
         icons::IconCache,
         theme::{AppearanceSettings, GridFont},
@@ -184,10 +184,12 @@ pub(crate) fn run() {
                         appearance,
                         window,
                         cx,
-                        plugins,
-                        plugin_trace.clone(),
-                        #[cfg(feature = "plugin-probe")]
-                        probe,
+                        PluginStartup {
+                            options: plugins,
+                            trace: plugin_trace.clone(),
+                            #[cfg(feature = "plugin-probe")]
+                            probe,
+                        },
                     )
                     .with_window_geometry_path(geometry_path);
                     for path in blocked_files {
@@ -225,10 +227,10 @@ pub(crate) fn run() {
         })
         .detach();
     });
-    if let Some((restart, update)) = RESTART.lock().expect("restart request").take() {
-        if let Err(error) = launch_restart(restart, update) {
-            eprintln!("Could not restart Nanobug: {error}");
-        }
+    if let Some((restart, update)) = RESTART.lock().expect("restart request").take()
+        && let Err(error) = launch_restart(restart, update)
+    {
+        eprintln!("Could not restart Nanobug: {error}");
     }
     let code = EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed);
     if code != 0 {
@@ -249,7 +251,9 @@ fn take_restart(args: &mut Vec<OsString>) -> Option<Restart> {
     let end = tab_count.checked_mul(2)?.checked_add(4)?;
     let tabs = args
         .get(4..end)?
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| match pair[0].to_str()? {
             "start" => Some(RestartTab::Start),
             "project" => Some(RestartTab::Project(PathBuf::from(&pair[1]))),

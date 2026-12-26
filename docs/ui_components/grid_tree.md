@@ -17,12 +17,12 @@
 
 ## 任意层级吸顶
 
-在构造后调用 `with_sticky_nodes(ids)`，传入需要吸顶的节点 ID；任何层级均可配置，未列出的节点保持普通滚动。默认不启用吸顶，文件管理器直接使用 `GridTree::from_preorder(rows)`。需要吸顶的调用方按需传入自己的节点 ID，重建可见树时重新应用配置；已经折叠而不可见的节点不会形成固定行。
+需要吸顶时，用 `GridTree::from_preorder_with_sticky(rows, ids)` 或 `GridTree::from_parents_with_sticky(nodes, ids)` 构建树。构建索引时按节点 ID 标记吸顶行。重建树时重新传入这些 ID，折叠后不可见的节点不会占用固定行。文件管理器沿用 `GridTree::from_preorder(rows)`，所有行随内容滚动。
 
 吸顶节点滚到顶部时，排在已固定的祖先下面。滚出节点所属子树后，该节点解除固定，同级分支按各自配置接替。固定行始终使用原节点 ID、缩进和内容插槽，不另建一份选择或展开状态。为了保留至少一行可浏览内容，固定行最多占视口高度减一行；不足两行的视口按普通树滚动。
 
 ```rust
-let tree = GridTree::from_preorder(rows).with_sticky_nodes([root_id, directory_id]);
+let tree = GridTree::from_preorder_with_sticky(rows, [root_id, directory_id]);
 let layout = tree.viewport(scroll.y().position(), viewport.h);
 
 // 固定层不施加滚动位移，仍通过相同的内容插槽绘制。

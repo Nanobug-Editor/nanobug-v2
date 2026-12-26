@@ -1,4 +1,6 @@
 //! A real negotiated publisher: two surfaces, immutable text, atomic state patches and receipts.
+#![cfg(target_arch = "wasm32")]
+
 use nanobug_plugin_sdk::{Input, Output, PluginEvent, ui::*};
 use std::sync::Mutex;
 
@@ -235,5 +237,4 @@ fn run(input: Input) -> Output {
     }
     Output::default()
 }
-#[cfg(target_arch = "wasm32")]
 nanobug_plugin_sdk::export_plugin!(run);

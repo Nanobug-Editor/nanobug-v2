@@ -939,7 +939,6 @@ impl Workspace {
                 false,
                 SplitDocument::Include(path, row, column),
                 region,
-                now,
             ) {
                 Ok(true) => {
                     project.mark_preview_pane(project.active_editor_id());

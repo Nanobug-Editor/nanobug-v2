@@ -25,43 +25,6 @@ pub(in crate::grid) struct ExplorerSnapshot {
     row: usize,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Root selection/collapse survives a round trip, while old snapshots start expanded.
-    #[test]
-    fn root_navigation_round_trips_and_migrates_old_snapshots() -> anyhow::Result<()> {
-        let project = tempfile::tempdir()?;
-        std::fs::create_dir(project.path().join("src"))?;
-        let mut manager = ManagerWindow::new(project.path().into());
-        manager.key("enter", None);
-        let saved = serde_json::to_value(manager.project_snapshot())?;
-        let mut reopened = ManagerWindow::new(project.path().into());
-        reopened.restore_project_snapshot(serde_json::from_value(saved)?);
-        assert_eq!(reopened.tree.entries.len(), 1);
-        assert_eq!(
-            reopened.tree.entries[reopened.tree.selected].path,
-            project.path()
-        );
-        reopened.key("enter", None);
-        assert_eq!(reopened.tree.entries.len(), 2);
-
-        let old = serde_json::json!({
-            "expanded": [], "marked": [], "selected": "src", "top": "src", "row": 0,
-        });
-        reopened.restore_project_snapshot(serde_json::from_value(old)?);
-        assert!(reopened.tree.expanded.contains(project.path()));
-        assert_eq!(
-            reopened.tree.entries[reopened.tree.selected].path,
-            project.path().join("src")
-        );
-        assert_eq!(reopened.scroll.y().target(), 0);
-        assert!(project_entry(project.path(), Path::new("../outside")).is_none());
-        Ok(())
-    }
-}
-
 /// Resolve a saved relative `path` within `root`; an empty path identifies the root node.
 fn project_entry(root: &Path, path: &Path) -> Option<PathBuf> {
     path.components()
@@ -235,5 +198,42 @@ impl ManagerWindow {
         let changed = self.tree.selected != selected;
         self.tree.selected = selected;
         (changed, delta)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Root selection/collapse survives a round trip, while old snapshots start expanded.
+    #[test]
+    fn root_navigation_round_trips_and_migrates_old_snapshots() -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        std::fs::create_dir(project.path().join("src"))?;
+        let mut manager = ManagerWindow::new(project.path().into());
+        manager.key("enter", None);
+        let saved = serde_json::to_value(manager.project_snapshot())?;
+        let mut reopened = ManagerWindow::new(project.path().into());
+        reopened.restore_project_snapshot(serde_json::from_value(saved)?);
+        assert_eq!(reopened.tree.entries.len(), 1);
+        assert_eq!(
+            reopened.tree.entries[reopened.tree.selected].path,
+            project.path()
+        );
+        reopened.key("enter", None);
+        assert_eq!(reopened.tree.entries.len(), 2);
+
+        let old = serde_json::json!({
+            "expanded": [], "marked": [], "selected": "src", "top": "src", "row": 0,
+        });
+        reopened.restore_project_snapshot(serde_json::from_value(old)?);
+        assert!(reopened.tree.expanded.contains(project.path()));
+        assert_eq!(
+            reopened.tree.entries[reopened.tree.selected].path,
+            project.path().join("src")
+        );
+        assert_eq!(reopened.scroll.y().target(), 0);
+        assert!(project_entry(project.path(), Path::new("../outside")).is_none());
+        Ok(())
     }
 }

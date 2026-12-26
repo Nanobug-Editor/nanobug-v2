@@ -43,7 +43,7 @@ fn pin_and_move_preserve_identity_and_do_not_cross_projects() -> Result<()> {
             .collect::<Vec<_>>(),
         [1]
     );
-    assert!(project.open_split(SplitAxis::Columns, false, SplitDocument::Empty, area, 0.)?);
+    assert!(project.open_split(SplitAxis::Columns, false, SplitDocument::Empty, area)?);
     let destination = project.active_editor_id();
     assert!(!project.move_tab_to(
         TabTarget {

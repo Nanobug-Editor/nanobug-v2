@@ -78,7 +78,7 @@ fn native_file_sync_shared_preedit_and_independent_project_draft() -> Result<()>
             let original = project.active_editor_id();
             assert!(
                 project
-                    .open_split(SplitAxis::Columns, false, SplitDocument::Current, area, 0.)
+                    .open_split(SplitAxis::Columns, false, SplitDocument::Current, area)
                     .unwrap()
             );
             // Composition belongs to the inactive split, which must protect the shared document too.

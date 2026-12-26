@@ -127,8 +127,10 @@ mod tests {
     fn methods_inherit_styles_and_override_colors_independently() -> anyhow::Result<()> {
         let mappings = InputMappings::default();
         Style::default().update_ex_highlight_palette(&mappings);
-        let mut attributes = nanobug::vim::HighlightAttributes::default();
-        attributes.italic = true;
+        let attributes = nanobug::vim::HighlightAttributes {
+            italic: true,
+            ..Default::default()
+        };
         mappings.save_highlight_appearance("Function", attributes, Some(0x123456), None, None)?;
         let method = || mappings.highlight_style("@function.method").unwrap();
         assert_eq!(method().foreground, Some(0x123456));

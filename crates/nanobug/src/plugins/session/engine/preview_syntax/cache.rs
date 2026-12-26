@@ -131,10 +131,10 @@ impl Cache {
         })();
     }
     fn remember(&mut self, key: String, response: SyntaxResponse) {
-        if let Some(i) = self.entries.iter().position(|(k, _, _)| *k == key) {
-            if let Some((_, _, old)) = self.entries.remove(i) {
-                self.bytes -= old;
-            }
+        if let Some(i) = self.entries.iter().position(|(k, _, _)| *k == key)
+            && let Some((_, _, old)) = self.entries.remove(i)
+        {
+            self.bytes -= old;
         }
         let bytes = response.highlights.len()
             * std::mem::size_of::<nanobug_plugin_sdk::language::Highlight>();

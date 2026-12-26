@@ -22,7 +22,7 @@ use gpui::{
     rgb, rgba, size,
 };
 use nanobug::{i18n, vim::Mode};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, sync::Arc};
 
 /// Reserve space for the outline and below the footer.
 const EDGE_ROWS: f32 = 0.25;
@@ -132,7 +132,7 @@ pub(in crate::grid) struct DefinitionHoverPopup {
     /// Overall bounds for painting and clipping editor text behind the panel.
     bounds: Bounds<Pixels>,
     /// Measured Markdown shared with the reply cache.
-    layout: Rc<PreviewLayout>,
+    layout: Arc<PreviewLayout>,
     /// Window-local body that clips Markdown before it reaches the footer.
     body: Bounds<Pixels>,
     /// Maximum physical offset expressed in editor rows, including a partial last row.
@@ -154,8 +154,7 @@ impl EditorWindow {
         area: Rect,
         metrics: Metrics,
         spacing: &TextSpacing,
-        details: &DefinitionHoverContent,
-        scroll: &GridView,
+        (details, scroll): (&DefinitionHoverContent, &GridView),
         window: &Window,
         cx: &App,
     ) -> Option<DefinitionHoverPopup> {

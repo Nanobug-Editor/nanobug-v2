@@ -250,12 +250,10 @@ impl UiRuntime {
                 }
                 // Replace only an entire pending transaction with the same surface set.
                 // Partially overlapping multi-surface batches retain their order and atomic boundary.
-                if self
+                if let Some(previous) = self
                     .pending
-                    .back()
-                    .is_some_and(|previous| previous.touched.keys().eq(touched.keys()))
+                    .pop_back_if(|previous| previous.touched.keys().eq(touched.keys()))
                 {
-                    let previous = self.pending.pop_back().unwrap();
                     self.observations
                         .insert(previous.ticket, Presentation::Superseded);
                 }

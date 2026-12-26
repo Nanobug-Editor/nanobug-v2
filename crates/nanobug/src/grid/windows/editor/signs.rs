@@ -306,7 +306,7 @@ impl RowSigns {
             {
                 result.text = definition.text;
                 result.text_style = current
-                    .then(|| definition.culhl.as_deref())
+                    .then_some(definition.culhl.as_deref())
                     .flatten()
                     .or(definition.texthl.as_deref())
                     .and_then(|group| mappings.highlight_style(group));

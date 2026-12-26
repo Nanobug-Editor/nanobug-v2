@@ -86,6 +86,13 @@ impl Default for Cell {
     }
 }
 
+/// Paint for empty space and the optional cell after the last grapheme.
+#[derive(Clone, Copy, Default)]
+pub(in crate::grid) struct LinePaint {
+    pub tint: u32,
+    pub end: Option<CellPaint>,
+}
+
 /// Text, background and decorations assigned to one measured grapheme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::grid) struct CellPaint {
@@ -549,6 +556,11 @@ impl Frame {
         }
     }
 
+    /// Number of writable grid cells on a frame-relative row.
+    pub(in crate::grid) fn row_columns(&self, y: usize) -> usize {
+        self.rows.get(y).map_or(0, |row| row.cells.len())
+    }
+
     /// Bind a visible projection to the exact source and foreground layers used to derive it.
     pub(in crate::grid) fn bind_document(&mut self, binding: DocumentBinding) {
         self.document = Some(binding);
@@ -701,26 +713,24 @@ impl Frame {
         })
     }
 
-    /// Paint `text` with `style` and `color`, inset within `slot` by fixed-point spacing units.
+    /// Paint the styled `span` in `color`, inset within `slot` by fixed-point spacing units.
     /// The right edge stays fixed; return the first grid column after the retained label.
     pub(in crate::grid) fn inset_label(
         &mut self,
         y: usize,
         slot: Range<usize>,
         inset: usize,
-        text: &str,
+        span: (&str, LabelStyle),
         color: u32,
         spacing: &TextSpacing,
-        style: LabelStyle,
     ) -> usize {
         let start = slot.start * UNITS_PER_COLUMN + inset;
         let end = self.styled_label_units(
             y,
             start..slot.end * UNITS_PER_COLUMN,
-            text,
+            span,
             color,
             spacing,
-            style,
             false,
         );
         if end == start {
@@ -736,10 +746,9 @@ impl Frame {
         &mut self,
         y: usize,
         slot: Range<usize>,
-        text: &str,
+        (text, style): (&str, LabelStyle),
         color: u32,
         spacing: &TextSpacing,
-        style: LabelStyle,
         dimmed: bool,
     ) -> usize {
         let Some(row) = self.rows.get(y) else { return slot.start; };
@@ -850,10 +859,17 @@ impl Frame {
         tint: u32,
         mut style: impl FnMut(usize) -> (u32, u32, bool),
     ) {
-        self.styled_viewport_line(y, cells, viewport, 0, tint, None, |bytes| {
-            let (fg, bg, dimmed) = style(bytes.start);
-            CellPaint::new(fg, bg, dimmed)
-        });
+        self.styled_viewport_line(
+            y,
+            cells,
+            viewport,
+            0,
+            LinePaint { tint, end: None },
+            |bytes| {
+                let (fg, bg, dimmed) = style(bytes.start);
+                CellPaint::new(fg, bg, dimmed)
+            },
+        );
     }
 
     /// Retain `cells` in row `y` with `indent_units` of leading padding before their measured positions.
@@ -865,8 +881,10 @@ impl Frame {
         cells: impl Iterator<Item = TextCell<'a>>,
         viewport: Range<usize>,
         indent_units: usize,
-        tint: u32,
-        end_paint: Option<CellPaint>,
+        LinePaint {
+            tint,
+            end: end_paint,
+        }: LinePaint,
         mut style: impl FnMut(Range<usize>) -> CellPaint,
     ) {
         let row = &mut self.rows[y];
@@ -1238,13 +1256,12 @@ impl Frame {
         }
         let local = area.border_title_columns(None);
         let columns = area.x + local.start..area.x + local.end;
-        let title = (!columns.is_empty())
-            .then(|| {
-                let start = columns.start;
-                let end = draw_title(self, columns);
-                start..end
-            })
-            .unwrap_or(0..0);
+        let title = if columns.is_empty() {
+            0..0
+        } else {
+            let start = columns.start;
+            start..draw_title(self, columns)
+        };
         self.outline_title(area, color, OutlineStyle::Solid, title);
     }
 

@@ -91,6 +91,18 @@ fn checkbox(id: &str, value: bool) -> NodeSpec {
     })
 }
 
+impl super::ManagerWindow {
+    pub(in crate::grid) fn reset_cleanup(&self) {
+        self.controls.reset();
+    }
+    pub(in crate::grid) fn toggle_cleanup(&self, credentials: bool) {
+        self.controls.toggle(credentials);
+    }
+    pub(in crate::grid) fn begin_controls_frame(&self) -> Option<HostPaint<Cleanup>> {
+        self.controls.begin_frame()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,17 +131,5 @@ mod tests {
         assert!(!controls.view(true).enabled);
         assert!(!controls.begin_frame().unwrap().finish());
         assert!(controls.begin_frame().is_none());
-    }
-}
-
-impl super::ManagerWindow {
-    pub(in crate::grid) fn reset_cleanup(&self) {
-        self.controls.reset();
-    }
-    pub(in crate::grid) fn toggle_cleanup(&self, credentials: bool) {
-        self.controls.toggle(credentials);
-    }
-    pub(in crate::grid) fn begin_controls_frame(&self) -> Option<HostPaint<Cleanup>> {
-        self.controls.begin_frame()
     }
 }

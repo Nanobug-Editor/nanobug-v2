@@ -59,7 +59,7 @@ fn native_recent_project_enter_does_not_wait_for_history_lock() -> Result<()> {
                     ws.projects.use_project_session_store(sessions);
                     ws.open_start_tab(window, cx);
                     ws.projects.start_mut().unwrap().picker =
-                        Some(Box::new(ProjectPicker::new(&[root.clone()])));
+                        Some(Box::new(ProjectPicker::new(std::slice::from_ref(&root))));
                     ws.sync(window, cx);
                 })
             })?;
@@ -180,7 +180,7 @@ fn native_recent_remove_covers_complete_preview_rows() -> Result<()> {
             })?;
             let capture = |w: &mut Window, cx: &mut gpui::App| -> Result<_> {
                 w.draw(cx).clear(cx);
-                Ok(w.render_to_image()?)
+                w.render_to_image()
             };
             let full = app.update_window(handle.into(), |_, w, cx| capture(w, cx))??;
             if let Some(dir) = std::env::var_os("NANOBUG_DIALOG_CAPTURE") {
@@ -259,7 +259,7 @@ fn native_recent_project_enter_latency() -> Result<()> {
                     ws.projects.use_project_session_store(sessions);
                     ws.open_start_tab(window, cx);
                     ws.projects.start_mut().unwrap().picker =
-                        Some(Box::new(ProjectPicker::new(&[root.clone()])));
+                        Some(Box::new(ProjectPicker::new(std::slice::from_ref(&root))));
                     ws.sync(window, cx);
                 })
             })?;

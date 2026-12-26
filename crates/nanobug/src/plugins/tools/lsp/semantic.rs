@@ -115,7 +115,7 @@ impl Tokens {
         let mut line = lines.next().unwrap_or("");
         let (mut column, mut cursor_column, mut cursor) = (0usize, 0usize, 0usize);
         let mut result = Decoded::default();
-        for token in data.chunks_exact(5).take(HIGHLIGHT_TOKEN_LIMIT) {
+        for token in data.as_chunks::<5>().0.iter().take(HIGHLIGHT_TOKEN_LIMIT) {
             let unsigned = |i: usize| usize::try_from(token[i].as_u64()?).ok();
             let delta = unsigned(0)?;
             for _ in 0..delta {

@@ -28,55 +28,53 @@ const ROLE_START: u32 = 0x4e42_0000;
 
 /// Declare retained roles with their configuration key and hexadecimal digit count.
 macro_rules! color_roles {
-    ($($role:ident: $key:literal, $digits:literal);+ $(;)?) => {
-        // Keep the same spelling as the constants retained by the grid.
-        #[allow(non_camel_case_types)]
+    ($($role:ident => $token:ident: $key:literal, $digits:literal);+ $(;)?) => {
         #[repr(usize)]
         enum Role { $($role),+ }
 
-        $(pub(crate) const $role: u32 = ROLE_START + ((Role::$role as u32) << 8);)+
+        $(pub(crate) const $token: u32 = ROLE_START + ((Role::$role as u32) << 8);)+
 
         const FIELDS: &[(&str, usize)] = &[$(($key, $digits)),+];
     };
 }
 
 color_roles! {
-    TEXT: "text", 6;
-    MUTED: "muted", 6;
-    ACCENT: "accent", 6;
-    GOLD: "gold", 6;
-    WARNING_BORDER: "warning_border", 6;
-    WARNING_TEXT: "warning_text", 6;
-    ERROR_BORDER: "error_border", 6;
-    ERROR_TEXT: "error_text", 6;
-    BACKGROUND: "background", 8;
-    CURSOR_FILL: "cursor_fill", 6;
-    CURSOR_TEXT: "cursor_text", 6;
-    SELECTION: "selection", 8;
-    CURRENT: "current", 8;
-    TREE_GUIDE: "tree_guide", 8;
-    ACTIVE_FILE: "active_file", 8;
-    PREEDIT: "preedit", 8;
-    FOOTER_BLUE: "footer_blue", 8;
-    FOOTER_DETAILS: "footer_details", 8;
-    FOOTER_VISUAL: "footer_visual", 8;
-    FOOTER_INSERT: "footer_insert", 8;
-    SHADOW: "shadow", 8;
-    PLUGIN_ERROR: "plugin_error", 8;
-    SYNTAX_KEYWORD: "syntax_keyword", 6;
-    SYNTAX_TYPE: "syntax_type", 6;
-    SYNTAX_FUNCTION: "syntax_function", 6;
-    SYNTAX_STRING: "syntax_string", 6;
-    SYNTAX_CONSTANT: "syntax_constant", 6;
-    SYNTAX_COMMENT: "syntax_comment", 6;
-    SYNTAX_ATTRIBUTE: "syntax_attribute", 6;
-    WARNING_UNDERLINE: "warning_underline", 6;
-    ERROR_UNDERLINE: "error_underline", 6;
-    FOLDED: "folded", 8;
-    FOLDED_CURRENT: "folded_current", 8;
-    DIFF_ADDED: "diff_added", 6;
-    DIFF_MODIFIED: "diff_modified", 6;
-    DIFF_DELETED: "diff_deleted", 6;
+    Text => TEXT: "text", 6;
+    Muted => MUTED: "muted", 6;
+    Accent => ACCENT: "accent", 6;
+    Gold => GOLD: "gold", 6;
+    WarningBorder => WARNING_BORDER: "warning_border", 6;
+    WarningText => WARNING_TEXT: "warning_text", 6;
+    ErrorBorder => ERROR_BORDER: "error_border", 6;
+    ErrorText => ERROR_TEXT: "error_text", 6;
+    Background => BACKGROUND: "background", 8;
+    CursorFill => CURSOR_FILL: "cursor_fill", 6;
+    CursorText => CURSOR_TEXT: "cursor_text", 6;
+    Selection => SELECTION: "selection", 8;
+    Current => CURRENT: "current", 8;
+    TreeGuide => TREE_GUIDE: "tree_guide", 8;
+    ActiveFile => ACTIVE_FILE: "active_file", 8;
+    Preedit => PREEDIT: "preedit", 8;
+    FooterBlue => FOOTER_BLUE: "footer_blue", 8;
+    FooterDetails => FOOTER_DETAILS: "footer_details", 8;
+    FooterVisual => FOOTER_VISUAL: "footer_visual", 8;
+    FooterInsert => FOOTER_INSERT: "footer_insert", 8;
+    Shadow => SHADOW: "shadow", 8;
+    PluginError => PLUGIN_ERROR: "plugin_error", 8;
+    SyntaxKeyword => SYNTAX_KEYWORD: "syntax_keyword", 6;
+    SyntaxType => SYNTAX_TYPE: "syntax_type", 6;
+    SyntaxFunction => SYNTAX_FUNCTION: "syntax_function", 6;
+    SyntaxString => SYNTAX_STRING: "syntax_string", 6;
+    SyntaxConstant => SYNTAX_CONSTANT: "syntax_constant", 6;
+    SyntaxComment => SYNTAX_COMMENT: "syntax_comment", 6;
+    SyntaxAttribute => SYNTAX_ATTRIBUTE: "syntax_attribute", 6;
+    WarningUnderline => WARNING_UNDERLINE: "warning_underline", 6;
+    ErrorUnderline => ERROR_UNDERLINE: "error_underline", 6;
+    Folded => FOLDED: "folded", 8;
+    FoldedCurrent => FOLDED_CURRENT: "folded_current", 8;
+    DiffAdded => DIFF_ADDED: "diff_added", 6;
+    DiffModified => DIFF_MODIFIED: "diff_modified", 6;
+    DiffDeleted => DIFF_DELETED: "diff_deleted", 6;
 }
 
 /// An independently themed region, ordered for indexing into `Palette::components`.
@@ -186,7 +184,9 @@ impl Palette {
             {
                 return value;
             }
-            let Some(kind) = SyntaxKind::at(index - FIELDS.len()) else {return self.global[Role::TEXT as usize].unwrap_or_default();};
+            let Some(kind) = SyntaxKind::at(index - FIELDS.len()) else {
+                return self.global[Role::Text as usize].unwrap_or_default();
+            };
             index = role_index(fallback_color(kind)).expect("built-in fallback color");
         }
     }
@@ -461,11 +461,11 @@ mod tests {
         fs::write(&legacy, json)?;
         fs::write(&light, light_contents)?;
         assert_eq!(
-            load(&dark, false)?.global[Role::ACCENT as usize],
+            load(&dark, false)?.global[Role::Accent as usize],
             Some(0xabcdef)
         );
         assert_eq!(
-            load(&light, true)?.global[Role::ACCENT as usize],
+            load(&light, true)?.global[Role::Accent as usize],
             Some(0xf01234)
         );
         let contents = fs::read_to_string(&dark)?;
@@ -541,7 +541,7 @@ mod tests {
                 "[components.editor]\nwarning_text = '#334455'\nerror_text = '#112233'\n",
                 Some(defaults),
             )?;
-            for role in [Role::WARNING_UNDERLINE, Role::ERROR_UNDERLINE] {
+            for role in [Role::WarningUnderline, Role::ErrorUnderline] {
                 let index = role as usize;
                 assert_eq!(
                     loaded.resolved(editor, index),
@@ -549,10 +549,10 @@ mod tests {
                 );
             }
             assert_eq!(
-                loaded.resolved(editor, Role::WARNING_TEXT as usize),
+                loaded.resolved(editor, Role::WarningText as usize),
                 0x334455
             );
-            assert_eq!(loaded.resolved(editor, Role::ERROR_TEXT as usize), 0x112233);
+            assert_eq!(loaded.resolved(editor, Role::ErrorText as usize), 0x112233);
         }
         Ok(())
     }
@@ -573,8 +573,8 @@ text = "#778899"
         )?;
         let editor = ThemeComponent::Editor;
         let gutter = ThemeComponent::Gutter;
-        let text = Role::TEXT as usize;
-        let background = Role::BACKGROUND as usize;
+        let text = Role::Text as usize;
+        let background = Role::Background as usize;
         assert_eq!(palette.component_color(gutter, text), Some(0x778899));
         assert_eq!(
             palette.component_color(gutter, background),
@@ -587,8 +587,8 @@ text = "#778899"
         );
         assert_eq!(palette.global[text], Some(0x112233));
         assert_eq!(
-            palette.global[Role::SELECTION as usize],
-            DEFAULTS[0].global[Role::SELECTION as usize]
+            palette.global[Role::Selection as usize],
+            DEFAULTS[0].global[Role::Selection as usize]
         );
         Ok(())
     }

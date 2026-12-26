@@ -67,10 +67,12 @@ impl Viewports {
                 "Invalid syntax viewport"
             );
             complete &= self.colors.viewport(
-                &entry.1.0,
-                &grammar,
-                entry.3.root_node(),
-                &entry.2,
+                ParsedSource {
+                    name: &entry.1.0,
+                    grammar: &grammar,
+                    root: entry.3.root_node(),
+                    text: &entry.2,
+                },
                 range.start..range.end,
                 &mut captures,
                 deadline,

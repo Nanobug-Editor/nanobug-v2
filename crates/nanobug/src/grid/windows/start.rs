@@ -480,7 +480,7 @@ mod tests {
                 let (caret, _) = page.caret(layout, metrics, &spacing);
                 let (x, y) = metrics.cell(caret.origin);
                 let text = frame.row_text(caret.row);
-                assert!(text[x - area.x..].starts_with(&i18n::text(item.caption)));
+                assert!(text[x - area.x..].starts_with(i18n::text(item.caption)));
                 assert_eq!(
                     layout.hit(&page, x, y as f32),
                     Some(StartHit::Menu(item.action))

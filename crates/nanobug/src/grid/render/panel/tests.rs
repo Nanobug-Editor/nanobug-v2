@@ -654,14 +654,21 @@ fn diagnostic_waves_draw_in_the_scoped_palette_within_the_clip() {
     let spacing = TextSpacing::new(glyphs, FontId(0), metrics.font_size, metrics.cw);
     let panel = Panel::new(metrics);
     let mut frame = Frame::new(6, 1);
-    frame.styled_viewport_line(0, spacing.cells("ab cd"), 0..6, 0, 0, None, |bytes| {
-        let color = if bytes.start < 2 {
-            WARNING_UNDERLINE
-        } else {
-            ERROR_UNDERLINE
-        };
-        CellPaint::new(TEXT, 0, false).with_undercurl(color)
-    });
+    frame.styled_viewport_line(
+        0,
+        spacing.cells("ab cd"),
+        0..6,
+        0,
+        Default::default(),
+        |bytes| {
+            let color = if bytes.start < 2 {
+                WARNING_UNDERLINE
+            } else {
+                ERROR_UNDERLINE
+            };
+            CellPaint::new(TEXT, 0, false).with_undercurl(color)
+        },
+    );
     let mut data = panel.data.borrow_mut();
     data.set_frame(frame);
     let style = data.style;
@@ -763,7 +770,10 @@ fn shell_labels_use_measured_widths_with_fixed_anchors() {
         -(UNITS_PER_COLUMN as isize / 2)
     );
     assert_eq!(frame.labels[0][0].x, 7 * UNITS_PER_COLUMN / 2);
-    assert_eq!(frame.outlines[0].top.as_slice(), &[17..23]);
+    assert_eq!(
+        frame.outlines[0].top.as_slice(),
+        std::slice::from_ref(&(17..23))
+    );
     let gap = super::super::outline::title_gap(
         frame.outlines[0].title.clone(),
         Metrics {

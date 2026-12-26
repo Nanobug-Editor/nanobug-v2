@@ -5,13 +5,13 @@ use gpui::{Bounds, Pixels};
 use nanobug_ui_model::{
     NodeKind, NodeSpec, PreparedResource, ResourceKind, ResourceRef, ResourceSlot,
 };
-use std::{rc::{Rc, Weak}, sync::Arc};
+use std::sync::{Arc, Weak};
 
 pub(super) struct Snapshot {
     pub document: (u64, u64),
     pub bounds: Bounds<Pixels>,
     pub offset: Pixels,
-    pub layout: Rc<PreviewLayout>,
+    pub layout: Arc<PreviewLayout>,
 }
 
 impl Snapshot {
@@ -19,7 +19,7 @@ impl Snapshot {
         self.document == preview.document
             && self.bounds == preview.bounds
             && self.offset == preview.offset
-            && Rc::ptr_eq(&self.layout, &preview.layout)
+            && Arc::ptr_eq(&self.layout, &preview.layout)
     }
 }
 
@@ -38,8 +38,12 @@ impl Publication {
     pub fn frame(&mut self, preview: &MarkdownPreview) -> Result<Option<HostPaint<Snapshot>>, ()> {
         if self.rejected.as_ref().is_some_and(|(document, layout)| {
             *document == preview.document
-                && layout.upgrade().is_some_and(|old| Rc::ptr_eq(&old, &preview.layout))
-        }) { return Err(()); }
+                && layout
+                    .upgrade()
+                    .is_some_and(|old| Arc::ptr_eq(&old, &preview.layout))
+        }) {
+            return Err(());
+        }
         if self
             .view
             .accepted_ref()
@@ -84,7 +88,7 @@ impl Publication {
                 ],
             ) {
                 self.error = Some(error);
-                self.rejected = Some((preview.document, Rc::downgrade(&preview.layout)));
+                self.rejected = Some((preview.document, Arc::downgrade(&preview.layout)));
                 return Err(());
             }
             self.rejected = None;

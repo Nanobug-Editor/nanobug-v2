@@ -19,7 +19,7 @@ let bar = GridTabBar::fit(widths.len(), |i| widths[i], active, available, TabOpt
     minimum: 1,
     growth: TabGrowth::Narrowest,
     align: TabAlign::Start,
-});
+}, 1);
 for slot in &bar.slots {
     if let TabKind::Tab(index) = slot.kind {
         paint_tab(index, slot.columns.clone());
@@ -46,7 +46,7 @@ let destination = bar.slots.iter()
 
 鼠标位于编辑窗口标题栏（包括留白）时，Shift＋滚轮每档浏览一个相邻隐藏标题，上滚向左、下滚向右，不更改 buffer、正文滚动或键盘焦点。Windows 原生滚轮的字符倍率在工作区路由中归一化；分数输入在所属窗格积累。标题动画由 `editor/header/motion.rs` 复用 `GridScroll`，工作区逐帧推进，绘制和命中共用分数字符位置。达到边界后继续消费事件，避免传递给正文。
 
-需要不足一列的内边距时，使用 `GridTabBar::fit_in_units`，将宽度、可用范围和 `TabOptions` 中的距离都换算为相同单位，并传入每列包含的单位数。返回的标签与点击范围也采用该单位；溢出计数和分隔符会同步换算。工作区项目标签与页号均使用 `UNITS_PER_COLUMN` 文本单位，绘制与鼠标命中保留相同精度。
+最后一个参数 `units_per_column` 表示每列包含的布局单位数。按整列布局时传 `1`。需要不足一列的内边距时，将宽度、可用范围和 `TabOptions` 中的距离都换算为相同单位，并传入正的单位数。返回的标签与点击范围也采用该单位，溢出计数和分隔符同步换算。工作区项目标签与页号均使用 `UNITS_PER_COLUMN`，绘制与鼠标命中保留相同精度。
 
 快捷键帮助和插件页签还可用同模块的 `TitleTabs::new(columns, captions, compact, spacing)` 排列固定标题。用 `visible()` 绘制并用 `tab_at(column)` 命中，空标题保留其索引。
 

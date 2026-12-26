@@ -188,7 +188,8 @@ impl NativePanel {
     }
 
     /// Both folding and width changes invalidate retained child scenes even when the caret stays put.
-    pub(in crate::grid) fn presentation_revision(&self) -> (u64, u64) {
+    #[cfg(test)]
+    pub(super) fn presentation_revision(&self) -> (u64, u64) {
         (self.comparison_view_revision(), self.columns.revision)
     }
 }

@@ -807,9 +807,16 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                     let mut pane = area;
                     pane.x = 0;
                     pane.w = columns;
-                    let short = editor.definition_hover_popup(
-                        pane, compact, &workspace.spacing, &details, &Default::default(), native, cx,
-                    ).context("Short lines with a wide footer")?;
+                    let short = editor
+                        .definition_hover_popup(
+                            pane,
+                            compact,
+                            &workspace.spacing,
+                            (&details, &Default::default()),
+                            native,
+                            cx,
+                        )
+                        .context("Short lines with a wide footer")?;
                     if columns == 110 {
                         ensure!(f32::from(short.bounds().size.width) > 60. * compact.cw);
                     }

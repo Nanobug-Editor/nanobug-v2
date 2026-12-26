@@ -205,7 +205,7 @@ mod tests {
     fn native_preview_syntax_changes_only_foreground_data() {
         let mut editor = EditorWindow::new(Document::new("fn main() {\n    body();\n}\n"));
         let doc = &mut editor.buffers[0].vim.doc;
-        doc.set_provider_folds(vec![0..3], false);
+        doc.set_provider_folds(std::iter::once(0..3).collect(), false);
         assert!(doc.toggle_fold(0));
         assert!(doc.folded_at(0));
         let result = Arc::new(DocumentSyntax {

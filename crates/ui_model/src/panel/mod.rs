@@ -1184,8 +1184,8 @@ impl Panel {
                                 .into(),
                         );
                     }
-                    if let Some(folding) = &document.presentation.unchanged_folding {
-                        if (!document.read_only && document.binding.is_none())
+                    if let Some(folding) = &document.presentation.unchanged_folding
+                        && ((!document.read_only && document.binding.is_none())
                             || document.presentation.soft_wrap
                             || document
                                 .presentation
@@ -1194,10 +1194,9 @@ impl Panel {
                                 .is_none_or(String::is_empty)
                             || folding.key.is_empty()
                             || folding.key.len() > 64
-                            || folding.context > 1000
-                        {
-                            return Err("Unchanged folding requires a read-only scroll group, a key and bounded context".into());
-                        }
+                            || folding.context > 1000)
+                    {
+                        return Err("Unchanged folding requires a read-only scroll group, a key and bounded context".into());
                     }
                     let lines = if document.binding.is_some()||document.snapshot.is_some(){2_000_000}else{document.text.bytes().filter(|b| *b == b'\n').count() + 1};
                     let mut span_rows=0usize;let mut span_end=0usize;

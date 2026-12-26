@@ -203,12 +203,15 @@ impl EditorWindow {
 
     /// Attach `buffer` to this pane's jump history and Session file marks before retention.
     fn push_buffer(&mut self, mut buffer: Buffer) {
-        if buffer.supports_shared_view() {
-            if let Some((store, scope)) = &self.file_history {
-                self.history_baselines.extend(
-                    buffer.vim.doc.attach_history_deferred(store.clone(), scope.clone()),
-                );
-            }
+        if buffer.supports_shared_view()
+            && let Some((store, scope)) = &self.file_history
+        {
+            self.history_baselines.extend(
+                buffer
+                    .vim
+                    .doc
+                    .attach_history_deferred(store.clone(), scope.clone()),
+            );
         }
         buffer.vim.set_jump_history(self.jump_history.clone());
         self.register.initialize_buffer_options(&mut buffer.vim);
