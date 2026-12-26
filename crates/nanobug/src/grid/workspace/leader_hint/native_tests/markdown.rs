@@ -67,7 +67,9 @@ fn native_markdown_remote_images_replace_pending_content() -> Result<()> {
              ![This alternative is replaced by a raster]({valid})\n"
         )
     };
-    fs::write(&reference, content("missing.png", "local.png"))?;
+    // A fragment has no raster and paints the fallback immediately. A missing disk file
+    // would enqueue a warning over the very pixels used as the HTTP failure reference.
+    fs::write(&reference, content("#unavailable", "local.png"))?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let origin = format!("http://{}", listener.local_addr()?);
     let readme = project.join("README.md");
@@ -185,7 +187,7 @@ fn native_markdown_remote_images_replace_pending_content() -> Result<()> {
     let served = server
         .join()
         .map_err(|_| anyhow::anyhow!("loopback image server panicked"))?;
-    test?;
+    test.with_context(|| format!("loopback image server: {served:?}"))?;
     served
 }
 
@@ -251,12 +253,17 @@ fn respond_to_images(
             "/image.png" => ("200 OK", "Content-Type: image/png\r\n", png.as_slice()),
             _ => anyhow::bail!("unexpected image request {path}"),
         };
-        write!(
-            stream,
+        // Send the complete small response in one write. Redirect clients can close
+        // as soon as they see Location, resetting subsequent fragmented writes on Windows.
+        let mut response = format!(
             "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
-        )?;
-        stream.write_all(body)?;
+        )
+        .into_bytes();
+        response.extend_from_slice(body);
+        stream
+            .write_all(&response)
+            .with_context(|| format!("writing image response for {path}"))?;
     }
     Ok(())
 }

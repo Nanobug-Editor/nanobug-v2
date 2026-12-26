@@ -86,8 +86,8 @@ fn native_markdown_html_image_dimensions() -> Result<()> {
             let dimensions = |index: usize| raster_dimensions(&frame, COLORS[index], scale);
             let expect = |index, width, height| {
                 let actual = dimensions(index)?;
-                near(actual.0, width, scale)?;
-                near(actual.1, height, scale)
+                near_scaled_dimension(actual.0, width, NATURAL.0, scale)?;
+                near_scaled_dimension(actual.1, height, NATURAL.1, scale)
             };
             let (left, _, _, _) = raster_color_bounds(&frame, COLORS[0])
                 .context("missing first left-aligned image")?;
@@ -95,13 +95,9 @@ fn native_markdown_html_image_dimensions() -> Result<()> {
             expect(0, 52., 65.)?;
             expect(1, 36., 18.)?;
             expect(2, 46., 23.)?;
-            let wide = dimensions(3)?;
             let expected_width = content_width.min(600.);
-            near_scaled_width(wide.0, expected_width, scale)?;
-            near(wide.1, expected_width / 6., scale)?;
-            let half = dimensions(4)?;
-            near_scaled_width(half.0, content_width / 2., scale)?;
-            near(half.1, content_width / 4., scale)?;
+            expect(3, expected_width, expected_width / 6.)?;
+            expect(4, content_width / 2., content_width / 4.)?;
             expect(5, 40., 25.)?;
             Ok(())
         },
@@ -128,8 +124,11 @@ fn near(actual: f32, expected: f32, scale: f32) -> Result<()> {
 }
 
 /// A magnified image can lose one source texel across both filtered edges in the color scan.
-fn near_scaled_width(actual: f32, expected: f32, scale: f32) -> Result<()> {
-    let tolerance = expected / NATURAL.0 as f32 + 1. / scale;
+fn near_scaled_dimension(actual: f32, expected: f32, source: u32, scale: f32) -> Result<()> {
+    if actual >= expected || expected * scale <= source as f32 {
+        return near(actual, expected, scale);
+    }
+    let tolerance = expected / source as f32 + 1. / scale;
     ensure!(
         (actual - expected).abs() <= tolerance,
         "painted {actual:.1} px, expected {expected:.1} px"

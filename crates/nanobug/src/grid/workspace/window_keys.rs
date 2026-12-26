@@ -1622,6 +1622,7 @@ mod tests {
         fs::write(project.join("README.md"), "second.txt:2")?;
         fs::write(project.join("second.txt"), "one\ntwo")?;
         fs::write(project.join("split.txt"), "split file")?;
+        fs::write(project.join("upper.txt"), "upper file")?;
         let options = Options::take(
             &mut vec![
                 "--plugin-profile".into(),
@@ -1846,6 +1847,21 @@ mod tests {
                         ensure!(upper.y == right.y && upper.h < right.h && upper.x == right.x);
                         send(workspace, &["ctrl-w", "2", "+"], window, cx)?;
                         ensure!(workspace.active_editor_area().h == upper.h + 2);
+                        // Closing one view leaves the edited document in the surviving split.
+                        send(workspace, &["i"], window, cx)?;
+                        workspace.replace_text_in_range(None, "中", window, cx);
+                        send(workspace, &["escape", "ctrl-w", "c"], window, cx)?;
+                        ensure!(workspace.editor_close.is_none());
+                        ensure!(workspace.projects.active().split_count() == 2);
+                        ensure!(workspace.projects.active().editor.vim().doc.text.contains('中'));
+                        send(workspace, &["u", "ctrl-w", "s"], window, cx)?;
+                        ensure!(workspace.projects.active().editor.vim().doc.text == "second.txt:2");
+
+                        // Closing the only view of a different dirty document must prompt.
+                        let path = workspace.projects.active().root.join("upper.txt");
+                        workspace.open(path, window, cx);
+                        workspace.sync(window, cx);
+                        ensure!(workspace.projects.active().editor.vim().doc.text == "upper file");
                         send(workspace, &["i"], window, cx)?;
                         workspace.replace_text_in_range(None, "中", window, cx);
                         send(workspace, &["escape", "ctrl-w", "c"], window, cx)?;

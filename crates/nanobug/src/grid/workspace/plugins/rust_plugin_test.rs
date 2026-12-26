@@ -305,6 +305,7 @@ fn native_rust_plugin_installs_and_edits_current_rust_buffer() -> Result<()> {
                 ensure_eq(doc.cursor, doc.text.find("second").unwrap())?;
                 Ok(())
             })?;
+            allow_rust_project_tools(app, window).await?;
             step(app, window, |workspace, native, cx| {
                 command(workspace, ":plugin rust-project", native, cx);
                 Ok(())
@@ -460,7 +461,7 @@ fn native_rust_plugin_formats_unsaved_buffer_and_project_saves() -> Result<()> {
                 workspace.sync(native, cx);
                 Ok(())
             })?;
-            let scope = allow_rust_formatting(app, window).await?;
+            let scope = allow_rust_project_tools(app, window).await?;
             step(app, window, |workspace, native, cx| {
                 let editor = &mut workspace.projects.active_mut().editor;
                 let doc = &mut editor.buffer_mut().vim.doc;
@@ -597,7 +598,7 @@ fn native_rust_plugin_formats_unsaved_buffer_and_project_saves() -> Result<()> {
                 workspace.sync(native, cx);
                 Ok(())
             })?;
-            let other_scope = allow_rust_formatting(app, window).await?;
+            let other_scope = allow_rust_project_tools(app, window).await?;
             ensure!(other_scope != scope);
             step(app, window, |workspace, native, cx| {
                 let editor = &mut workspace.projects.active_mut().editor;
@@ -625,7 +626,7 @@ fn native_rust_plugin_formats_unsaved_buffer_and_project_saves() -> Result<()> {
 
 /// Approve tool execution and return the active project scope once its formatter is ready.
 /// `app` and `window` host the native workspace and drive the session updates.
-async fn allow_rust_formatting(app: &AsyncApp, window: WindowHandle<Workspace>) -> Result<u64> {
+async fn allow_rust_project_tools(app: &AsyncApp, window: WindowHandle<Workspace>) -> Result<u64> {
     let scope = step(app, window, |workspace, _, _| {
         let scope = workspace.projects.active().plugin_scope;
         let session = workspace

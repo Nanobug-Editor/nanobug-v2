@@ -524,6 +524,31 @@ impl Panel {
             .collect()
     }
 
+    /// Inspect the retained name color independently of the semantic file status.
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn first_label_ink(&self, row: usize) -> Option<(u32, bool)> {
+        let data = self.data.borrow();
+        let label = data.frame.labels.get(row)?.first()?;
+        let paint = label.text.cells.first()?.paint;
+        Some((
+            paint.foreground,
+            paint.dimmed || label.style == LabelStyle::Dimmed,
+        ))
+    }
+
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn row_checkbox(
+        &self,
+        row: usize,
+    ) -> Option<crate::ui::components::grid_checkbox::GridCheckbox> {
+        self.data
+            .borrow()
+            .frame
+            .checkboxes
+            .iter()
+            .find_map(|&(_, y, checkbox)| (y == row).then_some(checkbox))
+    }
+
     /// Observe published text cells before another paint can conceal input-ordering regressions.
     #[cfg(all(test, windows))]
     pub(in crate::grid) fn row_text(&self, row: usize) -> String {

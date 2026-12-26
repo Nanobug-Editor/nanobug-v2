@@ -284,6 +284,7 @@ fn native_shaped_line_reports_geometry_once_per_scene() -> Result<()> {
         development()?,
         move |workspace| use_session(workspace, editor),
         async move |window, app| {
+            native_test::prepare_project_layout(window, app).await?;
             until(app, window, "prepared underline scene", |workspace| {
                 Ok(workspace
                     .plugins
@@ -378,7 +379,9 @@ fn native_shaped_line_reports_geometry_once_per_scene() -> Result<()> {
                     && line.origin[0] == 9.
                     && line.origin[1] > 7.
                     && line.width > 0.
-                    && line.thickness == 2.
+                    && line.thickness == 2.,
+                "Unexpected underline geometry at scale {}: {line:?}",
+                viewport.scale
             );
 
             draw(app, Some(viewport.scale + 0.25))?;

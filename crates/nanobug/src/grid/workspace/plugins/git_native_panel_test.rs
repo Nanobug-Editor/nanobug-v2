@@ -1818,13 +1818,19 @@ async fn observe_publication(
     }
 }
 
-/// Verify the installed ZIP supplies real paths and paints file names, decorations and checkboxes separately.
+/// Verify the installed ZIP's file paths, colored names, separate annotations and graphical checkboxes.
 async fn observe_file_row(
     app: &gpui::AsyncApp,
     window: gpui::WindowHandle<Workspace>,
     pane_id: &str,
     row_id: &str,
 ) -> Result<()> {
+    use crate::ui::components::{
+        grid_checkbox::{CheckState, GridCheckbox},
+        grid_file_row::{FileStatus, name_ink},
+    };
+    use nanobug_plugin_sdk::panel::CheckState as State;
+
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let observed = app.update(|app| {
@@ -1858,40 +1864,67 @@ async fn observe_file_row(
                     "unexpected semantic path: {}",
                     metadata.path
                 );
+                let status = if pane_id == "files" {
+                    FileStatus::Added
+                } else {
+                    FileStatus::Modified
+                };
                 ensure!(
-                    !metadata.decoration.is_empty(),
-                    "Git status belongs in its own decoration slot"
+                    row.file_status == Some(status),
+                    "unexpected status for {row_id}: {:?}",
+                    row.file_status
                 );
+                ensure!(row.checked.is_none());
+                ensure!(row.checkbox.is_some() == (pane_id == "work-files"));
+                let expected_check = row.checkbox.map(|state| GridCheckbox {
+                    enabled: !row.disabled,
+                    state: match state {
+                        State::Checked => CheckState::Checked,
+                        State::Unchecked => CheckState::Unchecked,
+                        State::Mixed => CheckState::Mixed,
+                    },
+                });
                 let first = panel
                     .list_navigation(pane_id)
                     .context("file navigation")?
                     .1
                     .floor() as usize;
-                Ok(index
-                    .checked_sub(first)
-                    .and_then(|offset| panel.rendered_row_labels(pane_id, offset, cx))
-                    .map(|labels| (labels, metadata.decoration.clone(), row.checked)))
+                let Some(offset) = index.checked_sub(first) else {
+                    return Ok(None);
+                };
+                let Some(list) = panel.rendered_list(pane_id, cx) else {
+                    return Ok(None);
+                };
+                let ink = list.first_label_ink(offset);
+                let check = list.row_checkbox(offset);
+                let labels = list.row_labels(offset);
+                let decoration = &metadata.decoration;
+                let matches = |label: &str, full: &str| {
+                    label == full
+                        || label
+                            .strip_suffix('…')
+                            .is_some_and(|prefix| full.starts_with(prefix))
+                };
+                // A guest response can arrive before its new marks reach the retained layer.
+                let ready = ink == Some(name_ink(Some(status), 0))
+                    && check == expected_check
+                    && labels.len()
+                        == 1 + usize::from(!decoration.is_empty()) + usize::from(row.current)
+                    && matches(&labels[0], "test.txt")
+                    && (decoration.is_empty() || matches(&labels[1], decoration))
+                    && (!row.current || labels.last().is_some_and(|label| label == "●"));
+                Ok(Some((
+                    ready,
+                    labels,
+                    ink,
+                    check,
+                    decoration.clone(),
+                    expected_check,
+                )))
             })
         })??;
-        if let Some((labels, decoration, checked)) = observed.as_ref() {
-            let expected_count = 2 + usize::from(checked.is_some());
-            if labels.len() == expected_count {
-                let name = &labels[0];
-                let file_name = name == "test.txt"
-                    || name
-                        .strip_suffix('…')
-                        .is_some_and(|prefix| "test.txt".starts_with(prefix));
-                let status = &labels[1] == decoration
-                    || labels[1]
-                        .strip_suffix('…')
-                        .is_some_and(|prefix| decoration.starts_with(prefix));
-                let checkbox =
-                    checked.is_none_or(|checked| labels[2] == if checked { "[x]" } else { "[ ]" });
-                // A guest response can arrive before its new check state reaches the retained layer.
-                if file_name && status && checkbox {
-                    return Ok(());
-                }
-            }
+        if matches!(observed, Some((true, ..))) {
+            return Ok(());
         }
         ensure!(
             std::time::Instant::now() < deadline,
@@ -1950,7 +1983,8 @@ async fn observe_history_columns(
                     .plugins
                     .surface
                     .native()
-                    .and_then(|panel| panel.rendered_row_labels("history", 0, cx))
+                    .and_then(|panel| panel.rendered_list("history", cx))
+                    .map(|list| list.row_labels(0))
             })
         })?;
         if let Some(labels) = labels.as_ref().filter(|labels| labels.len() == 5) {

@@ -134,23 +134,14 @@ impl NativePanel {
         )
     }
 
-    /// Observe the actual retained list labels in native rendering regressions without changing state.
+    /// Inspect the actual retained labels and controls without changing list state.
     #[cfg(all(test, windows))]
-    pub(in crate::grid) fn rendered_row_labels(
+    pub(in crate::grid) fn rendered_list<'a>(
         &self,
         pane: &str,
-        row: usize,
-        cx: &App,
-    ) -> Option<Vec<String>> {
-        Some(
-            self.panes
-                .get(pane)?
-                .layers
-                .as_ref()?
-                .text
-                .read(cx)
-                .row_labels(row),
-        )
+        cx: &'a App,
+    ) -> Option<&'a RenderPanel> {
+        Some(self.panes.get(pane)?.layers.as_ref()?.text.read(cx))
     }
 
     pub(in crate::grid) fn is_menu_layer(&self, layer: &GridLayer) -> bool {
