@@ -1499,3 +1499,261 @@ async fn wait_for_write(handle: WindowHandle<Workspace>, app: &mut AsyncApp) -> 
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_file_history_settings_require_a_fresh_capacity_decision() -> Result<()> {
+    use nanobug::file_history::{HistorySource, HistoryStore, MAX_HISTORY_BYTES};
+    use std::sync::Arc;
+    let original = i18n::locale();
+    let result = (|| -> Result<()> {
+        for locale in [Locale::SimplifiedChinese, Locale::English] {
+            i18n::set_locale(locale);
+            let temp = tempfile::tempdir()?;
+            let project = temp.path().join("project");
+            fs::create_dir(&project)?;
+            let root = temp.path().join("store");
+            let store = Arc::new(HistoryStore::open(&root)?);
+            let a = store
+                .capture(
+                    &project,
+                    &project.join("first.txt"),
+                    b"keep me",
+                    HistorySource::Saved,
+                    None,
+                )?
+                .unwrap();
+            let options = Options::take(&mut vec!["--no-plugins".into()], temp.path())?;
+            native_test::run_async(
+                project.clone(),
+                options,
+                |_| {},
+                async move |handle, app| {
+                    let _temp = temp;
+                    app.update_window(handle.into(), |_, w, _| {
+                        w.resize(size(px(1240.), px(740.)))
+                    })?;
+                    app.background_executor()
+                        .timer(Duration::from_millis(90))
+                        .await;
+                    let wait_page = async |app: &mut AsyncApp| -> Result<()> {
+                        for _ in 0..100 {
+                            if handle.update(app, |ws, _, _| {
+                                ws.settings
+                                    .as_ref()
+                                    .is_some_and(|s| s.pages().any(|p| p.id == "core.file_history"))
+                            })? {
+                                return Ok(());
+                            }
+                            app.background_executor()
+                                .timer(Duration::from_millis(10))
+                                .await;
+                        }
+                        anyhow::bail!("history page did not load")
+                    };
+                    let edit = |ws: &mut Workspace,
+                                w: &mut Window,
+                                cx: &mut Context<Workspace>,
+                                value: &str|
+                     -> Result<()> {
+                        keys(ws, &["enter"], w, cx)?;
+                        ensure!(ws.accepts_native_text());
+                        ws.replace_text_in_range(None, value, w, cx);
+                        keys(ws, &["enter"], w, cx)?;
+                        Ok(())
+                    };
+                    handle.update(app, |ws, w, cx| {
+                        ws.file_history.store = Some(store.clone());
+                        ws.open_settings(w, cx);
+                    })?;
+                    wait_page(app).await?;
+                    handle.update(app, |ws, w, cx| -> Result<()> {
+                        let form = ws.settings.as_ref().context("settings")?;
+                        let page = form
+                            .pages()
+                            .find(|p| p.id == "core.file_history")
+                            .context("page")?;
+                        ensure!(
+                            page.path.last().unwrap()
+                                == if locale == Locale::English {
+                                    "Local File History"
+                                } else {
+                                    "本地文件历史"
+                                }
+                        );
+                        ensure!(
+                            page.fields.len() == 5 && page.fields[0].value.as_f64() == Some(10.0)
+                        );
+                        ensure!(
+                            page.fields[4]
+                                .value
+                                .as_str()
+                                .is_some_and(|s| s.contains("10 GB")
+                                    && s.contains(&store.usage().unwrap().used_bytes.to_string()))
+                        );
+                        browse_to(ws, "core.file_history", w, cx)?;
+                        keys(ws, &["tab"], w, cx)?;
+                        edit(ws, w, cx, "11")?;
+                        ensure!(
+                            ws.accepts_native_text(),
+                            "11 GB must keep the invalid control active"
+                        );
+                        keys(ws, &["escape"], w, cx)?;
+                        edit(ws, w, cx, "0")?;
+                        keys(ws, &["a"], w, cx)?;
+                        ensure!(!ws.settings_writing && !root.join("policy.json").exists());
+                        edit(ws, w, cx, "0.0000001")?;
+                        ensure!(!ws.accepts_native_text());
+                        for value in ["7", "12", "99"] {
+                            keys(ws, &["j"], w, cx)?;
+                            edit(ws, w, cx, value)?;
+                        }
+                        click_button(ws, "settings.apply", w, cx)?;
+                        Ok(())
+                    })??;
+                    wait_for_write(handle, app).await?;
+                    handle.update(app, |ws, w, cx| -> Result<()> {
+                        let (_, layers) = ws
+                            .settings
+                            .as_ref()
+                            .context("settings")?
+                            .selector_layers(ws.settings_area(), ws.metrics)
+                            .context("cleanup prompt")?;
+                        let text = (0..5)
+                            .flat_map(|n| layers[1].panel.read(cx).row_labels(n))
+                            .collect::<String>();
+                        ensure!(
+                            text.contains("1")
+                                && text.contains(&store.usage()?.used_bytes.to_string()),
+                            "unexpected preview {text}"
+                        );
+                        ensure!(!ws.accepts_native_text());
+                        keys(ws, &["escape"], w, cx)?;
+                        ensure!(
+                            !root.join("policy.json").exists() && store.read(&a)? == b"keep me"
+                        );
+                        keys(ws, &["a"], w, cx)?;
+                        Ok(())
+                    })??;
+                    wait_for_write(handle, app).await?;
+                    let b = store
+                        .capture(
+                            &project,
+                            &project.join("second.txt"),
+                            b"next",
+                            HistorySource::Saved,
+                            None,
+                        )?
+                        .unwrap();
+                    handle.update(app, |ws, w, cx| keys(ws, &["y"], w, cx))??;
+                    wait_for_write(handle, app).await?;
+                    ensure!(
+                        store.usage()?.policy.max_bytes == MAX_HISTORY_BYTES
+                            && store.read(&a)? == b"keep me"
+                            && store.read(&b)? == b"next"
+                    );
+                    handle.update(app, |ws, w, cx| -> Result<()> {
+                        if ws
+                            .settings
+                            .as_ref()
+                            .context("settings")?
+                            .selector_layers(ws.settings_area(), ws.metrics)
+                            .is_none()
+                        {
+                            keys(ws, &["a"], w, cx)?;
+                        }
+                        Ok(())
+                    })??;
+                    wait_for_write(handle, app).await?;
+                    handle.update(app, |ws, w, cx| -> Result<()> {
+                        let (_, layers) = ws
+                            .settings
+                            .as_ref()
+                            .context("settings")?
+                            .selector_layers(ws.settings_area(), ws.metrics)
+                            .context("revised cleanup")?;
+                        let text = (0..5)
+                            .flat_map(|n| layers[1].panel.read(cx).row_labels(n))
+                            .collect::<String>();
+                        ensure!(
+                            text.contains("2")
+                                && text.contains(&store.usage()?.used_bytes.to_string()),
+                            "new estimate {text}"
+                        );
+                        let bounds = layers[1].bounds;
+                        let cancel = GridShortcut::localized_button(i18n::text("settings.cancel"))
+                            .columns(&ws.spacing);
+                        let position = point(
+                            bounds.left() + px(ws.metrics.cw * (cancel as f32 + 3.5)),
+                            bounds.bottom() - px(ws.metrics.lh * 0.5),
+                        );
+                        ws.mouse_down(
+                            &MouseDownEvent {
+                                position,
+                                button: MouseButton::Left,
+                                click_count: 1,
+                                ..Default::default()
+                            },
+                            w,
+                            cx,
+                        );
+                        Ok(())
+                    })??;
+                    wait_for_write(handle, app).await?;
+                    let saved = HistoryStore::open(&root)?.usage()?;
+                    ensure!(
+                        (
+                            saved.policy.max_age_days,
+                            saved.policy.max_snapshot_hours,
+                            saved.policy.max_entries_per_file
+                        ) == (7, 12, 99)
+                    );
+                    ensure!(saved.policy.max_bytes < 110 && saved.used_bytes == 0);
+                    handle.update(app, |ws, w, cx| -> Result<()> {
+                        keys(ws, &["home"], w, cx)?;
+                        edit(ws, w, cx, "10")?;
+                        keys(ws, &["a"], w, cx)
+                    })??;
+                    wait_for_write(handle, app).await?;
+                    ensure!(
+                        HistoryStore::open(&root)?.usage()?.policy.max_bytes == MAX_HISTORY_BYTES
+                    );
+                    handle.update(app, |ws, w, cx| -> Result<()> {
+                        keys(ws, &["o"], w, cx)?;
+                        ensure!(ws.settings.is_none());
+                        ws.open_settings(w, cx);
+                        Ok(())
+                    })??;
+                    wait_page(app).await?;
+                    handle.update(app, |ws, w, cx| -> Result<()> {
+                        browse_to(ws, "core.file_history", w, cx)?;
+                        keys(ws, &["tab"], w, cx)?;
+                        edit(ws, w, cx, "9")?;
+                        keys(ws, &["a"], w, cx)
+                    })??;
+                    wait_for_write(handle, app).await?;
+                    handle.update(app, |ws, w, cx| -> Result<()> {
+                        ensure!(
+                            ws.settings
+                                .as_ref()
+                                .context("settings")?
+                                .selector_layers(ws.settings_area(), ws.metrics)
+                                .is_some(),
+                            "zero-removal decrease must ask"
+                        );
+                        keys(ws, &["y"], w, cx)
+                    })??;
+                    wait_for_write(handle, app).await?;
+                    ensure!(
+                        HistoryStore::open(&root)?.usage()?.policy.max_bytes
+                            == 9 * 1024 * 1024 * 1024
+                    );
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(())
+    })();
+    i18n::set_locale(original);
+    result
+}

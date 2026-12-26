@@ -63,6 +63,28 @@ pub(super) fn preview_profile(root: &std::path::Path) -> Result<Options> {
     Ok(options)
 }
 
+/// Hidden windows need a native size event before the activity bar and docked panels have visible cells.
+pub(super) async fn prepare_project_layout(
+    handle: WindowHandle<Workspace>,
+    app: &mut AsyncApp,
+) -> Result<()> {
+    app.update_window(handle.into(), |_, window, _| {
+        window.resize(gpui::size(px(1000.), px(650.)));
+    })?;
+    for _ in 0..50 {
+        app.background_executor()
+            .timer(std::time::Duration::from_millis(10))
+            .await;
+        if handle.update(app, |ws, window, cx| {
+            ws.update_layout(window, cx);
+            window.viewport_size().width > px(800.) && ws.activity_bounds().is_some()
+        })? {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("project window did not receive its native size")
+}
+
 /// Most fixtures start in an existing tab. Keep native tool requests and permissions intact.
 fn existing_project(project: PathBuf) -> WorkspaceTabs {
     let mut tabs = WorkspaceTabs::new(vec![project]);

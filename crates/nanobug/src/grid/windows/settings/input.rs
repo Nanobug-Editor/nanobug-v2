@@ -93,6 +93,9 @@ impl Settings {
     pub(in crate::grid) fn key(&mut self, event: &KeyDownEvent, area: Rect) -> Option<Action> {
         let key = &event.keystroke;
         let raw = key.key.as_str();
+        if self.cleanup.is_some() {
+            return self.confirmation_key(event);
+        }
         if matches!(self.editor, Some(Editor::Code { .. })) {
             if raw == "escape" {
                 self.clear_editor();
@@ -280,7 +283,7 @@ impl Settings {
         let Some(control) = self.field() else { return };
         let value = &self.forms[self.page].draft[self.row];
         self.editor = match &control.kind {
-            Kind::Notice => return,
+            Kind::Notice | Kind::Info => return,
             Kind::Toggle => {
                 let next=json!(!value.as_bool().unwrap_or(false));
                 self.forms[self.page].draft.edit().expect("settings write")[self.row] = next;
@@ -305,7 +308,9 @@ impl Settings {
             | Kind::Number { .. }
             | Kind::OptionalNumber { .. }
             | Kind::Decimal { .. } => {
-                let text = if value.is_null() {
+                let text = if matches!(control.kind, Kind::Executable(_)) {
+                    super::view::display_value(&control.kind, value)
+                } else if value.is_null() {
                     String::new()
                 } else {
                     value
@@ -368,6 +373,14 @@ impl Settings {
         let editor = self.editor.as_ref()?;
         let field = self.field()?;
         let next = match (editor, &field.kind) {
+            (Editor::Input { text, .. }, Kind::Executable(_)) => {
+                let original = &self.forms[self.page].draft[self.row];
+                if *text == super::view::display_value(&field.kind, original) {
+                    original.clone()
+                } else {
+                    json!(text)
+                }
+            }
             (Editor::Input { text, .. }, kind) => {
                 return Some(parse_input(kind, text).unwrap_or_else(|| Ok(json!(text))));
             }
@@ -444,6 +457,9 @@ impl Settings {
         spacing: &TextSpacing,
     ) -> Option<Action> {
         let (col, row) = metrics.cell(point);
+        if self.cleanup.is_some() {
+            return self.confirmation_click(area, col, row, spacing);
+        }
         if !area.contains(col, row) {
             return None;
         }
@@ -569,6 +585,9 @@ impl Settings {
         metrics: Metrics,
         now: f64,
     ) {
+        if self.cleanup.is_some() {
+            return;
+        }
         let (col, row) = metrics.cell(point);
         let (tree, body) = self.split.pane_bounds(area);
         let (side, height, count) = if let Some(menu) = self.selector_layout(body)

@@ -1,7 +1,7 @@
 //! Exercise the file manager's delayed view hints through native keyboard input.
 
 use super::*;
-use crate::grid::windows::manager::ManagerWindow;
+use crate::grid::{render::MessageLevel, windows::manager::ManagerWindow};
 
 /// A paused manager `z` sequence stays visible until its continuation or Escape.
 #[test]
@@ -184,10 +184,12 @@ fn native_manager_undo_redo_use_vim_keys() -> Result<()> {
                 ensure!(pasted.exists(), "a held u repeated a filesystem action");
                 press(workspace, "u", window, cx)?;
                 ensure!(!pasted.exists(), "u did not undo the paste");
-                ensure!(
-                    workspace.projects.active().status
-                        == nanobug::i18n::text("manager.paste_undone")
-                );
+                ensure!(workspace.notifications.latest().is_some_and(|toast| {
+                    toast.matches_message(
+                        MessageLevel::Info,
+                        nanobug::i18n::text("manager.paste_undone"),
+                    )
+                }));
                 for key in ["r", "shift-z", "ctrl-shift-r"] {
                     press(workspace, key, window, cx)?;
                     ensure!(!pasted.exists(), "{key} unexpectedly redid the paste");
@@ -210,10 +212,12 @@ fn native_manager_undo_redo_use_vim_keys() -> Result<()> {
                     fs::read_to_string(&pasted)? == "paste fixture\n",
                     "Ctrl+r did not redo the paste"
                 );
-                ensure!(
-                    workspace.projects.active().status
-                        == nanobug::i18n::text("manager.paste_redone")
-                );
+                ensure!(workspace.notifications.latest().is_some_and(|toast| {
+                    toast.matches_message(
+                        MessageLevel::Info,
+                        nanobug::i18n::text("manager.paste_redone"),
+                    )
+                }));
                 ensure!(fs::read_to_string(&source)? == "paste fixture\n");
                 ensure!(workspace.sequence_hint_area().is_none());
                 Ok(())

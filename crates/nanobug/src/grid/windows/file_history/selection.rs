@@ -8,8 +8,29 @@ impl Comparison {
     pub(in crate::grid) fn selected_bytes(&self, lines: Range<usize>) -> anyhow::Result<Vec<u8>> {
         let invalid = nanobug::i18n::text("file_history.selection_invalid");
         let current = super::view::text(&self.current);
-        let snapshot = super::view::text(&self.bytes);
-        let comparison = nanobug::comparison::compare(&current, &snapshot);
+        let (from, target) = if self.live {
+            (self.current.as_slice(), self.bytes.as_slice())
+        } else {
+            let before = self
+                .before
+                .as_deref()
+                .ok_or_else(|| anyhow::anyhow!(invalid))?;
+            let after = if self.entry.kind == nanobug::file_history::ChangeKind::Deleted {
+                &[][..]
+            } else {
+                self.bytes.as_slice()
+            };
+            if self.restore_before {
+                (after, before)
+            } else {
+                (before, after)
+            }
+        };
+        let source = super::view::text(from);
+        let snapshot = super::view::text(target);
+        let comparison = nanobug::comparison::compare(&source, &snapshot);
+        let source_lines = source.split_inclusive('\n').collect::<Vec<_>>();
+        let live_lines = current.split_inclusive('\n').collect::<Vec<_>>();
         let snapshot_lines: Vec<_> = snapshot.split_inclusive('\n').collect();
         let physical_lines = snapshot_lines.len() + usize::from(snapshot.ends_with('\n'));
         anyhow::ensure!(lines.end <= physical_lines, invalid);
@@ -53,18 +74,49 @@ impl Comparison {
         };
         let mut cursor = 0;
         for change in selected {
-            result.push_str(&current_lines[cursor..change.old_start].concat());
+            let original = change.old_start..change.old_end;
+            let mapped = if source == current {
+                original
+            } else {
+                locate(&source_lines, &live_lines, original)
+                    .ok_or_else(|| anyhow::anyhow!(invalid))?
+            };
+            anyhow::ensure!(
+                cursor <= mapped.start && mapped.end <= current_lines.len(),
+                invalid
+            );
+            result.push_str(&current_lines[cursor..mapped.start].concat());
             let replacement = snapshot_lines[change.new_start..change.new_end].concat();
             result.push_str(&if crlf {
                 replacement.replace('\n', "\r\n")
             } else {
                 replacement
             });
-            cursor = change.old_end;
+            cursor = mapped.end;
         }
         result.push_str(&current_lines[cursor..].concat());
         Ok(result.into_bytes())
     }
+}
+
+/// Only a single matching source block with the same adjacent anchors is safe to edit.
+/// At a file boundary the available anchor can move with unrelated leading/trailing changes.
+fn locate(source: &[&str], current: &[&str], range: Range<usize>) -> Option<Range<usize>> {
+    let left = range.start.saturating_sub(1);
+    let right = (range.end + 1).min(source.len());
+    let context = source.get(left..right)?;
+    if context.is_empty() {
+        return None;
+    }
+    let mut matches = current
+        .windows(context.len())
+        .enumerate()
+        .filter_map(|(i, candidate)| (candidate == context).then_some(i + range.start - left));
+    let start = matches.next()?;
+    matches
+        .next()
+        .is_none()
+        .then_some(start..start + range.len())
 }
 
 #[cfg(test)]

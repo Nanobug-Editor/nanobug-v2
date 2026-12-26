@@ -4,6 +4,7 @@ use crate::ui::components::grid_view::GridView;
 
 mod caret;
 mod code;
+mod confirmation;
 mod input;
 mod selector;
 mod view;
@@ -40,6 +41,8 @@ pub(in crate::grid) struct Choice {
 pub(in crate::grid) enum Kind {
     /// Read-only diagnostics for an owner that cannot load its configuration.
     Notice,
+    /// Read-only storage or configuration information.
+    Info,
     Toggle,
     Select(Vec<Choice>),
     Multi(Vec<Choice>),
@@ -93,6 +96,8 @@ pub(in crate::grid) enum Action {
     Confirm,
     BrowseExecutable,
     DetectExecutable,
+    AcceptCleanup,
+    DismissCleanup,
 }
 
 /// 程序路径后台操作捕获的字段身份，避免异步结果落到另一行。
@@ -169,6 +174,9 @@ impl Form {
                 } else {
                     &self.draft[index]
                 };
+                if matches!(field.kind, Kind::Info) {
+                    return None;
+                }
                 (target != &self.applied[index]
                     || (action == Action::Cancel && self.storage_changes.contains(&field.id)))
                 .then(|| (field.id.clone(), target.clone()))
@@ -295,6 +303,7 @@ pub(in crate::grid) struct Settings {
     pane: Pane,
     editor: Option<Editor>,
     error: String,
+    cleanup: Option<[String; 2]>,
     /// 最近一次成功的显式检查结果，与错误颜色分开呈现。
     notice: String,
     pub(in crate::grid) composition: Composition,
@@ -351,6 +360,7 @@ impl Settings {
             pane: Pane::Tree,
             editor: None,
             error: String::new(),
+            cleanup: None,
             notice: String::new(),
             composition: Composition::default(),
             split: view::Split::default(),
@@ -534,9 +544,33 @@ impl Settings {
                     if let Some(other) = translated.fields.iter().find(|f| f.id == field.id) {
                         field.kind.clone_from(&other.kind);
                         field.label.clone_from(&other.label);
+                        if matches!(field.kind, Kind::Info) {
+                            field.value.clone_from(&other.value);
+                            field.default.clone_from(&other.default);
+                        }
                     }
                 }
             }
+        }
+    }
+
+    /// Rebase clean controls after another settings owner writes. Retain the user's edits.
+    pub(in crate::grid) fn refresh_saved_page(&mut self, page: Page) {
+        if let Some(form) = self.forms.iter_mut().find(|f| f.page.id == page.id) {
+            let edits = form.changes(Action::Apply);
+            *form = Form::new(page);
+            for (key, value) in edits {
+                if let Some(index) = form.page.fields.iter().position(|field| field.id == key) {
+                    form.draft.edit().expect("settings write")[index] = value;
+                }
+            }
+        }
+    }
+
+    /// Confirmed irreversible writes become the new baseline even if the user cancels later edits.
+    pub(in crate::grid) fn replace_saved_page(&mut self, page: Page) {
+        if let Some(form) = self.forms.iter_mut().find(|f| f.page.id == page.id) {
+            *form = Form::new(page);
         }
     }
 

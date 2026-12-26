@@ -7,7 +7,7 @@ use std::{
 
 /// Stable filesystem object identifier; equal contents alone cannot establish this identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct FileIdentity(u64, u64, u64);
+pub struct FileIdentity(u64, u64, u64);
 
 impl FileIdentity {
     /// Inspect an already opened handle without following a second pathname lookup.
@@ -42,8 +42,15 @@ impl FileIdentity {
         }
     }
 
+    /// Check the volume and file index immediately across a successful exclusive rename.
+    /// Windows may reuse the destination name's prior creation time (NTFS tunnelling).
+    /// Ordinary stale checks still compare the complete identity including creation time.
+    pub fn same_object_after_rename(self, other: Self) -> bool {
+        (self.0, self.1) == (other.0, other.1)
+    }
+
     /// Read a real file or directory identity; links are deliberately not associated as moves.
-    pub(super) fn at(path: &Path) -> Option<Self> {
+    pub fn at(path: &Path) -> Option<Self> {
         let metadata = std::fs::symlink_metadata(path).ok()?;
         if metadata.file_type().is_symlink() {
             return None;

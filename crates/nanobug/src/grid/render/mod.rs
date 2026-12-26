@@ -756,6 +756,27 @@ impl Frame {
         end
     }
 
+    /// Foreground-only file status spans share the column's clipping, spacing and selection.
+    pub(in crate::grid) fn status_label(
+        &mut self,
+        y: usize,
+        slot: Range<usize>,
+        text: &str,
+        spacing: &TextSpacing,
+        style: LabelStyle,
+        spans: &[(Range<usize>, nanobug_plugin_sdk::panel::FileStatus)],
+    ) {
+        self.place_label(y, slot, text, spacing, style, |byte| {
+            let status = spans
+                .iter()
+                .find(|(range, _)| range.contains(&byte))
+                .map(|s| s.1);
+            let (ink, _) =
+                crate::ui::components::grid_file_row::name_ink(status, crate::ui::theme::TEXT);
+            CellPaint::new(ink, 0, false)
+        });
+    }
+
     /// Retain one measured label with Ex styles at source byte offsets.
     pub(in crate::grid) fn highlighted_label(
         &mut self,

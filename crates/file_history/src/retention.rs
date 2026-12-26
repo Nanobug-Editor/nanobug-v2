@@ -1,11 +1,13 @@
 //! Bounded history retention and crash-safe metadata checkpoint compaction.
 
+mod plan;
 use super::{
-    HistoryStore, PruneReport, objects,
+    HistoryEntry, HistoryStore, MAX_HISTORY_BYTES, PruneReport, RetentionPolicy, objects,
     state::State,
     store::{event_files, now_ms, write_json},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
+use plan::Cleanup;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -21,11 +23,167 @@ struct Checkpoint {
     state: State,
 }
 
+/// Current compressed object use, counted once for all retained references.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryUsage {
+    pub policy: RetentionPolicy,
+    pub used_bytes: u64,
+}
+
+/// Carry the exact scope and affected revision identities through confirmation.
+/// Changing data, policy, or expiry invalidates the decision even when totals coincide.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PolicyPreview {
+    root: std::path::PathBuf,
+    sequence: u64,
+    previous: RetentionPolicy,
+    next: RetentionPolicy,
+    cleanup: Cleanup,
+}
+
+impl PolicyPreview {
+    pub fn previous_usage(&self) -> HistoryUsage {
+        HistoryUsage {
+            policy: self.previous.clone(),
+            used_bytes: self.cleanup.used_bytes,
+        }
+    }
+
+    pub fn previous_policy(&self) -> &RetentionPolicy {
+        &self.previous
+    }
+    pub fn report(&self) -> &PruneReport {
+        &self.cleanup.report
+    }
+    pub fn released_bytes(&self) -> u64 {
+        self.cleanup.used_bytes - self.cleanup.report.retained_bytes
+    }
+    pub fn policy(&self) -> &RetentionPolicy {
+        &self.next
+    }
+    pub fn decreases_capacity(&self) -> bool {
+        self.next.max_bytes < self.previous.max_bytes
+    }
+}
+
 impl HistoryStore {
+    /// A portable policy file is shared by open stores, including periodic maintenance.
+    pub(super) fn current_policy(&self) -> Result<RetentionPolicy> {
+        let mut policy = if let Some(policy) = self.policy_override.lock().unwrap().as_ref() {
+            policy.clone()
+        } else {
+            let path = self.root.join("policy.json");
+            match fs::read(&path) {
+                Ok(bytes) => serde_json::from_slice(&bytes)
+                    .with_context(|| format!("Read local history policy {}", path.display()))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => RetentionPolicy::default(),
+                Err(e) => return Err(e.into()),
+            }
+        };
+        // A legacy zero disabled the limit. It now selects the maximum supported budget.
+        if policy.max_bytes == 0 || policy.max_bytes > MAX_HISTORY_BYTES {
+            policy.max_bytes = MAX_HISTORY_BYTES;
+        }
+        Ok(policy)
+    }
+
+    pub fn usage(&self) -> Result<HistoryUsage> {
+        let _lock = self.lock()?;
+        let policy = self.current_policy()?;
+        let used_bytes = Cleanup::compute(self, &self.load()?, &policy, now_ms(), true)?.used_bytes;
+        Ok(HistoryUsage { policy, used_bytes })
+    }
+
+    fn plan_policy(&self, state: &State, next: RetentionPolicy, now: u64) -> Result<PolicyPreview> {
+        ensure!(
+            (1..=MAX_HISTORY_BYTES).contains(&next.max_bytes),
+            "Invalid local history capacity"
+        );
+        let previous = self.current_policy()?;
+        let raising = next.max_bytes > previous.max_bytes
+            && next.max_age_days == previous.max_age_days
+            && next.max_entries_per_file == previous.max_entries_per_file
+            && next.max_snapshot_hours == previous.max_snapshot_hours;
+        let cleanup = Cleanup::compute(self, state, &next, now, raising)?;
+        Ok(PolicyPreview {
+            root: self.root.clone(),
+            sequence: state.sequence,
+            previous,
+            next,
+            cleanup,
+        })
+    }
+
+    pub fn preview_policy(&self, next: RetentionPolicy) -> Result<PolicyPreview> {
+        let _lock = self.lock()?;
+        self.plan_policy(&self.load()?, next, now_ms())
+    }
+
+    /// Compare under the writer lock, never trusting quantities supplied by a caller.
+    pub fn apply_policy(&self, preview: &PolicyPreview) -> Result<PruneReport> {
+        let _lock = self.lock()?;
+        let state = self.load()?;
+        let fresh = self.plan_policy(&state, preview.next.clone(), now_ms())?;
+        ensure!(
+            fresh == *preview,
+            "History changed; preview the new cleanup before confirming"
+        );
+        if fresh.cleanup.removed.is_empty() {
+            self.publish_policy(&fresh.next, None)?;
+            return Ok(fresh.cleanup.report);
+        }
+        self.compact(state, fresh.cleanup, Some(&fresh.next))
+    }
+
+    /// Stage both files before changing either one. Keep the previous bytes intact until
+    /// the index has been replaced, so a failed replace cannot start a later silent prune.
+    fn publish_policy(
+        &self,
+        next: &RetentionPolicy,
+        index: Option<tempfile::NamedTempFile>,
+    ) -> Result<()> {
+        let path = self.root.join("policy.json");
+        let mut staged = tempfile::Builder::new()
+            .prefix("staged-policy-")
+            .tempfile_in(&self.root)?;
+        write_json(staged.as_file_mut(), next)?;
+        let rollback = if index.is_some() && path.try_exists()? {
+            let mut copy = tempfile::Builder::new()
+                .prefix("old-policy-")
+                .tempfile_in(&self.root)?;
+            std::io::copy(&mut fs::File::open(&path)?, copy.as_file_mut())?;
+            copy.as_file().sync_all()?;
+            Some(copy)
+        } else {
+            None
+        };
+        staged.persist(&path)?;
+        if let Some(index) = index
+            && let Err(error) = index.persist(self.root.join("index.json"))
+        {
+            let result = match rollback {
+                Some(copy) => copy.persist(&path).map(drop).map_err(|err| err.error),
+                None => fs::remove_file(&path),
+            };
+            result.with_context(|| {
+                format!("Publish history index failed ({error}); restore previous policy")
+            })?;
+            return Err(error.into());
+        }
+        *self.policy_override.lock().unwrap() = None;
+        Ok(())
+    }
+
     /// Apply this store's policy and collect unreferenced objects under its process lock.
     pub fn prune(&self) -> Result<PruneReport> {
         let _lock = self.lock()?;
         self.prune_state(self.load()?, now_ms())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prune_at(&self, now: u64) -> Result<PruneReport> {
+        let _lock = self.lock()?;
+        self.prune_state(self.load()?, now)
     }
 
     /// Load the last atomic metadata baseline, or begin before the first operation.
@@ -45,54 +203,20 @@ impl HistoryStore {
     }
 
     /// Compact `state` at `now` after the caller acquired the store-wide lock.
-    pub(super) fn prune_state(&self, mut state: State, now: u64) -> Result<PruneReport> {
-        let before = state.entries.len();
-        let oldest = now.saturating_sub(self.policy.max_age_days.saturating_mul(86_400_000));
-        let mut counts = HashMap::<String, usize>::new();
-        let mut retained = HashSet::new();
-        for entry in state.entries.iter().rev() {
-            if self.policy.max_age_days != 0 && entry.timestamp_ms < oldest {
-                continue;
-            }
-            let count = counts.entry(entry.file_id.clone()).or_default();
-            if self.policy.max_entries_per_file != 0 && *count >= self.policy.max_entries_per_file {
-                continue;
-            }
-            *count += 1;
-            retained.insert(entry.id.clone());
-        }
-        state.entries.retain(|entry| retained.contains(&entry.id));
+    pub(super) fn prune_state(&self, state: State, now: u64) -> Result<PruneReport> {
+        let cleanup = Cleanup::compute(self, &state, &self.current_policy()?, now, false)?;
+        self.compact(state, cleanup, None)
+    }
 
-        let mut objects_used = HashMap::<String, (u64, usize)>::new();
-        for entry in &state.entries {
-            let usage = match objects_used.entry(entry.object.clone()) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::hash_map::Entry::Vacant(slot) => slot.insert((
-                    fs::metadata(objects::path(&self.root, &entry.object)?)?.len(),
-                    0,
-                )),
-            };
-            usage.1 += 1;
-        }
-        let mut retained_bytes: u64 = objects_used.values().map(|(bytes, _)| bytes).sum();
-        let mut ordered = state
+    fn compact(
+        &self,
+        mut state: State,
+        cleanup: Cleanup,
+        policy: Option<&RetentionPolicy>,
+    ) -> Result<PruneReport> {
+        state
             .entries
-            .iter()
-            .map(|entry| (entry.timestamp_ms, entry.id.clone(), entry.object.clone()))
-            .collect::<Vec<_>>();
-        ordered.sort();
-        for (_, id, digest) in ordered {
-            if self.policy.max_bytes == 0 || retained_bytes <= self.policy.max_bytes {
-                break;
-            }
-            retained.remove(&id);
-            let (bytes, references) = objects_used.get_mut(&digest).expect("referenced content");
-            *references -= 1;
-            if *references == 0 {
-                retained_bytes -= *bytes;
-            }
-        }
-        state.entries.retain(|entry| retained.contains(&entry.id));
+            .retain(|entry| !cleanup.removed.contains(&entry.id));
         let identities: HashSet<_> = state
             .entries
             .iter()
@@ -102,10 +226,10 @@ impl HistoryStore {
         let used: HashSet<_> = state
             .entries
             .iter()
-            .map(|entry| entry.object.clone())
+            .flat_map(HistoryEntry::objects)
+            .cloned()
             .collect();
         let sequence = state.sequence;
-        let removed_entries = before - state.entries.len();
 
         // Replace the baseline before deleting logs or objects. Reopening can replay old logs
         // safely because their sequence numbers are already covered by this checkpoint.
@@ -113,7 +237,30 @@ impl HistoryStore {
             .prefix("staged-index-")
             .tempfile_in(&self.root)?;
         write_json(staged.as_file_mut(), &Checkpoint { version: 1, state })?;
-        staged.persist(self.root.join("index.json"))?;
+        if let Some(next) = policy {
+            self.publish_policy(next, Some(staged))?;
+        } else {
+            staged.persist(self.root.join("index.json"))?;
+        }
+        if !cleanup.removed.is_empty() {
+            self.notify_publication();
+        }
+        let mut report = PruneReport {
+            removed_objects: 0,
+            ..cleanup.report
+        };
+        if let Err(error) = self.reclaim(sequence, &used, &mut report.removed_objects) {
+            if policy.is_none() {
+                return Err(error);
+            }
+            // A committed replacement must not be reported as a rejected setting or trigger
+            // compensation of the other pages. The next prune retries remaining files.
+            report.deferred_cleanup = Some(format!("{error:#}"));
+        }
+        Ok(report)
+    }
+
+    fn reclaim(&self, sequence: u64, used: &HashSet<String>, removed: &mut usize) -> Result<()> {
         #[cfg(unix)]
         fs::File::open(&self.root)?.sync_all()?;
         for path in event_files(&self.root)? {
@@ -126,17 +273,7 @@ impl HistoryStore {
                 fs::remove_file(path)?;
             }
         }
-        let removed_objects = self.remove_unused_objects(&used)?;
-        Ok(PruneReport {
-            removed_entries,
-            removed_objects,
-            retained_bytes,
-        })
-    }
-
-    /// Remove only recognized, unreferenced objects below the store's own object directory.
-    fn remove_unused_objects(&self, used: &HashSet<String>) -> Result<usize> {
-        let mut removed = 0;
+        // Remove only recognized, unreferenced objects below this store's object directory.
         for shard in fs::read_dir(self.root.join("objects"))? {
             let shard = shard?;
             if !shard.file_type()?.is_dir() {
@@ -163,10 +300,10 @@ impl HistoryStore {
                     && !used.contains(digest)
                 {
                     fs::remove_file(path)?;
-                    removed += 1;
+                    *removed += 1;
                 }
             }
         }
-        Ok(removed)
+        Ok(())
     }
 }

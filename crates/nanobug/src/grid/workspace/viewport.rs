@@ -1033,6 +1033,7 @@ impl Workspace {
         self.advance_activity(ScrollInput::Advance);
         if self.native_overlay().is_some() && !self.modal_open() {
             self.advance_native_plugin(ScrollInput::Advance, ScrollInput::Advance, cx);
+            self.follow_history_scroll(window, cx);
         } else if self.settings.is_some() {
             self.advance_settings(cx);
             self.refresh_settings(cx);

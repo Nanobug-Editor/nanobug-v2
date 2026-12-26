@@ -67,6 +67,7 @@ pub(in crate::grid) enum Effect {
 struct PaneState {
     selected: Option<String>,
     published_selection: Option<String>,
+    wheel_selected: bool,
     /// Stable identity lookup avoids scanning every loaded row during input and animation.
     row_indices: HashMap<String, usize>,
     /// Immutable row version supplying the lookup and tree; selection-only replies reuse both.
@@ -110,6 +111,7 @@ impl Default for PaneState {
         Self {
             selected: None,
             published_selection: None,
+            wheel_selected: false,
             row_indices: HashMap::new(),
             row_revision: None,
             requested_tail: None,
@@ -154,6 +156,8 @@ impl PaneState {
 
 /// Native panel data and local selection, owned by the surface window.
 pub(in crate::grid) struct NativePanel {
+    /// Optional per-row semantic foregrounds for built-in table columns.
+    column_ink: std::sync::Arc<HashMap<String, ColumnInk>>,
     frame: Panel,
     generation: u64,
     panes: BTreeMap<String, PaneState>,
@@ -226,6 +230,16 @@ pub(in crate::grid) struct NativePanel {
     locked_panes: BTreeSet<String>,
 }
 
+/// One host table cell with byte ranges in its untruncated text.
+#[derive(Default)]
+pub(in crate::grid) struct ColumnInk {
+    pub column: usize,
+    pub spans: Vec<(
+        std::ops::Range<usize>,
+        nanobug_plugin_sdk::panel::FileStatus,
+    )>,
+}
+
 mod click;
 mod context_menu;
 mod selection;
@@ -269,10 +283,18 @@ mod view;
 mod viewport;
 use view::buttons;
 impl NativePanel {
+    pub(in crate::grid) fn set_column_ink(
+        &mut self,
+        ink: std::sync::Arc<HashMap<String, ColumnInk>>,
+    ) {
+        self.column_ink = ink;
+    }
+
     /// Attach a new live guest generation; subsequent frames preserve local navigation.
     pub(in crate::grid) fn new(frame: &Panel, generation: u64, draft: &str) -> Self {
         let mut state = Self {
             frame: frame.clone(),
+            column_ink: Default::default(),
             generation,
             panes: BTreeMap::new(),
             fold_groups: BTreeMap::new(),

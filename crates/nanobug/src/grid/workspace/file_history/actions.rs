@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::grid::windows::{
-    file_history::{Comparison, Query, Request, Scope},
+    file_history::{Request, Scope},
     native_panel::Effect,
 };
 use crate::grid::workspace::layout::Focus;
@@ -17,7 +17,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let from_manager = self.projects.active_project().is_some_and(|p| p.focus == Focus::Manager);
+        let from_manager = self
+            .projects
+            .active_project()
+            .is_some_and(|p| p.focus == Focus::Manager);
         self.open_history_for(from_manager, window, cx);
     }
 
@@ -61,7 +64,7 @@ impl Workspace {
             } else {
                 project.root.clone()
             };
-            let store = self.file_history.store.clone().ok_or_else(|| {
+            self.file_history.store.as_ref().ok_or_else(|| {
                 anyhow::anyhow!(
                     self.file_history
                         .error
@@ -69,47 +72,10 @@ impl Workspace {
                         .unwrap_or_else(|| i18n::text("file_history.unavailable").into())
                 )
             })?;
-            let entries = match scope {
-                Scope::File => {
-                    let entries = store.list_file(&history_scope, &path)?;
-                    let active = document
-                        .path
-                        .as_deref()
-                        .is_some_and(|current| same_path(current, &path));
-                    let checkpoint = active && document.modified();
-                    if entries.is_empty() {
-                        let baseline = if active {
-                            Some(document.saved_version().file_bytes())
-                        } else {
-                            disk_bytes(&path)?
-                        };
-                        if let Some(bytes) = baseline {
-                            store.capture(&history_scope, &path, &bytes, HistorySource::Baseline, None)?;
-                        }
-                    }
-                    if checkpoint {
-                        store.capture(
-                            &history_scope,
-                            &path,
-                            &document.file_bytes(),
-                            HistorySource::Checkpoint,
-                            None,
-                        )?;
-                    }
-                    // A publication can also compact old entries or include another writer's edits.
-                    if entries.is_empty() || checkpoint {
-                        store.list_file(&history_scope, &path)?
-                    } else {
-                        entries
-                    }
-                }
-                Scope::Directory => store.list_scope(&history_scope, Some(&path))?,
-                Scope::Project => store.list_scope(&history_scope, None)?,
-            };
             Ok(HistoryWindow::new(
                 history_scope,
                 path,
-                entries,
+                Vec::new(),
                 scope,
                 project.plugin_scope,
             ))
@@ -122,6 +88,8 @@ impl Workspace {
                 self.command_window = None;
                 self.vim_menu = None;
                 self.prefix = None;
+                self.file_history.close();
+                self.request_history_index(&mut history, loading::Index::Open, window, cx);
                 self.file_history.window = Some(history);
                 self.sync(window, cx);
             }
@@ -130,9 +98,15 @@ impl Workspace {
     }
 
     /// Match an editor target without replacing the manager's previous selection on open.
-    fn attach_history_explorer(&mut self, history: &mut HistoryWindow, opening: bool) {
-        let Some(manager) = self.projects.active_mut().manager.as_mut() else { return };
-        let previous = manager.tree().entries.get(manager.tree().selected).map(|e| e.path.clone());
+    pub(super) fn attach_history_explorer(&mut self, history: &mut HistoryWindow, opening: bool) {
+        let Some(manager) = self.projects.active_mut().manager.as_mut() else {
+            return;
+        };
+        let previous = manager
+            .tree()
+            .entries
+            .get(manager.tree().selected)
+            .map(|e| e.path.clone());
         let target = nanobug::filesystem::normalized_path(history.target());
         let root = nanobug::filesystem::normalized_path(&manager.tree().root);
         if let Ok(relative) = target.strip_prefix(root) {
@@ -148,6 +122,22 @@ impl Workspace {
             history.show_explorer(manager);
         } else {
             history.sync_explorer(manager);
+        }
+    }
+
+    /// Scrolling can move a list caret as each animation frame reaches the viewport edge.
+    pub(in crate::grid::workspace) fn follow_history_scroll(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(history) = self.file_history.window.as_mut() {
+            let effects = history.panel.take_scroll_selections();
+            if !effects.is_empty() {
+                history.pending.extend(effects);
+                self.flush_file_history_actions(window, cx);
+                self.sync_native_plugin_panel();
+            }
         }
     }
 
@@ -177,7 +167,7 @@ impl Workspace {
                     Ok(())
                 }
                 Effect::Close => {
-                    self.file_history.window = None;
+                    self.file_history.close();
                     Ok(())
                 }
                 Effect::Draft(_) => Ok(()),
@@ -206,11 +196,18 @@ impl Workspace {
             return Ok(());
         };
         let result = (|| -> anyhow::Result<bool> {
+            if action == "cancel" {
+                self.file_history.restore = None;
+            }
             match history.handle_action(action, &argument)? {
                 Request::None => {}
                 Request::Close => return Ok(false),
                 Request::Browse { path, activate } => {
-                    let manager = self.projects.active_mut().manager.as_mut()
+                    let manager = self
+                        .projects
+                        .active_mut()
+                        .manager
+                        .as_mut()
                         .ok_or_else(|| anyhow::anyhow!(i18n::text("file_history.stale")))?;
                     anyhow::ensure!(manager.select_path(&path), i18n::text("file_history.stale"));
                     let tree = manager.tree();
@@ -225,57 +222,64 @@ impl Workspace {
                     if directory && activate {
                         manager.key("enter", None);
                     }
-                    let entries = match scope {
-                        Scope::File => store.list_file(history.project(), &path)?,
-                        Scope::Directory => store.list_scope(history.project(), Some(&path))?,
-                        Scope::Project => store.list_scope(history.project(), None)?,
+                    let enter_list = if argument["wheel"] == true {
+                        history.panel.focus() == "history"
+                    } else {
+                        activate && !directory
                     };
-                    history.browse(manager, path, scope, entries, activate && !directory);
+                    history.browse(manager, path, scope);
+                    let mode = if enter_list {
+                        loading::Index::Refresh
+                    } else {
+                        loading::Index::Explorer
+                    };
+                    self.request_history_index(&mut history, mode, window, cx);
                 }
                 Request::Compare { entry } => {
-                    anyhow::ensure!(
-                        entry.size <= nanobug::document::MAX_FILE_BYTES as u64,
-                        i18n::text("document.file_too_large")
-                    );
-                    let (path, bytes) = history.load_snapshot(&store, &entry)?;
-                    let (current, modified, buffer) =
-                        self.history_current_bytes(history.owner(), &path, None)?;
-                    checked_text(&bytes)?;
-                    let current_text = checked_text(&current)?;
-                    let disk = disk_bytes(&path)?;
-                    history.show_comparison(Comparison::new(
-                        entry, bytes, current, disk, path, modified, buffer,
-                    ));
-                    history.preload_versions(Arc::clone(&store), current_text);
+                    self.request_history_preview(&mut history, entry, window, cx);
                 }
-                Request::Restore => {
+                Request::Prepare { entries, before } => {
+                    let plan = self.prepare_history_plan(&store, &history, entries, before)?;
+                    history.review_restore(plan.review());
+                    self.file_history.restore = Some(plan);
+                }
+                Request::Recheck(options) => {
+                    let mut plan = self
+                        .file_history
+                        .restore
+                        .take()
+                        .ok_or_else(|| anyhow::anyhow!(i18n::text("file_history.stale")))?;
+                    self.update_restore_options(&mut plan, options);
+                    history.review_restore(plan.review());
+                    self.file_history.restore = Some(plan);
+                }
+                Request::ApplyPlan { skip, save } => {
+                    let mut plan = self
+                        .file_history
+                        .restore
+                        .take()
+                        .ok_or_else(|| anyhow::anyhow!(i18n::text("file_history.stale")))?;
+                    if self.apply_history_plan(&store, &history, &mut plan, skip, save)? {
+                        return Ok(false);
+                    }
+                    history.review_restore(plan.review());
+                    self.file_history.restore = Some(plan);
+                }
+                Request::Restore { save, options } => {
                     let detail = history
                         .comparison()
                         .ok_or_else(|| anyhow::anyhow!(i18n::text("file_history.empty")))?;
-                    let (current, _, _) = self.history_current_bytes(
-                        history.owner(),
-                        &detail.path,
-                        Some(detail.buffer),
+                    let mut plan = self.prepare_history_plan(
+                        &store,
+                        &history,
+                        vec![detail.entry.clone()],
+                        detail.restore_before,
                     )?;
-                    anyhow::ensure!(
-                        same_path(&store.current_path(&detail.entry)?, &detail.path)
-                            && current == detail.current
-                            && disk_bytes(&detail.path)? == detail.disk,
-                        i18n::text("file_history.stale")
-                    );
-                    store.capture(
-                        history.project(),
-                        &detail.path,
-                        &current,
-                        HistorySource::BeforeRestore,
-                        None,
-                    )?;
-                    self.restore_file_history(
-                        history.owner(),
-                        detail.buffer,
-                        &detail.path,
-                        detail.restore_bytes(),
-                    )?;
+                    plan.single(detail.restore_bytes());
+                    self.update_restore_options(&mut plan, options);
+                    if !self.apply_history_plan(&store, &history, &mut plan, false, save)? {
+                        anyhow::bail!("{}", plan.failure());
+                    }
                     return Ok(false);
                 }
                 Request::OpenSnapshot => {
@@ -309,26 +313,33 @@ impl Workspace {
                         HistorySource::ManualLabel,
                         Some(&label),
                     )?;
-                    history.set_entries(query_entries(&store, &history)?);
+                    self.request_history_index(&mut history, loading::Index::Refresh, window, cx);
                 }
                 Request::FocusFile(entry) => {
-                    history.focus_file(store.current_path(&entry)?);
-                    self.attach_history_explorer(&mut history, false);
-                    history.set_entries(query_entries(&store, &history)?);
+                    self.request_history_index(
+                        &mut history,
+                        loading::Index::Focus(Box::new(entry)),
+                        window,
+                        cx,
+                    );
                 }
                 Request::Refresh => {
                     self.attach_history_explorer(&mut history, false);
-                    history.set_entries(query_entries(&store, &history)?);
+                    self.request_history_index(&mut history, loading::Index::Refresh, window, cx);
                 }
             }
             Ok(true)
         })();
         match result {
             Ok(false) => {
+                self.file_history.close();
                 self.sync(window, cx);
                 Ok(())
             }
             Ok(true) => {
+                if !history.loading() {
+                    self.file_history.reads.cancel();
+                }
                 self.file_history.window = Some(history);
                 Ok(())
             }
@@ -340,12 +351,39 @@ impl Workspace {
         }
     }
 
+    pub(super) fn history_document_version(
+        &self,
+        owner: u64,
+        number: Option<u64>,
+    ) -> Option<(u64, u64, u64)> {
+        let project = self.projects.ordered().find(|p| p.plugin_scope == owner)?;
+        let document = &project.session_buffer(number?)?.vim.doc;
+        Some((
+            document.opening,
+            document.revision,
+            document.save_generation(),
+        ))
+    }
+
     /// Read only the opening project's buffer. `expected` pins a prior buffer number or disk-only preview.
-    fn history_current_bytes(
+    pub(super) fn history_current_bytes(
         &self,
         owner: u64,
         path: &Path,
         expected: Option<Option<u64>>,
+    ) -> anyhow::Result<(Vec<u8>, bool, Option<u64>)> {
+        self.history_current_with(owner, path, expected, || {
+            Ok(disk_bytes(path)?.unwrap_or_default())
+        })
+    }
+
+    /// Preview workers supply an already sampled disk image. Read the live document only at delivery.
+    pub(super) fn history_current_with(
+        &self,
+        owner: u64,
+        path: &Path,
+        expected: Option<Option<u64>>,
+        fallback: impl FnOnce() -> anyhow::Result<Vec<u8>>,
     ) -> anyhow::Result<(Vec<u8>, bool, Option<u64>)> {
         let stale = i18n::text("file_history.stale");
         let project = self
@@ -395,64 +433,13 @@ impl Workspace {
             let document = &buffers[&number].vim.doc;
             Ok((document.file_bytes(), document.modified(), Some(number)))
         } else {
-            Ok((disk_bytes(path)?.unwrap_or_default(), false, None))
+            Ok((fallback()?, false, None))
         }
-    }
-
-    /// Apply validated bytes to the exact previewed project and buffer, never another path match.
-    fn restore_file_history(
-        &mut self,
-        owner: u64,
-        buffer: Option<u64>,
-        path: &Path,
-        bytes: &[u8],
-    ) -> anyhow::Result<()> {
-        checked_text(bytes)?;
-        let stale = i18n::text("file_history.stale");
-        let tab = self
-            .projects
-            .indexed()
-            .find(|(_, project)| project.plugin_scope == owner)
-            .map(|(tab, _)| tab)
-            .ok_or_else(|| anyhow::anyhow!(stale))?;
-        if !path.exists() {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)?;
-            use std::io::Write;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            nanobug::filesystem::changes::record_changed(path);
-        }
-        self.projects.select(tab);
-        let now = self.scroll_epoch.elapsed().as_secs_f64();
-        let project = self.projects.active_mut();
-        if let Some(number) = buffer {
-            anyhow::ensure!(project.select_session_buffer(number, now), stale);
-        } else {
-            project.open_editor_file(path.to_owned(), now)?;
-        }
-        let document = &project.editor.vim().doc;
-        anyhow::ensure!(
-            document
-                .path
-                .as_deref()
-                .is_some_and(|current| same_path(current, path))
-                && buffer.is_none_or(|number| number == document.buffer_number()),
-            stale
-        );
-        project.editor.restore_history_bytes(bytes)?;
-        project.focus_pane(Focus::Editor);
-        Ok(())
     }
 }
 
 /// Preserve presence separately from contents so a newly created empty file fails stale checks.
-fn disk_bytes(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+pub(super) fn disk_bytes(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -470,7 +457,7 @@ fn disk_bytes(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
 }
 
 /// Match ordinary and verbatim Windows paths even after deletion, following history's case rule.
-fn same_path(left: &Path, right: &Path) -> bool {
+pub(super) fn same_path(left: &Path, right: &Path) -> bool {
     let left = nanobug::filesystem::normalized_path(left);
     let right = nanobug::filesystem::normalized_path(right);
     #[cfg(windows)]
@@ -484,7 +471,7 @@ fn same_path(left: &Path, right: &Path) -> bool {
 }
 
 /// Decode a supported historical text version without silently replacing invalid bytes.
-fn checked_text(bytes: &[u8]) -> anyhow::Result<String> {
+pub(super) fn checked_text(bytes: &[u8]) -> anyhow::Result<String> {
     anyhow::ensure!(
         bytes.len() <= nanobug::document::MAX_FILE_BYTES,
         i18n::text("document.file_too_large")
@@ -492,16 +479,4 @@ fn checked_text(bytes: &[u8]) -> anyhow::Result<String> {
     let text = std::str::from_utf8(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))?;
     anyhow::ensure!(!text.contains('\0'), i18n::text("document.binary_file"));
     Ok(text.replace("\r\n", "\n"))
-}
-
-/// Execute the window's read-only query through the workspace-owned store.
-fn query_entries(
-    store: &HistoryStore,
-    history: &HistoryWindow,
-) -> anyhow::Result<Vec<nanobug::file_history::HistoryEntry>> {
-    match history.query() {
-        Query::File(path) => store.list_file(history.project(), path),
-        Query::Directory(path) => store.list_scope(history.project(), Some(path)),
-        Query::Project => store.list_scope(history.project(), None),
-    }
 }

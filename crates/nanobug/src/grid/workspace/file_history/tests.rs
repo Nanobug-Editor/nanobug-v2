@@ -1,29 +1,18 @@
 //! Exercise built-in history through native workspace input without a plugin session.
 
 use super::*;
-use crate::grid::workspace::native_test;
+use crate::grid::workspace::native_test::{self, prepare_project_layout as prepare_layout};
 use anyhow::{Context as _, Result, ensure};
-use gpui::{AppContext, AsyncApp, Context, EntityInputHandler, KeyDownEvent, Keystroke, Window, WindowHandle, px};
+use gpui::{
+    AppContext, AsyncApp, Context, EntityInputHandler, KeyDownEvent, Keystroke, Window,
+    WindowHandle,
+};
 use nanobug::{file_history::HistorySource, i18n, plugins::session::Options, vim::Mode};
 
 mod browser;
-
-/// Hidden windows need a native size event before the activity bar and history have visible cells.
-async fn prepare_layout(handle: WindowHandle<Workspace>, app: &mut AsyncApp) -> Result<()> {
-    app.update_window(handle.into(), |_, window, _| {
-        window.resize(gpui::size(px(1000.), px(650.)));
-    })?;
-    for _ in 0..50 {
-        app.background_executor().timer(std::time::Duration::from_millis(10)).await;
-        if handle.update(app, |ws, window, cx| {
-            ws.update_layout(window, cx);
-            window.viewport_size().width > px(800.) && ws.activity_bounds().is_some()
-        })? {
-            return Ok(());
-        }
-    }
-    anyhow::bail!("history window did not receive its native size")
-}
+mod loading;
+mod restore;
+mod upgrade;
 
 /// Opening history follows the current pane each time, even when other panes target different files.
 #[test]
@@ -120,6 +109,57 @@ fn native_file_history_shortcut_follows_focused_file_or_manager_selection() -> R
     )
 }
 
+fn check_list_scroll(
+    ws: &mut Workspace,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    settle_history(ws, w, cx)?;
+    let panel = ws.native_overlay().context("history")?;
+    let area = panel.pane_area("history").context("list")?;
+    let explorer = panel.list_navigation("explorer");
+    let editor = ws.projects.active().editor.buffer().scroll.y().target();
+    let position = ws.metrics.at(area.x as f32 + 3., area.y as f32 + 3.);
+    let mut previous = 0;
+    for delta in [-3., -4., 2., -500., -9., 500., 2.] {
+        ws.scroll(
+            &gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Lines(gpui::point(0., delta)),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        let panel = ws.native_overlay().context("history")?;
+        let (_, position, target) = panel.list_navigation("history").context("history scroll")?;
+        if delta == -9. || delta == 2. && previous == 0 {
+            ensure!(target == previous, "wheel leaked at boundary");
+        } else if delta < 0. {
+            ensure!(
+                target > previous,
+                "wheel did not advance {previous} -> {target}"
+            );
+        } else {
+            ensure!(
+                target < previous,
+                "reversal did not move {previous} -> {target}"
+            );
+        }
+        if delta == -500. {
+            ensure!(
+                target > 40 && target < 80 && position < target as f32,
+                "expected animation near the end"
+            );
+        }
+        previous = target;
+        ensure!(panel.list_navigation("explorer").map(|v| v.2) == explorer.as_ref().map(|v| v.2));
+        ensure!(ws.projects.active().editor.buffer().scroll.y().target() == editor);
+    }
+    ensure!(previous == 0);
+    Ok(())
+}
+
 /// Exercise the actual activity, menu and comparison routes with a nontrivial index.
 #[test]
 #[ignore = "requires Windows DirectWrite and DirectX on a local disk"]
@@ -148,16 +188,20 @@ fn native_file_history_browser_latency() -> Result<()> {
     native_test::run_async(
         project,
         options,
-        move |ws| ws.file_history.store = Some(store),
+        |ws| ws.file_history.store = None,
         async move |handle, app| {
             let _temp = temp;
             prepare_layout(handle, app).await?;
             handle.update(app, |ws, window, cx| -> Result<()> {
                 ws.open(file.clone(), window, cx);
+                // Keep the 200-file fixture stable. An opening baseline would otherwise
+                // race the browser and measure a background write in the first sample.
+                ws.file_history.store = Some(store.clone());
                 let selected = file.canonicalize()?;
                 ensure!(ws.projects.active_mut().manager.as_mut().context("manager")?.reveal_path(&selected)?);
                 let start = Instant::now();
                 ws.click_activity_for_test(1, window, cx)?;
+                settle_history(ws, window, cx)?;
                 ensure!(matches!(ws.file_history.window.as_ref().context("list")?.query(), Query::File(_)));
                 let list = start.elapsed();
                 let now = Instant::now();
@@ -182,6 +226,7 @@ fn native_file_history_browser_latency() -> Result<()> {
                 let restore = now.elapsed();
                 let now = Instant::now();
                 ws.click_activity_for_test(1, window, cx)?;
+                settle_history(ws, window, cx)?;
                 for key in ["m", "d"] {
                     press(ws, key, window, cx)?;
                 }
@@ -192,6 +237,24 @@ fn native_file_history_browser_latency() -> Result<()> {
                 ensure!(matches!(ws.file_history.window.as_ref().context("project")?.query(), Query::Project));
                 let scopes = now.elapsed();
                 let total = start.elapsed();
+                // The same metadata is still live. Filtering and re-opening a preview get
+                // their own samples and do not inflate the original end-to-end measurement.
+                let now = Instant::now();
+                press(ws, "/", window, cx)?;
+                ws.replace_text_in_range(None, "milestone", window, cx);
+                press(ws, "enter", window, cx)?;
+                ensure!(browser::rows(ws, "history")? == 1);
+                let filter = now.elapsed();
+                let now = Instant::now();
+                press(ws, "enter", window, cx)?;
+                ensure!(ws.file_history.window.as_ref().and_then(|h| h.comparison()).is_some());
+                let first = now.elapsed();
+                press(ws, "escape", window, cx)?;
+                let now = Instant::now();
+                press(ws, "enter", window, cx)?;
+                ensure!(ws.file_history.window.as_ref().and_then(|h| h.comparison()).is_some());
+                let repeated = now.elapsed();
+                eprintln!("filter={filter:?} filtered-preview={first:?} repeat-preview={repeated:?}");
                 eprintln!("list={list:?} label={label:?} compare={compare:?} restore={restore:?} reopen+scopes={scopes:?} total={total:?}");
                 ensure!(total < Duration::from_secs(1), "history input stalled for {total:?}");
                 let store = ws.file_history.store.as_ref().context("history store")?;
@@ -211,6 +274,43 @@ fn press(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Result<()> {
+    settle_history(workspace, window, cx)?;
+    raw_key(workspace, key, window, cx)?;
+    settle_history(workspace, window, cx)?;
+    check_history_panel(workspace)
+}
+
+/// Synchronous event sequences run inside a single GPUI update. Drain the real worker's
+/// reply through the production delivery method before dispatching the next user action.
+/// Lock and cancellation tests instead run the event loop and dispatch without waiting.
+fn settle_history(
+    ws: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    let start = std::time::Instant::now();
+    while let Some(reply) = ws.file_history.reads.pending.clone() {
+        match reply.try_recv() {
+            Ok(result) => ws.deliver_history(&reply, result, window, cx),
+            Err(async_channel::TryRecvError::Empty) => {
+                ensure!(
+                    start.elapsed() < std::time::Duration::from_secs(8),
+                    "history read timed out"
+                );
+                std::thread::sleep(std::time::Duration::from_micros(100));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn raw_key(
+    workspace: &mut Workspace,
+    key: &'static str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
     workspace.key_down(
         &KeyDownEvent {
             keystroke: Keystroke::parse(key)?,
@@ -220,6 +320,10 @@ fn press(
         window,
         cx,
     );
+    Ok(())
+}
+
+fn check_history_panel(workspace: &Workspace) -> Result<()> {
     if let Some(history) = &workspace.file_history.window {
         let frame = history.snapshot();
         frame.validate().map_err(anyhow::Error::msg)?;
@@ -334,6 +438,7 @@ fn native_file_history_retains_list_and_targets_own_project_buffer() -> Result<(
                     ensure!(first_buffer != second_buffer);
                     workspace.sync(window, cx);
                     workspace.open_file_history(window, cx);
+                    check_list_scroll(workspace, window, cx)?;
                     press(workspace, "end", window, cx)?;
                     for _ in 0..6 {
                         press(workspace, "k", window, cx)?;

@@ -801,13 +801,9 @@ impl Document {
     pub fn write_copy(&self, destination: &Path, overwrite: bool) -> Result<()> {
         let content = self.shared.latest().unwrap_or_else(|| self.content.clone());
         let path = write_destination(destination, !overwrite)?;
-        self.history_before_write(&path);
+        let original = self.history_before_write(&path);
         write_contents(&content, &path, None, !overwrite)?;
-        self.record_history(
-            &path,
-            &content.encoded_file_bytes(),
-            nanobug_file_history::HistorySource::Saved,
-        );
+        self.record_saved_history(&path, &content.encoded_file_bytes(), original);
         Ok(())
     }
 
@@ -830,7 +826,7 @@ impl Document {
         {
             bail!(i18n::text("document.disk_changed"));
         }
-        self.history_before_write(&path);
+        let original = self.history_before_write(&path);
         let written = write_contents(&self.content, &path, expected, exclusive)?;
         let history_written_bytes = Arc::new(self.content.encoded_file_bytes());
         let new_path = Some(fs::canonicalize(&path).unwrap_or(path));
@@ -852,11 +848,7 @@ impl Document {
         self.noticed_disk_version = None;
         self.publish_content();
         if let Some(path) = &self.path {
-            self.record_history(
-                path,
-                &history_written_bytes,
-                nanobug_file_history::HistorySource::Saved,
-            );
+            self.record_saved_history(path, &history_written_bytes, original);
         }
         Ok(())
     }

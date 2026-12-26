@@ -1,7 +1,7 @@
 //! Connect ordinary document operations to durable, installation-owned file history.
 
 use super::Document;
-use nanobug_file_history::{HistorySource, HistoryStore};
+use nanobug_file_history::{ChangeInput, ChangeSetInput, HistorySource, HistoryStore, Original};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -78,6 +78,49 @@ impl HistoryContext {
 }
 
 impl Document {
+    /// Record one validated edit transaction per store and project, using actual buffer
+    /// contents from immediately before each replacement (including unpublished edits).
+    pub fn checkpoint_batch<'a>(changes: impl IntoIterator<Item = (&'a Self, Vec<u8>)>) {
+        let mut groups: Vec<(&HistoryContext, ChangeSetInput)> = Vec::new();
+        for (doc, before) in changes {
+            let (Some(context), Some(path)) = (&doc.history_context, &doc.path) else {
+                continue;
+            };
+            if doc.is_file_surface() || context.store.is_storage_path(path) {
+                continue;
+            }
+            let after = doc.file_bytes();
+            if after == before {
+                continue;
+            }
+            context.persist_baseline();
+            let scope = context.scope_for(path);
+            let input = ChangeInput::snapshot(path, after).with_original(Original::Bytes(before));
+            if let Some((_, group)) = groups.iter_mut().find(|(owner, group)| {
+                Arc::ptr_eq(&context.store, &owner.store) && group.scope == scope
+            }) {
+                group.changes.push(input);
+            } else {
+                groups.push((
+                    context,
+                    ChangeSetInput {
+                        scope: scope.to_owned(),
+                        source: HistorySource::Checkpoint,
+                        label: None,
+                        timestamp_ms: None,
+                        changes: vec![input],
+                    },
+                ));
+            }
+        }
+        for (context, group) in groups {
+            if let Err(error) = context.store.commit(group) {
+                *context.error.lock().expect("file history notification") =
+                    Some(format!("{error:#}"));
+            }
+        }
+    }
+
     /// Preserve the current named draft before an explicit discard or buffer closure.
     pub fn checkpoint_history(&self) {
         if self.modified()
@@ -152,14 +195,51 @@ impl Document {
     }
 
     /// Capture the target's current disk bytes before overwriting `path`, including Save As targets.
-    pub(super) fn history_before_write(&self, path: &Path) {
+    pub(super) fn history_before_write(&self, path: &Path) -> Original {
         if self.history_context.is_none() || self.is_file_surface() {
+            return Original::Unobserved;
+        }
+        match std::fs::File::open(path).and_then(|file| {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            file.take(super::MAX_FILE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }) {
+            Ok(bytes) if bytes.len() <= super::MAX_FILE_BYTES => Original::Bytes(bytes),
+            Ok(_) => Original::Unobserved,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Original::Absent,
+            Err(error) => {
+                self.history_error(error.into());
+                Original::Unobserved
+            }
+        }
+    }
+
+    /// Publish a successful changed save even if a protected draft already has these bytes.
+    pub(super) fn record_saved_history(&self, path: &Path, bytes: &[u8], original: Original) {
+        let Some(context) = &self.history_context else {
+            return;
+        };
+        if context.store.is_storage_path(path) || self.is_file_surface() {
             return;
         }
-        match std::fs::read(path) {
-            Ok(bytes) => self.record_baseline(path, &bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => self.history_error(error.into()),
+        context.persist_baseline();
+        if let Original::Bytes(previous) = &original {
+            if previous == bytes {
+                return;
+            }
+            // Only publish the observed target once its replacement succeeded.
+            context.record_baseline(path, previous);
+        }
+        if let Err(error) = context.store.commit(ChangeSetInput {
+            scope: context.scope_for(path).to_owned(),
+            source: HistorySource::Saved,
+            label: None,
+            timestamp_ms: None,
+            changes: vec![ChangeInput::snapshot(path, bytes.to_vec()).with_original(original)],
+        }) {
+            self.history_error(error);
         }
     }
 
@@ -413,7 +493,65 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn editing_an_excluded_file_by_hand_still_records_a_save() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("target/explicit.rs");
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(&path, b"before")?;
+        let store = Arc::new(HistoryStore::open(tmp.path().join("history"))?);
+        let mut doc = Document::open(&path)?;
+        doc.attach_history(store.clone(), tmp.path().to_owned());
+        doc.replace(0..6, "after", true);
+        doc.save(None)?;
+        std::fs::write(&path, b"external")?;
+        nanobug_file_history::HistoryObserver.observe(&store, &[tmp.path().to_owned()])?;
+        let entries = store.list_file(tmp.path(), &path)?;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].source, HistorySource::Saved);
+        assert_eq!(store.read(&entries[0])?, b"after");
+        assert_eq!(store.read_before(&entries[0])?.unwrap(), b"before");
+        Ok(())
+    }
+
     /// Normal saves and reloads record exact disk versions, including the original baseline.
+    #[test]
+    fn saves_distinguish_no_change_creation_and_exact_preimage() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("original.txt");
+        std::fs::write(&file, "old")?;
+        let history = Arc::new(HistoryStore::open(temp.path().join("history"))?);
+        let mut doc = Document::open(&file)?;
+        doc.attach_history(history.clone(), temp.path().to_owned());
+        doc.save(None)?;
+        assert_eq!(
+            history.list_file(temp.path(), &file)?.len(),
+            1,
+            "unchanged save"
+        );
+        doc.replace(0..3, "changed", true);
+        doc.checkpoint_history();
+        doc.save(None)?;
+        doc.save(None)?;
+        let saved = history.list_file(temp.path(), &file)?;
+        assert_eq!(
+            saved
+                .iter()
+                .filter(|v| v.source == HistorySource::Saved)
+                .count(),
+            1
+        );
+        assert_eq!(
+            history.read_before(&saved[0])?.as_deref(),
+            Some(b"old".as_slice())
+        );
+        let created = temp.path().join("new.txt");
+        doc.save_new(&created)?;
+        let new = history.list_file(temp.path(), &created)?;
+        assert_eq!(new[0].before, nanobug_file_history::Before::Absent);
+        Ok(())
+    }
+
     #[test]
     fn attached_history_records_saves_reload_and_failed_save_boundary() -> anyhow::Result<()> {
         let fixture = tempfile::tempdir()?;
@@ -432,6 +570,11 @@ mod tests {
         assert_eq!(entries[0].source, HistorySource::Saved);
         std::fs::write(&path, b"outside\n")?;
         assert!(doc.save(None).is_err());
+        assert_eq!(
+            store.list_file(fixture.path(), &path)?,
+            entries,
+            "a rejected save must not publish a baseline"
+        );
         assert_eq!(
             store
                 .list_file(fixture.path(), &path)?

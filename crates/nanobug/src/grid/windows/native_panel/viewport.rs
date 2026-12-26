@@ -83,6 +83,7 @@ impl NativePanel {
                         .y_mut()
                         .track_rows(inputs[0], selected, body.h, rows.len(), now);
                 if next != selected {
+                    state.wheel_selected = true;
                     state.selected = next
                         .and_then(|index| rows.get(index))
                         .map(|row| row.id.clone());
@@ -92,6 +93,31 @@ impl NativePanel {
         if !paired_focus {
             self.synchronize_scroll(spacing, now);
         }
+    }
+
+    /// Built-in owners may follow the caret as the wheel moves it between rows.
+    /// Acknowledge that selection without asking the next frame to interrupt the spring.
+    pub(in crate::grid) fn take_scroll_selections(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for pane in &self.frame.panes {
+            if let Content::List {
+                on_select: Some(action),
+                ..
+            } = &pane.content
+                && let Some(state) = self.panes.get_mut(&pane.id)
+                && std::mem::take(&mut state.wheel_selected)
+                && let Some(id) = &state.selected
+                && state.published_selection.as_ref() != Some(id)
+            {
+                state.published_selection = Some(id.clone());
+                effects.push(Effect::Action {
+                    pane: pane.id.clone(),
+                    action: action.clone(),
+                    argument: serde_json::json!({"id":id, "wheel":true}),
+                });
+            }
+        }
+        effects
     }
 
     /// A two-source comparison has one shared column range. Three-way merges keep independent columns.

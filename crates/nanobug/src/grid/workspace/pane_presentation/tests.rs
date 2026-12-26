@@ -2,6 +2,7 @@
 
 use super::super::{layout::Focus, native_test};
 use super::*;
+use crate::grid::windows::manager::ManagerWindow;
 use anyhow::{Context as _, ensure};
 use gpui::{AppContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, size};
 use nanobug::{animation::scroll::ScrollInput, plugins::session::Options};
@@ -76,11 +77,6 @@ fn native_reopened_editor_restores_explorer_gap() -> anyhow::Result<()> {
                                     .select_path(&source)
                             );
                             workspace.sync(window, cx);
-                            // Finish only the initial native resize; reopening uses real input frames.
-                            workspace
-                                .layout_motion
-                                .advance(workspace.scroll_epoch.elapsed().as_secs_f64() + 1.);
-                            workspace.repaint([ScrollInput::Advance; 3], window, cx);
                         } else if phase == "reopened-keyboard" {
                             workspace.key_down(
                                 &KeyDownEvent {
@@ -93,11 +89,15 @@ fn native_reopened_editor_restores_explorer_gap() -> anyhow::Result<()> {
                             );
                             ensure!(workspace.projects.active().hidden_pane.is_none());
                         } else {
+                            let body = ManagerWindow::body(workspace.layout.tree);
+                            let position = workspace
+                                .metrics
+                                .at(body.x as f32 + 3.5, body.y as f32 + 1.5);
                             for click_count in [1, 2] {
                                 workspace.mouse_down(
                                     &MouseDownEvent {
                                         button: MouseButton::Left,
-                                        position: workspace.metrics.at(4., 3.5),
+                                        position,
                                         click_count,
                                         ..Default::default()
                                     },
@@ -107,14 +107,25 @@ fn native_reopened_editor_restores_explorer_gap() -> anyhow::Result<()> {
                             }
                             ensure!(workspace.projects.active().hidden_pane.is_none());
                         }
+                        // Compare the rendered seam at full opacity, after each native transition.
+                        workspace
+                            .layout_motion
+                            .advance(workspace.scroll_epoch.elapsed().as_secs_f64() + 1.);
+                        workspace.repaint([ScrollInput::Advance; 3], window, cx);
                         let tree = workspace.layout.tree.pixels(workspace.metrics);
                         let editor = workspace.active_editor_area().pixels(workspace.metrics);
                         let scale = window.scale_factor();
+                        // The selection can change on double-click. Include both borders
+                        // and the entire gap, excluding the Explorer row background.
+                        let rows =
+                            ManagerWindow::body(workspace.layout.tree).pixels(workspace.metrics);
+                        let start = f32::from(rows.right());
+                        let end = f32::from(editor.left()) + 0.5 * workspace.metrics.cw;
+                        ensure!(start < f32::from(tree.right()) && start < end);
                         Ok((
-                            ((f32::from(tree.right()) - 2. * workspace.metrics.cw) * scale) as u32,
+                            (start * scale).ceil() as u32,
                             ((f32::from(tree.top()) + 2. * workspace.metrics.lh) * scale) as u32,
-                            ((f32::from(editor.left() - tree.right()) + 2.5 * workspace.metrics.cw)
-                                * scale) as u32,
+                            ((end - start) * scale) as u32,
                             ((f32::from(tree.size.height) - 3. * workspace.metrics.lh) * scale)
                                 as u32,
                         ))

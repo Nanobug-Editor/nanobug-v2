@@ -461,6 +461,7 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
         options(temp.path(), &profile)?,
         move |workspace| use_session(workspace, editor),
         async move |window, app| {
+            native_test::prepare_project_layout(window, app).await?;
             let namespace = owner.namespace();
             let scope = step(app, window, |workspace, _, _| {
                 Ok(ConfigScope::Project(

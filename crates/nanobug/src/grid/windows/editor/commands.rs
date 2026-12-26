@@ -20,6 +20,7 @@ impl EditorWindow {
     }
 
     /// Apply historical `bytes` to the active document as one ordinary editor operation.
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn restore_history_bytes(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         let mut result = Ok(());
         self.edit(|vim, _| {

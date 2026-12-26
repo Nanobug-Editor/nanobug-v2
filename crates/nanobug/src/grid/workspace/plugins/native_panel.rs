@@ -702,6 +702,7 @@ impl Workspace {
             )
         }).unwrap_or_default();
         self.native_plugin_effects(effects);
+        self.follow_history_scroll(window, cx);
         self.follow_native_cursor_scroll(scroll, cx);
         self.cursor
             .update(cx, |cursor, cx| cursor.activity(window, cx));

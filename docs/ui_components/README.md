@@ -1,0 +1,46 @@
+# 组件索引
+
+每个组件的标题链接到用法，源码链接到参数定义。表中给出典型接入方式和调用方需要处理的交互。[工作区](../使用指南.md#源码组织)协调焦点和原生输入，[动画](../光标与滚动动效.md)统一推进显示状态。
+
+## 窗口与导航
+
+| 用法 | 源码 | 接入示例 | 交互与调用方职责 |
+| --- | --- | --- | --- |
+| [网格窗口](grid_window.md) | [grid_window](../../crates/nanobug/src/ui/components/grid_window/mod.rs) | 传入外框与标题，按返回的内容区布局。 | 分屏后不要让滚轮命中相邻窗口。 |
+| [滚动视口](grid_view.md) | [grid_view](../../crates/nanobug/src/ui/components/grid_view/mod.rs) | 向视口提交目标偏移并在帧更新时取可见位置。 | 换向后保持原输入归属，在首尾停靠。 |
+| [标题组与标签](grid_tab_bar.md) | [grid_tab_bar](../../crates/nanobug/src/ui/components/grid_tab_bar/mod.rs) | 按标题实际字宽布局，保留独立的关闭热区。 | 切换、拖动和悬停使用相同的标签身份。 |
+| [列表](grid_list.md) | [grid_list](../../crates/nanobug/src/ui/components/grid_list/mod.rs) | 给出可见行和选中项，例如打开项目列表。 | 按键移动和鼠标定位都映射到业务项。 |
+| [树形结构](grid_tree.md) | [grid_tree](../../crates/nanobug/src/ui/components/grid_tree/mod.rs) | 把展开状态投影为带缩进的可见行。 | 分别处理展开图标和行选择，折叠后修正焦点。 |
+| [文件行](grid_file_row.md) | [grid_file_row](../../crates/nanobug/src/ui/components/grid_file_row/mod.rs) | 文件选择器与历史树共用路径、图标和状态颜色。 | 导航与打开由外层列表处理。 |
+
+## 输入与命令
+
+| 用法 | 源码 | 接入示例 | 交互与调用方职责 |
+| --- | --- | --- | --- |
+| [单行输入](grid_text_field.md) | [grid_text_field](../../crates/nanobug/src/ui/components/grid_text_field/mod.rs) | 让搜索框保存光标、选区和横向偏移。 | 取得文本焦点后启用输入法，退出时清理预编辑。 |
+| [按钮组](grid_button_row.md) | [grid_button_row](../../crates/nanobug/src/ui/components/grid_button_row/mod.rs) | 将本地化标签和动作配对，保留禁用状态。 | 点击区域与助记键触发同一动作。 |
+| [三态选择框](grid_checkbox.md) | [grid_checkbox](../../crates/nanobug/src/ui/components/grid_checkbox/mod.rs) | 把子项聚合为选中、未选或部分选中。 | 由调用方更新子项，再提交新状态。 |
+| [助记键](grid_shortcut.md) | [grid_shortcut](../../crates/nanobug/src/ui/components/grid_shortcut/mod.rs) | 从译文提取助记键并按显示宽度测量。 | 校验同一作用域的键位冲突。 |
+| [底部按键提示](grid_key_hints.md) | [grid_key_hints](../../crates/nanobug/src/ui/components/grid_key_hints/mod.rs) | 提供当前模式的操作名和按键。 | 仅用于展示，切换模式同步重建提示。 |
+| [键盘示意](grid_keyboard.md) | [grid_keyboard](../../crates/nanobug/src/ui/components/grid_keyboard/mod.rs) | 演示修饰键组合或检查键帽显示。 | 键帽示例不负责实际按键分派。 |
+
+## 浮层与反馈
+
+| 用法 | 源码 | 接入示例 | 交互与调用方职责 |
+| --- | --- | --- | --- |
+| [级联菜单](grid_menu.md) | [grid_menu](../../crates/nanobug/src/ui/components/grid_menu/mod.rs) | 用锚点和菜单项布局多级操作。 | 子菜单关闭后恢复父项，避免点击穿透。 |
+| [临时弹窗](grid_popup.md) | [grid_popup](../../crates/nanobug/src/ui/components/grid_popup/mod.rs) | 在所属窗口内展示临时内容。 | 打开与关闭由业务状态控制。 |
+| [锚定浮层](grid_popover.md) | [grid_popover](../../crates/nanobug/src/ui/components/grid_popover/mod.rs) | 以光标或控件为锚点，限制在可用区域。 | 移动锚点时更新命中区。 |
+| [模态对话框](grid_dialog.md) | [grid_dialog](../../crates/nanobug/src/ui/components/grid_dialog/mod.rs) | 保存原焦点，使用布局结果绘制内容。 | 关闭时立即恢复输入归属。 |
+| [操作确认](grid_confirm.md) | [grid_confirm](../../crates/nanobug/src/ui/components/grid_confirm/mod.rs) | 绑定保存、放弃和取消等显式动作。 | 键盘和鼠标均检查当前动作是否可用。 |
+| [短时通知](grid_toast.md) | [grid_toast](../../crates/nanobug/src/ui/components/grid_toast/mod.rs) | 通过工作区将消息发到目标窗口。 | 不占正文行，不改变焦点，超时自动消失。 |
+
+## 复合视图与发布
+
+| 用法 | 源码 | 接入示例 | 交互与调用方职责 |
+| --- | --- | --- | --- |
+| [差异与合并](comparison.md) | [comparison](../../crates/nanobug/src/ui/components/comparison/mod.rs) | 将带版本的源文档投影到双栏或三栏。 | 应用前校验目标版本。 |
+| [本地历史](file_history.md) | [file_history](../../crates/nanobug/src/grid/windows/file_history/) | 按操作列出历史，筛选并比较前后版本。 | 树内勾选与范围决定恢复清单，应用前核对文档、路径和磁盘。 |
+| [插件原生面板](native_panel.md) | [native_panel](../../crates/nanobug/src/grid/windows/native_panel/) | 声明窗格及资源，按版本发布。 | 命中依据实际绘制版本。 |
+| [文本投影](native_text_presentation.md) | [native_text_presentation](../../crates/nanobug/src/grid/windows/editor/native_presentation.rs) | 为原生文本窗指定行标记和行号槽。 | 保持文档、撤销和真实选区不变。 |
+| [界面更新协议](ui_update.md) | [ui_update](../../crates/nanobug/src/ui/update/) | 按已接受序号提交增量与资源。 | 区分逻辑接受和实际绘制。 |

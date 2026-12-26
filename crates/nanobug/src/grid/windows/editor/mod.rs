@@ -27,7 +27,7 @@ mod undo_file;
 mod view;
 mod viewport;
 mod wrap;
-pub(in crate::grid) use transactions::{EditReceipt, TextChange, TextTarget};
+pub(in crate::grid) use transactions::{EditReceipt, HistoryChange, TextChange, TextTarget};
 
 pub(in crate::grid) use buffer::{Buffer, TEXT_OVERSCAN};
 pub(in crate::grid) use command_window::CommandWindow;

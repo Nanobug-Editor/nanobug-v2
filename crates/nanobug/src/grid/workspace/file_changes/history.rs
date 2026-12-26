@@ -184,6 +184,10 @@ impl HistoryFeed {
         }
     }
 
+    pub(super) fn set_runtime_roots(&self, paths: &[PathBuf]) {
+        self.store.set_runtime_roots(paths);
+    }
+
     /// Read demand without waiting on storage, discarding results for closed project openings.
     pub(super) fn paths(
         &self,

@@ -1,11 +1,12 @@
 //! Coordinate page-sized writes and their inverses across UI and plugin-session owners.
 
-use super::Workspace;
+use super::{Workspace, history};
 use crate::grid::{
     windows::settings::{Action, Changes, Page, Settings},
     workspace::editor_close::CloseTarget,
 };
 use gpui::{Context, Window};
+use nanobug::file_history::{HistoryUsage, PolicyPreview};
 use nanobug::i18n;
 use std::collections::VecDeque;
 
@@ -14,6 +15,7 @@ struct Transaction {
     action: Action,
     locale: i18n::Locale,
     pending: VecDeque<(Page, Changes)>,
+    history: Option<PolicyPreview>,
     undo: Vec<(Page, Changes)>,
     failures: Vec<String>,
 }
@@ -40,8 +42,13 @@ impl Transaction {
                 if self.failures.is_empty() {
                     self.pending = self.undo.drain(..).rev().collect();
                 }
-                self.failures
-                    .push(format!("{} · {error:#}", page.path.join(" / ")));
+                // The history adapter already reported the failure through the workspace toast.
+                let notice = if page.id == history::PAGE {
+                    String::new()
+                } else {
+                    format!("{} · {error:#}", page.path.join(" / "))
+                };
+                self.failures.push(notice);
             }
         }
     }
@@ -65,11 +72,56 @@ impl Workspace {
         if self.settings_writing {
             return;
         }
+        if let Some((pending, preview)) = self.history_settings.pending.take() {
+            match action {
+                Action::DismissCleanup => {
+                    self.close_after_settings = false;
+                    form.show_cleanup(None);
+                    self.repaint_settings(window, cx);
+                }
+                Action::AcceptCleanup => {
+                    form.show_cleanup(None);
+                    self.submit_settings(pending, Some(preview), window, cx);
+                }
+                _ => {
+                    self.history_settings.pending = Some((pending, preview));
+                }
+            }
+            return;
+        }
+        if matches!(action, Action::AcceptCleanup | Action::DismissCleanup) {
+            return;
+        }
+        if let Some((_, changes)) = form
+            .plan(action)
+            .into_iter()
+            .find(|(p, _)| p.id == history::PAGE)
+        {
+            self.preview_history_settings(action, &changes, window, cx);
+            return;
+        }
+        self.submit_settings(action, None, window, cx);
+    }
+
+    pub(super) fn submit_settings(
+        &mut self,
+        action: Action,
+        history: Option<PolicyPreview>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = &self.settings else {
+            return;
+        };
         self.settings_writing = true;
+        let mut pending = form.plan(action);
+        // No compensatable write may follow irreversible collection.
+        pending.sort_by_key(|(page, _)| page.id == history::PAGE);
         let transaction = Transaction {
             action,
             locale: i18n::locale(),
-            pending: form.plan(action).into(),
+            history,
+            pending: pending.into(),
             undo: Vec::new(),
             failures: Vec::new(),
         };
@@ -84,7 +136,84 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         while let Some((page, changes)) = tx.pending.pop_front() {
-            let result = if page.id.starts_with("plugin.") {
+            let result = if page.id == history::PAGE {
+                if let Some(preview) = tx.history.take()
+                    && let Some(store) = self.file_history.store.clone()
+                {
+                    let generation = self.settings_generation;
+                    let write = cx.background_executor().spawn(async move {
+                        store.apply_policy(&preview).map(|report| {
+                            (
+                                HistoryUsage {
+                                    policy: preview.policy().clone(),
+                                    used_bytes: report.retained_bytes,
+                                },
+                                report.deferred_cleanup,
+                            )
+                        })
+                    });
+                    self.repaint_settings(window, cx);
+                    cx.spawn_in(window, async move |view, cx| {
+                        let result = write.await;
+                        let _ = cx.update(|window, cx| {
+                            view.update(cx, |ws, cx| {
+                                if generation != ws.settings_generation {
+                                    return;
+                                }
+                                let Some(form) = &mut ws.settings else {
+                                    return;
+                                };
+                                match result {
+                                    Ok((usage, deferred)) => {
+                                        form.replace_saved_page(history::page(&usage));
+                                        ws.history_settings.usage = Some(usage);
+                                        if let Some(reason) = deferred {
+                                            ws.show_notice(
+                                                crate::grid::render::MessageLevel::Warning,
+                                                format!(
+                                                    "{} · {reason}",
+                                                    i18n::text("file_history.settings_deferred")
+                                                ),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }
+                                    Err(error) => {
+                                        tx.record(
+                                            form,
+                                            page,
+                                            changes,
+                                            Err(anyhow::anyhow!(i18n::text(
+                                                "file_history.settings_stale"
+                                            ))),
+                                        );
+                                        ws.show_notice(
+                                            crate::grid::render::MessageLevel::Warning,
+                                            format!(
+                                                "{} · {error:#}",
+                                                i18n::text("file_history.settings_stale")
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }
+                                ws.continue_settings_write(tx, window, cx);
+                            })
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+                self.show_notice(
+                    crate::grid::render::MessageLevel::Warning,
+                    i18n::text("file_history.settings_stale").into(),
+                    window,
+                    cx,
+                );
+                Err(anyhow::anyhow!(i18n::text("file_history.settings_stale")))
+            } else if page.id.starts_with("plugin.") {
                 use super::plugins::WriteIntent;
                 let intent = if !tx.failures.is_empty() {
                     WriteIntent::Compensate
@@ -172,6 +301,9 @@ impl Workspace {
             pages.extend(core);
         }
         pages.extend(self.cursor_settings_pages());
+        if let Some(usage) = &self.history_settings.usage {
+            pages.push(history::page(usage));
+        }
         self.settings.as_mut().unwrap().relabel(pages);
     }
 }
@@ -194,43 +326,69 @@ mod tests {
         fs::write(&path, "[ui]\nzoom = 100\n")?;
         let prefs = path.clone();
         let options = Options::take(&mut vec!["--no-plugins".into()], temp.path())?;
-        native_test::run_async(temp.path().to_owned(), options, move |workspace| {
-            workspace.appearance_settings_path = Some(prefs);
-        }, async move |handle, app| {
-            let _keep = temp;
-            handle.update(app, |workspace, window, cx| -> Result<()> {
-                workspace.open_settings(window, cx);
-                let form = workspace.settings.as_ref().context("settings did not open")?;
-                let page = |key: &str| form.pages().find(|p| p.id == key).cloned().context("missing feather page");
-                let toast = page("core.appearance.toast_feather")?;
-                let motion = page("core.appearance.motion")?;
-                ensure!(page("core.appearance.popup_feather")?.fields.len() == 4);
-                ensure!(page("core.appearance.hint_feather")?.fields.len() == 4);
-                for reduced in [true, false] {
+        native_test::run_async(
+            temp.path().to_owned(),
+            options,
+            move |workspace| {
+                workspace.appearance_settings_path = Some(prefs);
+            },
+            async move |handle, app| {
+                let _keep = temp;
+                handle.update(app, |workspace, window, cx| -> Result<()> {
+                    workspace.open_settings(window, cx);
+                    let form = workspace
+                        .settings
+                        .as_ref()
+                        .context("settings did not open")?;
+                    let page = |key: &str| {
+                        form.pages()
+                            .find(|p| p.id == key)
+                            .cloned()
+                            .context("missing feather page")
+                    };
+                    let toast = page("core.appearance.toast_feather")?;
+                    let motion = page("core.appearance.motion")?;
+                    ensure!(page("core.appearance.popup_feather")?.fields.len() == 4);
+                    ensure!(page("core.appearance.hint_feather")?.fields.len() == 4);
+                    for reduced in [true, false] {
+                        workspace.write_core_settings(
+                            &motion,
+                            &[("reduce_motion".into(), json!(reduced))],
+                            window,
+                            cx,
+                        )?;
+                        ensure!(cx.reduce_motion() == reduced);
+                        ensure!(AppearanceSettings::load(&path)?.reduce_motion == reduced);
+                    }
+                    let original = workspace.appearance.feathers;
                     workspace.write_core_settings(
-                        &motion, &[("reduce_motion".into(), json!(reduced))], window, cx,
+                        &toast,
+                        &[
+                            ("toast_feather_top".into(), json!(false)),
+                            ("toast_feather_left".into(), json!(false)),
+                        ],
+                        window,
+                        cx,
                     )?;
-                    ensure!(cx.reduce_motion() == reduced);
-                    ensure!(AppearanceSettings::load(&path)?.reduce_motion == reduced);
-                }
-                let original = workspace.appearance.feathers;
-                workspace.write_core_settings(&toast, &[
-                    ("toast_feather_top".into(), json!(false)),
-                    ("toast_feather_left".into(), json!(false)),
-                ], window, cx)?;
-                let saved = AppearanceSettings::load(&path)?.feathers;
-                ensure!(saved == workspace.appearance.feathers);
-                ensure!(!saved.toast.top && !saved.toast.left);
-                ensure!(saved.popup == original.popup && saved.hint == original.hint);
-                workspace.write_core_settings(&toast, &[
-                    ("toast_feather_top".into(), json!(true)),
-                    ("toast_feather_left".into(), json!(true)),
-                ], window, cx)?;
-                ensure!(AppearanceSettings::load(&path)?.feathers == original);
-                ensure!(fs::read_to_string(&path)?.contains("zoom = 100"));
-                Ok(())
-            })?
-        })
+                    let saved = AppearanceSettings::load(&path)?.feathers;
+                    ensure!(saved == workspace.appearance.feathers);
+                    ensure!(!saved.toast.top && !saved.toast.left);
+                    ensure!(saved.popup == original.popup && saved.hint == original.hint);
+                    workspace.write_core_settings(
+                        &toast,
+                        &[
+                            ("toast_feather_top".into(), json!(true)),
+                            ("toast_feather_left".into(), json!(true)),
+                        ],
+                        window,
+                        cx,
+                    )?;
+                    ensure!(AppearanceSettings::load(&path)?.feathers == original);
+                    ensure!(fs::read_to_string(&path)?.contains("zoom = 100"));
+                    Ok(())
+                })?
+            },
+        )
     }
 
     /// If a later owner's file becomes unwritable, undo earlier pages and leave the dialog usable.
@@ -269,6 +427,7 @@ mod tests {
                     workspace.appearance_settings_path = Some(temp.path().to_owned());
                     let transaction = Transaction {
                         action: Action::Confirm,
+                        history: None,
                         locale: i18n::locale(),
                         pending: [
                             (indentation, vec![("shiftwidth".into(), json!(7))]),

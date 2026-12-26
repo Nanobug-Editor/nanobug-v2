@@ -3,22 +3,46 @@ use super::{HistoryEntry, HistoryWindow};
 use nanobug::{comparison_service, document::MAX_FILE_BYTES, file_history::HistoryStore};
 use std::{path::PathBuf, sync::Arc};
 
+impl Drop for HistoryWindow {
+    fn drop(&mut self) {
+        self.previews.focus(None);
+    }
+}
+
+/// Only this immutable data crosses the storage worker boundary.
+pub(in crate::grid) struct Snapshot {
+    pub path: PathBuf,
+    pub bytes: Arc<Vec<u8>>,
+    pub before: Option<Vec<u8>>,
+}
+
 impl HistoryWindow {
-    /// Revalidate even a cached revision's membership and current path after moves or pruning.
-    pub(in crate::grid) fn load_snapshot(
+    /// Return just the worker operation. It holds no reference to native UI or live buffers.
+    pub(in crate::grid) fn snapshot_reader(
         &self,
-        store: &HistoryStore,
         entry: &HistoryEntry,
-    ) -> anyhow::Result<(PathBuf, Arc<Vec<u8>>)> {
+    ) -> impl FnOnce(&HistoryStore) -> anyhow::Result<Snapshot> + Send + 'static {
         self.previews.focus(Some(entry));
-        if let Some(bytes) = self.previews.get(entry) {
-            return Ok((store.current_path(entry)?, bytes));
+        let cached = self.previews.get(entry);
+        let entry = entry.clone();
+        move |store| {
+            let limit = MAX_FILE_BYTES as u64;
+            anyhow::ensure!(
+                entry.size <= limit
+                    && !matches!(entry.before,
+                nanobug::file_history::Before::Content{size,..} if size>limit),
+                nanobug::i18n::text("document.file_too_large")
+            );
+            let source = store.read_comparison(&entry, cached.is_none())?;
+            let bytes = cached
+                .or_else(|| source.body.map(Arc::new))
+                .ok_or_else(|| anyhow::anyhow!("Missing history content"))?;
+            Ok(Snapshot {
+                path: source.path,
+                bytes,
+                before: source.before,
+            })
         }
-        let (path, bytes) = store.read_with_path(entry)?;
-        let bytes = Arc::new(bytes);
-        self.previews
-            .insert(entry.clone(), Arc::clone(&bytes), bytes.capacity());
-        Ok((path, bytes))
     }
 
     /// Warm only revisions of the same logical file; a rename can change paths across versions.
@@ -90,7 +114,7 @@ mod tests {
             );
         }
         let mut window = HistoryWindow::new(project, file.clone(), entries.clone(), Scope::File, 1);
-        let (path, bytes) = window.load_snapshot(&store, &entries[0])?;
+        let Snapshot { path, bytes, .. } = window.snapshot_reader(&entries[0])(&store)?;
         assert_eq!(path, file);
         window.show_comparison(Comparison::new(
             entries[0].clone(),
@@ -131,20 +155,18 @@ mod tests {
             HistorySource::FileOperation,
             None,
         )?;
-        let (path, reopened) = window.load_snapshot(&store, entry)?;
+        let Snapshot {
+            path,
+            bytes: reopened,
+            ..
+        } = window.snapshot_reader(entry)(&store)?;
         assert_eq!(path, moved);
         assert!(Arc::ptr_eq(&cached, &reopened));
         assert_eq!(reopened.as_slice(), b"a2\n");
         external.prune()?;
-        assert!(window.load_snapshot(&store, entry).is_err());
+        assert!(window.snapshot_reader(entry)(&store).is_err());
         window.set_entries(vec![]);
         assert!(window.previews.get(&entries[2]).is_none());
         Ok(())
-    }
-}
-
-impl Drop for HistoryWindow {
-    fn drop(&mut self) {
-        self.previews.focus(None);
     }
 }

@@ -399,7 +399,7 @@ impl Workspace {
             if matches!(action, Action::History) {
                 return;
             }
-            self.file_history.window = None;
+            self.file_history.close();
         }
         if self.settings.is_some()
             && (matches!(action, Action::Settings) || !self.leave_settings(window, cx))

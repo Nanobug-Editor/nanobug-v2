@@ -39,7 +39,7 @@ impl Settings {
             };
             let kind = match field.kind {
                 Kind::Toggle => NodeKind::Checkbox,
-                Kind::Notice => NodeKind::Label,
+                Kind::Notice | Kind::Info => NodeKind::Label,
                 _ => NodeKind::Editor,
             };
             // Provider IDs can be long. Length-prefix both components to retain an unambiguous,
@@ -59,7 +59,7 @@ impl Settings {
                                 .take(1024)
                                 .collect()
                         },
-                        enabled: !matches!(field.kind, Kind::Notice),
+                        enabled: !matches!(field.kind, Kind::Notice | Kind::Info),
                         selected: dirty[index],
                         checked: matches!(field.kind, Kind::Toggle).then_some(
                             if value.as_bool().unwrap_or(false) {

@@ -25,7 +25,59 @@ pub(in crate::grid) struct EditReceipt {
     documents: Vec<(u64, u64)>,
 }
 
+impl EditReceipt {
+    pub(in crate::grid) fn includes(&self, document: &Document) -> bool {
+        self.documents
+            .contains(&(document.opening, document.revision))
+    }
+
+    pub(in crate::grid) fn grouped(&self) -> bool {
+        self.documents.len() > 1
+    }
+}
+
+/// Exact-byte replacement for a loaded text document with an already captured backup.
+pub(in crate::grid) struct HistoryChange<'a> {
+    pub opening: u64,
+    pub revision: u64,
+    pub bytes: &'a [u8],
+}
+
 impl EditorWindow {
+    /// Resolve every participant and validate its text before modifying any of them.
+    pub(in crate::grid) fn apply_history_changes(
+        &mut self,
+        changes: &[HistoryChange<'_>],
+    ) -> anyhow::Result<EditReceipt> {
+        self.refresh_shared_documents();
+        let stale = nanobug::i18n::text("file_history.stale");
+        let mut indices = std::collections::HashSet::new();
+        let mut validated = Vec::new();
+        for change in changes {
+            let index = self
+                .buffer_version(change.opening, change.revision)
+                .ok_or_else(|| anyhow::anyhow!(stale))?;
+            let buffer = &self.buffers[index];
+            anyhow::ensure!(
+                indices.insert(index)
+                    && buffer.supports_shared_view()
+                    && buffer.vim.doc.can_restore_history(),
+                stale
+            );
+            Document::validate_history_bytes(change.bytes)?;
+            if buffer.vim.doc.file_bytes() != change.bytes {
+                validated.push((index, change.bytes));
+            }
+        }
+        let mut documents = Vec::new();
+        for (index, bytes) in validated {
+            let doc = &mut self.buffers[index].vim.doc;
+            doc.restore_history_bytes(bytes)?;
+            documents.push((doc.opening, doc.revision));
+        }
+        Ok(EditReceipt { documents })
+    }
+
     /// Check every `change` before applying any replacement or retaining a new document.
     /// Return the undo receipt and paths whose filesystem history needs invalidating.
     pub(in crate::grid) fn apply_text_changes(
@@ -57,6 +109,7 @@ impl EditorWindow {
         }
         let mut documents = Vec::with_capacity(changes.len());
         let mut paths = Vec::new();
+        let mut preimages = Vec::new();
         for (index, change) in targets.into_iter().zip(changes) {
             let index = match (index, change.target) {
                 (Some(index), _) => index,
@@ -64,10 +117,18 @@ impl EditorWindow {
                 _ => unreachable!("validated replacement target"),
             };
             let doc = &mut self.buffers[index].vim.doc;
+            if doc.path.is_some() {
+                preimages.push((index, doc.file_bytes()));
+            }
             nanobug::plugins::edits::apply(doc, &change.text);
             documents.push((doc.opening, doc.revision));
             paths.extend(doc.path.clone());
         }
+        Document::checkpoint_batch(
+            preimages
+                .into_iter()
+                .map(|(i, bytes)| (&self.buffers[i].vim.doc, bytes)),
+        );
         Ok((EditReceipt { documents }, paths))
     }
 
@@ -167,6 +228,59 @@ mod tests {
         assert_eq!(editor.buffers().len(), 1);
         assert_eq!(editor.active_index(), 0);
         assert_eq!(editor.vim().doc.text, "original");
+    }
+
+    #[test]
+    fn bulk_replacement_compares_against_the_unsaved_preimage() -> anyhow::Result<()> {
+        use nanobug::file_history::{HistorySource, HistoryStore};
+        use std::sync::Arc;
+        let tmp = tempfile::tempdir()?;
+        let file = tmp.path().join("first.rs");
+        let second = tmp.path().join("second.rs");
+        std::fs::write(&file, "old\r\n")?;
+        std::fs::write(&second, "two\n")?;
+        let root = tmp.path().join("store");
+        let store = Arc::new(HistoryStore::open(&root)?);
+        let mut first = Document::open(&file)?;
+        first.attach_history(store.clone(), tmp.path().to_owned());
+        first.replace(0..0, "new_fn()\n", true);
+        let mut other = Document::open(&second)?;
+        other.attach_history(store.clone(), tmp.path().to_owned());
+        let target = TextTarget::Open {
+            opening: first.opening,
+            revision: first.revision,
+        };
+        let mut editor = EditorWindow::new(first);
+        editor.apply_text_changes(vec![
+            TextChange {
+                target,
+                text: "new_fn()\nchanged\n".into(),
+            },
+            TextChange {
+                target: TextTarget::New(Box::new(other)),
+                text: "second\n".into(),
+            },
+        ])?;
+        editor.edit(|vim, _| {
+            vim.doc.replace(0..0, "later", true);
+            Action::None
+        });
+        let reopened = HistoryStore::open(&root)?;
+        let entries = reopened.list_scope(tmp.path(), None)?;
+        let changes: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.source == HistorySource::Checkpoint)
+            .collect();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].change_set, changes[1].change_set);
+        let item = changes
+            .iter()
+            .find(|e| e.path.ends_with("first.rs"))
+            .unwrap();
+        assert_eq!(reopened.read_before(item)?.unwrap(), b"new_fn()\r\nold\r\n");
+        assert_eq!(reopened.read(item)?, b"new_fn()\r\nchanged\r\n");
+        assert_eq!(std::fs::read(file)?, b"old\r\n");
+        Ok(())
     }
 
     /// The editor rejects group undo when another operation has changed an inactive participant.

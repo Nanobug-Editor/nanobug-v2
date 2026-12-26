@@ -34,10 +34,30 @@ fn builtin_comparisons_read_complete_existing_large_files() {
         let old_text = source(&old);
         let new_text = source(&new);
         let path = root.join(relative);
-        let entry = HistoryEntry { id:relative.into(), change_set:commit.into(), file_id:relative.into(),
-            scope:root.clone(), path:path.clone(), previous_path:None, kind:ChangeKind::Snapshot,
-            source:HistorySource::Baseline, label:None, timestamp_ms:0, size:old.len() as u64, object:String::new() };
-        let mut history = HistoryWindow::new(root.clone(), path.clone(), vec![entry.clone()], Scope::File, 1);
+        let entry = HistoryEntry {
+            id: relative.into(),
+            change_set: commit.into(),
+            external_start_ms: None,
+            superseded: false,
+            file_id: relative.into(),
+            scope: root.clone(),
+            path: path.clone(),
+            previous_path: None,
+            kind: ChangeKind::Snapshot,
+            source: HistorySource::Baseline,
+            label: None,
+            timestamp_ms: 0,
+            size: old.len() as u64,
+            object: String::new(),
+            before: Default::default(),
+        };
+        let mut history = HistoryWindow::new(
+            root.clone(),
+            path.clone(),
+            vec![entry.clone()],
+            Scope::File,
+            1,
+        );
         history.show_comparison(Comparison::new(entry, old, new, None, path, false, None));
         let mut ordinary = ConflictWindow::new(new_text.clone(), Some(old_text.clone()), None, relative.into());
         for (panel, group, current, previous) in [

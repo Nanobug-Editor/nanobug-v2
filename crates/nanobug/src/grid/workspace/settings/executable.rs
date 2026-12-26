@@ -130,7 +130,7 @@ impl Workspace {
                         match result {
                             Ok((path, version)) => settings.set_executable_draft(
                                 &field,
-                                nanobug::filesystem::display_path(&path).into_owned(),
+                                path.to_string_lossy().into_owned(),
                                 version,
                             ),
                             Err(error) => settings.set_error(format!("{error:#}")),

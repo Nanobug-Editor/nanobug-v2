@@ -306,8 +306,16 @@ impl Workspace {
                     .map(|target| target.path.clone())
                     .collect::<Vec<_>>();
                 paths.extend(resources);
+                let mut excluded = runtime_roots.clone();
+                if let Some(root) = plugin_state {
+                    let root = normalized_path(&root);
+                    if !excluded.iter().any(|dir| root.starts_with(dir)) {
+                        excluded.push(root);
+                    }
+                }
                 let mut approved_roots = Vec::new();
                 if let Some(history) = &history {
+                    history.set_runtime_roots(&excluded);
                     let (tracked, error, retry, approved) = history.paths(&scopes);
                     approved_roots = approved;
                     force |= !approved_roots.is_empty();
@@ -330,13 +338,6 @@ impl Workspace {
                     .flat_map(|owner| owner.patterns.clone())
                     .collect();
                 let plugin_interests = plugins::interests(&plugin_targets);
-                let mut excluded = runtime_roots.clone();
-                if let Some(root) = plugin_state {
-                    let root = normalized_path(&root);
-                    if !excluded.iter().any(|dir| root.starts_with(dir)) {
-                        excluded.push(root);
-                    }
-                }
                 let (next, mut batch) = executor
                     .spawn(async move {
                         monitor.set_runtime_roots(&excluded);

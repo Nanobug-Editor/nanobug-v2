@@ -4,13 +4,14 @@ use super::*;
 use gpui::{Context, Window};
 use nanobug::file_history::{ChangeInput, ChangeSetInput, HistorySource};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const IDLE: Duration = Duration::from_secs(15);
 const MAX_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_EDIT: Duration = Duration::from_secs(300);
 
 /// The sampling task serializes collection and publication. Each buffer owns its deadlines.
 #[derive(Default)]
@@ -25,6 +26,7 @@ struct Tracked {
     seen: Instant,
     edited: Instant,
     pending_since: Option<Instant>,
+    protected: Option<(Instant, u64)>,
 }
 
 /// One background publication and the revisions acknowledged only after it succeeds.
@@ -37,8 +39,8 @@ struct Batch {
 
 /// Successful draft acknowledgements are independent from external-observation warnings.
 struct Publication {
-    /// Revisions whose checkpoint groups were all committed successfully.
-    records: Vec<u64>,
+    /// Only successful publications advance that buffer's deadline.
+    records: Vec<(u64, HistorySource)>,
     /// Combined storage or observation errors, shown once through the passive notice channel.
     error: Option<String>,
 }
@@ -47,22 +49,19 @@ impl Batch {
     /// Publish draft checkpoints and maintain retention; disk observation has its own subscriber.
     fn publish(self, store: &HistoryStore, prune: bool) -> Publication {
         let mut errors = Vec::new();
-        let mut checkpoints_saved = true;
-        for group in self.groups {
-            if let Err(error) = store.commit(group) {
-                checkpoints_saved = false;
-                errors.push(format!("{error:#}"));
+        let mut records = Vec::new();
+        for (id, group) in self.records.into_iter().zip(self.groups) {
+            let source = group.source;
+            match store.commit(group) {
+                Ok(_) => records.push((id, source)),
+                Err(error) => errors.push(format!("{error:#}")),
             }
         }
         if prune && let Err(error) = store.prune() {
             errors.push(format!("{error:#}"));
         }
         Publication {
-            records: if checkpoints_saved {
-                self.records
-            } else {
-                Vec::new()
-            },
+            records,
             error: (!errors.is_empty()).then(|| errors.join("\n")),
         }
     }
@@ -138,8 +137,9 @@ impl Workspace {
             loop {
                 executor.timer(Duration::from_secs(1)).await;
                 let now = Instant::now();
-                let Ok(Ok(batch)) = cx.update(|_, cx| {
-                    view.update(cx, |workspace, _| {
+                let Ok(Ok(batch)) = cx.update(|window, cx| {
+                    view.update(cx, |workspace, cx| {
+                        workspace.refresh_history_list(store.local_generation(), window, cx);
                         schedule.collect(&workspace.projects, &store, now)
                     })
                 }) else {
@@ -177,10 +177,15 @@ impl Workspace {
 
 impl Schedule {
     /// Failed groups stay pending. No second sample runs during publication.
-    fn acknowledge(&mut self, records: Vec<u64>) {
-        for id in records {
+    fn acknowledge(&mut self, records: Vec<(u64, HistorySource)>) {
+        for (id, source) in records {
             if let Some(buffer) = self.buffers.get_mut(&id) {
-                buffer.pending_since = None;
+                if source == HistorySource::Protection {
+                    buffer.protected = Some((buffer.seen, buffer.revision));
+                } else {
+                    buffer.pending_since = None;
+                    buffer.protected = None;
+                }
             }
         }
     }
@@ -192,7 +197,7 @@ impl Schedule {
         store: &HistoryStore,
         now: Instant,
     ) -> Batch {
-        let mut groups = BTreeMap::<PathBuf, Vec<ChangeInput>>::new();
+        let mut groups = Vec::new();
         let mut records = Vec::new();
         for project in projects.ordered() {
             for (id, buffer) in project.session_buffer_entries() {
@@ -209,6 +214,7 @@ impl Schedule {
                     seen: now,
                     edited: now,
                     pending_since: document.modified().then_some(now),
+                    protected: None,
                 });
                 state.seen = now;
                 if state.revision != document.revision
@@ -217,6 +223,7 @@ impl Schedule {
                 {
                     if state.save_generation != saved || state.path != *path {
                         state.pending_since = None;
+                        state.protected = None;
                         state.save_generation = saved;
                         state.path.clone_from(path);
                     }
@@ -227,13 +234,22 @@ impl Schedule {
                         .then_some(state.pending_since.unwrap_or(now));
                 }
                 let Some(start) = state.pending_since else {
+                    state.protected = None;
                     continue;
                 };
-                if now.duration_since(state.edited) < IDLE
-                    && now.duration_since(start) < MAX_INTERVAL
+                let source = if now.duration_since(state.edited) >= IDLE
+                    || now.duration_since(start) >= MAX_EDIT
                 {
+                    HistorySource::Checkpoint
+                } else if now.duration_since(state.protected.map_or(start, |p| p.0)) >= MAX_INTERVAL
+                    && state
+                        .protected
+                        .is_none_or(|(_, revision)| revision != state.revision)
+                {
+                    HistorySource::Protection
+                } else {
                     continue;
-                }
+                };
                 if store.is_storage_path(path) {
                     state.pending_since = None;
                     continue;
@@ -243,31 +259,22 @@ impl Schedule {
                 } else {
                     path.parent().unwrap_or(&project.root).to_owned()
                 };
-                groups
-                    .entry(scope)
-                    .or_default()
-                    .push(ChangeInput::snapshot(path, document.file_bytes()));
+                groups.push(ChangeSetInput {
+                    scope,
+                    source,
+                    label: None,
+                    timestamp_ms: Some(
+                        SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64,
+                    ),
+                    changes: vec![ChangeInput::snapshot(path, document.file_bytes())],
+                });
                 records.push(id);
             }
         }
         self.buffers.retain(|_, state| state.seen == now);
-        let timestamp_ms = Some(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis()
-                .min(u128::from(u64::MAX)) as u64,
-        );
-        let groups = groups
-            .into_iter()
-            .map(|(scope, changes)| ChangeSetInput {
-                scope,
-                source: HistorySource::Checkpoint,
-                label: None,
-                timestamp_ms,
-                changes,
-            })
-            .collect();
         Batch { groups, records }
     }
 }
@@ -314,11 +321,78 @@ mod tests {
         assert_eq!(sample(70, Some("5")), 0);
         assert_eq!(sample(79, Some("6")), 0);
         assert_eq!(sample(80, Some("7")), 1);
-        assert_eq!(sample(95, None), 0);
+        assert_eq!(sample(94, None), 0);
+        assert_eq!(
+            sample(95, None),
+            1,
+            "idle must finalize the protected bytes"
+        );
+        assert_eq!(sample(96, None), 0);
         let entries = store.list_file(temp.path(), &path)?;
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].source, HistorySource::Checkpoint);
+        assert_ne!(entries[1].source, HistorySource::Checkpoint);
         assert_eq!(store.read(&entries[0])?, b"7");
-        assert_eq!(store.read(&entries[1])?, b"2");
+        assert_eq!(store.read(&entries[1])?, b"7");
+        assert_eq!(store.read_before(&entries[0])?.unwrap(), b"2");
+        assert_eq!(store.read(&entries[2])?, b"2");
+        Ok(())
+    }
+
+    #[test]
+    fn continuous_edits_finalize_after_five_minutes_and_retry_failed_samples() -> anyhow::Result<()>
+    {
+        use crate::grid::workspace::projects::WorkspaceTabs;
+        use nanobug::vim::Action;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("continuous.rs");
+        let root = dir.path().join("history");
+        std::fs::write(&path, "0")?;
+        let store = HistoryStore::open(&root)?;
+        let mut projects = WorkspaceTabs::new(Vec::new());
+        let tab = projects.add_file(&path)?;
+        projects.select(tab);
+        let start = Instant::now();
+        let mut schedule = Schedule::default();
+        let mut tick = |sec: u64, edit: bool| {
+            if edit {
+                projects.active_mut().editor.edit(|vim, _| {
+                    vim.doc
+                        .replace(0..vim.doc.text.len(), &format!("edit {sec}"), true);
+                    Action::None
+                });
+            }
+            let result = schedule
+                .collect(&projects, &store, start + Duration::from_secs(sec))
+                .publish(&store, false);
+            schedule.acknowledge(result.records);
+            result.error
+        };
+        for sec in (0..=290).step_by(10) {
+            assert!(tick(sec, true).is_none());
+        }
+        assert!(tick(299, true).is_none());
+        let list = store.list_file(dir.path(), &path)?;
+        assert_eq!(list.len(), 9);
+        assert!(list.iter().all(|e| e.source == HistorySource::Protection));
+        assert!(tick(300, true).is_none());
+        let last = &store.list_file(dir.path(), &path)?[0];
+        assert_eq!(last.source, HistorySource::Checkpoint);
+        assert_eq!(store.read(last)?, b"edit 300");
+        assert!(tick(301, true).is_none());
+        let exclusive = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(root.join("history.lock"))?;
+        assert!(tick(316, false).is_some());
+        drop(exclusive);
+        assert!(tick(317, false).is_none());
+        assert!(tick(360, false).is_none());
+        let reopened = HistoryStore::open(&root)?;
+        let list = reopened.list_file(dir.path(), &path)?;
+        assert_eq!(list.len(), 11);
+        assert_eq!(reopened.read(&list[0])?, b"edit 301");
+        assert_eq!(reopened.read_before(&list[0])?.unwrap(), b"edit 300");
         Ok(())
     }
 
@@ -466,7 +540,7 @@ mod tests {
                 .observe(&store, std::slice::from_ref(&scope))
                 .is_err()
         );
-        assert!(result.records.contains(&7));
+        assert!(result.records.contains(&(7, HistorySource::Checkpoint)));
         let entries = store.list_file(&scope, &draft)?;
         assert_eq!(entries[0].source, HistorySource::Checkpoint);
         assert_eq!(store.read(&entries[0])?, b"unsaved draft");

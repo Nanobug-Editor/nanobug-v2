@@ -56,6 +56,21 @@ impl State {
             .map(|(id, file)| (id.as_str(), file))
     }
 
+    /// Only observations carrying an explicit operation marker can extend a live batch.
+    /// Unrelated scope notifications and background draft samples do not end a batch.
+    pub(super) fn external_operation(&self, scope: &Path, now: u64) -> Option<(String, u64)> {
+        use super::HistorySource;
+        let last = self.entries.iter().rev().find(|entry| {
+            !matches!(
+                entry.source,
+                HistorySource::Protection | HistorySource::Checkpoint | HistorySource::Baseline
+            ) && same_path(&entry.scope, scope)
+        })?;
+        let start = last.external_start_ms?;
+        (now.checked_sub(last.timestamp_ms)? < 10_000 && now.checked_sub(start)? < 60_000)
+            .then(|| (last.change_set.clone(), start))
+    }
+
     /// Apply one committed `entry` to identities before retaining its visible metadata.
     pub(super) fn apply(&mut self, entry: HistoryEntry) {
         let identity = self
@@ -80,6 +95,13 @@ impl State {
         identity.path.clone_from(&entry.path);
         identity.deleted = entry.kind == ChangeKind::Deleted;
         identity.object.clone_from(&entry.object);
+        if entry.external_start_ms.is_some()
+            && let Some(previous) = self.entries.iter_mut().rev().find(|previous| {
+                previous.change_set == entry.change_set && previous.file_id == entry.file_id
+            })
+        {
+            previous.superseded = true;
+        }
         self.entries.push(entry);
     }
 }

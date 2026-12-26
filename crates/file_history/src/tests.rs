@@ -25,7 +25,9 @@ fn measure_history_browser(compact: bool) -> anyhow::Result<()> {
         label: None,
         timestamp_ms: None,
         changes: (0..200)
-            .map(|i| ChangeInput::snapshot(scope.join(format!("src/file{i}.rs")), b"saved".to_vec()))
+            .map(|i| {
+                ChangeInput::snapshot(scope.join(format!("src/file{i}.rs")), b"saved".to_vec())
+            })
             .collect(),
     })?;
     if compact {
@@ -33,7 +35,10 @@ fn measure_history_browser(compact: bool) -> anyhow::Result<()> {
         store.prune()?;
         eprintln!("compact={:?}", now.elapsed());
     }
+    drop(store);
+    let reopen_start = Instant::now();
     let store = HistoryStore::open(&root)?;
+    let reopen = reopen_start.elapsed();
     let path = scope.join("src/file0.rs");
     let start = Instant::now();
     let entries = store.list_file(&scope, &path)?;
@@ -45,17 +50,46 @@ fn measure_history_browser(compact: bool) -> anyhow::Result<()> {
     assert_eq!(bytes, b"saved");
     let compare = now.elapsed();
     let now = Instant::now();
-    assert_eq!(store.list_scope(&scope, Some(&scope.join("src")))?.len(), 200);
+    assert_eq!(
+        store.list_scope(&scope, Some(&scope.join("src")))?.len(),
+        200
+    );
     assert_eq!(store.list_scope(&scope, None)?.len(), 200);
     let scopes = now.elapsed();
     let now = Instant::now();
+    assert!(
+        store
+            .list_file(&scope, &path)?
+            .iter()
+            .any(|e| e.id == entry.id)
+    );
+    let repeat_list = now.elapsed();
+    let now = Instant::now();
+    let preview = store.read_comparison(entry, true)?;
+    assert_eq!(preview.body.as_deref(), Some(b"saved".as_slice()));
+    let repeat_compare = now.elapsed();
+    let now = Instant::now();
     let plan = store.prepare_restore(entry, b"current")?;
     assert_eq!(store.restore_bytes(&plan, b"current")?, b"saved");
-    store.capture(&scope, &path, b"current", HistorySource::BeforeRestore, None)?;
+    store.capture(
+        &scope,
+        &path,
+        b"current",
+        HistorySource::BeforeRestore,
+        None,
+    )?;
     let restore = now.elapsed();
-    let elapsed = start.elapsed();
-    eprintln!("compacted={compact} list={list:?} compare={compare:?} scopes={scopes:?} restore={restore:?} total={elapsed:?}");
-    assert!(elapsed < Duration::from_millis(250), "slow history browser: {elapsed:?}");
+    let elapsed = list + compare + scopes + restore;
+    eprintln!(
+        "compacted={compact} reopen={reopen:?} repeat-list={repeat_list:?} repeat-compare={repeat_compare:?}"
+    );
+    eprintln!(
+        "compacted={compact} list={list:?} compare={compare:?} scopes={scopes:?} restore={restore:?} total={elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "slow history browser: {elapsed:?}"
+    );
     Ok(())
 }
 
@@ -75,6 +109,35 @@ fn captures_exact_bytes_and_reopens() -> anyhow::Result<()> {
     let reopened = HistoryStore::open(&root)?;
     assert_eq!(reopened.list_file(&scope, &path)?, vec![entry.clone()]);
     assert_eq!(reopened.read(&entry)?, original);
+    Ok(())
+}
+
+/// Ordinary first observations need no extra fields in either v1 representation.
+#[test]
+fn baseline_omits_optional_history_metadata_in_journal_and_index() -> anyhow::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let scope = fixture.path().join("project");
+    let path = scope.join("main.rs");
+    let root = fixture.path().join("history");
+    let store = HistoryStore::open(&root)?;
+    let entry = store
+        .capture(&scope, &path, b"text", HistorySource::Baseline, None)?
+        .expect("first observation");
+    let event = root
+        .join("events")
+        .join(format!("{}.json", entry.change_set));
+    let journal: serde_json::Value = serde_json::from_slice(&std::fs::read(event)?)?;
+    store.prune()?;
+    let index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("index.json"))?)?;
+    for row in [&journal["entries"][0], &index["state"]["entries"][0]] {
+        assert_eq!(row["id"], entry.id);
+        for field in ["external_start_ms", "before", "superseded"] {
+            assert!(row.get(field).is_none(), "unnecessary field {field}");
+        }
+    }
+    let reopened = HistoryStore::open(&root)?;
+    assert_eq!(reopened.list_file(&scope, &path)?, vec![entry]);
     Ok(())
 }
 
@@ -170,6 +233,7 @@ fn retention_compacts_reopens_and_keeps_renamed_identity() -> anyhow::Result<()>
     let moved = scope.join("b.rs");
     let policy = RetentionPolicy {
         max_age_days: 0,
+        max_snapshot_hours: 24,
         max_entries_per_file: 2,
         max_bytes: 0,
     };
@@ -177,7 +241,9 @@ fn retention_compacts_reopens_and_keeps_renamed_identity() -> anyhow::Result<()>
     let old = store
         .capture(&scope, &path, b"first", HistorySource::Saved, None)?
         .unwrap();
-    store.capture(&scope, &path, b"second", HistorySource::Saved, None)?;
+    let saved = store
+        .capture(&scope, &path, b"second", HistorySource::Saved, None)?
+        .unwrap();
     let rename = store.record_move(
         &scope,
         &path,
@@ -188,13 +254,25 @@ fn retention_compacts_reopens_and_keeps_renamed_identity() -> anyhow::Result<()>
     )?;
     let report = store.prune()?;
     assert_eq!(report.removed_entries, 1);
-    assert_eq!(report.removed_objects, 1);
+    // The old row can expire, but the next save still needs its original bytes.
+    assert_eq!(report.removed_objects, 0);
     assert!(store.read(&old).is_err());
     assert!(store.read_with_path(&old).is_err());
-    assert_eq!(store.read_with_path(&rename)?, (moved.clone(), b"second".to_vec()));
+    assert_eq!(
+        store.read_with_path(&rename)?,
+        (moved.clone(), b"second".to_vec())
+    );
     drop(store);
     let store = HistoryStore::with_policy(&root, policy)?;
     assert_eq!(store.list_file(&scope, &path)?.len(), 2);
+    assert_eq!(
+        store.read_before(&saved)?.as_deref(),
+        Some(b"first".as_slice())
+    );
+    assert_eq!(
+        store.read_before(&rename)?.as_deref(),
+        Some(b"second".as_slice())
+    );
     let last = store
         .capture(&scope, &moved, b"third", HistorySource::Saved, None)?
         .unwrap();
@@ -283,6 +361,7 @@ fn age_and_capacity_limits_keep_publication_numbers_monotonic() -> anyhow::Resul
         &root,
         RetentionPolicy {
             max_age_days: 1,
+            max_snapshot_hours: 24,
             max_entries_per_file: 0,
             max_bytes: 0,
         },
@@ -303,6 +382,7 @@ fn age_and_capacity_limits_keep_publication_numbers_monotonic() -> anyhow::Resul
         &root,
         RetentionPolicy {
             max_age_days: 0,
+            max_snapshot_hours: 24,
             max_entries_per_file: 0,
             max_bytes: 1,
         },
@@ -412,6 +492,7 @@ fn deduplicated_content_survives_partial_pruning_and_storage_is_excluded() -> an
         &root,
         RetentionPolicy {
             max_age_days: 0,
+            max_snapshot_hours: 24,
             max_entries_per_file: 1,
             max_bytes: 0,
         },
@@ -455,5 +536,28 @@ fn deduplicated_content_survives_partial_pruning_and_storage_is_excluded() -> an
             )
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn explicit_preimages_are_not_deduplicated_against_an_older_result() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path();
+    let path = project.join("doc");
+    let store = HistoryStore::open(project.join("store"))?;
+    store.capture(project, &path, b"end", HistorySource::Saved, None)?;
+    // The file was changed by another tool between two saves, before its notification arrived.
+    let second = store.commit(ChangeSetInput {
+        scope: project.to_owned(),
+        source: HistorySource::Saved,
+        label: None,
+        timestamp_ms: None,
+        changes: vec![
+            ChangeInput::snapshot(&path, b"end")
+                .with_original(Original::Bytes(b"external".to_vec())),
+        ],
+    })?;
+    assert_eq!(second.len(), 1);
+    assert_eq!(store.read_before(&second[0])?.unwrap(), b"external");
     Ok(())
 }

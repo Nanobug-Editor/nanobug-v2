@@ -1,6 +1,6 @@
 //! Own local navigation and return only file or buffer work to the workspace.
 
-use super::{Comparison, Effect, HistoryWindow, Scope};
+use super::{Comparison, Effect, HistoryWindow, Loading, Scope};
 use nanobug::{file_history::HistoryEntry, i18n};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -22,14 +22,28 @@ pub(in crate::grid) enum Request {
     /// Return to the underlying workspace.
     Close,
     /// Load an immutable version and the current contents at its live path.
-    Compare { entry: HistoryEntry },
+    Compare {
+        entry: HistoryEntry,
+    },
     /// Select or expand a path in the project's actual file manager.
     Browse {
         path: PathBuf,
         activate: bool,
     },
     /// Revalidate and apply the prepared comparison replacement.
-    Restore,
+    Restore {
+        save: bool,
+        options: super::RestoreOptions,
+    },
+    Prepare {
+        entries: Vec<HistoryEntry>,
+        before: bool,
+    },
+    ApplyPlan {
+        skip: bool,
+        save: bool,
+    },
+    Recheck(super::RestoreOptions),
     /// Open the selected immutable snapshot as a read-only buffer.
     OpenSnapshot,
     /// Capture the current file contents with a checked user label.
@@ -47,7 +61,11 @@ pub(in crate::grid) enum Request {
 impl HistoryWindow {
     /// Browsing and comparison are docked views. Only a nested prompt or menu owns input.
     pub(in crate::grid) fn can_leave(&self) -> bool {
-        !self.confirming && self.label_prompt.is_none() && !self.menu && !self.panel.menu_open()
+        !self.confirming
+            && self.filter_draft.is_none()
+            && self.label_prompt.is_none()
+            && !self.menu
+            && !self.panel.menu_open()
     }
 
     /// Translate native `action` and `argument` into local navigation or a checked I/O request.
@@ -57,18 +75,19 @@ impl HistoryWindow {
         argument: &Value,
     ) -> anyhow::Result<Request> {
         match action {
+            key if key.starts_with("filter") => self.filter_action(key, argument)?,
             "browse" | "browse_open" => {
                 return Ok(self.browse_request(action, argument));
             }
             "preview_change" | "open_change" | "click_change" => {
                 return Ok(self.change_request(action, argument));
             }
-            "select" => self.select(argument),
-            "toggle_group" | "click_record" => {
-                self.select(argument);
-                self.toggle_group(action == "click_record");
+            "mark_change" => {
+                self.mark_change(argument);
+                return Ok(self.change_request("preview_change", argument));
             }
-            "compare" => {
+            "select" => self.select(argument),
+            "compare" if self.loading.is_none() => {
                 self.select(argument);
                 let entry = self
                     .selected_entry()
@@ -84,7 +103,12 @@ impl HistoryWindow {
                     self.rebuild(Some("changes"));
                 } else if self.label_prompt.take().is_some() {
                     self.cancel_prompt();
-                } else if self.comparison.is_some() || self.changes.is_some() {
+                } else if self.comparison.is_some()
+                    || self.changes.is_some()
+                    || matches!(self.loading, Some(Loading::Detail(_)))
+                {
+                    self.loading = None;
+                    self.previews.focus(None);
                     self.comparison = None;
                     self.changes = None;
                     self.cancel_prompt();
@@ -92,8 +116,78 @@ impl HistoryWindow {
                     return Ok(Request::Close);
                 }
             }
-            "restore" => self.begin_restore(argument)?,
-            "confirm" if self.confirming => return Ok(Request::Restore),
+            "change_scope" => {
+                if let Some(changes) = &self.changes
+                    && changes.switchable()
+                {
+                    self.menu = false;
+                    return Ok(self.change_scope(!changes.all));
+                }
+            }
+            "toggle_snapshots" => {
+                if matches!(self.loading, Some(Loading::Detail(_))) {
+                    self.loading = None;
+                }
+                if self.all_snapshots {
+                    self.selected = self.formal_selection.take();
+                } else {
+                    self.formal_selection = self.selected.clone();
+                }
+                self.all_snapshots = !self.all_snapshots;
+                self.changes = None;
+                self.comparison = None;
+                self.index_records();
+                self.cancel_prompt();
+            }
+            "toggle_compare" => {
+                if let Some(detail) = &mut self.comparison
+                    && detail.before.is_some()
+                    && !self.confirming
+                {
+                    detail.live = !detail.live;
+                    detail.selection = None;
+                    detail.replacement = None;
+                    self.rebuild(None);
+                }
+            }
+            "restore" | "restore_before" | "restore_all" | "restore_before_all" => {
+                if self.loading.is_some() {
+                    return Ok(Request::None);
+                }
+                self.options = Default::default();
+                let before = matches!(action, "restore_before" | "restore_before_all");
+                let whole = matches!(action, "restore_all" | "restore_before_all");
+                if whole || self.panel.focus() == "changes" || self.panel.focus() == "actions" {
+                    let entries = self.restore_members(whole);
+                    if !entries.is_empty() {
+                        return Ok(Request::Prepare { entries, before });
+                    }
+                }
+                self.begin_restore(before, argument)?;
+            }
+            "restore_paths" | "restore_remove" if self.confirming => {
+                if action == "restore_paths" {
+                    self.options.paths = !self.options.paths;
+                } else {
+                    self.options.remove = !self.options.remove;
+                }
+                if self.review.is_some() {
+                    return Ok(Request::Recheck(self.options));
+                }
+                self.rebuild(None);
+            }
+            "confirm" | "confirm_save" | "skip" | "skip_save" if self.review.is_some() => {
+                return Ok(Request::ApplyPlan {
+                    skip: action.starts_with("skip"),
+                    save: action.ends_with("_save"),
+                });
+            }
+            "confirm" | "confirm_save" if self.confirming => {
+                return Ok(Request::Restore {
+                    save: action == "confirm_save",
+                    options: self.options,
+                });
+            }
             "open" => return Ok(Request::OpenSnapshot),
             "menu" => {
                 self.menu = true;
@@ -175,8 +269,14 @@ impl HistoryWindow {
 
     /// Complete a checked comparison load and focus the current source.
     pub(in crate::grid) fn show_comparison(&mut self, comparison: Comparison) {
+        self.previews.insert(
+            comparison.entry.clone(),
+            std::sync::Arc::clone(&comparison.bytes),
+            comparison.bytes.capacity(),
+        );
         self.comparison = Some(comparison);
         self.confirming = false;
+        self.loading = None;
         self.rebuild(Some(if self.changes.is_some() {
             "changes"
         } else {
@@ -186,8 +286,9 @@ impl HistoryWindow {
 
     /// Retain the preview after a failed action and keep editable label errors in their input.
     pub(in crate::grid) fn action_failed(&mut self) {
+        self.review = None;
         self.confirming = false;
-        if self.label_prompt.is_none() {
+        if self.label_prompt.is_none() && self.filter_draft.is_none() {
             self.rebuild(
                 (self.changes.is_some() && self.comparison.is_none()).then_some("changes"),
             );
@@ -228,6 +329,30 @@ impl HistoryWindow {
 
     /// Consume direct single-line prompt controls before the text editor inserts a newline.
     pub(in crate::grid) fn prompt_key(&mut self, key: &gpui::Keystroke) -> bool {
+        if self.filter_draft.is_some() {
+            let action = match key.key.as_str() {
+                "escape" => "filter_cancel",
+                "enter" if self.panel.focus() != "filter-options" => "filter_apply",
+                "tab" => {
+                    let fields = ["filter-query", "filter-from", "filter-to", "filter-options"];
+                    let current = fields
+                        .iter()
+                        .position(|id| *id == self.panel.focus())
+                        .unwrap_or_default();
+                    let next = (current + if key.modifiers.shift { 3 } else { 1 }) % fields.len();
+                    self.rebuild(Some(fields[next]));
+                    self.focus_filter_field();
+                    return true;
+                }
+                _ => return false,
+            };
+            self.pending.push(Effect::Action {
+                pane: self.panel.focus().into(),
+                action: action.into(),
+                argument: Value::Null,
+            });
+            return true;
+        }
         if self.label_prompt.is_none() {
             return false;
         }
@@ -256,10 +381,28 @@ impl HistoryWindow {
     }
 
     /// Prepare an immutable replacement before the confirmation menu changes native focus.
-    fn begin_restore(&mut self, argument: &Value) -> anyhow::Result<()> {
+    fn begin_restore(&mut self, before: bool, argument: &Value) -> anyhow::Result<()> {
         if let Some(detail) = self.comparison.as_mut() {
+            let visual = self
+                .panel
+                .editor()
+                .is_some_and(|editor| editor.vim().selection().is_some());
+            let pane = argument.get("pane").and_then(Value::as_str);
             let lines = argument.get("lines").and_then(Value::as_array);
-            let selection = if argument.get("pane").and_then(Value::as_str) == Some("snapshot") {
+            detail.restore_before = before || (visual && !detail.live && pane == Some("current"));
+            if detail.restore_before {
+                anyhow::ensure!(
+                    detail.before.is_some(),
+                    i18n::text("file_history.no_before")
+                );
+            }
+            let selection = if visual {
+                anyhow::ensure!(
+                    argument["fold_placeholder"] != true
+                        && ((!detail.restore_before && pane == Some("snapshot"))
+                            || (detail.restore_before && !detail.live && pane == Some("current"))),
+                    i18n::text("file_history.selection_invalid")
+                );
                 lines.and_then(|lines| {
                     Some(
                         usize::try_from(lines.first()?.as_u64()?).ok()?
@@ -269,11 +412,10 @@ impl HistoryWindow {
             } else {
                 None
             };
-            detail.replacement = Some(if let Some(selection) = &selection {
-                detail.selected_bytes(selection.clone())?
-            } else {
-                (*detail.bytes).clone()
-            });
+            detail.replacement = selection
+                .clone()
+                .map(|range| detail.selected_bytes(range))
+                .transpose()?;
             detail.selection = selection;
             self.confirming = true;
             self.rebuild(None);
@@ -283,18 +425,17 @@ impl HistoryWindow {
 
     /// Dismiss transient controls and restore the existing list or comparison focus.
     fn cancel_prompt(&mut self) {
+        self.review = None;
         self.confirming = false;
         self.menu = false;
         self.label_prompt = None;
-        self.rebuild(Some(
-            if self.changes.is_some() && self.comparison.is_none() {
-                "changes"
-            } else if self.comparison.is_some() {
-                "current"
-            } else {
-                "history"
-            },
-        ));
+        self.rebuild(Some(if self.changes.is_some() {
+            "changes"
+        } else if self.comparison.is_some() {
+            "current"
+        } else {
+            "history"
+        }));
     }
 
     /// Publish a label input and enter its native insert mode without exposing editor state.

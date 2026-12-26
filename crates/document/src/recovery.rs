@@ -101,12 +101,15 @@ impl Document {
         content.encoded_file_bytes()
     }
 
-    /// Restore exact historical `bytes` into a named text buffer as one unsaved undo step.
-    /// The caller preserves a rollback checkpoint and verifies its preview's document version.
-    pub fn restore_history_bytes(&mut self, bytes: &[u8]) -> Result<()> {
-        self.refresh_shared();
-        self.content.require_text()?;
-        ensure!(self.path.is_some(), i18n::text("document.missing_filename"));
+    /// A named file with a known baseline can accept an undoable text recovery.
+    pub fn can_restore_history(&self) -> bool {
+        self.path.is_some()
+            && !self.is_file_surface()
+            && self.content.expected_disk_version().is_some()
+    }
+
+    /// Check a complete history target before applying a multi-document edit.
+    pub fn validate_history_bytes(bytes: &[u8]) -> Result<&str> {
         ensure!(
             bytes.len() <= super::MAX_FILE_BYTES,
             i18n::text("document.file_too_large")
@@ -114,6 +117,16 @@ impl Document {
         let text = std::str::from_utf8(bytes)
             .map_err(|_| anyhow::anyhow!(i18n::text("document.requires_utf8")))?;
         ensure!(!text.contains('\0'), i18n::text("document.binary_file"));
+        Ok(text)
+    }
+
+    /// Restore exact historical `bytes` into a named text buffer as one unsaved undo step.
+    /// The caller preserves a rollback checkpoint and verifies its preview's document version.
+    pub fn restore_history_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        self.refresh_shared();
+        self.content.require_text()?;
+        ensure!(self.path.is_some(), i18n::text("document.missing_filename"));
+        let text = Self::validate_history_bytes(bytes)?;
         let mut draft = self.recovery_draft();
         draft.bom = text.starts_with('\u{feff}');
         draft.crlf = text.contains("\r\n");

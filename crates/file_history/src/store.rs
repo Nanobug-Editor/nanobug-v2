@@ -1,18 +1,19 @@
 //! Cross-process storage and exact-byte revision retrieval.
 
-use nanobug_filesystem::display_path;
 use super::{
-    ChangeInput, ChangeKind, ChangeSetInput, HistoryEntry, HistorySource, RestorePlan,
+    Before, ChangeInput, ChangeKind, ChangeSetInput, HistoryEntry, HistorySource, RestorePlan,
     RetentionPolicy, objects,
     state::{State, absolute, in_directory, same_path},
 };
 use anyhow::{Context, Result, ensure};
+use nanobug_filesystem::display_path;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{BufWriter, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -69,40 +70,50 @@ mod observation_tests {
 pub struct HistoryStore {
     /// Canonical caller-selected root, independent of the current working directory.
     pub(super) root: PathBuf,
+    /// A process-local invalidation hint. Reads still take the normal cross-process lock.
+    generation: std::sync::Arc<AtomicU64>,
+    /// Cache each project's last valid background capture policy independently.
+    pub(super) filters: std::sync::Arc<super::observe::CaptureRules>,
     /// Cleanup policy applied by explicit maintenance and periodic compaction.
-    pub(super) policy: RetentionPolicy,
+    pub(super) policy_override: std::sync::Arc<std::sync::Mutex<Option<RetentionPolicy>>>,
     /// In-memory mirror of durable root aliases; publication precedes the UI handoff.
     scope_aliases: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<PathBuf, PathBuf>>>,
     pending_paths: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<PathBuf, PathBuf>>>,
 }
 
 impl HistoryStore {
+    /// Detect publications by this handle and its clones without polling the file system.
+    /// Explicit reads always see other processes too, independently of this hint.
+    pub fn local_generation(&self) -> u64 {
+        self.generation.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn notify_publication(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Open or create `root` with the standard retention policy.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        let path = root.as_ref().join("policy.json");
-        let policy = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .with_context(|| format!("Read local history policy {}", display_path(&path)))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                RetentionPolicy::default()
-            }
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("Open local history policy {}", display_path(&path)));
-            }
-        };
-        Self::with_policy(root, policy)
+        let store = Self::initialize(root.as_ref(), None)?;
+        store.current_policy()?;
+        Ok(store)
     }
 
     /// Open caller-owned `root` with explicit time, count and compressed-size limits.
     pub fn with_policy(root: impl AsRef<Path>, policy: RetentionPolicy) -> Result<Self> {
-        fs::create_dir_all(root.as_ref())?;
-        let root = root.as_ref().canonicalize()?;
+        Self::initialize(root.as_ref(), Some(policy))
+    }
+
+    fn initialize(root: &Path, policy: Option<RetentionPolicy>) -> Result<Self> {
+        fs::create_dir_all(root)?;
+        let root = root.canonicalize()?;
         fs::create_dir_all(root.join("events"))?;
         fs::create_dir_all(root.join("objects"))?;
         let store = Self {
             root,
-            policy,
+            policy_override: std::sync::Arc::new(std::sync::Mutex::new(policy)),
+            generation: Default::default(),
+            filters: Default::default(),
             scope_aliases: Default::default(),
             pending_paths: Default::default(),
         };
@@ -186,7 +197,7 @@ impl HistoryStore {
     /// Publish all of `input` under one operation ID after its content objects are durable.
     /// A rejected operation never exposes partial metadata, even when its objects were staged.
     pub fn commit(&self, input: ChangeSetInput) -> Result<Vec<HistoryEntry>> {
-        self.commit_when(input, |_| Ok(true))
+        self.commit_when(input, false, |_, _| Ok(true))
     }
 
     /// Keep old immutable revisions readable through a verified project's new root, across restarts.
@@ -199,6 +210,7 @@ impl HistoryStore {
         let target = state.resolve_scope(&to);
         if same_path(&source, &target) {
             self.scope_aliases.lock().unwrap().insert(to, source);
+            self.notify_publication();
             return Ok(());
         }
         ensure!(
@@ -338,7 +350,7 @@ impl HistoryStore {
         if check()? != expected {
             return Ok(Vec::new());
         }
-        self.commit_when(input, |state| {
+        self.commit_when(input, true, |state, _| {
             ensure!(
                 state.sequence == sequence,
                 "History changed while checking an external revision; retry observation"
@@ -347,10 +359,36 @@ impl HistoryStore {
         })
     }
 
+    /// Associate an exclusive recreation with its deleted lineage only after the disk write.
+    pub fn record_recreation(&self, entry: &HistoryEntry, path: &Path, bytes: &[u8]) -> Result<()> {
+        let input = ChangeSetInput {
+            scope: entry.scope.clone(),
+            source: HistorySource::FileOperation,
+            label: None,
+            timestamp_ms: None,
+            changes: vec![
+                ChangeInput::snapshot(path, bytes).with_original(super::Original::Absent),
+            ],
+        };
+        self.publish_operation(input, false, Some(entry), |_, _| Ok(true))?;
+        Ok(())
+    }
+
     fn commit_when(
         &self,
+        input: ChangeSetInput,
+        observation: bool,
+        current: impl FnOnce(&State, &Path) -> Result<bool>,
+    ) -> Result<Vec<HistoryEntry>> {
+        self.publish_operation(input, observation, None, current)
+    }
+
+    fn publish_operation(
+        &self,
         mut input: ChangeSetInput,
-        current: impl FnOnce(&State) -> Result<bool>,
+        observation: bool,
+        recreation: Option<&HistoryEntry>,
+        current: impl FnOnce(&State, &Path) -> Result<bool>,
     ) -> Result<Vec<HistoryEntry>> {
         let scope = absolute(&input.scope)?;
         let own_root = absolute(&self.root)?;
@@ -371,10 +409,6 @@ impl HistoryStore {
         }
         let _lock = self.lock()?;
         let mut state = self.load()?;
-        if !current(&state)? {
-            return Ok(Vec::new());
-        }
-        let scope = self.resolve_scope(&state, &scope);
         // Maintain older versions before this publication so the entries returned by a
         // successful operation cannot be immediately removed by its own compaction.
         if state
@@ -387,11 +421,29 @@ impl HistoryStore {
             }
             state = self.load()?;
         }
+        // Validate the retained generation that will actually receive this operation.
+        let scope = self.resolve_scope(&state, &scope);
+        if !current(&state, &scope)? {
+            return Ok(Vec::new());
+        }
         let sequence = state
             .sequence
             .checked_add(1)
             .context("History operation counter exhausted")?;
         let timestamp_ms = input.timestamp_ms.unwrap_or_else(now_ms);
+        let extend = observation
+            && input.source == HistorySource::ExternalChange
+            && input.label.is_none()
+            && input
+                .changes
+                .iter()
+                .all(|change| change.kind == ChangeKind::Snapshot);
+        let (change_set, start) = if extend {
+            state.external_operation(&scope, timestamp_ms)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| (format!("{sequence:020}"), timestamp_ms));
         let mut entries = Vec::new();
         for (ordinal, change) in input.changes.into_iter().enumerate() {
             let original = change.previous_path.as_deref().unwrap_or(&change.path);
@@ -402,7 +454,13 @@ impl HistoryStore {
                     .filter(|(_, file)| file.aliases.iter().any(|alias| same_path(alias, original)))
             });
             let object = objects::digest(&change.bytes);
+            let explicit_change = match &change.original {
+                super::Original::Bytes(previous) => previous != &change.bytes,
+                super::Original::Absent => true,
+                super::Original::Unobserved => false,
+            };
             if change.kind == ChangeKind::Snapshot
+                && !explicit_change
                 && !matches!(
                     input.source,
                     HistorySource::ManualLabel | HistorySource::BeforeRestore
@@ -419,8 +477,10 @@ impl HistoryStore {
                                     && (entry.source == input.source
                                         || matches!(
                                             input.source,
-                                            HistorySource::Checkpoint | HistorySource::Baseline
-                                        ))
+                                            HistorySource::Protection | HistorySource::Baseline
+                                        )
+                                        || (input.source == HistorySource::Checkpoint
+                                            && entry.source != HistorySource::Protection))
                             })
                 })
             {
@@ -434,12 +494,74 @@ impl HistoryStore {
                     "History move destination already has another identity"
                 );
             }
-            let file_id = current
-                .map(|(id, _)| id.to_owned())
-                .unwrap_or_else(|| format!("file-{sequence:020}-{ordinal:06}"));
+            let file_id = if let Some(entry) = recreation {
+                ensure!(
+                    state.entries.iter().any(|e| e.retains(entry)),
+                    "History revision is no longer retained"
+                );
+                let file = state
+                    .files
+                    .get(&entry.file_id)
+                    .context("History identity is missing")?;
+                ensure!(
+                    same_path(&file.scope, &scope)
+                        && (current.is_none() && file.deleted
+                            || current.is_some_and(|(id, _)| id == entry.file_id)),
+                    "History path already belongs to another file"
+                );
+                entry.file_id.clone()
+            } else {
+                current
+                    .map(|(id, _)| id.to_owned())
+                    .unwrap_or_else(|| format!("file-{sequence:020}-{ordinal:06}"))
+            };
+            let previous = state.entries.iter().rev().find(|entry| {
+                entry.file_id == file_id
+                    && (entry.source.is_disk() || !input.source.is_disk())
+                    && (input.source != HistorySource::Checkpoint
+                        || entry.source != HistorySource::Protection)
+            });
+            let initial =
+                extend
+                    .then(|| {
+                        state.entries.iter().rev().find(|entry| {
+                            entry.file_id == file_id && entry.change_set == change_set
+                        })
+                    })
+                    .flatten();
+            let before = if let Some(first) = initial {
+                first.before.clone()
+            } else {
+                match change.original {
+                    super::Original::Absent => Before::Absent,
+                    super::Original::Bytes(bytes) => Before::Content {
+                        object: objects::put(&self.root, &bytes)?,
+                        size: bytes.len() as u64,
+                    },
+                    super::Original::Unobserved => match change.kind {
+                        ChangeKind::Deleted => Before::Content {
+                            object: object.clone(),
+                            size: change.bytes.len() as u64,
+                        },
+                        ChangeKind::Snapshot
+                            if input.source == HistorySource::FileOperation
+                                && current.is_none() =>
+                        {
+                            Before::Absent
+                        }
+                        ChangeKind::Snapshot if input.source == HistorySource::Baseline => {
+                            Before::Unknown
+                        }
+                        _ => previous.map(Before::from_entry).unwrap_or_default(),
+                    },
+                }
+            };
             let entry = HistoryEntry {
+                before,
+                external_start_ms: extend.then_some(start),
+                superseded: false,
                 id: format!("{sequence:020}-{ordinal:06}"),
-                change_set: format!("{sequence:020}"),
+                change_set: change_set.clone(),
                 file_id,
                 scope: scope.clone(),
                 path: change.path,
@@ -466,6 +588,7 @@ impl HistoryStore {
                 &format!("{sequence:020}.json"),
                 &group,
             )?;
+            self.notify_publication();
         }
         Ok(entries)
     }
@@ -508,13 +631,126 @@ impl HistoryStore {
             .rev()
             .filter(|entry| {
                 same_path(&entry.scope, &scope)
-                    && directory.as_ref().is_none_or(|dir| {
-                        in_directory(&entry.path, dir)
-                            || entry
-                                .previous_path
-                                .as_ref()
-                                .is_some_and(|path| in_directory(path, dir))
-                    })
+                    && directory.as_ref().is_none_or(|dir| entry.touches(dir))
+            })
+            .collect())
+    }
+
+    /// Under one lock, revalidate every reviewed revision after maintenance and publish
+    /// one backup. A nonempty set lists stale entry IDs and means nothing was backed up.
+    pub fn backup_restore(
+        &self,
+        scope: &Path,
+        targets: &[super::RestoreBackup<'_>],
+    ) -> Result<HashSet<String>> {
+        let mut seen = HashSet::new();
+        let mut changes = Vec::new();
+        for target in targets {
+            ensure!(
+                seen.insert(&target.entry.file_id),
+                "Duplicate restore target"
+            );
+            if let Some(bytes) = target.current {
+                let path = &target.location.path;
+                changes.push(if target.location.deleted {
+                    ChangeInput::deleted(path, bytes)
+                } else {
+                    ChangeInput::snapshot(path, bytes)
+                });
+            }
+        }
+        let count = changes.len();
+        let input = ChangeSetInput {
+            scope: scope.to_owned(),
+            source: HistorySource::BeforeRestore,
+            label: None,
+            timestamp_ms: None,
+            changes,
+        };
+        let mut stale = HashSet::new();
+        let written = self.commit_when(input, false, |state, resolved| {
+            let locations = Self::locations(state, targets.iter().map(|t| t.entry));
+            for (target, location) in targets.iter().zip(locations) {
+                if !same_path(&target.entry.scope, resolved)
+                    || location.as_ref() != Some(target.location)
+                {
+                    stale.insert(target.entry.id.clone());
+                }
+            }
+            Ok(stale.is_empty())
+        })?;
+        ensure!(
+            !stale.is_empty() || written.len() == count,
+            "Incomplete history backup"
+        );
+        Ok(stale)
+    }
+
+    fn locations<'a>(
+        state: &State,
+        entries: impl IntoIterator<Item = &'a HistoryEntry>,
+    ) -> Vec<Option<super::RestoreLocation>> {
+        let retained: std::collections::HashMap<_, _> =
+            state.entries.iter().map(|e| (&e.id, e)).collect();
+        entries
+            .into_iter()
+            .map(|entry| {
+                let file = state.files.get(&entry.file_id)?;
+                if !retained.get(&entry.id)?.retains(entry)
+                    || !same_path(&file.scope, &entry.scope)
+                    || (file.deleted && state.current(&file.scope, &file.path).is_some())
+                {
+                    return None;
+                }
+                let changed_since_creation = entry.before == Before::Absent
+                    && state
+                        .entries
+                        .iter()
+                        .rev()
+                        .take_while(|e| e.id != entry.id)
+                        .any(|e| {
+                            e.file_id == entry.file_id
+                                && (e.object != entry.object || e.kind != ChangeKind::Snapshot)
+                        });
+                Some(super::RestoreLocation {
+                    path: file.path.clone(),
+                    deleted: file.deleted,
+                    changed_since_creation,
+                })
+            })
+            .collect()
+    }
+
+    /// Return individual failures so a user can explicitly skip unavailable members.
+    /// Bytes come from the retained record, never a neighbouring revision or an unverified id.
+    pub fn restore_sources(
+        &self,
+        entries: &[HistoryEntry],
+        before: bool,
+        limit: u64,
+    ) -> Result<Vec<Result<super::RestoreSource>>> {
+        let _guard = self.lock()?;
+        let state = self.load()?;
+        let locations = Self::locations(&state, entries);
+        Ok(entries
+            .iter()
+            .zip(locations)
+            .map(|(entry, location)| {
+                let location = location.context("History revision is no longer available")?;
+                let (object, size) = if before {
+                    match &entry.before {
+                        Before::Unknown => anyhow::bail!("Missing original version"),
+                        Before::Content { object, size } => (object, *size),
+                        Before::Absent => (&entry.object, entry.size),
+                    }
+                } else {
+                    (&entry.object, entry.size)
+                };
+                ensure!(size <= limit, "File too large to restore");
+                Ok(super::RestoreSource {
+                    location,
+                    bytes: objects::read(&self.root, object, size)?,
+                })
             })
             .collect())
     }
@@ -533,11 +769,26 @@ impl HistoryStore {
         Ok((path, bytes))
     }
 
+    /// Read both sides against the same index, including membership on a cache hit.
+    pub fn read_comparison(
+        &self,
+        entry: &HistoryEntry,
+        need_body: bool,
+    ) -> Result<super::PreviewSource> {
+        let _lock = self.lock()?;
+        let path = self.retained_path(entry)?;
+        let before = self.original_bytes(entry)?;
+        let body = need_body
+            .then(|| objects::read(&self.root, &entry.object, entry.size))
+            .transpose()?;
+        Ok(super::PreviewSource { path, before, body })
+    }
+
     /// The caller holds the store lock through any subsequent object read.
     fn retained_path(&self, entry: &HistoryEntry) -> Result<PathBuf> {
         let state = self.load()?;
         ensure!(
-            state.entries.iter().any(|retained| retained == entry),
+            state.entries.iter().any(|retained| retained.retains(entry)),
             "History revision is no longer retained"
         );
         let file = state
@@ -551,6 +802,22 @@ impl HistoryStore {
         Ok(file.path.clone())
     }
 
+    /// Read the operation's initial bytes. A known creation compares against an empty side.
+    /// Legacy entries without a reliable base must compare against the working copy instead.
+    pub fn read_before(&self, entry: &HistoryEntry) -> Result<Option<Vec<u8>>> {
+        let _lock = self.lock()?;
+        self.retained_path(entry)?;
+        self.original_bytes(entry)
+    }
+
+    fn original_bytes(&self, entry: &HistoryEntry) -> Result<Option<Vec<u8>>> {
+        match &entry.before {
+            Before::Unknown => Ok(None),
+            Before::Absent => Ok(Some(Vec::new())),
+            Before::Content { object, size } => objects::read(&self.root, object, *size).map(Some),
+        }
+    }
+
     /// Read and verify the original bytes belonging to a retained `entry`.
     pub fn read(&self, entry: &HistoryEntry) -> Result<Vec<u8>> {
         let _lock = self.lock()?;
@@ -558,7 +825,7 @@ impl HistoryStore {
             self.load()?
                 .entries
                 .iter()
-                .any(|retained| retained == entry),
+                .any(|retained| retained.retains(entry)),
             "History revision is no longer retained"
         );
         objects::read(&self.root, &entry.object, entry.size)
@@ -620,10 +887,21 @@ impl HistoryStore {
             );
             for entry in group.entries {
                 ensure!(
-                    entry.change_set == format!("{:020}", group.sequence),
+                    entry.change_set == format!("{:020}", group.sequence)
+                        || (entry.source == HistorySource::ExternalChange
+                            && entry.external_start_ms.is_some()
+                            && entry.kind == ChangeKind::Snapshot
+                            && entry.id.starts_with(&format!("{sequence:020}-"))
+                            && entry.change_set.len() == 20
+                            && entry
+                                .change_set
+                                .parse::<u64>()
+                                .is_ok_and(|first| first > 0 && first < sequence)),
                     "History operation identity mismatch"
                 );
-                objects::path(&self.root, &entry.object)?;
+                for object in entry.objects() {
+                    objects::path(&self.root, object)?;
+                }
                 state.apply(entry);
             }
             state.scope_aliases.extend(group.scope_aliases);

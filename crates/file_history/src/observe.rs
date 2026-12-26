@@ -1,10 +1,61 @@
 //! Observe disk changes to already tracked files without confusing unsaved checkpoints with saves.
 
-use super::{
-    ChangeInput, ChangeKind, ChangeSetInput, HistoryEntry, HistorySource, HistoryStore, objects,
-};
+use super::HistoryStore;
 use anyhow::Result;
-use std::{collections::BTreeMap, fs, io::Read, path::PathBuf};
+use nanobug_filesystem::{
+    MAX_TEXT_FILE_BYTES,
+    changes::{ChangeBatch, FileObservation},
+};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Mutex, RwLock},
+};
+
+/// Per-installation runtime exclusions never depend on a project's directory names.
+#[derive(Default)]
+pub(super) struct CaptureRules {
+    runtime: RwLock<Vec<PathBuf>>,
+    projects: Mutex<BTreeMap<PathBuf, nanobug_filesystem::changes::ProjectFileFilter>>,
+}
+
+impl HistoryStore {
+    /// The host supplies its actual data, plugins and custom state roots. Manual saves
+    /// deliberately bypass automatic capture filters, but never record the history store.
+    pub fn set_runtime_roots(&self, paths: &[PathBuf]) {
+        let mut roots = self.filters.runtime.write().unwrap();
+        if *roots != paths {
+            *roots = paths
+                .iter()
+                .map(|p| nanobug_filesystem::normalized_path(p))
+                .collect();
+        }
+    }
+
+    pub(super) fn filter_observations<T>(
+        &self,
+        scope: &Path,
+        files: &mut BTreeMap<PathBuf, T>,
+    ) -> Result<()> {
+        let root = nanobug_filesystem::normalized_path(scope);
+        let mut filters = self.filters.projects.lock().unwrap();
+        let filter = filters.entry(root.clone()).or_default();
+        if let Some(warning) = filter.refresh(&root) {
+            anyhow::bail!("{warning}");
+        }
+        let runtime = self.filters.runtime.read().unwrap().clone();
+        files.retain(|path, _| {
+            !self.is_storage_path(path)
+                && !runtime
+                    .iter()
+                    .any(|dir| super::state::in_directory(path, dir))
+                && path
+                    .strip_prefix(&root)
+                    .map_or(true, |relative| filter.allows(relative))
+        });
+        Ok(())
+    }
+}
 
 /// Periodic disk observation, scoped to files which already have recoverable history.
 /// It records states actually observed while running, not intermediate offline writes.
@@ -15,99 +66,14 @@ impl HistoryObserver {
     /// Preserve externally changed or deleted disk versions for each active project in `scopes`.
     /// Disk-only sources form the baseline; unsaved checkpoints never look like external edits.
     pub fn observe(&mut self, store: &HistoryStore, scopes: &[PathBuf]) -> Result<()> {
-        for scope in scopes {
-            let mut latest = BTreeMap::<PathBuf, HistoryEntry>::new();
-            let mut disk_versions = BTreeMap::new();
-            let mut seen = std::collections::HashSet::new();
-            // Entries arrive newest first. Resolve each identity once so old rename paths
-            // cannot be mistaken for a later deletion or recreation.
-            let entries = store.list_scope(scope, None)?;
-            for entry in &entries {
-                if !matches!(
-                    entry.source,
-                    HistorySource::Checkpoint
-                        | HistorySource::BeforeRestore
-                        | HistorySource::ManualLabel
-                ) {
-                    disk_versions.entry(entry.file_id.clone()).or_insert(entry);
-                }
-                if !seen.insert(entry.file_id.clone()) {
-                    continue;
-                }
-                latest
-                    .entry(entry.path.clone())
-                    .or_insert_with(|| entry.clone());
-            }
-            let mut changes = Vec::new();
-            let mut baselines = Vec::new();
-            for (path, current) in latest {
-                let durable = disk_versions.get(&current.file_id).copied();
-                match fs::symlink_metadata(&path) {
-                    Ok(metadata) => {
-                        if !metadata.is_file()
-                            || metadata.file_type().is_symlink()
-                            || metadata.len() > nanobug_filesystem::MAX_TEXT_FILE_BYTES as u64
-                        {
-                            continue;
-                        }
-                        #[cfg(windows)]
-                        {
-                            use std::os::windows::fs::MetadataExt;
-                            if metadata.file_attributes() & 0x400 != 0 {
-                                continue;
-                            }
-                        }
-                        let mut bytes = Vec::new();
-                        fs::File::open(&path)?
-                            .take(nanobug_filesystem::MAX_TEXT_FILE_BYTES as u64 + 1)
-                            .read_to_end(&mut bytes)?;
-                        let after = fs::metadata(&path)?;
-                        if bytes.len() > nanobug_filesystem::MAX_TEXT_FILE_BYTES
-                            || metadata.len() != after.len()
-                            || metadata.modified().ok() != after.modified().ok()
-                        {
-                            continue;
-                        }
-                        // The observed file may have become binary after its text history began.
-                        // Keep exact bytes so recovering the prior text remains possible.
-                        if durable.is_none() {
-                            // Retention may remove every prior disk anchor while retaining newer drafts.
-                            baselines.push(ChangeInput::snapshot(path, bytes));
-                        } else if durable.is_some_and(|entry| {
-                            entry.kind == ChangeKind::Deleted
-                                || objects::digest(&bytes) != entry.object
-                        }) {
-                            changes.push(ChangeInput::snapshot(path, bytes));
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        if let Some(durable) =
-                            durable.filter(|entry| entry.kind != ChangeKind::Deleted)
-                        {
-                            changes.push(ChangeInput::deleted(path, store.read(durable)?));
-                        }
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            if !baselines.is_empty() {
-                store.commit(ChangeSetInput {
-                    scope: scope.clone(),
-                    source: HistorySource::Baseline,
-                    label: None,
-                    timestamp_ms: None,
-                    changes: baselines,
-                })?;
-            }
-            if !changes.is_empty() {
-                store.commit(ChangeSetInput {
-                    scope: scope.clone(),
-                    source: HistorySource::ExternalChange,
-                    label: None,
-                    timestamp_ms: None,
-                    changes,
-                })?;
-            }
+        let observed_at = super::store::now_ms();
+        for path in self.subscribed_paths(store, scopes)? {
+            // Keep at most one full file in memory while reusing the notification checks.
+            let batch = ChangeBatch {
+                files: vec![FileObservation::read(path, MAX_TEXT_FILE_BYTES)],
+                ..Default::default()
+            };
+            self.apply_observations_at(store, scopes, &batch, observed_at)?;
         }
         Ok(())
     }
@@ -116,6 +82,67 @@ impl HistoryObserver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ChangeKind, HistorySource};
+    use std::fs;
+
+    #[test]
+    fn automatic_history_honors_project_watch_rules_but_keeps_manual_versions() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = HistoryStore::open(tmp.path().join("history"))?;
+        let mut batch = ChangeBatch::default();
+        let scopes = [tmp.path().join("one"), tmp.path().join("two")];
+        fs::create_dir_all(scopes[0].join(".nb"))?;
+        fs::write(
+            scopes[0].join(".nb/file-watch.toml"),
+            "[fileWatch]\nexclude = ['out/**']\ninclude = ['target/allowed.rs']\n",
+        )?;
+        for root in &scopes {
+            for name in [
+                "target/skip.rs",
+                "target/allowed.rs",
+                "sub/node_modules/a",
+                "__pycache__/a",
+                "target2/a",
+                "out/a",
+                "dist/data/a",
+                "src/a",
+            ] {
+                let path = root.join(name);
+                fs::create_dir_all(path.parent().unwrap())?;
+                fs::write(&path, "manual")?;
+                store.capture(root, &path, b"manual", HistorySource::Saved, None)?;
+                fs::write(&path, "automatic")?;
+                batch.files.push(FileObservation::read(path, 1024));
+            }
+        }
+        store.set_runtime_roots(&[scopes[0].join("dist/data")]);
+        let paths = HistoryObserver.subscribed_paths(&store, &scopes)?;
+        assert!(!paths.contains(&scopes[0].join("target/skip.rs")));
+        HistoryObserver.apply_observations(&store, &scopes, &batch)?;
+        for (index, root) in scopes.iter().enumerate() {
+            for (name, watched) in [
+                ("target/skip.rs", false),
+                ("sub/node_modules/a", false),
+                ("__pycache__/a", false),
+                ("target2/a", true),
+                ("src/a", true),
+                ("out/a", index == 1),
+                ("target/allowed.rs", index == 0),
+                ("dist/data/a", index == 1),
+            ] {
+                let file = root.join(name);
+                assert_eq!(paths.contains(&file), watched, "{index} {name}");
+                let versions = store.list_file(root, &file)?;
+                assert_eq!(
+                    versions.len(),
+                    if watched { 2 } else { 1 },
+                    "{index} {name}"
+                );
+                assert_eq!(store.read(versions.last().unwrap())?, b"manual");
+            }
+        }
+        Ok(())
+    }
 
     /// Expiring every disk anchor must not make a retained unsaved draft look like a disk write.
     #[test]
@@ -165,13 +192,24 @@ mod tests {
         let observed = store.list_file(&scope, &path)?;
         assert_eq!(observed[0].source, HistorySource::ExternalChange);
         assert_eq!(store.read(&observed[0])?, b"outside\r\n");
+        fs::write(&path, b"outside twice\r\n")?;
+        observer.observe(&store, std::slice::from_ref(&scope))?;
+        let next = &store.list_file(&scope, &path)?[0];
+        assert_eq!(next.change_set, observed[0].change_set);
+        assert_eq!(store.read_before(next)?.unwrap(), b"saved\r\n");
         fs::remove_file(&path)?;
         observer.observe(&store, std::slice::from_ref(&scope))?;
         observer.observe(&store, std::slice::from_ref(&scope))?;
         let deleted = store.list_file(&scope, &path)?;
-        assert_eq!(deleted.len(), 4);
+        assert_eq!(deleted.len(), 5);
         assert_eq!(deleted[0].kind, ChangeKind::Deleted);
-        assert_eq!(store.read(&deleted[0])?, b"outside\r\n");
+        assert_eq!(store.read(&deleted[0])?, b"outside twice\r\n");
+        fs::write(&path, b"recreated")?;
+        observer.observe(&store, std::slice::from_ref(&scope))?;
+        let recreated = &store.list_file(&scope, &path)?[0];
+        assert_ne!(recreated.file_id, next.file_id);
+        assert_ne!(recreated.change_set, next.change_set);
+        assert_eq!(recreated.before, crate::Before::Absent);
         Ok(())
     }
 

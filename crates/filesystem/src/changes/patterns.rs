@@ -17,6 +17,23 @@ use rules::{ProjectRules, Rules};
 #[cfg(test)]
 mod tests;
 
+/// Project watch policy for automatic consumers that already know their candidate paths.
+/// Explicit document reads, the explorer and dedicated plugin subscriptions stay independent.
+#[derive(Default)]
+pub struct ProjectFileFilter(ProjectRules);
+
+impl ProjectFileFilter {
+    /// Refresh once per background pass, retaining the last valid policy on a malformed edit.
+    pub fn refresh(&mut self, project: &Path) -> Option<String> {
+        self.0.refresh(project).1
+    }
+
+    /// Check a project-relative file including the built-in directory exclusions.
+    pub fn allows(&self, relative: &Path) -> bool {
+        self.0.rules.allows(relative, false, &[])
+    }
+}
+
 /// A bounded relative glob below an authorized base, independent from display filters.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PatternInterest {

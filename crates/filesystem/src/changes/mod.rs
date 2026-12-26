@@ -12,8 +12,9 @@ mod reader;
 mod scopes;
 mod snapshot;
 mod stats;
+pub use identity::FileIdentity;
 pub use moves::VerifiedMove;
-pub use patterns::{PatternInterest, PatternObservation};
+pub use patterns::{PatternInterest, PatternObservation, ProjectFileFilter};
 pub use scopes::{ScopeChange, ScopeChangeKind, ScopeInterest, ScopeObservation};
 
 pub use committed::{CommittedChange, record_changed, record_path_changes, record_write};

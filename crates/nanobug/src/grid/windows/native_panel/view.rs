@@ -548,10 +548,38 @@ impl NativePanel {
                                 let text = spacing.ellipsize(&text, slot.len());
                                 let column_style = if self.frame.dim_column_styles
                                     && row.dimmed_columns.contains(&index)
-                                    && !(row_selected && (selection_members.is_some_and(|members| members.ids.contains(&row.id))
-                                        || state.selected.as_ref() == Some(&row.id)))
-                                { LabelStyle::Dimmed } else { style };
-                                frame.styled_label(offset, slot, &text, TEXT, spacing, column_style);
+                                    && !(row_selected
+                                        && (selection_members
+                                            .is_some_and(|members| members.ids.contains(&row.id))
+                                            || state.selected.as_ref() == Some(&row.id)))
+                                {
+                                    LabelStyle::Dimmed
+                                } else {
+                                    style
+                                };
+                                if let Some(ink) = self
+                                    .column_ink
+                                    .get(&row.id)
+                                    .filter(|ink| ink.column == index)
+                                {
+                                    frame.status_label(
+                                        offset,
+                                        slot,
+                                        &text,
+                                        spacing,
+                                        column_style,
+                                        &ink.spans,
+                                    );
+                                } else {
+                                    frame.styled_label(
+                                        offset,
+                                        slot,
+                                        &text,
+                                        TEXT,
+                                        spacing,
+                                        column_style,
+                                    );
+                                }
                             }
                         }
                     }

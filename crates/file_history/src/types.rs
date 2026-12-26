@@ -13,6 +13,8 @@ pub enum HistorySource {
     Saved,
     /// A periodic checkpoint of unsaved editor text.
     Checkpoint,
+    /// A short-lived intermediate revision, never an editing boundary or a disk update.
+    Protection,
     /// Current text protected before applying an older version.
     BeforeRestore,
     /// A version observed after a change made outside the editor.
@@ -21,6 +23,16 @@ pub enum HistorySource {
     FileOperation,
     /// A user-labelled point that must not be coalesced with its neighbour.
     ManualLabel,
+}
+
+impl HistorySource {
+    /// These events describe disk contents rather than independent unsaved buffers.
+    pub fn is_disk(self) -> bool {
+        matches!(
+            self,
+            Self::Baseline | Self::Saved | Self::ExternalChange | Self::FileOperation
+        )
+    }
 }
 
 /// The effect of one recorded change on a file's identity and location.
@@ -35,25 +47,57 @@ pub enum ChangeKind {
     Deleted,
 }
 
+/// Ten binary gigabytes of compressed, deduplicated content.
+pub const MAX_HISTORY_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+
 /// Limits applied to retained metadata and compressed content objects.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct RetentionPolicy {
     /// Maximum elapsed age in days; zero disables age-based expiry.
     pub max_age_days: u64,
-    /// Maximum number of versions per logical file; zero disables this limit.
+    /// Lifetime of intermediate content, independently of formal version count.
+    pub max_snapshot_hours: u64,
+    /// Soft maximum number of formal operations per logical file. Zero preserves old unlimited settings.
     pub max_entries_per_file: usize,
-    /// Maximum total compressed object bytes; zero disables this limit.
+    /// Maximum total compressed object bytes. Legacy zero values use the hard limit.
     pub max_bytes: u64,
 }
 
 impl Default for RetentionPolicy {
-    /// Keep thirty days, two hundred versions per file and one GiB of objects.
+    /// Keep thirty days of formal history, one day of protection, and up to ten GiB.
     fn default() -> Self {
         Self {
             max_age_days: 30,
+            max_snapshot_hours: 24,
             max_entries_per_file: 200,
-            max_bytes: 1024 * 1024 * 1024,
+            max_bytes: MAX_HISTORY_BYTES,
+        }
+    }
+}
+
+/// A known empty file still owns an object. Absence and unknown legacy state are distinct.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Before {
+    /// No trusted preimage was recorded, as with old logs and first observations.
+    #[default]
+    Unknown,
+    /// The operation created the path.
+    Absent,
+    /// Original bytes deduplicated with other content in this store.
+    Content { object: String, size: u64 },
+}
+
+impl Before {
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+
+    pub(super) fn from_entry(entry: &HistoryEntry) -> Self {
+        Self::Content {
+            object: entry.object.clone(),
+            size: entry.size,
         }
     }
 }
@@ -65,6 +109,12 @@ pub struct HistoryEntry {
     pub id: String,
     /// Shared operation identifier for a multi-file change.
     pub change_set: String,
+    /// Only verified external notifications carry this marker. Legacy events never coalesce.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_start_ms: Option<u64>,
+    /// A later observation in the same operation superseded these bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub superseded: bool,
     /// Stable logical identity, retained through recorded moves and deletion.
     pub file_id: String,
     /// Absolute project or standalone-file scope supplied by the caller.
@@ -85,6 +135,87 @@ pub struct HistoryEntry {
     pub size: u64,
     /// SHA-256 of the exact stored bytes, including encoding markers and line endings.
     pub object: String,
+    /// Per-file state at the start of the operation, independent from the preceding row.
+    #[serde(default, skip_serializing_if = "Before::is_unknown")]
+    pub before: Before,
+}
+
+impl HistoryEntry {
+    /// A move remains discoverable from both the source and the destination subtree.
+    pub fn touches(&self, directory: &std::path::Path) -> bool {
+        super::state::in_directory(&self.path, directory)
+            || self
+                .previous_path
+                .as_deref()
+                .is_some_and(|old| super::state::in_directory(old, directory))
+    }
+
+    /// Short-lived protection records can be inspected independently of formal operations.
+    pub fn is_intermediate(&self) -> bool {
+        self.source == HistorySource::Protection || self.superseded
+    }
+
+    /// Supersession changes presentation, never the immutable revision behind a handle.
+    pub(super) fn retains(&self, requested: &Self) -> bool {
+        if self.id != requested.id {
+            return false;
+        }
+        if self.superseded == requested.superseded {
+            return self == requested;
+        }
+        let mut original = self.clone();
+        original.superseded = requested.superseded;
+        original == *requested
+    }
+
+    /// Referenced objects, counting each distinct object once per entry.
+    pub(super) fn objects(&self) -> impl Iterator<Item = &String> {
+        let prior = match &self.before {
+            Before::Content { object, .. } if object != &self.object => Some(object),
+            _ => None,
+        };
+        std::iter::once(&self.object).chain(prior)
+    }
+}
+
+/// Direct knowledge of the target before a write. Overrides reconstructed disk history.
+#[derive(Clone, Debug, Default)]
+pub enum Original {
+    #[default]
+    Unobserved,
+    Absent,
+    Bytes(Vec<u8>),
+}
+
+/// Last known path and presence of a retained file identity at restore time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoreLocation {
+    pub path: PathBuf,
+    pub deleted: bool,
+    /// An explicit creation may be removed only if no later retained change superseded it.
+    pub changed_since_creation: bool,
+}
+
+/// The live path and both historical sides belong to one retained revision.
+/// A caller with the immutable body already cached can omit its second decompression.
+pub struct PreviewSource {
+    pub path: PathBuf,
+    pub before: Option<Vec<u8>>,
+    pub body: Option<Vec<u8>>,
+}
+
+/// The revision and location the user reviewed, and any existing content to protect.
+pub struct RestoreBackup<'a> {
+    pub entry: &'a HistoryEntry,
+    pub location: &'a RestoreLocation,
+    /// None only when both the file and its buffer are absent.
+    pub current: Option<&'a [u8]>,
+}
+
+/// Verified bytes and their live identity from one metadata generation.
+pub struct RestoreSource {
+    pub location: RestoreLocation,
+    pub bytes: Vec<u8>,
 }
 
 /// A file event prepared before publishing one atomic operation record.
@@ -98,9 +229,17 @@ pub struct ChangeInput {
     pub kind: ChangeKind,
     /// Exact bytes to preserve; deletion keeps the contents before removal.
     pub bytes: Vec<u8>,
+    /// Optional exact preimage supplied by the operation owner.
+    pub original: Original,
 }
 
 impl ChangeInput {
+    /// Attach the exact state observed before this operation.
+    pub fn with_original(mut self, original: Original) -> Self {
+        self.original = original;
+        self
+    }
+
     /// Capture `bytes` at `path` without changing its recorded location.
     pub fn snapshot(path: impl Into<PathBuf>, bytes: impl Into<Vec<u8>>) -> Self {
         Self {
@@ -108,6 +247,7 @@ impl ChangeInput {
             previous_path: None,
             kind: ChangeKind::Snapshot,
             bytes: bytes.into(),
+            original: Original::Unobserved,
         }
     }
 
@@ -122,6 +262,7 @@ impl ChangeInput {
             previous_path: Some(from.into()),
             kind: ChangeKind::Moved,
             bytes: bytes.into(),
+            original: Original::Unobserved,
         }
     }
 
@@ -132,6 +273,7 @@ impl ChangeInput {
             previous_path: None,
             kind: ChangeKind::Deleted,
             bytes: before_bytes.into(),
+            original: Original::Unobserved,
         }
     }
 }
@@ -165,8 +307,12 @@ pub struct RestorePlan {
 pub struct PruneReport {
     /// Number of revisions removed by the configured limits.
     pub removed_entries: usize,
+    /// Number of visible operations and individually retained protection snapshots removed.
+    pub removed_records: usize,
     /// Number of unreferenced compressed objects removed.
     pub removed_objects: usize,
     /// Compressed bytes still referenced after cleanup.
     pub retained_bytes: u64,
+    /// The policy and index are committed. A later maintenance pass can reclaim leftover files.
+    pub deferred_cleanup: Option<String>,
 }

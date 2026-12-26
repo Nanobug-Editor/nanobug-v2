@@ -1419,6 +1419,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if event.keystroke.key == "u"
+            && !event.keystroke.modifiers.shift
+            && !event.keystroke.modifiers.modified()
+            && self.undo_history_group(window, cx)
+        {
+            return true;
+        }
         let doc = &self.projects.active().editor.vim().doc;
         let (revision, caret) = (doc.revision, doc.cursor);
         let area = self.active_editor_area();

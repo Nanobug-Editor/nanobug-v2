@@ -2,6 +2,8 @@
 
 mod core;
 mod cursor;
+mod history;
+pub(super) use history::HistorySettings;
 mod executable;
 #[cfg(all(test, windows))]
 mod executable_native_tests;
@@ -76,6 +78,7 @@ impl Workspace {
         settings.restore_tree_width(self.settings_tree_width);
         settings.set_error(errors.join(" · "));
         self.settings = Some(settings);
+        self.begin_history_settings(window, cx);
         self.begin_plugin_catalog(window, cx);
         self.sync(window, cx);
     }

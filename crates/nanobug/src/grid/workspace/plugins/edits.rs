@@ -556,7 +556,7 @@ impl Workspace {
     fn publish_plugin_edits(
         &mut self,
         plan: Plan,
-        files: BTreeMap<PathBuf, Document>,
+        mut files: BTreeMap<PathBuf, Document>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -588,6 +588,12 @@ impl Workspace {
                 .iter_mut()
                 .find(|project| project.plugin_scope == scope && project.root == plan.root)
                 .ok_or_else(|| anyhow::anyhow!("Project was closed"))?;
+            if let Some(store) = &self.file_history.store {
+                let scope = project.manager.as_ref().map(|_| project.root.clone());
+                for document in files.values_mut() {
+                    let _ = document.attach_history_deferred(store.clone(), scope.clone());
+                }
+            }
             let editor = project
                 .editor_by_id_mut(plan.pane)
                 .ok_or_else(|| anyhow::anyhow!("Editor pane was closed"))?;

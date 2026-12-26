@@ -25,10 +25,7 @@ fn entries(
     let mut result = BTreeMap::new();
     let mut disks = BTreeMap::new();
     for entry in &entries {
-        if !matches!(
-            entry.source,
-            HistorySource::Checkpoint | HistorySource::BeforeRestore | HistorySource::ManualLabel
-        ) {
+        if entry.source.is_disk() {
             disks.entry(&entry.file_id).or_insert(entry);
         }
     }
@@ -41,6 +38,7 @@ fn entries(
             .entry(normalized_path(&current.path))
             .or_insert((current.clone(), disk));
     }
+    store.filter_observations(scope, &mut result)?;
     Ok(result)
 }
 
@@ -112,9 +110,18 @@ impl HistoryObserver {
         scopes: &[PathBuf],
         batch: &ChangeBatch,
     ) -> Result<Vec<nanobug_filesystem::changes::VerifiedMove>> {
+        self.apply_observations_at(store, scopes, batch, super::store::now_ms())
+    }
+
+    /// Capture time is common to one notification, independent of validation and disk latency.
+    pub fn apply_observations_at(
+        &self,
+        store: &HistoryStore,
+        scopes: &[PathBuf],
+        batch: &ChangeBatch,
+        observed_at: u64,
+    ) -> Result<Vec<nanobug_filesystem::changes::VerifiedMove>> {
         let mut errors = Vec::new();
-        // Measure adjacency from the observation, independent of per-file validation and I/O.
-        let observed_at = super::store::now_ms();
         self.stage_moves(store, scopes, batch);
         let moves = self.resolved_moves(store, &batch.moves);
         for scope in scopes {
@@ -207,10 +214,15 @@ impl HistoryObserver {
                         } else {
                             HistorySource::ExternalChange
                         };
-                        (
-                            ChangeInput::snapshot(&current.path, bytes.as_ref().clone()),
-                            source,
-                        )
+                        let mut input =
+                            ChangeInput::snapshot(&current.path, bytes.as_ref().clone());
+                        if disk
+                            .as_ref()
+                            .is_some_and(|old| old.kind == ChangeKind::Deleted)
+                        {
+                            input = input.with_original(super::Original::Absent);
+                        }
+                        (input, source)
                     };
                     store.commit_observation(
                         ChangeSetInput {
@@ -392,6 +404,64 @@ mod tests {
     }
 
     #[test]
+    fn external_operation_survives_reopen_and_respects_both_time_limits() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let scope = tmp.path();
+        let root = scope.join("history");
+        let a = scope.join("a");
+        let b = scope.join("b");
+        let store = HistoryStore::open(&root)?;
+        for path in [&a, &b] {
+            store.capture(scope, path, b"original", HistorySource::Baseline, None)?;
+        }
+        let start = super::super::store::now_ms();
+        let write = |path: &PathBuf, ms: u64| -> Result<HistoryEntry> {
+            std::fs::write(path, ms.to_string())?;
+            let store = HistoryStore::open(&root)?;
+            let mut batch = ChangeBatch::default();
+            batch
+                .files
+                .push(FileObservation::read(normalized_path(path), 1024));
+            HistoryObserver.apply_observations_at(&store, &[scope.into()], &batch, start + ms)?;
+            Ok(HistoryStore::open(&root)?.list_file(scope, path)?.remove(0))
+        };
+        let first = write(&a, 0)?;
+        let other = write(&b, 9_999)?;
+        assert_eq!(first.change_set, other.change_set);
+        for ms in [19_998, 29_997, 39_996, 49_995, 59_994, 59_999] {
+            let last = write(&a, ms)?;
+            assert_eq!(last.change_set, first.change_set);
+            assert_eq!(store.read_before(&last)?.unwrap(), b"original");
+        }
+        let rows = store.list_scope(scope, None)?;
+        assert_eq!(rows.iter().filter(|e| e.is_intermediate()).count(), 6);
+        assert_eq!(
+            store.read(&first)?,
+            b"0",
+            "a durable handle is still readable"
+        );
+        let next = write(&a, 60_000)?;
+        assert_ne!(next.change_set, first.change_set);
+        assert_eq!(store.read_before(&next)?.unwrap(), b"59999");
+        let new = write(&b, 70_000)?;
+        assert_ne!(next.change_set, new.change_set);
+        store.capture(scope, &a, b"save", HistorySource::Saved, None)?;
+        let saved = write(&b, 70_001)?;
+        assert_ne!(saved.change_set, new.change_set);
+        store.capture(
+            scope,
+            &a,
+            b"label",
+            HistorySource::ManualLabel,
+            Some("named"),
+        )?;
+        assert_ne!(write(&b, 70_002)?.change_set, saved.change_set);
+        store.prune()?;
+        assert_eq!(store.read_before(&next)?.unwrap(), b"59999");
+        Ok(())
+    }
+
+    #[test]
     fn external_batch_uses_one_capture_time_across_independent_writes() -> Result<()> {
         let root = tempfile::tempdir()?;
         let history = tempfile::tempdir()?;
@@ -413,6 +483,12 @@ mod tests {
             .filter(|e| e.source == HistorySource::ExternalChange)
             .collect();
         assert_eq!(external.len(), 3);
+        assert!(
+            external
+                .iter()
+                .all(|e| e.change_set == external[0].change_set),
+            "one verified external batch should share an operation"
+        );
         assert!(
             external
                 .iter()

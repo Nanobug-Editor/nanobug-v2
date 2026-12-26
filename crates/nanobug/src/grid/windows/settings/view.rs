@@ -267,7 +267,7 @@ impl Settings {
         let form = &self.forms[self.page];
         let mut rows = Vec::new();
         for row in 0..form.page.fields.len() {
-            if matches!(form.page.fields[row].kind, Kind::Notice) {
+            if matches!(form.page.fields[row].kind, Kind::Notice | Kind::Info) {
                 let count = form.page.fields[row]
                     .value
                     .as_str()
@@ -296,7 +296,7 @@ impl Settings {
                 .page
                 .fields
                 .iter()
-                .all(|field| matches!(field.kind, Kind::Notice))
+                .all(|field| matches!(field.kind, Kind::Notice | Kind::Info))
         {
             return rows;
         }
@@ -359,6 +359,9 @@ impl Settings {
     }
 
     pub(in crate::grid) fn hints(&self) -> &'static str {
+        if self.cleanup.is_some() {
+            return i18n::text("file_history.settings_prompt_hints");
+        }
         i18n::text(match &self.editor {
             Some(Editor::List { .. })
                 if matches!(self.field().map(|f| &f.kind), Some(Kind::Multi(_))) =>
@@ -381,6 +384,7 @@ impl Settings {
         metrics: Metrics,
         cx: &mut App,
     ) {
+        self.refresh_confirmation(area, spacing, cx);
         let layout = self.split.layout(area, spacing);
         let (tree_window, form_window) = self.split.windows(area);
         let mut categories = Frame::grid_window(
@@ -553,7 +557,11 @@ impl Settings {
                             y,
                             1..bounds.w,
                             message,
-                            if line == 0 { ERROR_TEXT } else { MUTED },
+                            if line == 0 && matches!(form.page.fields[index].kind, Kind::Notice) {
+                                ERROR_TEXT
+                            } else {
+                                MUTED
+                            },
                             spacing,
                         );
                     }
@@ -782,6 +790,10 @@ impl Settings {
 pub(super) fn display_value(kind: &Kind, value: &Value) -> String {
     match kind {
         Kind::Code => "JavaScript".into(),
+        Kind::Executable(_) => nanobug::filesystem::display_path(std::path::Path::new(
+            value.as_str().unwrap_or_default(),
+        ))
+        .into_owned(),
         Kind::Color { .. } if value.as_str() == Some("") => {
             i18n::text("settings_cursor.inherit").into()
         }

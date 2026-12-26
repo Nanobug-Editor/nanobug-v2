@@ -1634,7 +1634,7 @@ impl Workspace {
 
     /// Reset transient workspace state and apply the selected tab's cursor settings.
     pub(super) fn reset_tab_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.file_history.window = None;
+        self.file_history.close();
         self.file_picker = None;
         self.vim_menu = None;
         self.remove_recent_project = None;

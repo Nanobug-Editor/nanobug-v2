@@ -107,7 +107,7 @@ impl Workspace {
                         Ok(panel) => {
                             workspace.close_plugin_surface();
                             workspace.plugins.open = false;
-                            workspace.file_history.window = None;
+                            workspace.file_history.close();
                             workspace.prefix = None;
                             workspace.file_changes.conflict = Some(ConflictSession {
                                 window: panel,

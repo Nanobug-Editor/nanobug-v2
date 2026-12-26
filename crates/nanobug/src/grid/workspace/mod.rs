@@ -175,6 +175,7 @@ pub(crate) struct Workspace {
     settings_tree_width: Option<usize>,
     /// Original stored overrides may differ from unsaved live preferences.
     core_settings_baseline: settings::CoreBaseline,
+    history_settings: settings::HistorySettings,
     /// Opening state of project cursor timings and the persisted preset.
     cursor_settings_baseline: settings::CursorBaseline,
     /// Identifies the dialog owning an asynchronous plugin catalog response.
@@ -463,6 +464,7 @@ impl Workspace {
             settings: None,
             settings_tree_width: None,
             core_settings_baseline: Default::default(),
+            history_settings: Default::default(),
             cursor_settings_baseline: Default::default(),
             settings_generation: 0,
             settings_catalog_started: false,

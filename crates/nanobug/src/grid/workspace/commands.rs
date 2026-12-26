@@ -51,6 +51,9 @@ impl Workspace {
             project.hidden_pane = None;
         }
         project.status.clear();
+        // Explorer opens via Enter and double-click only repaint the affected panes.
+        // Drain the newly attached baseline now, even if the user never presses another key.
+        self.sync_file_history(window, cx);
     }
 
     /// Follow a validated file destination inside the Vim window that initiated the jump.
