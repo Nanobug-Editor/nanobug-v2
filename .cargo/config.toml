@@ -1,0 +1,6 @@
+[env]
+# Tree-sitter compiles its C bridge against the Wasmtime C API linked into the
+# runtime. Use direct references instead of Windows DLL imports (LNK4217).
+# cc-rs also reads the user's CFLAGS and underscored target flags.
+CFLAGS_x86_64-pc-windows-msvc = "-DLIBWASM_STATIC"
+CFLAGS_aarch64-pc-windows-msvc = "-DLIBWASM_STATIC"
