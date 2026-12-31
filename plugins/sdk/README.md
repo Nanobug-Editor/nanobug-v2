@@ -49,7 +49,7 @@ assert_eq!(display_path(file), r"C:\项目\AGENTS.md");
 
 清单显式声明 `[experiments] file_changes = "file-changes-2026-12-05-1"`，并沿用现有 `ReadProject` 权限。宿主通过 `Input.file_changes_contract` 提供能力；未提供时保留旧宿主行为。`Output.file_subscriptions = Some(Vec<files::Watch>)` 替换模块订阅，`Some(vec![])` 取消，`None` 保留当前订阅。路径相对项目根，`.` 表示根；可配置递归、事件类型及相对排除前缀，每模块最多 32 个范围，禁止路径逃逸。
 
-通过 `PluginEvent::FilesChanged { batch }` 接收磁盘变化。批次是重新查询依据，不是事务日志；重复路径会合并，超过 256 个积压路径或提示丢失时 `rescan` 要求重新查询所订阅范围。此通道独立于文档草稿，不能据此覆盖插件编辑区。保持面板、文档和选择身份稳定；取消、模块重启、项目关闭及权限撤销释放订阅，宿主拒绝旧代次的迟到输出。旧插件原始产物无需重编译，缺少新字段使用旧行为。详见[文件同步实现](../../docs/文件变更同步实现与验收.md)。
+通过 `PluginEvent::FilesChanged { batch }` 接收磁盘变化。批次是重新查询依据，不是事务日志；重复路径会合并，超过 256 个积压路径或提示丢失时 `rescan` 要求重新查询所订阅范围。此通道独立于文档草稿，不能据此覆盖插件编辑区。保持面板、文档和选择身份稳定；取消、模块重启、项目关闭及权限撤销释放订阅，宿主拒绝旧代次的迟到输出。旧插件原始产物无需重编译，缺少新字段使用旧行为。详见[文件同步实现](../../docs/architecture/file_watch.md)。
 
 统一 UI 更新实验通道声明 `[experiments] ui_update = "ui-update-1"`，由 `Input.ui` 授予 opening，公共 `ui::UiPublisher` 批量发布 `Output.ui`，并处理 `PluginEvent::UiPublication`。Accepted 只确认逻辑基线，按需 Presented 仅由实际窗口 paint 产生，均不代表保存成功。模块只选一种活动发布通道，旧包无需重编译。详见 [UI 更新组件](../../docs/ui_components/ui_update.md) 与 [真实 WASM 示例](examples/ui-publication.rs)。
 
@@ -90,7 +90,7 @@ assert_eq!(display_path(file), r"C:\项目\AGENTS.md");
 即可使用编辑器的普通文件夹开合图标；不按名称匹配目录类型，不复制 SVG，也不访问文件系统。
 该字段用于普通目录树行，不能与文件元数据、拓扑图或表格列混用；省略时保留原样式。
 
-插件自定义 Leader 组合键应随包提供声明式映射文件，并由 manifest 的 `keymaps` 字段引用。编辑器统一处理提示、命令执行、回退、取消及冲突，不在插件中另设按键前缀状态。参见[插件按键映射](../../docs/plugin_keymaps.md)和 Git 插件的 `keymaps.toml` 示例。
+插件自定义 Leader 组合键应随包提供声明式映射文件，并由 manifest 的 `keymaps` 字段引用。编辑器统一处理提示、命令执行、回退、取消及冲突，不在插件中另设按键前缀状态。参见[插件按键映射](../../docs/plugins/keymaps.md)和 Git 插件的 `keymaps.toml` 示例。
 
 原生面板的 `TextDocument.path` 可提供语言识别文件名。宿主会用已安装且启用的 `Provider::Document` 语言插件为各文本窗独立请求语法颜色，包含可编辑合并结果；不授予真实文件读写权限，不启动语言服务器，不应用插件返回的折叠、诊断或编辑操作。未安装对应插件或文本超过插件通道的 120 KiB 上限时保持普通文本。
 
@@ -134,9 +134,9 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - Rust 插件用 `export_plugin!(handler)` 导出入口。回调接收 `Input`，返回 `Output`。宿主核对模块导出和导入。安装流程在发布安装记录前检查 WASM 并准备编译缓存。
 - 规则是一个异步 JS 函数体，可以返回布尔值，或返回 `{ active: true, startLanguageServer: true }`，激活模块并请求为已打开的项目提前启动该模块声明的语言服务器。布尔值沿用按文档启动的行为。宿主在执行前仍检查模块权限和项目工具执行授权。跨版本插件可用 `host.supportsLanguageServerStartup` 判断运行时是否支持对象结果。
 - 激活规则也可以通过对象中的 `excludeDirs` 提供语言服务器的自动排除目录，例如 `excludeDirs: ["coverage"]`。填写从项目根目录出发的具体目录路径。支持排除选项的服务器适配器会把它与项目手动名单一起应用。
-- 通过 `[[languages]]` 声明文件类型、注释、代码块别名、语法和高亮角色。插件可携带 Tree-sitter WASM 文法。字段和边界见[语言插件接口](../../docs/plugin_language_profiles.md)。
+- 通过 `[[languages]]` 声明文件类型、注释、代码块别名、语法和高亮角色。插件可携带 Tree-sitter WASM 文法。字段和边界见[语言插件接口](../../docs/plugins/language_profiles.md)。
 - 插件可通过 `[profiles]` 声明配置选项、专用后缀、切换命令、目录规则和本地化文案。匹配已保存项目选项的模块可读取 `host.context.projectProfile`，用于规则判断和预启动。缓冲区临时选择仅作用于当前文档。
-- 当前文档所选的模块 ID 通过 `Input.document_profile` 交给具有读取权限的插件。未匹配配置或没有可读文档时可省略该字段。选择顺序和完整示例见[语言插件配置](../../docs/plugin_language_profiles.md)。
+- 当前文档所选的模块 ID 通过 `Input.document_profile` 交给具有读取权限的插件。未匹配配置或没有可读文档时可省略该字段。选择顺序和完整示例见[语言插件配置](../../docs/plugins/language_profiles.md)。
 - 多个模块可以把 `rule` 指向同一个 JS 文件。该文件用扁平的 `export default { document: async host => …, complete: async host => … }` 导出规则，键与清单的 `[[modules]].id` 一一对应。宿主每次只调用当前模块的函数，同步和异步函数均可使用。原有直接写 `return` 的异步函数体也继续支持。
 - `host.documentExtension()` 返回不含点号且 ASCII 字母转为小写的当前文档扩展名，无扩展名时返回 `null`。该查询只追踪扩展名变化，所以改名或切换到同类型文件时可继续沿用原判断。
 - 声明 `document_filetypes = ["python"]` 的模块可以用 `host.documentFiletype()` 读取当前缓冲区显式指定的文件类型，未指定时得到 `null`。规则随显式类型变更重新评估。类型匹配且具备 `read_document` 权限时，WASM 回调通过 `Input.document_filetype` 得到该值。模块仍可用 `document_extensions` 处理自动匹配，并使用 `DocumentSnapshot.path` 处理真实路径。
@@ -183,7 +183,7 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - `QuerySyntax` 在公共解析进程中对当前正文执行 Tree-sitter 查询，返回捕获范围和语法错误。查询和旧的 `ParseDocument` 共用文档语法树。使用 `await_service = true` 及一条服务请求，`ServiceResult` 的输出将完成原调用，受原调用的截止时间和文档版本约束。
 - `ReadProjectAncestors` 使用相同的等待方式，从当前文档目录向上读取指定文件，边界为打开的项目根，要求 `read_project`。返回按距离排序的项目相对路径和 UTF-8 正文。
 - `format` 提供者收到 `Format` 后，可以用 `Output.edits` 返回文本修改，或用 `Output.format_error` 报告失败。保存到新路径时，事件的可选 `path` 字段会提供目标，但编辑范围仍以当前缓冲区为准。
-- 通过 `[modules.formatter]` 和 `Service::FormatLanguage` 调用标准输入格式化工具。需要文档读写、本机工具权限和项目执行许可。已归档安装包的旧请求由运行时转换。完整字段和查询策略见[语言插件接口](../../docs/plugin_language_profiles.md)。
+- 通过 `[modules.formatter]` 和 `Service::FormatLanguage` 调用标准输入格式化工具。需要文档读写、本机工具权限和项目执行许可。已归档安装包的旧请求由运行时转换。完整字段和查询策略见[语言插件接口](../../docs/plugins/language_profiles.md)。
 - 纯 WASM 格式化器只需读取和编辑文档权限，可直接在 `Format` 事件中返回结果。
 
 ### 语言适配器的诊断响应
@@ -224,7 +224,7 @@ fn adapt(input: Value) -> Value {
 
 ### 由插件解析格式化配置
 
-`profiles::FormatterResolver` 在清单中声明可读取的文件名及选项到固定参数的映射。`Request::Formatter` 给出项目相对目录、上次请求的文件和不透明状态。用 `FormatterResolution::Read` 请求下一个文件，`Ready` 选择一个选项或沿用原参数，`Error` 报告解析失败。此入口需要 `read_project` 及已有的格式化授权。宿主负责路径和额度校验，插件负责文件格式和继承顺序。详见[协议与示例](../../docs/plugin_language_profiles.md#全文格式化)。
+`profiles::FormatterResolver` 在清单中声明可读取的文件名及选项到固定参数的映射。`Request::Formatter` 给出项目相对目录、上次请求的文件和不透明状态。用 `FormatterResolution::Read` 请求下一个文件，`Ready` 选择一个选项或沿用原参数，`Error` 报告解析失败。此入口需要 `read_project` 及已有的格式化授权。宿主负责路径和额度校验，插件负责文件格式和继承顺序。详见[协议与示例](../../docs/plugins/language_profiles.md#全文格式化)。
 
 ## 视图上下文与能力协商
 
@@ -340,7 +340,7 @@ executable = "bin/helper.exe"
 
 宿主向持有 `read_document` 权限的服务发送该项目的当前正文，包括未保存的修改。单次同步最多 16 份文档和 120 KiB 文本，`omitted_documents` 指示未送出的快照数量。插件用 `BackgroundToolStatus` 取得当前状态和仍有效的结果。工具必须先确认一次快照才会自动恢复，恢复时只发送最新快照。Windows 发现进程持续超出 384 MiB 私有内存时会先通过 `discard_rebuildable_cache` 请求释放可重建缓存，再暂停超额服务。用户可以从模块状态发起重试。
 
-语法高亮：调用 Service::HighlightSyntax，使用 syntax::SyntaxRequest / SyntaxResponse。无需打开普通编辑文档或启动 LSP；原生 TextDocument 通过 path/filetype 自动接入。示例 examples/syntax-client.rs，完整契约见 ../../docs/语法高亮服务.md。
+语法高亮：调用 Service::HighlightSyntax，使用 syntax::SyntaxRequest / SyntaxResponse。无需打开普通编辑文档或启动 LSP；原生 TextDocument 通过 path/filetype 自动接入。示例 examples/syntax-client.rs，完整契约见 ../../docs/architecture/syntax.md。
 
 Negotiated Canvas publishers can register `ui::canvas_content(&canvas)` under a `ResourceKind::Canvas` reference and bind it to `NodeKind::Canvas` / `ResourceSlot::Content`. One complete Canvas owns the native region; package assets and hit targets are prepared asynchronously and accepted atomically. Rebinding unchanged references reuses prepared assets. Observe `Presented` only for actual paint; `Accepted` does not mean pixels have been drawn. See `examples/ui-canvas.rs` for resource replacement and property-only reuse. Encoded scenes are limited to 8 MiB; failed preparation retains the prior scene. Use current viewport and guard versions so delayed work cannot replace a resized view.
 

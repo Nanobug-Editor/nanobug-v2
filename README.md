@@ -14,4 +14,4 @@ Windows is the currently tested platform. With the Rust toolchain installed, run
 cargo run --locked
 ```
 
-Pass a file or directory after `--` to open it at startup. See the [usage guide (Chinese)](docs/使用指南.md) for keybindings and development notes.
+Pass a file or directory after `--` to open it at startup. See the [documentation index (Chinese)](docs/README.md) for keybindings and development notes.

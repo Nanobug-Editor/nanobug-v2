@@ -18,4 +18,4 @@ python experiments/plugin-probe/check_windows.py measure --samples 20
 
 手动体验时，在测试目录放一个 `README.md` 和内容为 `yes` 的 `probe-enabled.txt`，给 `nanobug.exe` 传 `--plugin-probe`、一个尚不存在的 JSONL 路径、测试项目目录。F8 聚焦草稿，Esc 返回正文。F9 结束测试插件进程，F10 运行受限 WASM 忙循环，F11 运行受限 JS 忙循环。只读浏览时也会自动准备插件。普通编辑器启动方式照常使用。
 
-实验代码、协议及证据边界见 [P0 验证报告](../../docs/research/2026-11-12-plugin-p0-results.md)和[绘图清单](../../docs/research/2026-11-12-plugin-p0-gpui.md)。
+实验范围、绘图能力对照和复测条件见[绘图能力对照](../../docs/development/testing.md#绘图能力对照)。正式协议见 [SDK](../../plugins/sdk/README.md)。

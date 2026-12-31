@@ -66,4 +66,4 @@ if let Some(hit) = tree.hit(viewport.pixels(metrics), point, metrics.lh, scroll.
 
 按键移动时，用 `position(id)` 查可见行号，再用 `offset(行号, 位移)` 取得目标节点 ID。位移会停在首末行，空树返回 `None`。文件管理器单击选中，双击原路径打开文件或展开目录。设置树单击分类即可折叠或展开，单击叶节点切换设置页面。
 
-文件系统扫描、分支的展开状态、选择、焦点和滚动动画都由窗口持有。[文件管理器](../../crates/nanobug/src/grid/windows/manager/tree.rs) · [设置页](../../crates/nanobug/src/grid/windows/settings/mod.rs) · [滚动与网格布局](../光标与滚动动效.md#滚动与网格布局)
+文件系统扫描、分支的展开状态、选择、焦点和滚动动画都由窗口持有。[文件管理器](../../crates/nanobug/src/grid/windows/manager/tree.rs) · [设置页](../../crates/nanobug/src/grid/windows/settings/mod.rs) · [滚动与网格布局](../architecture/animation.md#滚动与网格布局)

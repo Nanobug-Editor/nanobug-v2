@@ -28,6 +28,7 @@
 ## 验证入口
 
 声明约束测试在 `nanobug-ui-model`。原生 Windows 测试 `grid::workspace::vim_menu::tests` 验证实际键鼠、模式、旁侧展开、逐级返回、悬停和外部点击。
-# 宿主菜单动作
+
+## 宿主菜单动作
 
 原生插件菜单支持 `@clipboard { text }` 和 `@open-url { url }`。动作只由实际菜单激活触发，完成后关闭菜单并恢复来源焦点。网页入口只接受带主机、无凭据的 HTTP(S) URL；不能借助菜单启动本地文件或自定义 URI 程序。

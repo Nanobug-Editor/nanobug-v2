@@ -18,7 +18,7 @@
 
 文件管理器的实际 paint 回调同时保存该帧行资源、滚动位置和动画窗口坐标。后续鼠标点击按这份快照解析实体，再查找它当前是否存在，防止插入新文件后点击到同一行号的新占用者。`retained_epoch` 在缓存祖先决策之前切换内容版本作用域，使保留层绘制与光标更新一致；不替换窗口的逻辑状态或字体缓存。
 
-20 张迁移工单及逐项证据见 [统一 UI 更新工单](../tickets/unified-ui-updates/README.md)；全窗口覆盖、原始旧包兼容与实际帧测量见 [集成交付报告](../research/2026-12-05-unified-ui-delivery.md)。公共模型测试与真实窗口验收分别记录。
+[更新架构](../architecture/ui_update.md)说明跨窗口的提交与失效边界。复测时区分公共模型测试、[原生窗口验收](../development/testing.md)和[实际帧测量](../development/performance.md#ui-延迟)。
 
 旧 Canvas 和文字 Surface 经 `plugin_surface/legacy.rs` 的 `LegacyPublication` 接入同一个 HostView 队列。Session 在有界后台线程准备资源并验证绘图命令；UI 适配层只接收已准备的不可变场景，拒绝资源缺失和过期 generation/revision。受管 Frame 引用复用 Session 的资源预算和 Arc，不在 UI 线程重新解码图片或复制正文。非法跨类型替换也保留先前的原生文档和草稿。
 
@@ -131,7 +131,7 @@ Canvas 的新通道用 SDK `ui::canvas_content(&Canvas)` 提供 `ResourceContent
 
 Windows 原生性能验证通过 `gpui_platform_windows` 的 `test-support` 启用 `gpui_renderer_d3d11` 的采样队列。队列只记录成功的 DXGI Present，最多保留 4,096 条。测量从内容被接受到提交交换链为止，排除 `render_to_image` 的同步读回时间。DWM 合成与物理显示器扫描在测量范围之外。时序测试等待实际内容 paint 和相应 Present，再单独读取像素验证内容。
 
-## 最终交付边界
+## 并发与资源边界
 
 部分重叠的多 Surface 事务在前一整笔事务仍排队或绘制时返回 Busy；只有前一整笔完成或其未绘制租约退役后，该 ID 才收到 Ready。覆盖前一整笔全部 Surface 的更新可以合并；互不相交的所有者继续独立推进。旧原生窗口按 owner 分别持有 PublishedFrame，不会用一个窗口的 paint 确认另一个隐藏窗口。
 

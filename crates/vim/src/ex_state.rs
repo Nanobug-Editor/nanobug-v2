@@ -378,17 +378,10 @@ mod tests {
     use super::*;
     use nanobug_document::Document;
 
-    /// Check the agreed inventory at the actual completion and Ex dispatch boundaries.
+    /// Keep the expected Ex names independent of both the dispatcher and user documentation.
     #[test]
     fn all_97_ex_entries_are_offered_and_dispatched() {
-        let inventory =
-            include_str!("../../../docs/research/2026-11-17-neovim-ex-compatibility.md");
-        let words: Vec<_> = inventory
-            .lines()
-            .filter(|line| line.starts_with("- **可直接接入（"))
-            .flat_map(|line| line.split('`').skip(1).step_by(2))
-            .filter_map(|entry| entry.strip_prefix(':'))
-            .collect();
+        let words: Vec<_> = include_str!("../tests/fixtures/ex_commands.txt").lines().collect();
         assert_eq!(words.len(), 97);
         assert_eq!(words.iter().copied().collect::<BTreeSet<_>>().len(), 97);
         let vim = Vim::new(Document::new("example\nsecond\n"));
