@@ -20,13 +20,20 @@ impl ManagerView<'_> {
         let width = package
             .actions
             .iter()
-            .map(|a| a.shortcut().columns(self.spacing))
+            .map(|a| self.action_shortcut(*a).columns(self.spacing))
             .sum::<usize>()
             + gap * (package.actions.len() - 1);
         let compact = width + self.spacing.columns(package.status) + 1 > right.saturating_sub(left);
         let buttons = GridButtonRow::new(package.actions.iter().map(|&action| {
-            let caption = action.shortcut();
-            (action, if compact { caption.key_only() } else { caption })
+            let caption = self.action_shortcut(action);
+            (
+                action,
+                if compact && !caption.legend().is_empty() {
+                    caption.key_only()
+                } else {
+                    caption
+                },
+            )
         }));
         buttons.trailing(left..right, area.y + 1..area.y + 2, gap, self.spacing)
     }

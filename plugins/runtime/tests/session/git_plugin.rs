@@ -25,8 +25,21 @@ pub(super) fn action(session: &Session, key: &Key, pane: &str, action: &str, arg
     let surface = &view.surfaces[key];
     let panel = surface.frame.panel.as_ref().unwrap();
     eprintln!("Git action {pane}::{action}, panel={}, revision={}", panel.id, panel.revision);
-    session.send(Action::PanelAction { key: key.clone(), generation: surface.generation, surface_revision: surface.revision,
-        panel_id: panel.id.clone(), panel_revision: panel.revision, menu: (pane=="@menu").then(||panel.menu.clone()).flatten(), pane: pane.into(), action: action.into(), argument }).unwrap();
+    session
+        .send(Action::PanelAction {
+            key: key.clone(),
+            generation: surface.generation,
+            surface_revision: surface.revision,
+            origin: nanobug::plugins::session::PanelOrigin::UserInput,
+            panel_id: panel.id.clone(),
+            panel_revision: panel.revision,
+            menu: (pane == "@menu").then(|| panel.menu.clone()).flatten(),
+            checkbox: None,
+            pane: pane.into(),
+            action: action.into(),
+            argument,
+        })
+        .unwrap();
 }
 
 /// Resolve the same generation-bound sources the native editor renders. Assertions on

@@ -289,7 +289,7 @@ impl Vim {
             || request.path != self.doc.path
             || request.selection != (self.mode, self.anchor, self.doc.cursor)
         {
-            self.stop_deferred_replay();
+            self.interrupt_deferred_replay();
             return Action::None;
         }
         let tree = Tree::new(self, version, nodes.to_vec());
@@ -299,7 +299,14 @@ impl Vim {
         let insert_resume = self.insert_resume.take();
         if available {
             self.selected_register = request.register;
-            self.select_cached_syntax(request.direction, request.count, request.operator, register);
+            self.with_macro_history(|vim| {
+                vim.select_cached_syntax(
+                    request.direction,
+                    request.count,
+                    request.operator,
+                    register,
+                );
+            });
             self.selected_register = None;
         } else {
             self.message = i18n::text("vim_hint.syntax_unavailable").into();
@@ -308,17 +315,7 @@ impl Vim {
         let (mode, anchor, cursor) = request.selection;
         self.settle_fold_cursor(cursor, version.1);
         self.track_g_input(mode, anchor, cursor, version.1, true);
-        if insert_resume.is_none() {
-            self.finish_replay_change(&Action::None);
-        }
-        let action = self.resume_deferred_replay(register, resolve_screen);
-        if super::replay::defers_replay(&action) {
-            self.insert_resume = insert_resume.or(self.insert_resume.take());
-        } else if let Some(resume) = insert_resume {
-            self.resume_insert(resume);
-            self.finish_replay_change(&action);
-        }
-        action
+        self.resume_after_request(insert_resume, register, resolve_screen)
     }
 
     /// Apply a syntax operation with the tree already indexed for this version.
@@ -514,7 +511,9 @@ mod tests {
         ] {
             register.recording = Some((
                 name,
-                keys.iter().map(|key| Stroke::Key((*key).into())).collect(),
+                keys.iter()
+                    .map(|key| Stroke::Key((*key).into()).into())
+                    .collect(),
             ));
             register.stop_recording();
         }

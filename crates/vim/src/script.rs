@@ -232,6 +232,10 @@ impl Vim {
         line: &ScriptLine,
         register: &mut Register,
     ) -> Action {
+        if self.is_plain() {
+            self.ex_failed = true;
+            return Action::None;
+        }
         if self.collecting_ex_lines() {
             self.accept_ex_line(&line.text);
             return Action::None;
@@ -241,7 +245,7 @@ impl Vim {
             .input_maps
             .enter_ex_origin(program.ex_origin(line.number));
         let action = if defining_function(register) {
-            register.input_maps.trace_ex_line(&line.text);
+            self.trace_ex_line(&line.text, register);
             self.clear_ex_message();
             self.ex_failed = false;
             let mode = self.mode;
@@ -446,7 +450,13 @@ impl Vim {
                     }),
             );
         }
-        (matches!(
+        Self::is_script_statement(source).then(|| self.run_script(source, register))
+    }
+
+    /// A script statement may precede an action that must run in the host.
+    pub(super) fn is_script_statement(source: &str) -> bool {
+        let (command, argument) = split_word(source);
+        matches!(
             command,
             "echo"
                 | "echomsg"
@@ -487,27 +497,20 @@ impl Vim {
                 | "unlockv"
                 | "unlockva"
                 | "unlockvar!"
-        ) || is_delete_function(command))
-        .then(|| self.run_script(source, register))
-        .or_else(|| {
-            let words = [
-                "if", "elseif", "else", "endif", "while", "endwhile", "for", "endfor", "try",
-                "catch", "finally", "endtry",
-            ];
-            let (word, _) = split_word(statements(source).next().unwrap_or(source));
-            if words.contains(&control::keyword(word)) {
-                return Some(self.run_script(source, register));
+        ) || is_delete_function(command)
+            || {
+                let words = [
+                    "if", "elseif", "else", "endif", "while", "endwhile", "for", "endfor", "try",
+                    "catch", "finally", "endtry",
+                ];
+                let (word, _) = split_word(statements(source).next().unwrap_or(source));
+                words.contains(&control::keyword(word))
+                    || command == "let"
+                        && argument.split_once('=').is_some_and(|(name, _)| {
+                            !name.trim().starts_with('&')
+                                && !matches!(name.trim(), "mapleader" | "g:mapleader")
+                        })
             }
-            if command == "let"
-                && argument.split_once('=').is_some_and(|(name, _)| {
-                    !name.trim().starts_with('&')
-                        && !matches!(name.trim(), "mapleader" | "g:mapleader")
-                })
-            {
-                return Some(self.run_script(source, register));
-            }
-            None
-        })
     }
 
     /// Publish the operated `ranges` and pass `kind` to the configured operator in `register`.
@@ -716,7 +719,7 @@ impl Vim {
                     return Err(format!("Unknown function: {rest}"));
                 }
             }
-            "normal" | "normal!" => self.script_normal(rest, command == "normal", register)?,
+            "normal" | "normal!" => self.script_normal(rest, register)?,
             "call" => {
                 let (name, args) = call_parts(rest).ok_or("Invalid function call")?;
                 let args = split_fields(args, ',')
@@ -790,6 +793,11 @@ impl Vim {
                         self.run_program(program, register)?;
                     }
                     _ => {
+                        // A guarded continuation can be attached directly to
+                        // the command name, with no separating whitespace.
+                        let command = self
+                            .protected_ex_start(command, register)
+                            .map_or(command, |end| &command[..end]);
                         return Err(format!(
                             "The Vim script command :{command} requires a native window action"
                         ));
@@ -905,13 +913,8 @@ impl Vim {
         }
     }
 
-    /// Feed Normal `keys`, running user mappings for :normal without a bang.
-    fn script_normal(
-        &mut self,
-        keys: &str,
-        remap: bool,
-        register: &mut Register,
-    ) -> Result<(), String> {
+    /// Execute a synchronous Vim program in the surrounding Ex command.
+    fn script_normal(&mut self, keys: &str, register: &mut Register) -> Result<(), String> {
         let mut keys = keys.graphemes(true).map(|raw| match raw {
             "\u{1b}" => "Escape",
             "\u{16}" => "Ctrl+v",
@@ -919,15 +922,12 @@ impl Vim {
             "\t" => "Tab",
             _ => raw,
         });
-        let action = if remap {
-            self.dispatch_mapped_script_keys(keys.map(str::to_owned).collect(), register)
-        } else {
-            keys.find_map(|key| {
+        let action = keys
+            .find_map(|key| {
                 let action = self.handle_key(key, register, &mut |_, _, _, _| None);
                 (action != Action::None).then_some(action)
             })
-            .unwrap_or(Action::None)
-        };
+            .unwrap_or(Action::None);
         if action != Action::None {
             self.cancel_pending();
             return Err("This Vim script command requires a native window action".into());

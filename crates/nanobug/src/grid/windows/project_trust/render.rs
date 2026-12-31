@@ -1,9 +1,9 @@
-use nanobug::filesystem::display_path;
 use super::*;
 use crate::{
     grid::render::{Frame, LabelStyle},
     ui::theme::{ACCENT, FOOTER_BLUE, GOLD, MUTED, SELECTION, TEXT},
 };
+use nanobug::filesystem::display_path;
 use nanobug::i18n::text;
 use std::path::Path;
 
@@ -63,6 +63,8 @@ impl Layout {
         status: &ProjectTrust,
         projects: impl Iterator<Item = &'a ProjectTrust>,
         waiting: bool,
+        back: &str,
+        confirm: &str,
         spacing: &TextSpacing,
     ) -> Frame {
         let mut frame = Frame::new(self.area.w, self.area.h);
@@ -133,7 +135,7 @@ impl Layout {
         frame.styled_label(
             y,
             slot.start..end,
-            text(hint),
+            &nanobug::i18n::format(hint, &[("back", &back), ("confirm", &confirm)]),
             TEXT,
             spacing,
             LabelStyle::Dimmed,

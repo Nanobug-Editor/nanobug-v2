@@ -239,7 +239,7 @@ impl SurfaceWindow {
         self.legacy.get(self.key.as_ref()?)?.begin_frame(bounds, input)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn publication_settled(&self) -> bool { self.publication.settled() }
 
     /// Capture inactive as well as attached windows so closing a popup does not erase its position.

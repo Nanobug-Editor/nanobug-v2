@@ -4032,6 +4032,7 @@ dependencies = [
  "lyon_tessellation",
  "nanobug-animation",
  "nanobug-app-data",
+ "nanobug-commands",
  "nanobug-comparison",
  "nanobug-document",
  "nanobug-file-history",
@@ -4151,6 +4152,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanobug-commands"
+version = "0.1.1"
+dependencies = [
+ "futures-channel",
+ "futures-lite",
+ "nanobug-conditions",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "nanobug-comparison"
 version = "0.1.0"
 dependencies = [
@@ -4159,6 +4172,10 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
 ]
+
+[[package]]
+name = "nanobug-conditions"
+version = "0.1.0"
 
 [[package]]
 name = "nanobug-document"
@@ -4280,6 +4297,10 @@ dependencies = [
 [[package]]
 name = "nanobug-shortcuts"
 version = "0.1.0"
+dependencies = [
+ "nanobug-conditions",
+ "serde_json",
+]
 
 [[package]]
 name = "nanobug-syntax"

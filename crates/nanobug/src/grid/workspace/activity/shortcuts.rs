@@ -1,7 +1,7 @@
 //! Alt legends and keyboard activation share the same current activity buttons.
-use super::{Action, Button, Context, ScrollInput, Window, Workspace};
+use super::{Action, Button, Context, Window, Workspace};
 use crate::ui::components::grid_shortcut::GridShortcut;
-use gpui::{KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent};
+use gpui::{Keystroke, Modifiers, ModifiersChangedEvent};
 use nanobug::{i18n, shortcuts::global};
 use std::collections::HashSet;
 
@@ -53,16 +53,13 @@ pub(super) fn letters(buttons: &[Button]) -> Vec<Option<char>> {
 }
 
 impl Button {
-    pub(super) fn tooltip(&self, shortcut: Option<&GridShortcut<'_>>) -> String {
+    pub(super) fn tooltip(&self, shortcut: Option<&str>) -> String {
         let Some(shortcut) = shortcut else {
             return self.title.clone();
         };
         i18n::format(
             "workspace.activity_tooltip",
-            &[
-                ("title", &self.title),
-                ("shortcut", &format_args!("Alt+{}", shortcut.legend())),
-            ],
+            &[("title", &self.title), ("shortcut", &shortcut)],
         )
     }
 }
@@ -92,77 +89,71 @@ impl Workspace {
         &self,
         buttons: &[Button],
     ) -> Vec<Option<GridShortcut<'static>>> {
-        if !self.can_switch_activity()
-            || self.activity.press.is_some()
-            || self.accepts_native_text()
-            || self.editor_sleep.is_some()
-            || self.hover_navigation().is_some()
-        {
-            return Vec::new();
-        }
-        let native = self
-            .native_overlay()
-            .filter(|_| !self.modal_open() && self.native_overlay_focused());
-        if native.is_some_and(|panel| panel.menu_open()) {
-            return Vec::new();
-        }
-        let pane = native.and_then(|panel| {
-            panel
-                .frame()
-                .panes
-                .iter()
-                .find(|pane| pane.id == panel.focus())
-        });
-        let editor = self.active_vim_input().filter(|_| self.settings.is_none());
-        letters(buttons)
+        self.activity_shortcut_labels(buttons)
             .into_iter()
-            .zip(buttons)
-            .map(|(letter, button)| {
-                let letter = letter.filter(|_| button.enabled)?;
-                if pane.is_some_and(|pane| {
-                    pane.bindings
-                        .iter()
-                        .any(|binding| alt_letter(&binding.key) == Some(letter))
-                }) || editor.is_some_and(|(_, editor)| {
-                    editor.wants_native_mapping(&Keystroke {
-                        key: letter.to_ascii_lowercase().to_string(),
-                        modifiers: Modifiers::alt(),
-                        key_char: None,
-                    })
-                }) {
-                    return None;
-                }
-                Some(GridShortcut::menu("", Some(letter)))
+            .map(|label| {
+                Some(GridShortcut::menu(
+                    "",
+                    Some(label?.split(" / ").find_map(alt_letter)?),
+                ))
             })
             .collect()
     }
 
-    pub(in crate::grid::workspace) fn activity_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let key = &event.keystroke;
-        if key.modifiers != Modifiers::alt()
-            || event.prefer_character_input
-            || !matches!(key.key.as_bytes(), [ch] if ch.is_ascii_alphabetic())
-        {
-            return false;
+    pub(super) fn activity_keyboard_ready(&self) -> bool {
+        self.can_switch_activity()
+            && self.activity.press.is_none()
+            && !self.accepts_native_text()
+            && self.editor_sleep.is_none()
+            && self.hover_navigation().is_none()
+            && !self
+                .native_overlay()
+                .filter(|_| !self.modal_open() && self.native_overlay_focused())
+                .is_some_and(|panel| panel.menu_open())
+    }
+
+    pub(super) fn free_activity_letter(&self, letter: char) -> bool {
+        let pane = self
+            .native_overlay()
+            .filter(|_| !self.modal_open() && self.native_overlay_focused())
+            .and_then(|panel| {
+                panel
+                    .frame()
+                    .panes
+                    .iter()
+                    .find(|pane| pane.id == panel.focus())
+            });
+        let editor = self.active_vim_input().filter(|_| self.settings.is_none());
+        !pane.is_some_and(|pane| {
+            pane.bindings
+                .iter()
+                .any(|binding| alt_letter(&binding.key) == Some(letter))
+        }) && !editor.is_some_and(|(_, editor)| {
+            editor.wants_language_chord(&Keystroke {
+                key: letter.to_ascii_lowercase().to_string(),
+                modifiers: Modifiers::alt(),
+                key_char: None,
+            })
+        })
+    }
+
+    pub(super) fn activity_shortcut_labels(&self, buttons: &[Button]) -> Vec<Option<String>> {
+        if !self.activity_keyboard_ready() {
+            return Vec::new();
         }
-        let Some(layout) = self.activity_layout(ScrollInput::Advance) else {
-            return false;
-        };
-        let keys = self.activity_shortcuts(&layout.buttons);
-        let Some(index) = keys
+        let hints = self.command_hints();
+        buttons
             .iter()
-            .position(|shortcut| shortcut.as_ref().is_some_and(|s| s.matches(&key.key)))
-        else {
-            return false;
-        };
-        if !event.is_held {
-            self.activate_activity(layout.buttons[index].action.clone(), window, cx);
-        }
-        true
+            .map(|button| {
+                if !button.enabled {
+                    return None;
+                }
+                let keys = hints.keys(
+                    "activity.activate",
+                    &serde_json::json!({"id":button.action.id()}),
+                );
+                (!keys.is_empty()).then(|| keys.join(" / "))
+            })
+            .collect()
     }
 }

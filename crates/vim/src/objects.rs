@@ -50,44 +50,12 @@ impl Vim {
         operator: Option<super::Operator>,
         register: &mut super::Register,
     ) -> super::Action {
-        if let Some(index) = name.to_digit(10) {
-            let Some(mark) = register
-                .numbered_marks
-                .get(index as usize)
-                .filter(|mark| !mark.path.as_os_str().is_empty())
-            else {
-                self.message = nanobug_i18n::text("vim_hint.mark_unset").into();
-                return super::Action::None;
-            };
-            if self.doc.path.as_ref() == Some(&mark.path) {
-                let row = mark.row.min(self.line_count() - 1);
-                let (end, kind) = if linewise {
-                    (self.first_nonblank(row), Kind::Line)
-                } else {
-                    (self.doc.offset(row, mark.column), Kind::Exclusive)
-                };
-                let motion = Motion { end, kind, jump };
-                if let Some(operator) = operator {
-                    self.operate_motion(operator, motion, register);
-                } else {
-                    self.apply_motion(motion);
-                }
-                return super::Action::None;
-            }
-            if operator.is_some() || self.mode.is_visual() {
-                self.message = nanobug_i18n::text("vim_hint.mark_other_file").into();
-                return super::Action::None;
-            }
-            return super::Action::OpenFileMark {
-                name,
-                path: Some(mark.path.clone()),
-                opening: 0,
-                row: mark.row,
-                column: mark.column,
-                linewise,
-            };
+        let target = register.file_mark(name);
+        if name.is_ascii_digit() && target.is_none() {
+            self.message = nanobug_i18n::text("vim_hint.mark_unset").into();
+            return super::Action::None;
         }
-        if let Some(mark) = register.file_marks.get(name) {
+        if let Some(mark) = target {
             if let Some(offset) = mark.offset_in(&self.doc) {
                 let mut motion = self.mark_motion_at(offset, linewise);
                 motion.jump = jump;

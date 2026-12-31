@@ -63,7 +63,7 @@ pub(super) fn rows(ui: &PluginCoordinator) -> Vec<Row> {
     if ui.edit_check.is_some() {
         return vec![row(
             i18n::text("plugin_manager.checking_files"),
-            i18n::text("plugin_manager.cancel_check"),
+            "",
             Target::None,
         )];
     }

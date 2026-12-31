@@ -126,7 +126,7 @@ pub(in crate::grid) struct MarkdownCache {
 
 impl MarkdownCache {
     /// Observe preview ink through its retained native drawing in workspace acceptance tests.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn foreground_of(&self, needle: &str) -> Option<gpui::Hsla> {
         self.layout.as_ref()?.1.foreground_of(needle)
     }
@@ -136,12 +136,12 @@ impl MarkdownCache {
         if self.parsed.is_some() || self.layout.is_some() { *self = Self::default(); }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn displayed_version(&self) -> Option<(u64, u64)> {
         self.publication.borrow().displayed_version()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn displayed_bytes(&self) -> Option<usize> {
         self.publication.borrow().displayed_bytes()
     }
@@ -604,7 +604,7 @@ impl EditorWindow {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     /// Read the preview offset after the latest scroll frame in native regression tests.
     pub(in crate::grid) fn markdown_preview_scroll_position(&self) -> Option<f32> {
         match self.markdown_view_mode()? {

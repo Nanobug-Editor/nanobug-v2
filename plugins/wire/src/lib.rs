@@ -13,13 +13,15 @@ use std::{
     path::PathBuf,
 };
 
-/// Version 5 binds compatibility to a verified instance on open.
-pub const WIRE: u32 = 5;
+/// Version 7 understands command completion events and before-save decisions.
+pub const WIRE: u32 = 7;
 
 /// Private worker policy. Only the optional profile alias belongs in guest JSON.
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Compatibility {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands: bool,
     pub profile_alias: Option<String>,
     pub query: Option<String>,
     pub offline: Option<String>,

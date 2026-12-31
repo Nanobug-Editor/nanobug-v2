@@ -1,5 +1,6 @@
 //! Native grid-window system: concrete windows, workspace coordination and shared rendering.
 
+mod keymap;
 pub(crate) mod render;
 pub(crate) mod windows;
 mod workspace;

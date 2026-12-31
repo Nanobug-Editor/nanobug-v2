@@ -20,6 +20,7 @@
 
 - [源码组织](architecture/overview.md)
 - [工作区与窗口生命周期](architecture/workspace.md)
+- [操作入口与默认行为对照](architecture/operation_inventory.md)
 - [光标与滚动动效](architecture/animation.md)
 - [文件监听与同步](architecture/file_watch.md)
 - [文件历史存储](architecture/file_history.md)
@@ -43,7 +44,7 @@
 
 - [插件开发入门](plugins/overview.md)
 - [插件中英文文案](plugins/i18n.md)
-- [插件 Leader 按键映射文件](plugins/keymaps.md)
+- [插件默认按键与可选方案](plugins/keymaps.md)
 - [语言插件的配置选择与语言服务](plugins/language_profiles.md)
 
 ## UI 组件

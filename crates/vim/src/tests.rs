@@ -465,6 +465,76 @@ fn shell_filter_round_trips_its_line_range() {
     assert_eq!(vim.doc.text, "zeta\nalpha");
 }
 
+#[test]
+fn only_applied_filters_replace_the_previous_dot_change() {
+    let (mut vim, mut registers) = editor("abcd");
+    vim.text("x!!echo ignored", &mut registers);
+    assert!(matches!(
+        vim.key("Enter", &mut registers),
+        Action::Filter { .. }
+    ));
+    // No filter result was delivered (the user refused, or it failed).
+    assert_eq!(vim.key(".", &mut registers), Action::None);
+    assert_eq!(vim.doc.text, "cd");
+    vim.text("!!echo changed", &mut registers);
+    let Action::Filter { range, .. } = vim.key("Enter", &mut registers) else {
+        panic!("expected a filter");
+    };
+    vim.apply_filter(range, "changed\n");
+    assert!(
+        matches!(vim.key(".", &mut registers), Action::Filter { command, .. } if command == "echo changed")
+    );
+}
+
+#[test]
+fn typed_host_pipelines_keep_the_remaining_commands_for_the_host() {
+    let (mut vim, mut registers) = editor("abcd");
+    for line in [
+        "sleep 10m | normal! x",
+        "source a.vim | normal! x",
+        "plugin example | normal! x",
+        "echo 1 | plugin example",
+        "let g:flag = 1 | echo 1 | plugin example",
+        "if 0 || 1 | plugin example | endif",
+        "try | plugin example | catch | endtry",
+        "echo 'a|b' | silent plugin example | normal! x",
+    ] {
+        vim.text(&format!(":{line}"), &mut registers);
+        assert_eq!(
+            vim.key("Enter", &mut registers),
+            Action::ExPipeline(line.into())
+        );
+    }
+    assert!(
+        matches!(vim.execute_ex_line("1!echo here | sort", &mut registers),
+        Action::Filter { command, .. } if command == "echo here | sort")
+    );
+    assert_eq!(
+        vim.source_statements("sleep 10m | 1!echo here | sort"),
+        ["sleep 10m", "1!echo here | sort"]
+    );
+    for line in [
+        "echo 'a | plugin example'",
+        r"echo 1 \| plugin example",
+        "!echo text | plugin example",
+        "1!echo here | plugin example",
+        "terminal echo text | plugin example",
+        "s|plugin example|new text|g",
+        "normal! iliteral | plugin example",
+        "echo 1 | echo 2",
+        "echo 0 || 1 | echo 'literal | plugin example'",
+        "if 0 || 1 | echo 1 | endif",
+    ] {
+        assert!(
+            !matches!(
+                vim.execute_ex_line(line, &mut registers),
+                Action::ExPipeline(_)
+            ),
+            "{line}"
+        );
+    }
+}
+
 /// Insert control keys are separate from Normal scrolling and can insert a named register.
 #[test]
 fn insert_control_keys_edit_text_and_wait_for_the_register_name() {

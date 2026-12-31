@@ -11,6 +11,7 @@ use nanobug::{file_history::HistorySource, i18n, plugins::session::Options, vim:
 
 mod browser;
 mod loading;
+mod menu_wheel;
 mod restore;
 mod upgrade;
 

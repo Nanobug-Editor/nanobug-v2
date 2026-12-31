@@ -182,9 +182,11 @@ impl ScriptProgram {
                     if let Some(line) = statement
                         && !matches!(result, Ok(Some(_)))
                     {
-                        register
-                            .input_maps
-                            .trace_ex_line_from(&line.text, self.ex_origin(line.number).as_ref());
+                        vim.trace_ex_line_from(
+                            &line.text,
+                            self.ex_origin(line.number).as_ref(),
+                            register,
+                        );
                     }
                     match result {
                         Ok(Some(line)) => return Ok(Some(line)),
@@ -304,7 +306,18 @@ impl ScriptProgram {
                         return Err(self.evaluate(vim, arguments, register)?.display());
                     }
                     "execute" | "exe" => {
-                        let source = self.evaluate(vim, arguments, register)?.display();
+                        // Redact before unwinding can publish the exception to
+                        // verbose diagnostics or to the host.
+                        let source = self
+                            .evaluate(vim, arguments, register)
+                            .map_err(|error| {
+                                if vim.protected_ex_input(&line.text, register) {
+                                    crate::expression::MASKED_ERROR.into()
+                                } else {
+                                    error
+                                }
+                            })?
+                            .display();
                         let lines = vim.script_lines(&source, line.number).into();
                         let block = Parser {
                             input: lines,

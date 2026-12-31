@@ -41,8 +41,15 @@ impl super::package::Release {
     /// Select the private policy once per verified release, before starting its guest.
     pub fn worker_compatibility(&self) -> Option<nanobug_plugin_wire::Compatibility> {
         let manifest = &self.manifest;
-        let entry = previous(manifest)?;
+        let commands = manifest.command_contract();
+        let Some(entry) = previous(manifest) else {
+            return commands.then_some(nanobug_plugin_wire::Compatibility {
+                commands,
+                ..Default::default()
+            });
+        };
         Some(nanobug_plugin_wire::Compatibility {
+            commands,
             profile_alias: PREVIOUS.packages.get(&manifest.id)
                 .filter(|_| manifest.profiles.is_none()).map(|old| old.input_key.clone()),
             query: entry.query.clone(),

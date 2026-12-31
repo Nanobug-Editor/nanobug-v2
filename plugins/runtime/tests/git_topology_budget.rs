@@ -1183,6 +1183,12 @@ fn real_repository_paginated_history_keeps_data_and_navigation_budgets() -> Resu
     ] {
         copy(&mut zip.by_name(name)?, &mut File::create(destination)?)?;
     }
+    // Direct fixture extraction bypasses the installer's executable preparation.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700))?;
+    }
     let mut worker = Worker::start()?;
     worker.ui_state_enabled = true;
     let opening = worker.open(wasm)?;

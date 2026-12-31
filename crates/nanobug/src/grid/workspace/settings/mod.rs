@@ -1,5 +1,7 @@
 //! Connect the grid settings editor to its configuration owners and native input routes.
 
+mod commands;
+pub(super) use commands::{default_bindings, register_commands};
 mod core;
 mod cursor;
 mod history;
@@ -18,9 +20,10 @@ pub(super) use cursor::{CursorBaseline, saved_cursor_effect};
 use super::{Workspace, viewport::CursorSpace};
 use crate::grid::{
     render::Rect,
-    windows::settings::{Action, Settings},
+    windows::settings::{Intent, Settings},
 };
-use gpui::{App, ClipboardItem, Context, KeyDownEvent, Pixels, Point, ScrollEvent, Window, px};
+use gpui::{App, Context, KeyDownEvent, Pixels, Point, ScrollEvent, Window, px};
+use nanobug::commands::Call;
 
 impl Workspace {
     /// Use the same grid allocation as the Explorer and editor, excluding global chrome.
@@ -45,22 +48,48 @@ impl Workspace {
             );
             return false;
         }
-        self.settings_action(Action::Confirm, window, cx);
+        self.execute_command(
+            "settings.confirm",
+            serde_json::json!({}),
+            Call::background(["settings.edit", "settings.write"]),
+            window,
+            cx,
+        );
         self.settings.is_none()
     }
 
-    /// Capture each setting from its live owner before permitting edits.
+    #[cfg(all(test, windows))]
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
-            return;
+        self.execute_command(
+            "settings.open",
+            serde_json::json!({}),
+            Call::user(nanobug::commands::Source::Menu),
+            window,
+            cx,
+        )
+        .into_ready()
+        .expect("synchronous settings command")
+        .expect("open the settings root");
+    }
+
+    /// Check the requested page before moving focus or disturbing a pending IME composition.
+    fn open_settings_page(
+        &mut self,
+        page: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> nanobug::commands::CommandResult<()> {
+        let missing = || nanobug::commands::Failure::unavailable("settings_page_unavailable");
+        if let Some(form) = &mut self.settings {
+            if let Some(page) = page {
+                if form.has_draft() || form.accepts_text() || !form.pages().any(|p| p.id == page) {
+                    return Err(missing());
+                }
+                form.focus_page(page);
+                self.repaint_settings(window, cx);
+            }
+            return Ok(());
         }
-        self.dismiss_completion(cx);
-        self.dismiss_definition_hover(cx);
-        self.dismiss_sequence_hint(cx);
-        self.pane_resize = None;
-        self.prefix = None;
-        self.settings_generation = self.settings_generation.wrapping_add(1);
-        self.settings_catalog_started = false;
         let mut pages = Vec::new();
         let mut errors = Vec::new();
         match self
@@ -74,79 +103,51 @@ impl Workspace {
             Ok(()) => pages.extend(self.cursor_settings_pages()),
             Err(error) => errors.push(format!("{error:#}")),
         }
+        if page.is_some_and(|id| !pages.iter().any(|p| p.id == id)) {
+            return Err(missing());
+        }
+        self.finish_text_input(window, cx);
+        self.dismiss_completion(cx);
+        self.dismiss_definition_hover(cx);
+        self.dismiss_sequence_hint(cx);
+        self.pane_resize = None;
+        self.settings_generation = self.settings_generation.wrapping_add(1);
+        self.settings_catalog_started = false;
         let mut settings = Settings::new(pages, self.metrics, cx);
+        if let Some(page) = page {
+            settings.focus_page(page);
+        }
         settings.restore_tree_width(self.settings_tree_width);
         settings.set_error(errors.join(" · "));
         self.settings = Some(settings);
         self.begin_history_settings(window, cx);
         self.begin_plugin_catalog(window, cx);
         self.sync(window, cx);
+        Ok(())
     }
 
-    /// Text and IME candidates use native input. Navigation and mnemonics stay in settings.
+    /// The command resolver has already seen this event. Return only native text to GPUI.
     pub(super) fn settings_key(
         &mut self,
         event: &KeyDownEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings_writing {
-            cx.stop_propagation();
-            return;
-        }
-        self.cursor
-            .update(cx, |cursor, cx| cursor.activity(window, cx));
-        let area = self.settings_area();
-        let settings = self.settings.as_mut().unwrap();
         let key = &event.keystroke;
-        if settings.accepts_text() {
-            if !settings.composition.is_empty() {
-                return;
-            }
-            if (key.modifiers.control || key.modifiers.platform)
-                && matches!(key.key.as_str(), "c" | "x" | "v")
-            {
-                if key.key == "v" {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        settings.insert_text(&text);
-                    }
-                } else if let Some(text) = settings.selected_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                    if key.key == "x" {
-                        settings.cut_selection();
-                    }
-                }
-                self.repaint_settings(window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            let command = key.modifiers.control
-                || key.modifiers.platform
-                || key.modifiers.alt
-                || key.modifiers.function;
-            if !command
-                && (key.key_char.is_some() || key.key.chars().count() == 1 || key.key == "space")
-                && !matches!(
-                    key.key.as_str(),
-                    "enter" | "tab" | "escape" | "backspace" | "delete"
-                )
-            {
-                return;
-            }
-        }
-        if event.is_held && matches!(key.key.as_str(), "escape" | "enter") {
+        let text = self.settings.as_ref().is_some_and(|form| {
+            form.accepts_text()
+                && (!form.composition.is_empty()
+                    || (!key.modifiers.control
+                        && !key.modifiers.platform
+                        && !key.modifiers.alt
+                        && !key.modifiers.function
+                        && (key.key_char.is_some()
+                            || key.key.chars().count() == 1
+                            || key.key == "space")))
+        });
+        if self.settings_writing || !text {
             cx.stop_propagation();
-            return;
         }
-        if let Some(action) = settings.key(event, area) {
-            if matches!(action, Action::Cancel | Action::Confirm) {
-                self.held_close_key = Some(key.key.clone());
-            }
-            self.settings_action(action, window, cx);
-        } else {
-            self.repaint_settings(window, cx);
-        }
-        cx.stop_propagation();
     }
 
     /// Route visible cells to the settings panes.
@@ -170,10 +171,17 @@ impl Workspace {
             .settings
             .as_ref()
             .is_some_and(|s| !s.composition.is_empty());
-        let action = self
-            .settings
-            .as_mut()
-            .and_then(|s| s.click(point, area, self.metrics, &self.spacing));
+        let intent = {
+            let hints = self.command_hints();
+            self.settings.as_ref().and_then(|s| {
+                s.hit(point, area, self.metrics, &self.spacing, &|intent| {
+                    commands::legend(&hints, intent)
+                })
+            })
+        };
+        if let Some(intent) = intent {
+            self.setting_pointer(intent, window, cx);
+        }
         // Moving directly between inputs keeps the IME attached, but its old candidate must be cancelled.
         #[cfg(windows)]
         if composing
@@ -183,11 +191,6 @@ impl Workspace {
                 .is_some_and(|s| s.composition.is_empty())
         {
             self.sync_native_ime(window, cx, true);
-        }
-        if let Some(action) = action {
-            self.settings_action(action, window, cx);
-        } else {
-            self.repaint_settings(window, cx);
         }
     }
 
@@ -202,16 +205,26 @@ impl Workspace {
         let rows = -f32::from(event.delta.pixel_delta(px(metrics.lh)).y) / metrics.lh;
         self.cursor
             .update(cx, |cursor, cx| cursor.activity(window, cx));
-        self.track_settings_scroll(cx, |settings, area, now| {
-            settings.wheel(event.position, rows, area, metrics, now)
-        });
-        self.repaint_settings(window, cx);
+        if let Some(region) = self
+            .settings
+            .as_ref()
+            .and_then(|s| s.wheel_target(event.position, self.settings_area(), metrics))
+        {
+            self.setting_pointer(Intent::Scroll(region, rows), window, cx);
+        }
     }
 
     /// Rebuild the foreground panels without scrolling the covered project.
     pub(super) fn refresh_settings(&self, cx: &mut App) {
         if let Some(settings) = &self.settings {
-            settings.refresh(self.settings_area(), &self.spacing, self.metrics, cx);
+            let hints = self.command_hints();
+            settings.refresh(
+                self.settings_area(),
+                &self.spacing,
+                self.metrics,
+                &|intent| commands::legend(&hints, intent),
+                cx,
+            );
         }
     }
 

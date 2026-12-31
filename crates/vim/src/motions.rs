@@ -103,6 +103,7 @@ impl Vim {
 
     /// Place the caret at byte `offset`, resetting the preferred display column.
     pub fn set_cursor(&mut self, offset: usize) {
+        self.clear_plain_selection();
         if self.doc.cursor != offset {
             self.cancel_syntax_request();
         }

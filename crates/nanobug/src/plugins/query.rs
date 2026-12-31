@@ -4,9 +4,10 @@ use super::package::{ApprovedRuleFile, ApprovedRulePaths, DirectoryId, hash_byte
 use super::safe_path::PinnedPath;
 use crate::filesystem::normalized_path;
 use anyhow::{Context, Result, ensure};
-use nanobug_plugin_wire::{Query};
-use nanobug_plugin_sdk::{DocumentSnapshot, Permission, MAX_DOCUMENT_BYTES};
+use nanobug_plugin_sdk::{DocumentSnapshot, MAX_DOCUMENT_BYTES, Permission};
+use nanobug_plugin_wire::Query;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -80,7 +81,14 @@ pub(super) struct FileDependency {
     requested: String,
     approved: Option<ApprovedRuleFile>,
     observed: FileObservation,
-    failed_open: Option<(Query, IoFailure)>,
+    access: FileAccess,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum FileAccess {
+    Normal,
+    OpenFailed(Query, IoFailure),
+    Listed([u8; 32]),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,8 +109,18 @@ impl From<&io::Error> for IoFailure {
     }
 }
 
+/// Only publication needs to confirm the actual names returned by a directory read.
+#[derive(Clone, Copy)]
+pub(super) enum FileCheck<'a> {
+    Poll,
+    Validate {
+        deadline: Instant,
+        cancelled: &'a AtomicBool,
+    },
+}
+
 impl FileDependency {
-    fn current(&self) -> bool {
+    fn current(&self, check: FileCheck<'_>) -> bool {
         match (
             rule_path(&self.root, &self.requested, self.approved.as_ref()),
             &self.observed,
@@ -115,16 +133,37 @@ impl FileDependency {
                 if &current != before {
                     return false;
                 }
-                self.failed_open.as_ref().is_none_or(|(query, prior)| {
-                    let opened = target
-                        .as_ref()
-                        .ok_or(io::ErrorKind::NotFound.into())
-                        .and_then(|target| match query {
-                            Query::List => target.read_dir().map(drop),
-                            _ => target.open().map(drop),
-                        });
-                    opened.is_err_and(|error| IoFailure::from(&error) == *prior)
-                })
+                match (&self.access, check) {
+                    (FileAccess::OpenFailed(query, prior), _) => {
+                        let opened = target
+                            .as_ref()
+                            .ok_or(io::ErrorKind::NotFound.into())
+                            .and_then(|target| match query {
+                                Query::List => target.read_dir().map(drop),
+                                _ => target.open().map(drop),
+                            });
+                        opened.is_err_and(|error| IoFailure::from(&error) == *prior)
+                    }
+                    (
+                        FileAccess::Listed(prior),
+                        FileCheck::Validate {
+                            deadline,
+                            cancelled,
+                        },
+                    ) => {
+                        // Directory timestamps can be identical across a rename or removal.
+                        if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
+                            return false;
+                        }
+                        let Some(target) = target else { return false };
+                        let Ok(entries) = target.read_dir() else {
+                            return false;
+                        };
+                        listing(entries, deadline, cancelled)
+                            .is_ok_and(|(_, _, digest)| digest == *prior)
+                    }
+                    _ => true,
+                }
             }
             (Err(error), FileObservation::PathUnavailable(prior)) => error
                 .downcast_ref::<io::Error>()
@@ -280,9 +319,9 @@ pub(super) fn resolve_prefix(path: &Path) -> Result<PathBuf> {
 }
 
 /// Recheck the original observations without re-reading file contents.
-pub(super) fn files_current(deps: &[Dependency]) -> bool {
+pub(super) fn files_current(deps: &[Dependency], check: FileCheck<'_>) -> bool {
     deps.iter().all(|dep| match dep {
-        Dependency::File(observation) => observation.current(),
+        Dependency::File(observation) => observation.current(check),
         Dependency::Document(..)
         | Dependency::DocumentPath(_)
         | Dependency::DocumentExtension(_) => true,
@@ -541,7 +580,7 @@ fn query(
         requested: requested.into(),
         approved: approved.cloned(),
         observed,
-        failed_open: None,
+        access: FileAccess::Normal,
     };
     let path = match rule_path(&context.root, requested, approved) {
         Ok(path) => path,
@@ -578,32 +617,19 @@ fn query(
     let target = target.context("Rule file has no checked path")?;
     let record_open_failure = |error: &io::Error| {
         if let Some(Dependency::File(observed)) = dependency {
-            observed.failed_open = Some((kind, error.into()));
+            observed.access = FileAccess::OpenFailed(kind, error.into());
         }
     };
     if kind == Query::List {
         ensure!(info.directory, "Expected a directory");
-        let mut names = Vec::new();
-        let mut complete = true;
-        let mut size = 0;
-        for item in target.read_dir().inspect_err(record_open_failure)? {
-            if Instant::now() >= context.deadline || names.len() >= 1024 {
-                complete = false;
-                break;
-            }
-            ensure!(
-                !context.cancelled.load(Ordering::Acquire),
-                "Rule evaluation cancelled"
-            );
-            let name = item?.to_string_lossy().into_owned();
-            size += serde_json::to_vec(&name)?.len() + 1;
-            if size > 256 * 1024 {
-                complete = false;
-                break;
-            }
-            names.push(name);
+        let (names, complete, digest) = listing(
+            target.read_dir().inspect_err(record_open_failure)?,
+            context.deadline,
+            &context.cancelled,
+        )?;
+        if let Some(Dependency::File(observed)) = dependency {
+            observed.access = FileAccess::Listed(digest);
         }
-        names.sort();
         return Ok(json!({ "entries": names, "complete": complete }));
     }
     ensure!(info.regular, "Expected a regular file");
@@ -677,6 +703,42 @@ fn query(
     };
     let next = offset.saturating_add(text.len() as u64);
     Ok(json!({ "text": text, "next_offset": next, "complete": next >= info.length }))
+}
+
+/// Both reads use exactly the result visible to the rule, including truncation.
+fn listing(
+    entries: impl Iterator<Item = io::Result<std::ffi::OsString>>,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Result<(Vec<String>, bool, [u8; 32])> {
+    let mut names = Vec::new();
+    let mut complete = true;
+    let mut size = 0;
+    for item in entries {
+        if Instant::now() >= deadline || names.len() >= 1024 {
+            complete = false;
+            break;
+        }
+        ensure!(
+            !cancelled.load(Ordering::Acquire),
+            "Rule evaluation cancelled"
+        );
+        let name = item?.to_string_lossy().into_owned();
+        size += serde_json::to_vec(&name)?.len() + 1;
+        if size > 256 * 1024 {
+            complete = false;
+            break;
+        }
+        names.push(name);
+    }
+    names.sort();
+    let mut digest = Sha256::new();
+    digest.update([u8::from(complete)]);
+    for name in &names {
+        digest.update((name.len() as u64).to_le_bytes());
+        digest.update(name.as_bytes());
+    }
+    Ok((names, complete, digest.finalize().into()))
 }
 
 /// Scan bounded chunks without allocating the source file or losing cross-chunk matches.
@@ -894,6 +956,94 @@ mod tests {
         Ok(())
     }
 
+    fn listing_context(root: &Path) -> ContextData {
+        ContextData {
+            root: root.to_path_buf(),
+            grants: [Permission::ReadProject].into(),
+            rule_paths: ApprovedRulePaths::default(),
+            document: None,
+            open_documents: Vec::new(),
+            deadline: Instant::now() + Duration::from_secs(5),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn listing_dependency_rejects_rapid_same_length_renames() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let root = project.path();
+        let context = listing_context(root);
+        fs::write(root.join("on"), "")?;
+        for (from, to) in [("on", "no"), ("no", "on")].repeat(4) {
+            let (data, dependency) = run(&context, Query::List, &json!({"path":"."}));
+            assert_eq!(
+                data.map_err(anyhow::Error::msg)?,
+                json!({"entries":[from], "complete":true})
+            );
+            let deps = [dependency.expect("listing dependency")];
+            let check = FileCheck::Validate {
+                deadline: context.deadline,
+                cancelled: &context.cancelled,
+            };
+            assert!(files_current(&deps, check));
+            let before = fs::metadata(root)?;
+            fs::rename(root.join(from), root.join(to))?;
+            // A coarse filesystem clock can preserve every observed directory timestamp.
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+                };
+                fs::OpenOptions::new()
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                    .access_mode(FILE_WRITE_ATTRIBUTES)
+                    .open(root)?
+                    .set_modified(before.modified()?)?;
+            }
+            assert!(
+                !files_current(&deps, check),
+                "accepted a renamed entry: before={before:?}, after={:?}",
+                fs::metadata(root)?
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn idle_and_cancelled_checks_do_not_reopen_listed_directories() -> Result<()> {
+        use rustix::fs::inotify;
+        use std::mem::MaybeUninit;
+
+        let project = tempfile::tempdir()?;
+        let context = listing_context(project.path());
+        let (data, dependency) = run(&context, Query::List, &json!({"path":"."}));
+        assert_eq!(
+            data.map_err(anyhow::Error::msg)?,
+            json!({"entries":[], "complete":true})
+        );
+        let deps = [dependency.expect("listing dependency")];
+        let watch = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)?;
+        inotify::add_watch(&watch, project.path(), inotify::WatchFlags::OPEN)?;
+        let mut buf = [MaybeUninit::uninit(); 512];
+        let mut events = inotify::Reader::new(watch, &mut buf);
+        let check = FileCheck::Validate {
+            deadline: context.deadline,
+            cancelled: &context.cancelled,
+        };
+        assert!(files_current(&deps, check));
+        assert!(events.next()?.events().contains(inotify::ReadFlags::OPEN));
+        for _ in 0..8 {
+            assert!(files_current(&deps, FileCheck::Poll));
+        }
+        assert_eq!(events.next().unwrap_err(), rustix::io::Errno::AGAIN);
+        context.cancelled.store(true, Ordering::Release);
+        assert!(!files_current(&deps, check));
+        assert_eq!(events.next().unwrap_err(), rustix::io::Errno::AGAIN);
+        Ok(())
+    }
+
     #[test]
     fn large_file_search_resumes_and_observes_changes() -> Result<()> {
         let project = tempfile::tempdir()?;
@@ -950,9 +1100,9 @@ mod tests {
             json!({"offsets": [], "next_offset": 0, "complete": false})
         );
         let dependencies = [dependency.expect("file dependency")];
-        assert!(files_current(&dependencies));
+        assert!(files_current(&dependencies, FileCheck::Poll));
         output.set_len(0)?;
-        assert!(!files_current(&dependencies));
+        assert!(!files_current(&dependencies, FileCheck::Poll));
         Ok(())
     }
 }

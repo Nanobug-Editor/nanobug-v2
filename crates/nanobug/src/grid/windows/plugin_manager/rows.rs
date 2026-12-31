@@ -18,6 +18,8 @@ use nanobug_plugin_sdk::{Instance, Permission};
 
 /// Immutable published state needed to describe packages; never owns a runtime or editor.
 pub(in crate::grid) struct RowContext<'a> {
+    /// Effective key for host-owned configuration actions, when bound.
+    pub activate: Option<String>,
     /// Text metrics and available width for retry reasons in the Info pane.
     pub module_text: Option<(&'a crate::ui::text::TextSpacing, usize)>,
     /// Window-local selection, filters and detail tab.
@@ -37,22 +39,6 @@ pub(in crate::grid) struct RowContext<'a> {
     pub native_field_bytes: usize,
 }
 
-pub(in crate::grid) const HELP: &[&str] = &[
-    "plugin_manager.help_tabs",
-    "plugin_manager.help_panes",
-    "plugin_manager.help_commands",
-    "plugin_manager.help_actions",
-    "plugin_manager.help_zip",
-    "plugin_manager.help_market",
-    "plugin_manager.help_search",
-    "plugin_manager.help_jk",
-    "plugin_manager.help_arrows",
-    "plugin_manager.help_edges",
-    "plugin_manager.help_enter",
-    "plugin_manager.help_back",
-    "plugin_manager.help_close",
-];
-
 pub(in crate::grid) enum Target {
     None,
     Details(String),
@@ -61,6 +47,7 @@ pub(in crate::grid) enum Target {
     Action(Action),
     Scope,
     Prompt(Input),
+    ConfigureShortcut(String),
     Surface(Key),
     ToggleModules,
     RetryModule(Action),
@@ -486,6 +473,9 @@ pub(super) fn permission_description(permission: Permission) -> &'static str {
         Permission::Network => "plugin_manager.permission_network",
         Permission::Credentials => "plugin_manager.permission_credentials",
         Permission::Collaborate => "plugin_manager.permission_collaborate",
+        Permission::ExecuteCommands => "plugin_manager.permission_execute_commands",
+        Permission::ObserveCommands => "plugin_manager.permission_observe_commands",
+        Permission::BeforeSave => "plugin_manager.permission_before_save",
         Permission::ReadRulePaths => "plugin_manager.permission_rule_paths",
     })
 }
@@ -711,6 +701,13 @@ fn module_labels<'a>(state: Option<&'a State>, rule: Option<&'a str>) -> (&'a st
     }
 }
 
+fn activation_description(ui: &RowContext<'_>, action: &'static str, hint: &'static str) -> String {
+    match &ui.activate {
+        Some(key) => i18n::format(hint, &[("key", key)]),
+        None => i18n::text(action).into(),
+    }
+}
+
 fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) -> Vec<Row> {
     let manifest = &release.manifest;
     let Some(scope) = ui.manager.scope(ui.active) else {
@@ -721,11 +718,42 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
             "plugin_manager.scope",
             &[("scope", &(ui.manager.scope_label(ui.active)))],
         ),
-        i18n::text("plugin_manager.scope_description"),
+        activation_description(
+            ui,
+            "plugin_manager.scope_description",
+            "plugin_manager.scope_hint",
+        ),
         Target::Scope,
     )];
+    // This shared entry is useful even before a local plugin settings journal exists.
+    if !rules && let Some(record) = installed(ui) {
+        for command in ui.view.user_commands(ui.active.unwrap_or_default(), record) {
+            let id = nanobug::plugins::package::command_id(namespace, &command.id);
+            let effective = ui
+                .manager
+                .command_keys
+                .get(&id)
+                .map(String::as_str)
+                .unwrap_or(i18n::text("plugin_manager.unassigned"));
+            let title = release.command_title(command, i18n::locale().tag());
+            rows.push(row(
+                i18n::format(
+                    "plugin_manager.shortcut",
+                    &[("title", &(title)), ("effective", &(effective))],
+                ),
+                i18n::text("plugin_manager.shortcut_description"),
+                Target::ConfigureShortcut(id),
+            ));
+        }
+    }
     let Some(view) = ui.view.configurations.get(&scope) else {
         return rows;
+    };
+    let target = || nanobug::plugins::session::ConfigTarget {
+        namespace: namespace.into(),
+        digest: release.digest.clone(),
+        scope,
+        revision: view.revision,
     };
     let config = view.draft.as_ref().unwrap_or(&view.applied);
     let values = config.plugin(namespace);
@@ -771,7 +799,7 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                 i18n::text("plugin_manager.rule_description"),
                 Target::Prompt(Input::new(
                     Prompt::Rule {
-                        scope,
+                        target: target(),
                         owner: owner.clone(),
                         module: module.id.clone(),
                     },
@@ -780,6 +808,33 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
             ));
         }
     } else {
+        if scope == ConfigScope::AllProjects
+            && let Some(project) = ui.active
+        {
+            for hook in ui.view.save_hook_ids(project, namespace) {
+                let disabled = config.disabled_save_hooks.contains(&hook);
+                let state = i18n::text(if disabled {
+                    "plugin_manager.off"
+                } else {
+                    "plugin_manager.on"
+                });
+                let check = format!("{}/{}", hook.module, hook.subscription);
+                rows.push(row(
+                    i18n::format(
+                        "plugin_manager.save_check",
+                        &[("check", &check), ("state", &state)],
+                    ),
+                    i18n::text("plugin_manager.save_check_description"),
+                    Target::Action(Action::EditConfig(
+                        scope,
+                        ConfigEdit::SetSaveHook {
+                            hook,
+                            enabled: disabled,
+                        },
+                    )),
+                ));
+            }
+        }
         for (key, error) in &ui.view.settings_errors {
             if key.namespace == namespace && ui.active == Some(key.instance.project) {
                 rows.push(row(
@@ -792,91 +847,64 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                 ));
             }
         }
-        if scope == ConfigScope::AllProjects {
-            if ui.view.development && installed(ui).is_some_and(|record| record.release.development)
-            {
-                let settings = ui
-                    .view
-                    .developer_settings
-                    .get(namespace)
-                    .cloned()
-                    .unwrap_or_default();
-                let value = settings
-                    .source
-                    .as_ref()
-                    .map(|path| display_path(path).into_owned())
-                    .unwrap_or_default();
+        if scope == ConfigScope::AllProjects
+            && ui.view.development
+            && installed(ui).is_some_and(|record| record.release.development)
+        {
+            let settings = ui
+                .view
+                .developer_settings
+                .get(namespace)
+                .cloned()
+                .unwrap_or_default();
+            let value = settings
+                .source
+                .as_ref()
+                .map(|path| display_path(path).into_owned())
+                .unwrap_or_default();
+            rows.push(row(
+                i18n::format(
+                    "plugin_manager.cargo_project",
+                    &[(
+                        "path",
+                        &(if value.is_empty() {
+                            i18n::text("plugin_manager.choose_path")
+                        } else {
+                            &value
+                        }),
+                    )],
+                ),
+                i18n::text("plugin_manager.dev_source_description"),
+                Target::Prompt(Input::new(
+                    Prompt::DevSource {
+                        target: target(),
+                        settings: settings.clone(),
+                    },
+                    value,
+                )),
+            ));
+            if settings.source.is_some() {
+                let mut toggled = settings.clone();
+                toggled.automatic = !settings.automatic;
                 rows.push(row(
                     i18n::format(
-                        "plugin_manager.cargo_project",
+                        "plugin_manager.auto_build",
                         &[(
-                            "path",
-                            &(if value.is_empty() {
-                                i18n::text("plugin_manager.choose_path")
+                            "state",
+                            &(if settings.automatic {
+                                i18n::text("plugin_manager.on")
                             } else {
-                                &value
+                                i18n::text("plugin_manager.off")
                             }),
                         )],
                     ),
-                    i18n::text("plugin_manager.dev_source_description"),
-                    Target::Prompt(Input::new(
-                        Prompt::DevSource {
-                            namespace: namespace.into(),
-                            settings: settings.clone(),
-                        },
-                        value,
-                    )),
+                    i18n::text("plugin_manager.dev_auto_description"),
+                    Target::Action(Action::SetDeveloperSettings(namespace.into(), toggled)),
                 ));
-                if settings.source.is_some() {
-                    let mut toggled = settings.clone();
-                    toggled.automatic = !settings.automatic;
-                    rows.push(row(
-                        i18n::format(
-                            "plugin_manager.auto_build",
-                            &[(
-                                "state",
-                                &(if settings.automatic {
-                                    i18n::text("plugin_manager.on")
-                                } else {
-                                    i18n::text("plugin_manager.off")
-                                }),
-                            )],
-                        ),
-                        i18n::text("plugin_manager.dev_auto_description"),
-                        Target::Action(Action::SetDeveloperSettings(namespace.into(), toggled)),
-                    ));
-                    rows.push(row(
-                        i18n::text("plugin_manager.build_reload"),
-                        i18n::text("plugin_manager.build_reload_description"),
-                        Target::Action(Action::BuildDevelopment(namespace.into())),
-                    ));
-                }
-            }
-            for command in &manifest.commands {
-                let current = config
-                    .shortcuts
-                    .get(namespace)
-                    .and_then(|commands| commands.get(&command.id));
-                let value = current.cloned().unwrap_or_else(|| "inherit".into());
-                let effective = current
-                    .map(String::as_str)
-                    .or_else(|| release.command_key(command))
-                    .filter(|key| !key.is_empty())
-                    .unwrap_or(i18n::text("plugin_manager.unassigned"));
-                let title = release.command_title(command, i18n::locale().tag());
                 rows.push(row(
-                    i18n::format(
-                        "plugin_manager.shortcut",
-                        &[("title", &(title)), ("effective", &(effective))],
-                    ),
-                    i18n::text("plugin_manager.shortcut_description"),
-                    Target::Prompt(Input::new(
-                        Prompt::Shortcut {
-                            namespace: namespace.into(),
-                            command: command.id.clone(),
-                        },
-                        value,
-                    )),
+                    i18n::text("plugin_manager.build_reload"),
+                    i18n::text("plugin_manager.build_reload_description"),
+                    Target::Action(Action::BuildDevelopment(namespace.into())),
                 ));
             }
         }
@@ -952,8 +980,11 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                         },
                         Target::Prompt(Input::new(
                             Prompt::Credential {
-                                namespace: namespace.into(),
-                                slot: id.clone(),
+                                target: nanobug::plugins::session::CredentialTarget {
+                                    namespace: namespace.into(),
+                                    digest: release.digest.clone(),
+                                    slot: id.clone(),
+                                },
                                 value: zeroize::Zeroizing::new(String::with_capacity(2048)),
                             },
                             String::new(),
@@ -1004,7 +1035,7 @@ fn config(ui: &RowContext<'_>, namespace: &str, release: &Release, rules: bool) 
                 .to_owned(),
                 Target::Prompt(Input::new(
                     Prompt::Setting {
-                        scope,
+                        target: target(),
                         owner: owner.clone(),
                         id: id.clone(),
                         renamed_from: decl.renamed_from.clone(),
@@ -1131,7 +1162,11 @@ fn compare(ui: &RowContext<'_>) -> Vec<Row> {
     let preview = |source: Source| {
         row(
             i18n::text(source.title()),
-            i18n::text("plugin_manager.compare_open"),
+            activation_description(
+                ui,
+                "plugin_manager.compare_open",
+                "plugin_manager.compare_open_hint",
+            ),
             Target::Compare(source),
         )
     };
@@ -1155,7 +1190,11 @@ fn compare(ui: &RowContext<'_>) -> Vec<Row> {
         rows.push(row(
             i18n::text("plugin_manager.compare_use_external"),
             i18n::text("plugin_manager.compare_review_draft"),
-            Target::Action(Action::ResolveConfig(comparison.scope, view.revision, true)),
+            Target::Action(Action::ResolveConfig(
+                comparison.target.scope,
+                view.revision,
+                true,
+            )),
         ));
     }
     if !view.replacement_conflict || view.preserved_external.is_some() {
@@ -1163,7 +1202,7 @@ fn compare(ui: &RowContext<'_>) -> Vec<Row> {
             i18n::text("plugin_manager.compare_keep_draft"),
             i18n::text("plugin_manager.compare_review_draft"),
             Target::Action(Action::ResolveConfig(
-                comparison.scope,
+                comparison.target.scope,
                 view.revision,
                 false,
             )),

@@ -1,22 +1,25 @@
 //! Preview, revalidate and apply a history operation to the opening project's documents.
 mod disk;
+mod writes;
 use super::{
     HistoryStore, HistoryWindow, Workspace,
     actions::{disk_bytes, same_path},
 };
 use crate::grid::{
     windows::{
-        editor::{EditReceipt, HistoryChange},
+        editor::HistoryChange,
         file_history::{RestoreOptions, Review, ReviewItem},
     },
-    workspace::{editor_splits::PaneId, layout::Focus},
+    workspace::projects::Project,
 };
 use anyhow::{Context as _, Result, ensure};
-use gpui::{Context, Window};
 use nanobug::{
     document::Document,
     file_history::{Before, HistoryEntry, HistorySource, RestoreBackup, RestoreLocation},
-    filesystem::{changes::FileIdentity, display_path},
+    filesystem::{
+        changes::{DiskVersion, FileIdentity},
+        display_path,
+    },
     i18n,
 };
 use std::path::{Path, PathBuf};
@@ -28,6 +31,16 @@ pub(super) struct Disk {
 }
 
 impl Disk {
+    fn version(&self) -> DiskVersion {
+        use sha2::{Digest, Sha256};
+        self.bytes
+            .as_ref()
+            .map_or(DiskVersion::Missing, |bytes| DiskVersion::Saved {
+                length: bytes.len() as u64,
+                digest: Sha256::digest(bytes).into(),
+            })
+    }
+
     fn follows_rename(&self, original: &Self) -> bool {
         self.bytes == original.bytes
             && self
@@ -81,11 +94,38 @@ pub(super) struct Plan {
     options: RestoreOptions,
 }
 
-pub(super) struct Undo {
-    owner: u64,
-    pane: PaneId,
-    receipt: EditReceipt,
-    disks: Vec<UndoTarget>,
+/// Keep the original identity and exact byte fingerprint without pinning whole files in memory.
+#[derive(Clone)]
+pub(in crate::grid::workspace) struct RestoreGuard {
+    number: u64,
+    saved: u64,
+    path: PathBuf,
+    identity: Option<FileIdentity>,
+    version: DiskVersion,
+}
+
+impl From<UndoTarget> for RestoreGuard {
+    fn from(item: UndoTarget) -> Self {
+        Self {
+            number: item.number,
+            saved: item.saved,
+            path: item.path,
+            identity: item.disk.identity,
+            version: item.disk.version(),
+        }
+    }
+}
+
+impl RestoreGuard {
+    pub(in crate::grid::workspace) fn valid(&self, project: &Project) -> bool {
+        project.session_buffer(self.number).is_some_and(|buffer| {
+            let doc = &buffer.vim.doc;
+            doc.save_generation() == self.saved
+                && doc.path.as_ref().is_some_and(|p| same_path(p, &self.path))
+                && Disk::read(&self.path)
+                    .is_ok_and(|now| now.identity == self.identity && now.version() == self.version)
+        })
+    }
 }
 
 impl Member {
@@ -319,20 +359,8 @@ impl Workspace {
         Ok(())
     }
 
-    /// Return false to display an updated conflict list. Never silently widen the set to skip.
-    pub(super) fn apply_history_plan(
-        &mut self,
-        store: &HistoryStore,
-        history: &HistoryWindow,
-        plan: &mut Plan,
-        skip: bool,
-        save: bool,
-    ) -> Result<bool> {
-        let stale = i18n::text("file_history.stale");
-        ensure!(
-            self.projects.active().plugin_scope == plan.owner && history.owner() == plan.owner,
-            stale
-        );
+    /// A changed set of conflicts needs a fresh decision before the host consumes consent.
+    pub(super) fn recheck_history_plan(&self, plan: &mut Plan, skip: bool) -> bool {
         let mut review = !skip && plan.members.iter().any(|m| m.conflict().is_some());
         for member in &mut plan.members {
             if member.conflict().is_none()
@@ -347,8 +375,25 @@ impl Workspace {
                 review = true;
             }
         }
-        if review {
-            return Ok(false);
+        review
+    }
+
+    /// Return None to display an updated conflict list. Never silently widen the set to skip.
+    fn apply_history_plan(
+        &mut self,
+        store: &HistoryStore,
+        history: &HistoryWindow,
+        plan: &mut Plan,
+        skip: bool,
+        save: bool,
+    ) -> Result<Option<writes::Restored>> {
+        let stale = i18n::text("file_history.stale");
+        ensure!(
+            self.projects.active().plugin_scope == plan.owner && history.owner() == plan.owner,
+            stale
+        );
+        if self.recheck_history_plan(plan, skip) {
+            return Ok(None);
         }
         let targets: Vec<_> = plan
             .members
@@ -357,7 +402,7 @@ impl Workspace {
             .filter_map(|m| Some((m, m.target.as_ref()?)))
             .collect();
         if targets.is_empty() {
-            return Ok(true);
+            return Ok(Some(writes::Restored::default()));
         }
         let backups: Vec<_> = targets
             .iter()
@@ -385,7 +430,7 @@ impl Workspace {
                     member.conflict = Some(stale.to_owned());
                 }
             }
-            return Ok(false);
+            return Ok(None);
         }
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         let project = self.projects.active_mut();
@@ -416,95 +461,9 @@ impl Workspace {
             .editor
             .apply_history_changes(&edits)
             .with_context(|| format!("{failed} · {}", names(&targets)))?;
-        if save {
-            let mut failed_paths = Vec::new();
-            for guard in &mut disks {
-                let write = (|| -> Result<()> {
-                    let index = project
-                        .editor
-                        .buffers()
-                        .iter()
-                        .position(|b| b.vim.doc.buffer_number() == guard.number)
-                        .ok_or_else(|| anyhow::anyhow!(stale))?;
-                    ensure!(Disk::read(&guard.path)? == guard.disk, stale);
-                    if project.editor.buffers()[index].vim.doc.modified() {
-                        project.editor.save(index, None, false)?;
-                        guard.saved = project.editor.buffers()[index].vim.doc.save_generation();
-                        guard.disk = Disk::read(&guard.path)?;
-                    }
-                    Ok(())
-                })();
-                if let Err(error) = write {
-                    failed_paths.push(format!("{} · {error:#}", display_path(&guard.path)));
-                }
-            }
-            if !failed_paths.is_empty() {
-                if receipt.grouped() {
-                    self.file_history.undo = Some(Undo {
-                        owner: plan.owner,
-                        pane: project.active_editor_id(),
-                        receipt,
-                        disks,
-                    });
-                }
-                anyhow::bail!("{failed} · {}", failed_paths.join(", "));
-            }
-        }
-        if receipt.grouped() {
-            self.file_history.undo = Some(Undo {
-                owner: plan.owner,
-                pane: project.active_editor_id(),
-                receipt,
-                disks,
-            });
-        }
-        if !edits.is_empty() {
-            project.focus_pane(Focus::Editor);
-        }
-        Ok(true)
-    }
-
-    /// Only plain normal-mode undo on the original post-edit revision targets this group.
-    pub(in crate::grid::workspace) fn undo_history_group(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(group) = self.file_history.undo.as_ref() else {
-            return false;
-        };
-        let project = self.projects.active_mut();
-        let vim = project.editor.vim();
-        if project.plugin_scope != group.owner
-            || vim.mode != nanobug::vim::Mode::Normal
-            || vim.awaiting_key()
-            || !group.receipt.includes(&vim.doc)
-        {
-            return false;
-        }
-        let valid = group.disks.iter().all(|item| {
-            project.session_buffer(item.number).is_some_and(|buffer| {
-                let doc = &buffer.vim.doc;
-                doc.save_generation() == item.saved
-                    && doc.path.as_ref().is_some_and(|p| same_path(p, &item.path))
-                    && Disk::read(&item.path).is_ok_and(|now| now == item.disk)
-            })
-        });
-        if valid
-            && project
-                .editor_by_id_mut(group.pane)
-                .is_some_and(|editor| editor.undo_text_changes(&group.receipt))
-        {
-            self.file_history.undo = None;
-            self.sync(window, cx);
-        } else {
-            self.warn_file_history(
-                i18n::text("file_history.restore_undo_stale").into(),
-                window,
-                cx,
-            );
-        }
-        true
+        Ok(Some(writes::Restored::capture(
+            project, receipt, disks, save,
+        )))
     }
 }
 

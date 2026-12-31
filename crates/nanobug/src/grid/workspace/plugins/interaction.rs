@@ -3,7 +3,7 @@
 use super::Workspace;
 use crate::grid::render::Rect;
 use gpui::{
-    Context, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Context, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     NavigationDirection, Pixels, Point, ScrollEvent, Window, px,
 };
 use nanobug::plugins::session::{Action, Key};
@@ -18,13 +18,14 @@ const MOTION_INTERVAL: Duration = Duration::from_millis(16);
 pub(super) struct State {
     focus: Option<(Key, u64)>,
     last_motion: Option<Instant>,
-    last_frame: Option<u64>,
+    last_frame: Option<Callback>,
     frame_queued: bool,
 }
 
-#[derive(Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 struct Callback {
     key: Key,
+    generation: u64,
     revision: u64,
     viewport: u64,
     action: String,
@@ -42,14 +43,14 @@ impl UnderlineReport {
         let Self { owner, callback } = self;
         window.defer(cx, move |_, cx| {
             let _ = owner.update(cx, |workspace, _| {
-                let still_visible = workspace.plugins.interaction.last_frame
-                    != Some(callback.revision)
+                let still_visible = workspace.plugins.interaction.last_frame.as_ref()
+                    != Some(&callback)
                     && workspace
                         .canvas_callback(|scene| scene.next_frame.as_deref())
                         .as_ref()
                         == Some(&callback);
                 if still_visible {
-                    workspace.plugins.interaction.last_frame = Some(callback.revision);
+                    workspace.plugins.interaction.last_frame = Some(callback.clone());
                     workspace.send_canvas_callback(
                         callback,
                         EventKind::NextFrame,
@@ -98,7 +99,9 @@ impl Workspace {
     }
 
     pub(in crate::grid::workspace) fn clear_canvas_focus(&mut self) {
-        self.plugins.interaction.focus = None;
+        if self.plugins.interaction.focus.take().is_some() {
+            self.sync_surface_controls();
+        }
     }
 
     /// Register extra native button listeners only while a scene wants them.
@@ -229,34 +232,12 @@ impl Workspace {
         true
     }
 
-    /// Called after the workspace has given native text and global commands priority.
-    pub(in crate::grid::workspace) fn plugin_canvas_key(&mut self, event: &KeyDownEvent) -> bool {
-        let Some((owner, generation)) = self.plugins.interaction.focus.as_ref() else {
-            return false;
-        };
-        if self.plugins.surface.key.as_ref() != Some(owner)
-            || !self
-                .canvas_surface()
-                .is_some_and(|surface| surface.generation == *generation)
-        {
-            self.clear_canvas_focus();
-            return false;
-        }
-        let key = &event.keystroke.key;
-        let modifiers = modifiers(event.keystroke.modifiers);
-        let Some(callback) = self.painted_canvas_callback(|interaction| interaction.key_action(key, modifiers))
-        else {
-            return false;
-        };
-        self.send_canvas_callback(
-            callback,
-            EventKind::KeyDown,
-            json!({
-                "event": EventKind::KeyDown, "key": key, "held": event.is_held,
-                "modifiers": modifiers,
-            }),
-        );
-        true
+    /// A new worker never inherits keyboard focus from a retired canvas.
+    pub(in crate::grid::workspace) fn canvas_key_owner(&self) -> Option<&Key> {
+        let (owner, generation) = self.plugins.interaction.focus.as_ref()?;
+        (self.plugins.surface.key.as_ref() == Some(owner)
+            && self.canvas_surface()?.generation == *generation)
+            .then_some(owner)
     }
 
     /// At most one native frame callback is queued. A hidden or stale scene cannot run it.
@@ -269,7 +250,7 @@ impl Workspace {
             return;
         };
         let state = &mut self.plugins.interaction;
-        if state.frame_queued || state.last_frame == Some(callback.revision) {
+        if state.frame_queued || state.last_frame.as_ref() == Some(&callback) {
             return;
         }
         state.frame_queued = true;
@@ -285,7 +266,7 @@ impl Workspace {
                     workspace.schedule_canvas_frame(window, cx);
                     return;
                 }
-                workspace.plugins.interaction.last_frame = Some(callback.revision);
+                workspace.plugins.interaction.last_frame = Some(callback.clone());
                 workspace.send_canvas_callback(
                     callback,
                     EventKind::NextFrame,
@@ -301,7 +282,7 @@ impl Workspace {
             return None;
         }
         let callback = self.canvas_callback(|scene| scene.next_frame.as_deref())?;
-        if self.plugins.interaction.last_frame == Some(callback.revision) {
+        if self.plugins.interaction.last_frame.as_ref() == Some(&callback) {
             return None;
         }
         Some(UnderlineReport {
@@ -325,8 +306,7 @@ impl Workspace {
         let painted = self.plugins.surface.painted_legacy()?;
         let bounds = painted.bounds;
         if !bounds.contains(&position)
-            || painted.input
-                .is_some_and(|input| input.contains(&position))
+            || painted.input.is_some_and(|input| input.contains(&position))
         {
             return None;
         }
@@ -337,9 +317,16 @@ impl Workspace {
         let surface = &painted.surface;
         let viewport = self.plugins.surface.viewport?.id;
         let canvas = surface.frame.canvas.as_ref()?;
-        if canvas.viewport.is_some_and(|id| id != viewport) { return None; }
-        let callback = Callback { key:self.plugins.surface.key.clone()?, revision:surface.revision,
-            viewport, action:canvas.interaction.pointer_action(kind, position)?.into() };
+        if canvas.viewport.is_some_and(|id| id != viewport) {
+            return None;
+        }
+        let callback = Callback {
+            key: self.plugins.surface.key.clone()?,
+            generation: surface.generation,
+            revision: surface.revision,
+            viewport,
+            action: canvas.interaction.pointer_action(kind, position)?.into(),
+        };
         Some((callback, position))
     }
 
@@ -353,25 +340,16 @@ impl Workspace {
         Some(Callback {
             action: resolve(interaction)?.to_owned(),
             key: self.plugins.surface.key.clone()?,
+            generation: surface.generation,
             revision: surface.revision,
             viewport: self.plugins.surface.viewport?.id,
         })
     }
 
-    /// Command keys target the same declaration that the user can currently see.
-    fn painted_canvas_callback(&self, resolve: impl FnOnce(&Interaction) -> Option<&str>) -> Option<Callback> {
-        self.plugin_surface_area()?;
-        let painted = self.plugins.surface.painted_legacy()?;
-        let canvas = painted.surface.frame.canvas.as_ref()?;
-        let viewport = self.plugins.surface.viewport?.id;
-        if canvas.viewport.is_some_and(|id| id != viewport) { return None; }
-        Some(Callback { key:self.plugins.surface.key.clone()?, revision:painted.surface.revision,
-            viewport, action:resolve(&canvas.interaction)?.into() })
-    }
-
     fn send_canvas_callback(&mut self, callback: Callback, kind: EventKind, argument: Value) {
         let request = Action::CanvasAction {
             key: callback.key,
+            generation: callback.generation,
             revision: callback.revision,
             viewport: callback.viewport,
             action: callback.action,
@@ -382,15 +360,13 @@ impl Workspace {
             if let Some(session) = &self.plugins.session {
                 let _ = session.send(request);
             }
-        } else if !self.plugins.send(request)
-            && let Some(message) = self.plugins.manager.feedback.clone()
-        {
-            self.set_status(message);
+        } else if let Err(error) = self.plugins.try_send(request) {
+            self.set_status(error.to_string());
         }
     }
 }
 
-fn modifiers(value: Modifiers) -> KeyModifiers {
+pub(super) fn modifiers(value: Modifiers) -> KeyModifiers {
     KeyModifiers {
         control: value.control,
         alt: value.alt,

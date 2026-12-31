@@ -24,7 +24,7 @@ use gpui::{
     Render, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div, point, px,
     rgba, size,
 };
-use nanobug::animation::{scroll::ScrollInput, transition::Effect};
+use nanobug::animation::transition::Effect;
 use super::motion::group;
 use std::{
     rc::Rc,
@@ -80,7 +80,7 @@ mod tests {
             |workspace| {
                 let project = workspace.projects.active_mut();
                 project.focus_pane(Focus::Manager);
-                project.manager.as_mut().unwrap().key("j", None);
+                project.manager.as_mut().unwrap().move_row(false, 1);
             },
             async move |handle, app| {
                 let _keep_project = temp;
@@ -144,6 +144,7 @@ impl Workspace {
     ) -> AnyElement {
         let row_height = self.metrics.lh;
         let bounds = popup.body_bounds();
+        let request = self.hover_request();
         let popup = Rc::new(popup);
         let link = move |position| {
             popup
@@ -173,6 +174,7 @@ impl Workspace {
             .on_click(cx.listener(move |workspace, event, window, cx| {
                 if let ClickEvent::Mouse(click) = event
                     && click.down.click_count == 1
+                    && workspace.hover_request() == request
                     && let Some(url) = link(click.down.position)
                     && workspace
                         .definition_hover_popup(window, cx)
@@ -184,7 +186,7 @@ impl Workspace {
                         .as_ref()
                         == Some(&url)
                 {
-                    cx.open_url(url.as_str());
+                    workspace.open_hover_link_at_pointer(url, window, cx);
                     cx.stop_propagation();
                 }
             }));
@@ -196,9 +198,16 @@ impl Workspace {
         &self,
         window: &Window,
     ) -> Option<(CompletionMenu, Vec<&str>, usize)> {
+        self.completion_menu_in(window.viewport_size())
+    }
+
+    pub(super) fn completion_menu_in(
+        &self,
+        size: gpui::Size<gpui::Pixels>,
+    ) -> Option<(CompletionMenu, Vec<&str>, usize)> {
         let (labels, selected) = self.completion_items()?;
         let editor = &self.projects.active_project()?.editor;
-        let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+        let viewport = Bounds::new(point(px(0.), px(0.)), size);
         let mut menu = editor.completion_menu(
             self.active_editor_area(),
             self.metrics,
@@ -359,12 +368,22 @@ pub(super) fn positioned(bounds: Bounds<Pixels>) -> StyleRefinement {
 
 /// Draw a retained `layer`, with an independent fixed clip for scrollable content.
 pub(super) fn layer_element(
+    layer: GridLayer,
+    window: &Window,
+    cx: &gpui::App,
+) -> Option<AnyElement> {
+    paint_layer(layer, None, window, cx)
+}
+
+/// Preserve the visible part, including its current opacity, for a paint-only exit.
+fn paint_layer(
     GridLayer {
         panel,
         bounds,
         clip,
         feather,
     }: GridLayer,
+    exit: Option<&mut super::motion::Overlay>,
     window: &Window,
     cx: &gpui::App,
 ) -> Option<AnyElement> {
@@ -373,39 +392,73 @@ pub(super) fn layer_element(
     }
     let epoch = panel.read(cx).backdrop_revision();
     let owner = panel.entity_id();
+    let opacity = feather.opacity();
+    let shade = move |content: AnyElement| {
+        if opacity < 1. {
+            group(nanobug::animation::transition::Pose { opacity })
+                .child(content)
+                .into_any_element()
+        } else {
+            content
+        }
+    };
     let content = if !feather.is_empty() {
         let clip = clip.unwrap_or(bounds);
-        feather.element(clip, crate::grid::render::Panel::glyphs(cx), window, cx, |raster| {
+        let picture = feather.picture(clip, Panel::glyphs(cx), window, cx, |raster| {
             panel.read(cx).stamp_backdrop(bounds, clip, raster, window, cx);
-        })?
-    } else if let Some(clip) = clip {
-        clipped_entity(panel, bounds, clip, window).into_any_element()
+        })?;
+        let content = picture();
+        if let Some(exit) = exit {
+            exit.remember(Rc::new(move || shade(picture())));
+        }
+        content
     } else {
-        panel.cached(positioned(bounds)).into_any_element()
+        if let Some(exit) = exit {
+            // The live clipped entity snaps its two origins separately. Reuse the
+            // same device seam or neighbouring pieces can both paint a glyph row.
+            let bounds = Bounds::new(window.pixel_snap_point(bounds.origin), bounds.size);
+            let picture = panel.read(cx).picture(bounds, clip);
+            if opacity < 1. {
+                exit.remember(Rc::new(move || shade(picture())));
+            } else {
+                exit.remember(picture);
+            }
+        }
+        if let Some(clip) = clip {
+            clipped_entity(panel, bounds, clip, window).into_any_element()
+        } else {
+            panel.cached(positioned(bounds)).into_any_element()
+        }
     };
-    let content = if feather.opacity() < 1. {
-        div().absolute().left_0().top_0().size_full().opacity(feather.opacity()).child(content).into_any_element()
-    } else { content };
-    Some(crate::ui::update::retained_epoch(owner, epoch, content))
+    Some(crate::ui::update::retained_epoch(
+        owner,
+        epoch,
+        shade(content),
+    ))
 }
 
-/// Exclude `popup` from a retained `layer` while painting it in `window`.
+/// Exclude overlaid popups from a retained layer while painting it in `window`.
 /// The clipped strips have separate cache scopes inside this layer.
-fn layer_around_popup(
+fn layer_around_popups(
     layer: GridLayer,
-    popup: Option<&PopupMask>,
+    popups: &[PopupMask],
+    mut exit: Option<&mut super::motion::Overlay>,
     window: &Window,
     cx: &gpui::App,
 ) -> Option<AnyElement> {
+    // A simultaneous exit must never replay ink hidden by the active warning.
+    let mut paint = |part| paint_layer(part, exit.as_deref_mut(), window, cx);
     let clip = layer.clip.unwrap_or(layer.bounds);
-    let Some(popup) = popup else {
-        return layer_element(layer, window, cx);
-    };
-    let parts = popup.align_rows(layer.bounds.top(), layer.panel.read(cx).metrics().lh)
-        .regions(clip, window.scale_factor());
-    if parts.as_slice() == [PopupRegion::opaque(clip)] {
-        return layer_element(layer, window, cx);
-    };
+    if popups.is_empty() {
+        return paint(layer);
+    }
+    let parts = layer.outside(popups, window.scale_factor(), cx);
+    if let [part] = parts.as_slice()
+        && part.clip == Some(clip)
+        && part.feather == layer.feather
+    {
+        return paint(layer);
+    }
     Some(crate::ui::update::retained_epoch(
         layer.panel.entity_id(),
         layer.panel.read(cx).backdrop_revision(),
@@ -415,21 +468,18 @@ fn layer_around_popup(
             .left_0()
             .top_0()
             .size_full()
-            .children(
-                parts
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(side, part)| {
-                        let content = layer_element(GridLayer {
-                            panel: layer.panel.clone(),
-                            bounds: layer.bounds,
-                            clip: Some(part.bounds),
-                            feather: layer.feather.combined(&part.feather),
-                        }, window, cx)?;
-                        Some(div().id(("inline-popup-text-strip", side))
-                            .absolute().left_0().top_0().size_full().child(content))
-                    }),
-            )
+            .children(parts.into_iter().enumerate().filter_map(|(side, part)| {
+                let content = paint(part)?;
+                Some(
+                    div()
+                        .id(("inline-popup-text-strip", side))
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .size_full()
+                        .child(content),
+                )
+            }))
             .into_any_element(),
     ))
 }
@@ -589,7 +639,11 @@ impl Render for Workspace {
             .or_else(|| self.editor_close_area())
             .or_else(|| self.remove_recent_project_area());
         let language_picker = self.language_picker_area();
-        let picker_prompt = self.manager_dialog_area().or_else(|| self.file_picker_prompt_area());
+        let picker_prompt = self
+            .command_prompt_area()
+            .or_else(|| self.palette_area())
+            .or_else(|| self.manager_dialog_area())
+            .or_else(|| self.file_picker_prompt_area());
         let document_results = self.document_results_area();
         let plugin_popup = self.plugin_popup_area();
         let dialog_area = plugin_popup
@@ -662,7 +716,13 @@ impl Render for Workspace {
         let small_popup = (!self.help.is_open())
             .then(|| small_modal.or(sequence_hint).or(loading_hint))
             .flatten();
-        let messages = if dialog_area.is_some() && self.plugin_close_warning_area().is_none() {
+        let tree_filter_active = self.tree_filter_active();
+        let messages = if dialog_area.is_some()
+            && self.command_prompt.is_none()
+            && self.palette.is_none()
+            && !tree_filter_active
+            && plugin_popup.is_none()
+        {
             Vec::new()
         } else {
             self.notification_layers(cx)
@@ -672,7 +732,11 @@ impl Render for Workspace {
             .or(loading_hint)
             .map(|area| area.pixels(self.metrics));
         let corner_mask = if let Some(area) = sequence_hint {
-            Some(self.popup_panel.read(cx).popup_mask(area.pixels(self.metrics), window, cx))
+            Some(self.sequence_hint_panel().read(cx).popup_mask(
+                area.pixels(self.metrics),
+                window,
+                cx,
+            ))
         } else {
             loading_hint.map(|area| self.prepare_loading_hint(area, window, cx))
         }.map(|outline| outline.with_feather(self.appearance.feathers.hint));
@@ -777,7 +841,7 @@ impl Render for Workspace {
         let reduced = cx.reduce_motion();
         let native_menu_open = self.native_overlay().is_some_and(|panel| panel.menu_open());
         let motion = &mut self.motion;
-        motion.position_toasts(&messages, now, reduced, window);
+        motion.position_toasts(&messages, &self.notifications, now, reduced, window);
         let toasts: Vec<_> = messages.iter().map(|(layer, viewport)| {
             let mask = layer.panel.read(cx).popup_mask(layer.bounds, window, cx)
                 .with_feather(self.appearance.feathers.toast);
@@ -818,7 +882,6 @@ impl Render for Workspace {
             let overlay = motion.toast_overlay(i);
             *mask = overlay.mask(*mask);
             toast_poses.push(overlay.pose());
-            overlay.layer(&messages[i].0, cx);
         }
         let corner_mask = corner_mask.map(|mask| motion.hint.mask(mask));
         let history_mask = history_mask.map(|mask| motion.history.mask(mask));
@@ -852,6 +915,12 @@ impl Render for Workspace {
             .map(|mask| motion.menu.mask(mask))
             .collect::<Vec<_>>();
         let closing_masks = motion.cuts();
+        let prompt_cuts = if self.command_prompt.is_some() || dialog_area.is_none() {
+            motion.prompt_toast_masks()
+        } else {
+            Vec::new()
+        };
+        let returning_caret = dialog_area.is_none() && !prompt_cuts.is_empty();
         // Only the overlay's feather can dim a preview within the same pane.
         let preview_element = |element: Option<AnyElement>, opacity: f32| {
             let element = element?;
@@ -882,7 +951,8 @@ impl Render for Workspace {
                     Bounds::from_corners(point(tree_edge, clip.top()), clip.bottom_right())
                 })
             });
-            let clip_cursor = small_popup_bounds.is_some() || !messages.is_empty();
+            let clip_cursor =
+                small_popup_bounds.is_some() || !messages.is_empty() || returning_caret;
             if !closing_masks.is_empty() || dialog_mask.is_some() || clip_cursor || inline_mask.is_some()
                 || tooltip_mask.is_some() || preview_extension.is_some()
             {
@@ -964,12 +1034,17 @@ impl Render for Workspace {
                         && picker_prompt.is_none()
                         && document_results.is_none()
                     {
-                        underlay = underlay.child(clipped_entity(
-                            self.cursor.clone(),
-                            viewport,
-                            region,
-                            window,
-                        ));
+                        // Input is already back in the editor. The visual caret can
+                        // still be travelling from a field concealed by the warning.
+                        let cursor =
+                            |clip| clipped_entity(self.cursor.clone(), viewport, clip, window);
+                        if returning_caret {
+                            let parts =
+                                visible_regions(region, prompt_cuts.iter().map(|m| m.bounds));
+                            underlay = underlay.children(parts.into_iter().map(cursor));
+                        } else {
+                            underlay = underlay.child(cursor(region));
+                        }
                     }
                     root = root.child(underlay);
                 }
@@ -982,8 +1057,18 @@ impl Render for Workspace {
                 for (slot, (message, _)) in messages.iter().enumerate().rev() {
                     let toast_pose = toast_poses[slot];
                     let mut toast_group = group(toast_pose).id(("message-underlay", message.panel.entity_id()));
+                    // Only the question's own warnings can cover its content.
+                    let covering_prompt = dialog_mask.as_ref().filter(|_| {
+                        self.command_prompt.is_some() && !self.motion.toast_above_prompt(slot)
+                    });
+                    // Outgoing pictures paint last. Never resurrect pixels hidden by the question.
+                    let overlay = self.motion.toast_overlay(slot);
+                    if covering_prompt.is_none() {
+                        overlay.layer(message, cx);
+                    }
                     // An interactive popup can cover part of the message while the timer runs.
                     let cuts = message_masks[..slot].iter()
+                        .chain(covering_prompt)
                         .chain(history_mask.iter())
                         .chain(&menu_masks)
                         .chain(&corner_mask)
@@ -1001,18 +1086,23 @@ impl Render for Workspace {
                         .into_iter()
                         .enumerate()
                     {
-                        toast_group =
-                            toast_group.child(div().absolute().left_0().top_0().size_full().id(("toast-clip", index)).children(
-                                layer_element(
-                                    GridLayer {
-                                        clip: Some(clip),
-                                        feather,
-                                        ..message.clone()
-                                    },
-                                    window,
-                                    cx,
-                                ),
-                            ));
+                        let part = GridLayer {
+                            clip: Some(clip),
+                            feather,
+                            ..message.clone()
+                        };
+                        if covering_prompt.is_some() {
+                            overlay.layer(&part, cx);
+                        }
+                        toast_group = toast_group.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .size_full()
+                                .id(("toast-clip", index))
+                                .children(layer_element(part, window, cx)),
+                        );
                     }
                     root = root.child(toast_group);
                 }
@@ -1054,7 +1144,7 @@ impl Render for Workspace {
                     });
                     root = root.child(group(self.motion.history.pose()).children(
                         items.into_iter().filter_map(|layer| {
-                            layer_around_popup(layer, corner_mask.as_ref(), window, cx)
+                            layer_around_popups(layer, corner_mask.as_slice(), None, window, cx)
                         }),
                     ));
                 }
@@ -1181,6 +1271,12 @@ impl Render for Workspace {
         self.plugin_after_frame(window, cx);
         let outer = root;
         let mut root = group(self.motion.dialog.pose());
+        // All visible messages in a tree filter belong to the filter.
+        let dialog_cuts = if tree_filter_active {
+            message_masks.as_slice()
+        } else {
+            prompt_cuts.as_slice()
+        };
         if plugin_popup.or(document_results).is_some() {
             // The plugin dialog is painted above its own live content.
         } else if let Some(list) = &self.help.list {
@@ -1246,13 +1342,7 @@ impl Render for Workspace {
             {
                 root = root.child(help_button(bounds).id(("help-tab", index)).on_click(
                     cx.listener(move |workspace, _, window, cx| {
-                        let now = workspace.scroll_epoch.elapsed().as_secs_f64();
-                        if workspace.help.select_scope(scope, now) {
-                            workspace
-                                .cursor
-                                .update(cx, |cursor, cx| cursor.activity(window, cx));
-                            workspace.repaint_help(ScrollInput::Advance, window, cx);
-                        }
+                        workspace.select_help_scope(scope, window, cx);
                         cx.stop_propagation();
                     }),
                 ));
@@ -1263,14 +1353,23 @@ impl Render for Workspace {
                 root = root.child(self.help.search.clone().cached(positioned(search)));
                 if filtering {
                     let [apply, cancel] =
-                        HelpWindow::search_buttons(area, self.metrics, &self.spacing);
+                        self.help.search_buttons(area, self.metrics, &self.spacing);
                     for (id, bounds, cancel) in [
                         ("help-search-apply", apply, false),
                         ("help-search-cancel", cancel, true),
                     ] {
                         root = root.child(help_button(bounds).id(id).on_click(cx.listener(
                             move |workspace, _, window, cx| {
-                                workspace.finish_help_filter(cancel, window, cx);
+                                workspace.help_click(
+                                    if cancel {
+                                        "shortcuts.cancel_filter"
+                                    } else {
+                                        "shortcuts.apply_filter"
+                                    },
+                                    serde_json::json!({}),
+                                    window,
+                                    cx,
+                                );
                                 cx.stop_propagation();
                             },
                         )));
@@ -1281,14 +1380,43 @@ impl Render for Workspace {
             && self.settings.is_none()
             && let Some(area) = small_popup
         {
-            self.motion
-                .dialog
-                .capture(&self.popup_panel, area.pixels(self.metrics), cx);
-            root = root.child(
-                self.popup_panel
-                    .clone()
-                    .cached(positioned(area.pixels(self.metrics))),
-            );
+            let bounds = area.pixels(self.metrics);
+            if dialog_cuts.is_empty() {
+                self.motion.dialog.capture(&self.popup_panel, bounds, cx);
+                root = root.child(self.popup_panel.clone().cached(positioned(bounds)));
+            } else {
+                let frame = GridLayer {
+                    panel: self.popup_panel.clone(),
+                    bounds,
+                    clip: None,
+                    feather: Default::default(),
+                };
+                root = root.children(layer_around_popups(
+                    frame,
+                    dialog_cuts,
+                    Some(&mut self.motion.dialog),
+                    window,
+                    cx,
+                ));
+            }
+            let list = self
+                .palette
+                .as_ref()
+                .map(|palette| (palette.body(area), palette.fraction()))
+                .or_else(|| {
+                    self.tree_filter()
+                        .map(|filter| (filter.body(area), filter.fraction()))
+                });
+            if let Some((body, fraction)) = list {
+                let body = GridLayer::scrolled(&self.palette_body, body, fraction, self.metrics);
+                root = root.children(layer_around_popups(
+                    body,
+                    dialog_cuts,
+                    Some(&mut self.motion.dialog),
+                    window,
+                    cx,
+                ));
+            }
             if language_picker.is_some() {
                 self.motion.dialog.capture(
                     &self.language_list,
@@ -1312,13 +1440,34 @@ impl Render for Workspace {
                     self.language_loading_hint_element(area, inline_mask.as_ref(), window, cx),
                 ));
         }
+        let mut shortcut_rows = None;
         if let Some(area) = sequence_hint {
+            let panel = self.sequence_hint_panel().clone();
             self.motion
                 .hint
-                .capture(&self.popup_panel, area.pixels(self.metrics), cx);
-            root = root
-                .child(group(self.motion.hint.pose()).child(self.sequence_hint_element(area, cx)));
+                .capture(&panel, area.pixels(self.metrics), cx);
+            let (hint, rows) = self.sequence_hint_element(area, cx);
+            shortcut_rows = rows;
+            root = root.child(group(self.motion.hint.pose()).child(hint));
         }
+        // Selecting a continuation still belongs to the original prefix.
+        // Commit before any other child changes its selection, even if it stops bubbling.
+        root = root.capture_any_mouse_down(cx.listener(move |workspace, event, window, cx| {
+            if shortcut_rows
+                .as_ref()
+                .is_some_and(|rows| rows.retains_text(workspace, event))
+            {
+                return;
+            }
+            if workspace.flush_palette_hit(event, window, cx)
+                || workspace.flush_recent_hit(event, window, cx)
+                || workspace.flush_tree_filter_hit(event, window, cx)
+            {
+                cx.stop_propagation();
+                return;
+            }
+            workspace.flush_pending_text(window, cx);
+        }));
         if self.cursor_menu().is_some() {
             // The cursor travels between levels. Its viewport clips scrolling internally.
             root = root.child(
@@ -1340,7 +1489,7 @@ impl Render for Workspace {
                         || picker_prompt.is_some()
                         || document_results.is_some()
                         || command_window.is_some()
-                        || small_popup.is_none() && messages.is_empty()))
+                        || small_popup.is_none() && messages.is_empty() && !returning_caret))
         {
             let history_hint = corner_hint_bounds.filter(|hint| {
                 command_window
@@ -1349,12 +1498,27 @@ impl Render for Workspace {
             if let Some(area) = dialog_area {
                 // Keep the moving caret inside the active dialog.
                 let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
-                root = root.child(group(self.motion.dialog.pose()).child(clipped_entity(
-                    self.cursor.clone(),
-                    viewport,
-                    area.pixels(self.metrics),
-                    window,
-                )));
+                let dialog = area.pixels(self.metrics);
+                let cursor = |clip| clipped_entity(self.cursor.clone(), viewport, clip, window);
+                let mut caret = group(self.motion.dialog.pose());
+                if prompt_cuts.is_empty() {
+                    caret = caret.child(cursor(dialog));
+                } else {
+                    let parts = PopupMask::visible_parts(dialog, prompt_cuts, scale);
+                    for (index, PopupRegion { bounds, feather }) in parts.into_iter().enumerate() {
+                        caret = caret.child(
+                            div()
+                                .id(("prompt-cursor", index))
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .size_full()
+                                .opacity(feather.opacity())
+                                .child(cursor(bounds)),
+                        );
+                    }
+                }
+                root = root.child(caret);
             } else if let Some(hint) = history_hint.and(corner_mask.as_ref()) {
                 let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
                 for (index, PopupRegion { bounds: region, .. }) in

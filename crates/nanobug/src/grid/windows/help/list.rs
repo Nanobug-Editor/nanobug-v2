@@ -8,7 +8,8 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Catalog currently displayed in the popup.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(in crate::grid) enum Scope {
     Vim,
     /// Bindings of the pane that opened help.
@@ -21,6 +22,7 @@ pub(in crate::grid) enum Scope {
 pub(in crate::grid) struct HelpList {
     /// Localized snapshots built once per open, including active plugin bindings.
     catalogs: [Vec<(String, String)>; 3],
+    defaults: Option<[Vec<(String, String)>; 3]>,
     /// Translation key of that window's help title.
     title: &'static str,
     /// Current source of shortcut rows.
@@ -41,8 +43,6 @@ pub(in crate::grid) struct HelpList {
     filtering: bool,
     /// Decimal prefix for the next row movement.
     pub(super) count: usize,
-    /// Count before the first `g` in a pending `gg` motion.
-    pub(super) pending_g: Option<usize>,
 }
 
 impl HelpList {
@@ -80,6 +80,7 @@ impl HelpList {
         editor: bool,
     ) -> Self {
         let mut list = Self {
+            defaults: None,
             catalogs: [
                 if editor {
                     super::catalog::vim()
@@ -101,13 +102,12 @@ impl HelpList {
             query: String::new(),
             filtering: false,
             count: 0,
-            pending_g: None,
         };
         list.refilter(0.);
         list
     }
 
-    pub(super) fn has_vim(&self) -> bool {
+    pub(in crate::grid) fn has_vim(&self) -> bool {
         !self.catalogs[Scope::Vim as usize].is_empty()
     }
 
@@ -120,11 +120,74 @@ impl HelpList {
         }
     }
 
-    pub(super) fn extend(&mut self, scope: Scope, rows: Vec<(String, String)>) {
-        self.catalogs[scope as usize].extend(rows);
-        if self.scope == scope {
-            self.refilter(0.);
+    pub(super) fn replace_commands(
+        &mut self,
+        vim_enabled: bool,
+        replaced: &std::collections::HashSet<nanobug::shortcuts::bindings::Sequence>,
+        vim: Vec<(String, String)>,
+        window: Vec<(String, String)>,
+        global: Vec<(String, String)>,
+    ) {
+        let previous_scope = self.scope;
+        let defaults = self.defaults.get_or_insert_with(|| self.catalogs.clone());
+        self.catalogs.clone_from(defaults);
+        let editor = self.has_vim();
+        if editor && vim_enabled {
+            // Workspace supplies live word-motion and inner-word examples.
+            // The initial groups follow the declaration order in the catalog.
+            let mut groups = nanobug::shortcuts::vim::TABLES
+                .iter()
+                .flat_map(|table| table.iter());
+            self.catalogs[Scope::Vim as usize].retain(|_| {
+                !groups.next().is_some_and(|group| {
+                    matches!(
+                        group.description,
+                        "shortcut_guide.words" | "shortcut_guide.inside"
+                    )
+                })
+            });
         }
+        let compact = replaced
+            .iter()
+            .filter_map(catalog::compact_key)
+            .collect::<std::collections::HashSet<_>>();
+        for (index, catalog) in self.catalogs.iter_mut().enumerate() {
+            catalog.retain_mut(|(keys, _)| {
+                let remaining = keys
+                    .split(" / ")
+                    .filter(|key| {
+                        if index == Scope::Vim as usize && compact.contains(*key) {
+                            return false;
+                        }
+                        let label = match *key {
+                            "←" => "Left",
+                            "→" => "Right",
+                            "↑" => "Up",
+                            "↓" => "Down",
+                            "Esc" => "Escape",
+                            key => key,
+                        };
+                        !label
+                            .parse::<nanobug::shortcuts::bindings::Sequence>()
+                            .is_ok_and(|key| replaced.contains(&key))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                *keys = remaining;
+                !keys.is_empty()
+            });
+        }
+        if editor && vim_enabled {
+            self.catalogs[Scope::Vim as usize].extend(vim);
+        } else {
+            self.catalogs[Scope::Vim as usize].clear();
+            if self.scope == Scope::Vim {
+                self.scope = Scope::Window;
+            }
+        }
+        self.catalogs[Scope::Window as usize].extend(window);
+        self.catalogs[Scope::Global as usize].extend(global);
+        self.update_matches(0., self.scope == previous_scope);
     }
 
     /// Border title for the pane that opened help.
@@ -264,9 +327,8 @@ impl HelpList {
     }
 
     /// Discard a partial Normal motion when a different input takes over.
-    pub(super) fn cancel_navigation(&mut self) {
+    pub(in crate::grid) fn cancel_navigation(&mut self) {
         self.count = 0;
-        self.pending_g = None;
     }
 
     /// Apply `input` over `height` visible rows at time `now`.
@@ -278,8 +340,13 @@ impl HelpList {
         now: f64,
     ) -> (bool, f32) {
         let before = (self.selected, self.scroll.y().first_cell());
-        // The prompt owns the caret, so a selection covered by the prompt cannot pull the list up.
-        let caret = (!self.is_filtering()).then_some(self.selected_line());
+        // Pinning the caret to a whole visible row during a click would snap a
+        // partially clipped selection. Let the requested position settle first.
+        let positioning = matches!(input, ScrollInput::Position(_))
+            || matches!(input, ScrollInput::Advance)
+                && self.scroll.is_active()
+                && !self.scroll.y().wheel_active();
+        let caret = (!self.is_filtering() && !positioning).then_some(self.selected_line());
         let total = self.line_count();
         let (caret, delta) = self
             .scroll
@@ -340,20 +407,24 @@ impl HelpList {
 
     /// Rebuild matches against localized descriptions and reset list position at `now`.
     fn refilter(&mut self, now: f64) {
+        self.update_matches(now, false);
+    }
+
+    fn update_matches(&mut self, now: f64, preserve_if_unchanged: bool) {
         let source = &self.catalogs[self.scope as usize];
         let query = self.query.trim().to_lowercase();
+        let matches = source.iter().filter(|(_, description)| {
+            query.is_empty() || description.to_lowercase().contains(&query)
+        });
+        // Publishing bindings can leave the active page unchanged, even mid-scroll.
+        if preserve_if_unchanged && matches.clone().eq(&self.rows) {
+            return;
+        }
         self.width = None;
         self.lines.clear();
         self.starts.clear();
         self.rows.clear();
-        self.rows.extend(
-            source
-                .iter()
-                .filter(|(_, description)| {
-                    query.is_empty() || description.to_lowercase().contains(&query)
-                })
-                .cloned(),
-        );
+        self.rows.extend(matches.cloned());
         self.selected = 0;
         self.scroll.y_mut().snap(0, now);
     }

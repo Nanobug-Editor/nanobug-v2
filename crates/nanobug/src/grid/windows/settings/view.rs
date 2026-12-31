@@ -25,6 +25,7 @@ pub(super) struct Layout {
     pub(super) tree: Rect,
     pub(super) body: Rect,
     pub(super) buttons: Vec<ButtonSlot<Button>>,
+    pub(super) navigation: Vec<ButtonSlot<Action>>,
 }
 
 const MIN_TREE_WIDTH: usize = 10;
@@ -84,24 +85,20 @@ impl Split {
         (tree.body(), form.body())
     }
 
-    pub(super) fn layout(self, area: Rect, spacing: &TextSpacing) -> Layout {
+    pub(super) fn layout(self, area: Rect, spacing: &TextSpacing, key: &Legend) -> Layout {
         if !fits_form(area) {
             return Layout::default();
         }
         let (tree, form) = self.windows(area);
         let body = form.body();
         let form = form.bounds();
-        let buttons = buttons().trailing(
-            1..form.w - 2,
-            body.h + 2..form.h - 1,
-            1,
-            spacing,
-        );
+        let buttons = buttons(key).trailing(1..form.w - 2, body.h + 2..form.h - 1, 1, spacing);
         Layout {
             form,
             tree: tree.body(),
             body,
             buttons,
+            navigation: navigation(key).trailing(1..form.w - 2, body.h + 1..body.h + 2, 1, spacing),
         }
     }
 }
@@ -159,8 +156,12 @@ pub(super) fn input_width(width: usize) -> usize {
 }
 
 /// 路径操作放在字段下一行，窄窗口也保留完整路径输入宽度。
-pub(super) fn executable_slots(width: usize, spacing: &TextSpacing) -> Vec<ButtonSlot<Action>> {
-    executable_buttons().slots(
+pub(super) fn executable_slots(
+    width: usize,
+    spacing: &TextSpacing,
+    key: &Legend,
+) -> Vec<ButtonSlot<Action>> {
+    executable_buttons(key).slots(
         2..width,
         crate::ui::components::grid_button_row::ButtonAlign::Start,
         2,
@@ -204,13 +205,13 @@ mod tests {
         let area = Rect { x: 2, y: 1, w: 120, h: 9 };
         for (width, tree_width) in [(120, 55), (32, 10), (65, 43), (120, 55)] {
             let area = Rect { w: width, ..area };
-            let layout = split.layout(area, &spacing);
+            let layout = split.layout(area, &spacing, &|_| None);
             assert_eq!(layout.tree.w + 2, tree_width);
             assert_eq!(layout.buttons.len(), BUTTONS.len());
             assert!(layout.buttons.iter().all(|slot| !slot.columns.is_empty()));
             assert!(layout.body.h > 0);
         }
-        let tiny = split.layout(Rect { w: 31, ..area }, &spacing);
+        let tiny = split.layout(Rect { w: 31, ..area }, &spacing, &|_| None);
         assert!(tiny.buttons.is_empty() && tiny.tree.w == 0 && tiny.body.w == 0);
     }
 
@@ -221,7 +222,7 @@ mod tests {
             for h in 0..24 {
                 let area = Rect { x: 19, y: 8, w, h };
                 let split = Split::default();
-                let layout = split.layout(area, &spacing);
+                let layout = split.layout(area, &spacing, &|_| None);
                 let (tree, form) = split.windows(area);
                 if fits_form(area) {
                     assert_eq!(
@@ -355,11 +356,11 @@ impl Settings {
         }
     }
 
-    pub(in crate::grid) fn hints(&self) -> &'static str {
+    pub(in crate::grid) fn hint_label(&self) -> &'static str {
         if self.cleanup.is_some() {
-            return i18n::text("file_history.settings_prompt_hints");
+            return "file_history.settings_prompt_hints";
         }
-        i18n::text(match &self.editor {
+        match &self.editor {
             Some(Editor::List { .. })
                 if matches!(self.field().map(|f| &f.kind), Some(Kind::Multi(_))) =>
             {
@@ -370,7 +371,7 @@ impl Settings {
             Some(Editor::Code { .. }) => "settings.hint_code",
             None if self.executable_field().is_some() => "settings.hint_executable",
             None => "settings.hint",
-        })
+        }
     }
 
     /// Draw fixed chrome separately from the cropped, translated rows to keep text off the border.
@@ -379,10 +380,11 @@ impl Settings {
         area: Rect,
         spacing: &TextSpacing,
         metrics: Metrics,
+        key: &Legend,
         cx: &mut App,
     ) {
-        self.refresh_confirmation(area, spacing, cx);
-        let layout = self.split.layout(area, spacing);
+        self.refresh_confirmation(area, spacing, key, cx);
+        let layout = self.split.layout(area, spacing, key);
         let (tree_window, form_window) = self.split.windows(area);
         let mut categories = Frame::grid_window(
             tree_window,
@@ -421,10 +423,15 @@ impl Settings {
         chrome.hide_theme_background();
         let right = area.w.saturating_sub(2);
         let status_row = form_window.footer().y - area.y;
+        let mut status_end = right;
+        for link in &layout.navigation {
+            chrome.button(link.row, link, TEXT, spacing);
+            status_end = status_end.min(link.columns.start.saturating_sub(1));
+        }
         if self.error.is_empty() && !self.notice.is_empty() {
-            chrome.label(status_row, 2..right, &self.notice, ACCENT, spacing);
+            chrome.label(status_row, 2..status_end, &self.notice, ACCENT, spacing);
         } else if !self.error.is_empty() && !self.accepts_text() {
-            chrome.label(status_row, 2..right, &self.error, ERROR_TEXT, spacing);
+            chrome.label(status_row, 2..status_end, &self.error, ERROR_TEXT, spacing);
         }
         let edit = self.editing_value().and_then(Result::ok);
         let controls = self.publish_controls(edit.as_ref(), layout.body.h);
@@ -458,8 +465,9 @@ impl Settings {
             );
         }
         let tree = self.tree_frame(layout.tree, spacing);
-        let body = self.form_frame(layout.body, spacing, edit.as_ref(), &controls.dirty);
-        self.form_chrome.update(cx, |panel, cx| panel.set(chrome, cx));
+        let body = self.form_frame(key, layout.body, spacing, edit.as_ref(), &controls.dirty);
+        self.form_chrome
+            .update(cx, |panel, cx| panel.set(chrome, cx));
         for (panel, frame) in self.panels.iter().zip([categories, tree, body]) {
             panel.update(cx, |panel, cx| panel.set(frame, cx));
         }
@@ -518,7 +526,14 @@ impl Settings {
         frame
     }
 
-    fn form_frame(&self, bounds: Rect, spacing: &TextSpacing, edit: Option<&Value>, dirty:&[bool]) -> Frame {
+    fn form_frame(
+        &self,
+        key: &Legend,
+        bounds: Rect,
+        spacing: &TextSpacing,
+        edit: Option<&Value>,
+        dirty: &[bool],
+    ) -> Frame {
         let height = bounds.h + 1;
         let mut frame = Frame::new(bounds.w, height);
         frame.hide_theme_background();
@@ -540,7 +555,7 @@ impl Settings {
         {
             match *row {
                 BodyRow::ExecutableActions(_) => {
-                    for button in executable_slots(bounds.w, spacing) {
+                    for button in executable_slots(bounds.w, spacing, key) {
                         frame.button(y, &button, TEXT, spacing);
                     }
                 }

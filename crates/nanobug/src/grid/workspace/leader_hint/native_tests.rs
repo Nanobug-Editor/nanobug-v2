@@ -8,7 +8,11 @@ mod manager;
 mod mappings;
 mod markdown;
 
-use super::super::{Workspace, layout::Focus, native_test};
+use super::super::{
+    Workspace,
+    layout::Focus,
+    native_test::{self, wait_for_hint},
+};
 use crate::grid::windows::editor::MarkdownViewMode;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AppContext, Context, KeyDownEvent, Keystroke, Window, px, size};
@@ -22,31 +26,6 @@ use windows_sys::Win32::{
 
 /// Give the delayed hint time to open and publish its updated frame.
 const HINT_SETTLE: Duration = Duration::from_millis(220);
-
-/// Wait for the scheduled UI callback to publish the hint, including during a native resize.
-async fn wait_for_hint(
-    handle: gpui::WindowHandle<Workspace>,
-    app: &mut gpui::AsyncApp,
-) -> Result<()> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(4);
-    loop {
-        let visible = app.update(|app| {
-            handle
-                .read(app)
-                .map(|workspace| workspace.sequence_hint_area().is_some())
-        })?;
-        if visible {
-            return Ok(());
-        }
-        ensure!(
-            std::time::Instant::now() < deadline,
-            "native workspace did not publish the delayed hint"
-        );
-        app.background_executor()
-            .timer(Duration::from_millis(12))
-            .await;
-    }
-}
 
 /// Route `key` through `workspace` as a discrete press in its native `window`.
 fn press(
@@ -189,9 +168,25 @@ fn native_markdown_leader_scopes_the_view_to_the_focused_editor() -> Result<()> 
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| -> Result<()> {
                     let caret = workspace.projects.active().editor.vim().doc.cursor;
-                    for key in ["i", "o", "x", "pagedown"] {
+                    let remap = workspace.execute_command(
+                        "keymap.edit",
+                        serde_json::json!({"scope":"session","bindings":[
+                            {"keys":"PageDown","when":"host.markdown_preview","unbind":true},
+                            {"keys":"F8","when":"host.markdown_preview","command":"markdown.scroll","args":{"to":"page_down"}},
+                            {"keys":"<Leader> m e","when":"host.markdown_preview","unbind":true},
+                            {"keys":"F9","when":"host.markdown_preview","command":"markdown.view","args":{"view":"edit"}}
+                        ]}),
+                        nanobug::commands::Call::user(nanobug::commands::Source::Menu),
+                        window,
+                        cx,
+                    );
+                    remap.into_ready().unwrap()?;
+                    for key in ["i", "o", "x", "pagedown", "space", "m", "e"] {
                         press(workspace, key, window, cx)?;
                     }
+                    ensure!(mode(workspace) == Some(MarkdownViewMode::Preview));
+                    ensure!(!workspace.projects.active().editor.markdown_scroll_active(workspace.layout.editor));
+                    press(workspace, "f8", window, cx)?;
                     let editor = &workspace.projects.active().editor;
                     ensure!(editor.markdown_scroll_active(workspace.layout.editor));
                     ensure!(editor.vim().doc.cursor == caret);
@@ -201,7 +196,7 @@ fn native_markdown_leader_scopes_the_view_to_the_focused_editor() -> Result<()> 
                     ensure!(!workspace.accepts_native_text());
                     ensure!(workspace.projects.active().editor.vim().doc.text == original);
 
-                    for key in ["space", "m", "e", "ctrl-h"] {
+                    for key in ["f9", "ctrl-h"] {
                         press(workspace, key, window, cx)?;
                     }
                     ensure!(mode(workspace) == Some(MarkdownViewMode::Edit));

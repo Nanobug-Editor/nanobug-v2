@@ -1,6 +1,10 @@
 //! Resolve modified buffers before closing an editor pane, project or window.
 
-use nanobug::filesystem::display_path;
+mod receipt;
+pub(super) use receipt::Receipt;
+mod response;
+mod snapshot;
+use super::keymap::Hints;
 use super::{
     Workspace, buffer_management::BufferRange, editor_splits::PaneId, layout::Focus,
     projects::WorkspaceTabs,
@@ -17,13 +21,22 @@ use crate::{
         theme::{ACCENT, MUTED, TEXT},
     },
 };
-use gpui::{Context, KeyDownEvent, Modifiers, MouseDownEvent, Window};
-use nanobug::{document::Document, i18n};
+use gpui::{Context, MouseDownEvent, Window};
+use nanobug::commands::{Cancellation, Source};
+use nanobug::filesystem::display_path;
+use nanobug::{
+    document::Document,
+    i18n,
+    shortcuts::bindings::{Binding, Layer},
+};
+pub(super) use response::register_commands;
+use serde_json::json;
+use snapshot::Snapshot;
 use std::{collections::VecDeque, path::PathBuf};
 
 /// Width of the confirmation in grid columns, including the longest button row.
 const COLUMNS: usize = 64;
-/// Height through the border, filename and button row, before any error.
+/// Height through the border, filename and button row.
 const ROWS: usize = 6;
 /// Button order and translation keys used for drawing and keyboard matching.
 const BUTTONS: [(Choice, &str); 5] = [
@@ -35,7 +48,8 @@ const BUTTONS: [(Choice, &str); 5] = [
 ];
 
 /// The user's response for the current file or the remaining close request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum Choice {
     /// Save this file before continuing.
     Save,
@@ -49,37 +63,55 @@ enum Choice {
     Cancel,
 }
 
+pub(super) fn default_bindings(keys: &mut Vec<Binding>) {
+    for (choice, label) in BUTTONS {
+        keys.extend(super::keyboard::mnemonic_bindings(
+            "editor_close",
+            i18n::text(label),
+            "close.respond",
+            json!({"choice":choice}),
+        ));
+    }
+    keys.push(
+        Binding::new(Layer::Profile, "Escape", "close.respond")
+            .unwrap()
+            .modal("editor_close")
+            .args(json!({"choice":Choice::Cancel})),
+    );
+}
+
 /// Resolve captions for the active language, with bulk choices for `multiple` files.
-fn buttons(multiple: bool) -> impl Iterator<Item = (Choice, GridShortcut<'static>)> {
+fn buttons(multiple: bool, hints: &Hints) -> impl Iterator<Item = (Choice, GridShortcut<'static>)> {
     BUTTONS
         .into_iter()
         .filter(move |(choice, _)| {
             multiple || !matches!(choice, Choice::SaveAll | Choice::DiscardAll)
         })
-        .map(|(choice, label)| (choice, GridShortcut::localized_button(i18n::text(label))))
+        .map(move |(choice, label)| {
+            (
+                choice,
+                GridShortcut::assigned(
+                    i18n::text(label),
+                    hints.primary_for("close.respond", &json!({"choice":choice})),
+                )
+                .button(),
+            )
+        })
 }
 
 /// Measure localized choices within `width` using `spacing`, including bulk actions for `multiple`.
-fn button_slots(spacing: &TextSpacing, multiple: bool, width: usize) -> Vec<ConfirmButton<Choice>> {
-    GridConfirm::new(buttons(multiple)).slots(
+fn button_slots(
+    spacing: &TextSpacing,
+    multiple: bool,
+    width: usize,
+    hints: &Hints,
+) -> Vec<ConfirmButton<Choice>> {
+    GridConfirm::new(buttons(multiple, hints)).slots(
         2..width.saturating_sub(2),
         ButtonAlign::Start,
         2,
         spacing,
     )
-}
-
-/// Match a fresh `event` against visible captions, including bulk choices if `multiple`, or Escape.
-fn key_choice(event: &KeyDownEvent, multiple: bool) -> Option<Choice> {
-    let key = &event.keystroke;
-    let mods = key.modifiers;
-    if event.is_held || mods.control || mods.platform || mods.function {
-        return None;
-    }
-    if key.key == "escape" && mods == Modifiers::default() {
-        return Some(Choice::Cancel);
-    }
-    GridConfirm::new(buttons(multiple)).key(&key.key)
 }
 
 /// Find the button at grid `(x, y)` in `area`, using the drawn `spacing` and `multiple` choices.
@@ -88,13 +120,12 @@ fn click_choice(
     area: Rect,
     (x, y): (usize, usize),
     click_count: usize,
-    spacing: &TextSpacing,
-    multiple: bool,
+    slots: &[ConfirmButton<Choice>],
 ) -> Option<Choice> {
     if click_count > 1 || area.h < 2 || !area.contains(x, y) || y != area.y + area.h - 2 {
         return None;
     }
-    GridConfirm::hit(&button_slots(spacing, multiple, area.w), x - area.x)
+    GridConfirm::hit(slots, x - area.x)
 }
 
 /// The scope of the user's close request.
@@ -143,12 +174,19 @@ impl CloseTarget {
     /// Whether closing the target ends a project lifetime and must drain plugins.
     pub(super) fn closes_project(self) -> bool {
         self.closes_selected_tab()
-            || matches!(self, Self::AllProjects | Self::Quit | Self::QuitWithCode(_) | Self::Restart | Self::Update)
+            || matches!(
+                self,
+                Self::AllProjects
+                    | Self::Quit
+                    | Self::QuitWithCode(_)
+                    | Self::Restart
+                    | Self::Update
+            )
     }
 }
 
 /// Resolve the clicked title to a file, split, page, or project close.
-fn editor_title_close_target(
+pub(super) fn editor_title_close_target(
     projects: &WorkspaceTabs,
     pane: PaneId,
     id: u64,
@@ -240,6 +278,8 @@ pub(super) struct EditorClose {
     error: Option<String>,
     /// A native Save As picker owns input while choosing a filename.
     picking_path: bool,
+    snapshot: Snapshot,
+    waiting: Option<Cancellation>,
 }
 
 impl EditorClose {
@@ -251,7 +291,11 @@ impl EditorClose {
         let others = projects.indexed().filter(|(tab, _)| {
             matches!(
                 target,
-                CloseTarget::AllProjects | CloseTarget::Quit | CloseTarget::QuitWithCode(_) | CloseTarget::Restart | CloseTarget::Update
+                CloseTarget::AllProjects
+                    | CloseTarget::Quit
+                    | CloseTarget::QuitWithCode(_)
+                    | CloseTarget::Restart
+                    | CloseTarget::Update
             ) && *tab != projects.selected
         });
         let mut pending = VecDeque::new();
@@ -329,7 +373,8 @@ impl EditorClose {
                 | CloseTarget::AllProjects
                 | CloseTarget::Quit
                 | CloseTarget::QuitWithCode(_)
-                | CloseTarget::Restart | CloseTarget::Update => {
+                | CloseTarget::Restart
+                | CloseTarget::Update => {
                     queue_dirty(&mut pending, tab, active_pane, &project.editor);
                     for (pane, editor) in project.editors().filter(|(id, _)| *id != active_pane) {
                         queue_dirty(&mut pending, tab, pane, editor);
@@ -380,58 +425,51 @@ impl EditorClose {
             discarded: Vec::new(),
             error: None,
             picking_path: false,
+            snapshot: Snapshot::capture(projects),
+            waiting: None,
         })
     }
 
-    /// Apply `choice` in `projects`, using `path` for the first buffer when resuming Save As.
-    /// Return whether the dialog can end. A picker or write error leaves that buffer pending.
-    fn resolve(
+    /// Advance decisions only after the host has acknowledged the preceding write.
+    fn step(
         &mut self,
         choice: Choice,
         path: Option<PathBuf>,
+        saved: bool,
         projects: &mut WorkspaceTabs,
-    ) -> bool {
+    ) -> Step {
         self.error = None;
+        if saved {
+            self.pending.pop_front();
+        }
         match choice {
-            Choice::Cancel => return true,
+            Choice::Cancel => return Step::Done,
             Choice::Discard => self.discarded.extend(self.pending.drain(..1)),
             Choice::DiscardAll => self.discarded.extend(self.pending.drain(..)),
-            Choice::Save | Choice::SaveAll => {
-                let mut path = path;
-                let count = if choice == Choice::SaveAll {
-                    self.pending.len()
-                } else {
-                    1
-                };
-                for _ in 0..count {
-                    let buffer = self.pending[0];
+            Choice::Save | Choice::SaveAll if !saved || choice == Choice::SaveAll => {
+                if let Some(&buffer) = self.pending.front() {
                     let document = buffer.document(projects);
-                    let filename = document.path.as_ref();
-                    if filename.is_none() && path.is_none() {
+                    if document.path.is_none() && path.is_none() {
                         self.picking_path = true;
-                        return false;
+                        return Step::Pending;
                     }
-                    // Independent panes can retain different drafts for one path.
                     if choice == Choice::SaveAll
-                        && let Some(filename) = filename
+                        && let Some(filename) = &document.path
                         && self.pending.iter().skip(1).any(|other| {
                             let other = other.document(projects);
                             other.path.as_ref() == Some(filename) && other.text != document.text
                         })
                     {
                         self.error = Some(i18n::text("editor_close.duplicate_draft").into());
-                        return false;
+                        return Step::Pending;
                     }
-                    if let Err(error) = save_buffer(projects, buffer, path.take()) {
-                        self.error = Some(error.root_cause().to_string());
-                        return false;
-                    }
-                    self.pending.pop_front();
+                    return Step::Save(buffer, path);
                 }
             }
+            Choice::Save | Choice::SaveAll => {}
         }
         if !self.pending.is_empty() {
-            return false;
+            return Step::Pending;
         }
         // File label closures remove drafts outright after confirmation.
         if !matches!(
@@ -461,8 +499,14 @@ impl EditorClose {
         for project in projects.iter_mut() {
             project.refresh_shared_documents();
         }
-        true
+        Step::Done
     }
+}
+
+enum Step {
+    Done,
+    Pending,
+    Save(PendingBuffer, Option<PathBuf>),
 }
 
 /// Add modified buffers in the editor for `tab` and `pane` to `pending`, with its active file first.
@@ -482,27 +526,6 @@ fn queue_dirty(
             .modified()
             .then_some(PendingBuffer::pane(tab, pane, index))
     }));
-}
-
-/// Save `buffer` in its owning editor and refresh Explorer after Save As to `path`.
-fn save_buffer(
-    projects: &mut WorkspaceTabs,
-    buffer: PendingBuffer,
-    path: Option<PathBuf>,
-) -> anyhow::Result<()> {
-    let save_as = path.is_some();
-    match buffer.location {
-        PendingLocation::Pane(pane, index) => {
-            projects.save_editor_buffer(buffer.tab, pane, index, path)?;
-        }
-        PendingLocation::Detached(number) => {
-            projects.save_detached_buffer(buffer.tab, number, path)?;
-        }
-    }
-    if save_as && let Some(manager) = &mut projects.project_mut(buffer.tab).manager {
-        let _ = manager.refresh();
-    }
-    Ok(())
 }
 
 impl Workspace {
@@ -525,15 +548,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(target) = editor_title_close_target(&self.projects, pane, id) else {
-            return;
-        };
-        let project = self.projects.active();
-        if pane == project.active_editor_id() && id == project.editor.buffer().id {
-            self.finish_editor_input(window, cx);
-        }
-        self.request_close(target, window, cx);
-        self.sync(window, cx);
+        self.pointer_tab_command(
+            pane,
+            id,
+            "buffer.close",
+            serde_json::json!({"target":"title"}),
+            window,
+            cx,
+        );
     }
 
     /// Remove a confirmed title and close an empty pane, retaining Explorer focus if selected.
@@ -553,17 +575,24 @@ impl Workspace {
         };
         let last = editor.buffers().len() == 1;
         project.remember_closed_tab(pane, id);
-        if project.editor_by_id_mut(pane).unwrap().remove_buffer_tab(id, now) {
+        if last && project.split_count() > 1 {
+            // Retire the actual editor so undo can reattach its live view.
+            self.finish_close_editor_split(pane, window, cx);
+            if explorer_focused {
+                self.projects.active_mut().focus_pane(Focus::Manager);
+            }
+            return;
+        }
+        if project
+            .editor_by_id_mut(pane)
+            .unwrap()
+            .remove_buffer_tab(id, now)
+        {
             if pane == active {
                 self.last_cursor_space = None;
             }
-            if last && project.split_count() > 1 {
-                self.finish_close_editor_split(pane, window, cx);
-                if explorer_focused {
-                    self.projects.active_mut().focus_pane(Focus::Manager);
-                }
-            } else if last {
-                self.hide_pane(Focus::Editor);
+            if last {
+                self.hide_pane(Focus::Editor, window, cx);
             }
         }
     }
@@ -575,6 +604,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.close_current(target) {
+            return;
+        }
+        self.finish_text_input(window, cx);
         if self.prepare_plugin_close(target, window, cx) {
             return;
         }
@@ -598,14 +631,13 @@ impl Workspace {
         }
         if forced {
             let mut close = close;
-            close.resolve(Choice::DiscardAll, None, &mut self.projects);
+            close.step(Choice::DiscardAll, None, false, &mut self.projects);
             return false;
         }
         self.editor_close = Some(close);
-        self.remove_recent_project = None;
+        self.cancel_recent_removal();
         self.help.close();
         self.language_selection = None;
-        self.prefix = None;
         self.pane_resize = None;
         self.hovered_controls = None;
         if let Some(project) = self.projects.active_project_mut() {
@@ -619,17 +651,29 @@ impl Workspace {
     pub(super) fn editor_close_area(&self) -> Option<Rect> {
         self.editor_close
             .as_ref()
-            .map(|close| self.corner_dialog(COLUMNS, ROWS + usize::from(close.error.is_some())))
+            .map(|_| self.corner_dialog(COLUMNS, ROWS))
     }
 
-    /// Paint the current filename, any error and the marked captions through `cx`.
+    /// Paint the current filename and marked captions through `cx`.
     pub(super) fn refresh_editor_close(&self, cx: &mut Context<Self>) {
         let (Some(close), Some(area)) = (&self.editor_close, self.editor_close_area()) else {
             return;
         };
-        let buffer = close.pending[0];
-        let project = self.projects.project(buffer.tab);
-        let doc = buffer.document(&self.projects);
+        let Some(&buffer) = close.pending.front() else {
+            return;
+        };
+        let Some((_, project)) = self.projects.indexed().find(|(tab, _)| *tab == buffer.tab) else {
+            return;
+        };
+        let doc = match buffer.location {
+            PendingLocation::Pane(pane, index) => project
+                .editor_by_id(pane)
+                .and_then(|e| e.buffers().get(index)),
+            PendingLocation::Detached(number) => project.session_buffer(number),
+        };
+        let Some(doc) = doc.map(|b| &b.vim.doc) else {
+            return;
+        };
         let filename = doc.path.as_deref().map_or_else(
             || i18n::text("editor.untitled").into(),
             |path| display_path(path.strip_prefix(&project.root).unwrap_or(path)),
@@ -638,14 +682,8 @@ impl Workspace {
         let slot = 2..area.w.saturating_sub(2);
         let mut frame = Frame::new(area.w, area.h);
         let title = i18n::text("editor_close.title");
-        let details_row = if close.error.is_some() {
-            frame.message_border(MessageLevel::Error, spacing);
-            frame.label(1, slot.clone(), title, TEXT, spacing);
-            2
-        } else {
-            frame.border(title, true, false, spacing);
-            1
-        };
+        frame.border(title, true, false, spacing);
+        let details_row = 1;
         if close.target.closes_project() {
             frame.label(
                 details_row,
@@ -662,36 +700,23 @@ impl Workspace {
             TEXT,
             spacing,
         );
-        if let Some(error) = &close.error {
-            let (_, error_text) = MessageLevel::Error.colors();
-            frame.label(
-                details_row + 2,
-                slot.clone(),
-                &spacing.ellipsize(error, slot.len()),
-                error_text,
+        for button in button_slots(
+            spacing,
+            close.pending.len() > 1,
+            area.w,
+            &self.command_hints(),
+        ) {
+            let enabled =
+                !close.picking_path && (close.waiting.is_none() || button.action == Choice::Cancel);
+            frame.button(
+                area.h.saturating_sub(2),
+                &button,
+                if enabled { ACCENT } else { MUTED },
                 spacing,
             );
         }
-        for button in button_slots(spacing, close.pending.len() > 1, area.w) {
-            frame.button(area.h.saturating_sub(2), &button, ACCENT, spacing);
-        }
         self.popup_panel
             .update(cx, |panel, cx| panel.set(frame, cx));
-    }
-
-    /// Use `event` to choose a localized button in `window` through `cx`.
-    pub(super) fn editor_close_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(close) = &self.editor_close
-            && let Some(choice) = key_choice(event, close.pending.len() > 1)
-        {
-            self.held_close_key = Some(event.keystroke.key.clone());
-            self.choose_editor_close(choice, window, cx);
-        }
     }
 
     /// Handle `event` in `window` through `cx`, consuming clicks behind the dialog.
@@ -709,94 +734,26 @@ impl Workspace {
             area,
             cell,
             event.click_count,
-            &self.spacing,
-            close.pending.len() > 1,
+            &button_slots(
+                &self.spacing,
+                close.pending.len() > 1,
+                area.w,
+                &self.command_hints(),
+            ),
         ) {
-            self.choose_editor_close(choice, window, cx);
+            self.choose_editor_close(choice, Source::Pointer, window, cx);
         }
         true
     }
 
-    /// Dispatch a fresh `choice` in `window` through `cx` while no native picker owns input.
-    fn choose_editor_close(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .editor_close
-            .as_ref()
-            .is_some_and(|close| !close.picking_path)
-        {
-            self.resolve_editor_close(choice, None, window, cx);
-        }
-    }
-
-    /// Cancel the pending close in `window` through `cx`, retaining unconfirmed edits.
-    pub(super) fn cancel_editor_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose_editor_close(Choice::Cancel, window, cx);
-    }
-
-    /// Select a path in `window` through `cx` and resume `choice` only if a path is supplied.
-    fn pick_editor_save_path(&self, choice: Choice, window: &Window, cx: &mut Context<Self>) {
-        let buffer = self
-            .editor_close
-            .as_ref()
-            .expect("save picker needs a close request")
-            .pending[0];
-        let picker = cx.prompt_for_new_path(&self.projects.project(buffer.tab).root, None);
-        cx.spawn_in(window, async move |view, cx| {
-            let result = match picker.await {
-                Ok(result) => result,
-                Err(error) => Err(error.into()),
-            };
-            let _ = cx.update(|window, cx| {
-                let _ = view.update(cx, |workspace, cx| {
-                    let Some(close) = workspace
-                        .editor_close
-                        .as_mut()
-                        .filter(|close| close.picking_path)
-                    else {
-                        return;
-                    };
-                    close.picking_path = false;
-                    match result {
-                        Ok(Some(path)) => {
-                            workspace.resolve_editor_close(choice, Some(path), window, cx)
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            close.error = Some(error.root_cause().to_string());
-                            workspace.sync(window, cx);
-                        }
-                    }
-                });
-            });
-        })
-        .detach();
-    }
-
-    /// Apply `choice` with an optional Save As `path`, advancing the close flow through `window` and `cx`.
-    fn resolve_editor_close(
+    /// Keep edits and release a pending close, including any slow formatter.
+    pub(super) fn cancel_editor_close(
         &mut self,
-        choice: Choice,
-        path: Option<PathBuf>,
+        source: Source,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(close) = &mut self.editor_close else {
-            return;
-        };
-        if close.resolve(choice, path, &mut self.projects) {
-            let target = close.target;
-            self.editor_close = None;
-            if choice == Choice::Cancel {
-                if target.closes_project() {
-                    self.plugins.resume_project_windows_after_close();
-                }
-            } else {
-                self.finish_close(target, window, cx);
-            }
-        } else if close.picking_path {
-            self.pick_editor_save_path(choice, window, cx);
-        }
-        self.sync(window, cx);
+        self.choose_editor_close(Choice::Cancel, source, window, cx);
     }
 }
 

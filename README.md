@@ -14,4 +14,4 @@ Windows is the currently tested platform. With the Rust toolchain installed, run
 cargo run --locked
 ```
 
-Pass a file or directory after `--` to open it at startup. See the [documentation index (Chinese)](docs/README.md) for keybindings and development notes.
+Pass a file or directory after `--` to open it at startup. Press `Ctrl+Shift+P` to open the command palette. Vim is enabled by default. You can turn it off globally or for one project in [Keyboard shortcuts](docs/guide/shortcuts.md#常规编辑). See the [documentation index (Chinese)](docs/README.md) for more guides and development notes.

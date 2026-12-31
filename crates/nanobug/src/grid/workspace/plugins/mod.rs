@@ -2,32 +2,43 @@
 
 use crate::grid::windows::plugin_surface::{SurfaceWindow, canvas};
 
+mod command_context;
+#[cfg(all(test, windows))]
+mod command_tests;
+mod commands;
 #[cfg(all(test, windows))]
 mod credential_tests;
 #[cfg(all(test, windows))]
 mod cursor_tests;
 mod diagnostics;
+#[cfg(all(test, windows))]
+mod edit_group_test;
 mod edits;
-mod command_context;
 mod repository_save;
+mod workspace_request;
+pub(super) use workspace_request::register_workspace_request;
 mod ex_languages;
 mod field;
 mod file_ops;
 #[cfg(all(test, windows))]
 mod filetype_test;
 mod formatting;
+use super::deadline;
 #[cfg(all(test, windows))]
 mod git_native_panel_test;
 #[cfg(all(test, windows))]
 mod file_sync_test;
-mod hover;
+pub(super) mod hover;
 mod file_surface;
 mod interaction;
-mod language;
+pub(super) mod language;
 mod loading_hint;
+mod save_hooks;
+pub(super) mod surface_commands;
 
 mod closing;
 mod manager_browser;
+pub(super) mod manager_commands;
 mod manager_input;
 #[cfg(all(test, windows))]
 mod native_checkbox_tests;
@@ -43,6 +54,7 @@ mod legacy_surface_tests;
 mod native_editing_tests;
 mod native_field;
 mod native_panel;
+pub(in crate::grid::workspace) use native_panel::commands as panel_commands;
 #[cfg(all(test, windows))]
 mod fullscreen_tests;
 mod navigation;
@@ -54,34 +66,37 @@ mod readme_syntax;
 mod native_syntax_tests;
 mod outline;
 mod presentation;
+pub(super) use presentation::ManagerRecipient;
 mod project_session;
 mod prompts;
+pub(super) use prompts::register_credentials;
 #[cfg(all(test, windows))]
 mod rust_analyzer_test;
 #[cfg(all(test, windows))]
 mod rust_plugin_test;
 mod session_link;
 pub(super) mod settings_data;
+#[cfg(all(test, windows))]
+mod shortcut_io;
 pub(super) mod shortcuts;
 mod profiles;
 mod surface_link;
 mod syntax_selection;
 mod workflow;
-mod trust;
+pub(super) mod trust;
 #[cfg(all(test, windows))]
 mod trust_tests;
 
 use super::{Workspace, editor_close::CloseTarget};
 use crate::grid::windows::plugin_manager::{
-    Detail, Input, ManagerView, ManagerWindow, Page, Presentation, Prompt, SEARCH_BUTTONS,
-    comparison, prompt_button_at, rows, secondary_description,
+    Detail, Input, ManagerView, ManagerWindow, Page, Presentation, Prompt, rows,
+    secondary_description,
 };
 use crate::grid::windows::plugin_surface::SurfaceSnapshot;
 use crate::{
     grid::render::{Metrics, Panel, Rect, dashed_outline_element},
     ui::{
         ime::Composition,
-        keys::normal_character,
         text::UNITS_PER_COLUMN,
         theme::{ACCENT, GOLD, GridFont, MUTED, PLUGIN_ERROR, SELECTION, TEXT, style},
     },
@@ -92,7 +107,7 @@ use gpui::{
 };
 use nanobug::i18n;
 use nanobug::plugins::session::{
-    Action, ConfigEdit, ConfigScope, Options, Project, Rule, Session, Trace, View,
+    Action, ConfigEdit, ConfigScope, CredentialTarget, Options, Project, Rule, Session, Trace, View,
 };
 use nanobug_plugin_sdk::{
     DocumentSnapshot, Permission,
@@ -107,12 +122,18 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// A masked setting staged only for the current editor session.
 struct CredentialDraft {
-    namespace: String,
-    slot: String,
+    target: CredentialTarget,
     value: Zeroizing<String>,
 }
 
+struct DraftSubmission {
+    done: nanobug::commands::Completion<()>,
+    input: Option<Box<Input>>,
+    _stop: Task<()>,
+}
+
 struct DraftClose {
+    submission: Option<DraftSubmission>,
     target: CloseTarget,
     project: Option<u64>,
     draining: bool,
@@ -124,10 +145,17 @@ struct DraftClose {
 
 /// Retain host-owned input and the latest scene independently of plugin processes.
 pub(super) struct PluginCoordinator {
+    bindings_dirty: bool,
+    markdown_context: bool,
+    registrations: BTreeMap<String, nanobug::plugins::session::RegisteredCommand>,
+    /// This transient context is authored by the native menu, never by command arguments.
+    captured_command: commands::MenuArgument,
     /// Unified project trust confirmation; plugin modules never own separate authorization prompts.
     trust_dialog: Option<trust::Dialog>,
     /// One not-yet-dispatched user command waiting for the committed trust publication.
     trust_command: Option<trust::DeferredCommand>,
+    management: Vec<manager_commands::PendingPackage>,
+    removal: Option<manager_commands::Removal>,
     pub(super) surface: SurfaceWindow,
     options: Option<Options>,
     trace: Option<Trace>,
@@ -145,16 +173,21 @@ pub(super) struct PluginCoordinator {
     pub(in crate::grid::workspace) list_panel: Entity<Panel>,
     pub(in crate::grid::workspace) inspector_panel: Entity<Panel>,
     manager: ManagerWindow,
+    /// A reopened browser may have the same project and selected package as its predecessor.
+    manager_opening: u64,
     /// Directory project whose navigation currently occupies the native plugin windows.
     project_windows_scope: Option<u64>,
     /// Window to reattach when the new plugin instance publishes its first scene.
     pending_project_surface: Option<SurfaceSnapshot>,
     /// Command-requested panel owner and old publication, preventing passive focus theft.
-    pending_native_open: Option<(nanobug::plugins::session::Key, u64)>,
+    pending_native_open: Option<(nanobug::plugins::session::Key, native_panel::Opening)>,
+    pending_selection: Option<native_panel::Selection>,
+    panel_controls: native_panel::controls::Controls,
+    workspace_dispatch: Option<(u64, nanobug::commands::Cancellation)>,
     /// Request, owner and command of an activity awaiting its first response.
-    opening_activity: Option<(u64, nanobug::plugins::session::Key, String)>,
+    opening_activity: Option<command_context::OpeningActivity>,
     /// Suppress repeated delivery while the supervisor receives the operation acknowledgement.
-    handled_open_files: std::collections::BTreeSet<(nanobug::plugins::session::Key, u64, u64)>,
+    handled_open_files: BTreeMap<(nanobug::plugins::session::Key, u64, u64), navigation::Delivery>,
     /// Browsing state before close confirmation temporarily borrows the plugin manager.
     closing_project_windows: Option<PluginWindowsSnapshot>,
     snapshots: BTreeMap<u64, Arc<DocumentSnapshot>>,
@@ -178,6 +211,7 @@ pub(super) struct PluginCoordinator {
     credential_waiting: bool,
     credential_close: Option<CloseTarget>,
     interaction: interaction::State,
+    legacy_controls: surface_commands::Controls,
     images: BTreeMap<usize, Arc<gpui::RenderImage>>,
     retired_images: BTreeMap<usize, Arc<gpui::RenderImage>>,
     image_retirement_queued: bool,
@@ -188,7 +222,6 @@ pub(super) struct PluginCoordinator {
     file_report: Vec<String>,
     pub(super) file_busy: bool,
     file_close: Option<CloseTarget>,
-    undo_edits: Option<edits::Undo>,
     language: Option<language::LanguageResults>,
     /// Definition replies accumulate without opening a list or taking editor focus.
     pending_definition: Option<language::LanguageResults>,
@@ -215,8 +248,14 @@ impl PluginCoordinator {
         cx: &mut Context<Workspace>,
     ) -> Self {
         Self {
+            bindings_dirty: false,
+            markdown_context: false,
+            registrations: BTreeMap::new(),
+            captured_command: Default::default(),
             trust_dialog: None,
             trust_command: None,
+            management: Vec::new(),
+            removal: None,
             surface: SurfaceWindow::default(),
             options,
             trace,
@@ -230,11 +269,15 @@ impl PluginCoordinator {
             list_panel: cx.new(|_| Panel::new(metrics)),
             inspector_panel: cx.new(|_| Panel::new(metrics)),
             manager: ManagerWindow::default(),
+            manager_opening: 0,
             project_windows_scope: None,
             pending_project_surface: None,
             pending_native_open: None,
+            pending_selection: None,
+            panel_controls: Default::default(),
+            workspace_dispatch: None,
             opening_activity: None,
-            handled_open_files: std::collections::BTreeSet::new(),
+            handled_open_files: BTreeMap::new(),
             closing_project_windows: None,
             snapshots: BTreeMap::new(),
             open_snapshots: BTreeMap::new(),
@@ -252,6 +295,7 @@ impl PluginCoordinator {
             credential_waiting: false,
             credential_close: None,
             interaction: interaction::State::default(),
+            legacy_controls: Default::default(),
             images: BTreeMap::new(),
             retired_images: BTreeMap::new(),
             image_retirement_queued: false,
@@ -262,7 +306,6 @@ impl PluginCoordinator {
             file_report: Vec::new(),
             file_busy: false,
             file_close: None,
-            undo_edits: None,
             language: None,
             pending_definition: None,
             definition_hover: None,
@@ -280,6 +323,18 @@ impl PluginCoordinator {
         self.open || self.surface.focused
     }
 
+    /// Credential entry and its review use only the host's protected input commands.
+    pub(super) fn protects_input(&self) -> bool {
+        self.open
+            && (self.credential_draft.is_some()
+                || self.credential_waiting
+                || self
+                    .manager
+                    .prompt
+                    .as_ref()
+                    .is_some_and(|input| matches!(input.kind, Prompt::Credential { .. })))
+    }
+
     /// Whether the open manager owns a text prompt.
     pub(super) fn manager_accepts_text(&self) -> bool {
         self.open && self.manager.prompt.is_some()
@@ -294,13 +349,23 @@ impl PluginCoordinator {
     }
 
     fn send(&mut self, action: Action) -> bool {
-        let result = self
-            .session
+        self.try_send(action).is_ok()
+    }
+
+    fn try_send(&mut self, action: Action) -> anyhow::Result<()> {
+        let selection = self.take_selection();
+        self.session
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Plugin manager is starting"))
-            .and_then(|session| session.send(action));
-        self.manager.feedback = result.err().map(|error| error.to_string());
-        self.manager.feedback.is_none()
+            .and_then(|session| {
+                if let Some(selected) = selection {
+                    if selected.same_panel_row(&action) {
+                        return session.send_after_selection(selected, action);
+                    }
+                    session.send(*selected)?;
+                }
+                session.send(action)
+            })
     }
 
     fn scope(&self) -> Option<ConfigScope> {
@@ -369,12 +434,12 @@ impl PluginCoordinator {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn rows(&self) -> Vec<Row> {
         if self.has_operation_rows() {
             workflow::rows(self)
         } else {
-            rows::build(&self.row_context())
+            rows::build(&self.row_context(None))
         }
     }
 }
@@ -411,8 +476,9 @@ impl PluginCoordinator {
     }
 
     /// Publish immutable package facts; native text layout contributes only its byte count.
-    fn row_context(&self) -> rows::RowContext<'_> {
+    fn row_context(&self, activate: Option<String>) -> rows::RowContext<'_> {
         rows::RowContext {
+            activate,
             module_text: None,
             manager: &self.manager,
             view: &self.view,

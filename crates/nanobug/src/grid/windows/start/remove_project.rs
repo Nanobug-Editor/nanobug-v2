@@ -10,6 +10,7 @@ use crate::{
         theme::{MUTED, TEXT},
     },
 };
+#[cfg(test)]
 use gpui::{KeyDownEvent, Modifiers};
 use nanobug::i18n;
 use std::path::PathBuf;
@@ -28,22 +29,26 @@ pub(in crate::grid) struct RemoveProject {
 }
 
 /// Resolve the localized confirmation and cancellation captions in display order.
-fn buttons() -> [(bool, GridShortcut<'static>); 2] {
+fn buttons(keys: &[Option<String>; 2]) -> [(bool, GridShortcut<'static>); 2] {
     [
         (
             true,
-            GridShortcut::localized_button(i18n::text("start.remove_yes")),
+            GridShortcut::assigned_label(i18n::text("start.remove_yes"), keys[0].as_deref()),
         ),
         (
             false,
-            GridShortcut::localized_button(i18n::text("start.remove_no")),
+            GridShortcut::assigned_label(i18n::text("start.remove_no"), keys[1].as_deref()),
         ),
     ]
 }
 
 /// Center the choices in `width` columns using their measured `spacing`.
-fn button_slots(width: usize, spacing: &TextSpacing) -> Vec<ConfirmButton<bool>> {
-    GridConfirm::new(buttons()).slots(0..width, ButtonAlign::Center, BUTTON_GAP, spacing)
+fn button_slots(
+    width: usize,
+    spacing: &TextSpacing,
+    keys: &[Option<String>; 2],
+) -> Vec<ConfirmButton<bool>> {
+    GridConfirm::new(buttons(keys)).slots(0..width, ButtonAlign::Center, BUTTON_GAP, spacing)
 }
 
 impl RemoveProject {
@@ -61,7 +66,12 @@ impl RemoveProject {
     }
 
     /// Draw the prompt and exact target in `area`, with captions measured by `spacing`.
-    pub(in crate::grid) fn frame(&self, area: Rect, spacing: &TextSpacing) -> Frame {
+    pub(in crate::grid) fn frame(
+        &self,
+        area: Rect,
+        spacing: &TextSpacing,
+        keys: [Option<String>; 2],
+    ) -> Frame {
         let mut frame = Frame::new(area.w, area.h);
         let level = MessageLevel::Warning;
         let (_, button_color) = level.colors();
@@ -88,7 +98,7 @@ impl RemoveProject {
         }
 
         let row = area.h - 1;
-        for button in button_slots(area.w, spacing) {
+        for button in button_slots(area.w, spacing, &keys) {
             let slot = &button.columns;
             if !slot.is_empty() {
                 frame.outline_footer_gap(slot.start.saturating_sub(1)..slot.end + 1);
@@ -99,6 +109,7 @@ impl RemoveProject {
     }
 
     /// Resolve a fresh `event` to confirm or cancel, with Escape always offering cancellation.
+    #[cfg(test)]
     pub(in crate::grid) fn key_choice(event: &KeyDownEvent) -> Option<bool> {
         let key = &event.keystroke;
         let mods = key.modifiers;
@@ -108,7 +119,7 @@ impl RemoveProject {
         if key.key == "escape" && mods == Modifiers::default() {
             return Some(false);
         }
-        GridConfirm::new(buttons()).key(&key.key)
+        GridConfirm::new(buttons(&[Some("y".into()), Some("n".into())])).key(&key.key)
     }
 
     /// Resolve cell `(x, y)` inside `area` against the drawn choices measured by `spacing`.
@@ -116,11 +127,12 @@ impl RemoveProject {
         area: Rect,
         (x, y): (usize, usize),
         spacing: &TextSpacing,
+        keys: [Option<String>; 2],
     ) -> Option<bool> {
         if !area.contains(x, y) || y != area.y + area.h - 1 {
             return None;
         }
-        GridConfirm::hit(&button_slots(area.w, spacing), x - area.x)
+        GridConfirm::hit(&button_slots(area.w, spacing, &keys), x - area.x)
     }
 }
 
@@ -175,7 +187,7 @@ mod tests {
                 ..
             },
             (caption, key),
-        ) in button_slots(area.w, &spacing)
+        ) in button_slots(area.w, &spacing, &[Some("y".into()), Some("n".into())])
             .into_iter()
             .zip(captions.into_iter().zip(["y", "n"]))
         {
@@ -188,7 +200,12 @@ mod tests {
             assert_eq!(marked, [key.to_ascii_uppercase()]);
             assert_eq!(press(key, false), Some(confirm));
             assert_eq!(
-                RemoveProject::click_choice(area, (area.x + slot.start, row), &spacing),
+                RemoveProject::click_choice(
+                    area,
+                    (area.x + slot.start, row),
+                    &spacing,
+                    [Some("y".into()), Some("n".into())]
+                ),
                 Some(confirm)
             );
         }

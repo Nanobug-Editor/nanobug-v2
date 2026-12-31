@@ -1,7 +1,12 @@
 //! Exercise retained plugin fields, character buttons and images in a native workspace.
+mod browser_actions;
+mod browser_selection;
+mod config_hints;
+mod info;
 mod readme;
 mod readme_syntax;
-mod info;
+mod wheel;
+pub(super) use wheel::check_list_wheel;
 
 use super::{Input, Prompt, Workspace};
 use crate::grid::windows::plugin_manager::layout::ListLayout;
@@ -284,7 +289,7 @@ fn plugin_field_reflows_after_native_dpi_notification() -> Result<()> {
     })
 }
 
-fn run_workspace(
+pub(super) fn run_workspace(
     test: impl AsyncFnOnce(WindowHandle<Workspace>, &mut AsyncApp) -> Result<()> + 'static,
 ) -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -457,9 +462,11 @@ fn verify(handle: WindowHandle<Workspace>, cx: &mut App) -> Result<()> {
             ensure!(at_end.x > after_chinese.x && clip.contains(&at_end));
 
             let status = workspace.projects.active().status.clone();
+            let original = workspace.cursor.read(cx).effect();
             workspace.plugins.composition.mark(None, "ni", Some(2..2));
             press(workspace, "f6", window, cx)?;
             ensure!(workspace.projects.active().status == status);
+            ensure!(workspace.cursor.read(cx).effect() == original);
             ensure!(workspace.plugins.composition.text == "ni");
             workspace.plugins.composition.clear();
             Ok(())
@@ -473,8 +480,23 @@ fn verify(handle: WindowHandle<Workspace>, cx: &mut App) -> Result<()> {
         ] {
             handle.update(cx, |workspace, window, cx| -> Result<()> {
                 press(workspace, "f6", window, cx)?;
-                ensure!(workspace.projects.active().status.contains(effect.label()));
+                ensure!(workspace.cursor.read(cx).effect() == effect);
+                native_test::check_cursor_notice(workspace, effect)?;
                 ensure!(workspace.accepts_native_text());
+                // The upper-right toast can cover the field crop. Dismiss it through
+                // the public command before comparing the animated cursor pixels.
+                let before = caret(workspace)?;
+                workspace
+                    .execute_command(
+                        "notification.dismiss",
+                        serde_json::json!({}),
+                        nanobug::commands::Call::user(nanobug::commands::Source::Menu),
+                        window,
+                        cx,
+                    )
+                    .into_ready()
+                    .context("synchronous toast dismissal")??;
+                ensure!(workspace.accepts_native_text() && caret(workspace)? == before);
                 press(workspace, "home", window, cx)
             })??;
             cx.update_window(handle.into(), |_, window, cx| {
@@ -665,7 +687,24 @@ fn install_surface(workspace: &mut Workspace, canvas: bool) -> Result<()> {
     Ok(())
 }
 
-fn press(
+/// Inspect the manager's actual retained shortcut row after publishing a new keymap.
+pub(super) fn result_hints(ws: &Workspace, cx: &mut Context<Workspace>) -> Result<String> {
+    let area = ws.plugin_manager_area();
+    let (frame, _) = ws.plugin_manager_view().manager_frame(area);
+    ws.plugins
+        .panel
+        .update(cx, |panel, cx| panel.set(frame, cx));
+    let panel = ws.plugins.panel.read(cx);
+    let row = area.h - 2;
+    let labels = panel.row_labels(row).concat();
+    ensure!(
+        labels.is_empty() || matches!(panel.first_label_ink(row), Some((_, true))),
+        "expected dimmed result hints: {labels}"
+    );
+    Ok(labels)
+}
+
+pub(super) fn press(
     workspace: &mut Workspace,
     key: &'static str,
     window: &mut Window,
@@ -817,10 +856,10 @@ fn plugin_i18n_switch_preserves_commands_settings_and_permission_layout() -> Res
                     && matches!(&rows[0].target, Target::Command(target, id) if target == &key && id == "dialect"));
                 press(workspace, "escape", window, cx)?;
                 ensure!(workspace.plugins.manager.detail_page == Detail::Info);
-                let bindings = super::shortcuts::bindings(&workspace.plugins.view, Some(7),
-                    Some(nanobug::plugins::package::CommandContext::EditorNormal));
-                ensure!(bindings.iter().any(|binding| binding.command == "dialect" && binding.title == command
-                    && binding.shortcut == "F10" && binding.issue.is_none()));
+                let declared = installed.release.manifest.commands.iter().find(|item| item.id == "dialect")
+                    .context("dialect command")?;
+                ensure!(installed.release.command_title(declared, locale.tag()) == command);
+                ensure!(installed.release.command_key(declared) == Some("F10"));
                 verify_fixed_plugin_description(
                     workspace, installed.release.manifest.display(locale.tag()).1, window, cx,
                 )?;
@@ -840,7 +879,9 @@ fn plugin_i18n_switch_preserves_commands_settings_and_permission_layout() -> Res
                 ensure!(pages[0].fields[0].value == json!("SELECT '用户草稿'"));
 
                 workspace.plugins.manager.prompt = Some(Input::new(Prompt::Credential {
-                    namespace: namespace.clone(), slot: "token".into(),
+                    target: nanobug::plugins::session::CredentialTarget {
+                        namespace: namespace.clone(), slot: "token".into(), digest: String::new(),
+                    },
                     value: zeroize::Zeroizing::new("secret".repeat(8)),
                 }, String::new()));
                 let (label, masked) = workspace.plugin_manager_view().plugin_prompt_text(24);
@@ -1067,7 +1108,9 @@ fn plugin_zip_picker_reuses_browsing_and_returns_to_the_manager() -> Result<()> 
         wait_for_picker_directory(handle, cx, ordinary_location).await?;
         cx.update(|cx| {
             handle.update(cx, |workspace, window, cx| -> Result<()> {
+                // The manager covers the idle browser until its ZIP chooser replaces it.
                 workspace.plugins.open = true;
+                ensure!(workspace.shortcut_modal() == Some("plugins"));
                 press(workspace, "z", window, cx)?;
                 Ok(())
             })
@@ -1077,7 +1120,7 @@ fn plugin_zip_picker_reuses_browsing_and_returns_to_the_manager() -> Result<()> 
         cx.update(|cx| {
             handle.update(cx, |workspace, window, cx| -> Result<()> {
                 let picker = workspace.file_picker.as_ref().context("ZIP picker")?;
-                ensure!(picker.choosing_file() && picker.state.visible.len() == 1);
+                ensure!(picker.choosing_file() && picker.state.visible_count() == 1);
                 ensure!(
                     picker
                         .state
@@ -1101,7 +1144,7 @@ fn plugin_zip_picker_reuses_browsing_and_returns_to_the_manager() -> Result<()> 
                 ensure!(!workspace.accepts_native_text());
                 let state = &workspace.file_picker.as_ref().context("ZIP picker")?.state;
                 ensure!(state.filter == "测试" && state.composition.is_empty());
-                ensure!(state.visible.len() == 1);
+                ensure!(state.visible_count() == 1);
                 ensure!(state.entry().is_some_and(|entry| entry.path == archive));
                 press(workspace, "enter", window, cx)?;
                 ensure!(workspace.file_picker.is_none() && workspace.plugins.open);
@@ -1149,7 +1192,7 @@ fn plugin_zip_picker_reuses_browsing_and_returns_to_the_manager() -> Result<()> 
         cx.update(|cx| {
             handle.update(cx, |workspace, window, cx| -> Result<()> {
                 let picker = workspace.file_picker.as_ref().context("ordinary picker")?;
-                ensure!(!picker.choosing_file() && picker.state.visible.len() == 2);
+                ensure!(!picker.choosing_file() && picker.state.visible_count() == 2);
                 press(workspace, "shift-g", window, cx)?;
                 press(workspace, "enter", window, cx)?;
                 ensure!(workspace.file_picker.is_none());
@@ -1224,7 +1267,20 @@ fn plugin_filter_routes_the_first_outside_click_to_the_visible_control() -> Resu
 
                 click_manager(ws, (filter.x, filter.y), 1, window, cx)?;
                 ws.replace_and_mark_text_in_range(None, "cha", Some(3..3), window, cx);
-                click_manager(ws, (tabs.hit_columns(1).end - 1, layout.list.y), 1, window, cx)?;
+                let draft_layout = ws.plugin_manager_view().plugin_list_layout(area);
+                let apply = draft_layout.prompt_actions(&ws.spacing).button_columns()[0].start;
+                click_manager(ws, (apply, draft_layout.action_area().y), 1, window, cx)?;
+                ensure!(
+                    ws.accepts_native_text() && !ws.plugins.composition.is_empty(),
+                    "a disabled pointer action must not accept an incomplete IME composition"
+                );
+                click_manager(
+                    ws,
+                    (tabs.hit_columns(1).end - 1, layout.list.y),
+                    1,
+                    window,
+                    cx,
+                )?;
                 ensure!(ws.plugins.manager.page == Page::Marketplace);
                 ensure!(!ws.accepts_native_text() && ws.plugins.composition.is_empty());
                 press(ws, "1", window, cx)?;
@@ -1640,6 +1696,45 @@ fn native_folded_diff_rapid_wheel_does_not_jump_or_unfold() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "requires offscreen Windows GPUI"]
+fn native_manager_filter_warning_keeps_the_list_and_leaves_with_its_owner() -> Result<()> {
+    use crate::grid::render::MessageLevel;
+    run_workspace(async |handle, app| {
+        handle.update(app, |ws, window, cx| -> Result<()> {
+            ws.plugins.view = Arc::new(manager_list_view()?);
+            ws.plugins.open = true;
+            ws.sync(window, cx);
+            press(ws, "/", window, cx)?;
+            ensure!(ws.plugin_commit("Rust", window, cx));
+            let area = ws.plugin_manager_area();
+            let entries = ws.plugin_manager_view().entries_area(area);
+            let caret = ws.plugin_caret();
+            ensure!(ws.plugin_commit(&"x".repeat(65536), window, cx));
+            ensure!(
+                ws.plugin_manager_view().entries_area(area) == entries,
+                "the rejected input removed a visible package row"
+            );
+            let notice = ws
+                .notifications
+                .latest()
+                .context("missing filter warning")?;
+            ensure!(notice.matches_message(
+                MessageLevel::Warning,
+                i18n::text("plugin_feedback.input_kept")
+            ));
+            ensure!(ws.notification_layers(cx)[0].1 == area);
+            ensure!(ws.accepts_native_text() && ws.plugin_caret() == caret);
+            press(ws, "enter", window, cx)?;
+            ensure!(ws.plugins.manager.search == "Rust");
+            press(ws, "escape", window, cx)?;
+            press(ws, "escape", window, cx)?;
+            ensure!(!ws.plugins.open && ws.notification_layer(cx).is_none());
+            Ok(())
+        })?
+    })
+}
+
 /// Verify that the list can scroll and open the row that the cursor and mouse show as selected.
 #[test]
 #[ignore = "requires the Windows native renderer"]
@@ -1711,21 +1806,14 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                 press(workspace, "escape", window, cx)?;
                 ensure!(workspace.plugins.open && workspace.plugin_manager_view().rows().len() == 30);
 
-                for (cols, rows, has_feedback) in [
-                    (30, 9, false),
-                    (35, 12, true),
-                    (56, 13, false),
-                    (92, 25, true),
-                    (142, 40, false),
-                    (240, 90, true),
-                ] {
+                for (cols, rows) in [(30, 9), (35, 12), (56, 13), (92, 25), (142, 40), (240, 90)] {
                     let grid = crate::grid::render::Rect {
                         w: cols,
                         h: rows,
                         ..Default::default()
                     };
                     let area = super::ManagerWindow::area(grid, cols as f32, rows as f32, 0.);
-                    let list = ListLayout::new(area, has_feedback, &workspace.spacing, None);
+                    let list = ListLayout::new(area, &workspace.spacing, None);
                     ensure!(area.x + area.w <= cols && area.y + area.h <= rows);
                     ensure!(area.w == (cols * 4 + 2) / 5 && area.h == (rows * 4 + 2) / 5);
                     ensure!((cols - area.w).abs_diff(2 * area.x) <= 1);

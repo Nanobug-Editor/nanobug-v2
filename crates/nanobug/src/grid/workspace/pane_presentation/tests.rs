@@ -112,6 +112,11 @@ fn native_reopened_editor_restores_explorer_gap() -> anyhow::Result<()> {
                             .layout_motion
                             .advance(workspace.scroll_epoch.elapsed().as_secs_f64() + 1.);
                         workspace.repaint([ScrollInput::Advance; 3], window, cx);
+                        // The global cursor crosses this seam when focus moves between grids.
+                        // A fully settled layout can still have a moving cursor or fading trail.
+                        workspace
+                            .cursor
+                            .update(cx, |cursor, cx| cursor.settle_for_capture(window, cx));
                         let tree = workspace.layout.tree.pixels(workspace.metrics);
                         let editor = workspace.active_editor_area().pixels(workspace.metrics);
                         let scale = window.scale_factor();

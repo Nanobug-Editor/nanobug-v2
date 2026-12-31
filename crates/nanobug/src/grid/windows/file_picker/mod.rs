@@ -10,8 +10,8 @@ pub(in crate::grid) use view::PickerLayout;
 
 use crate::ui::components::grid_file_row::file_name;
 use nanobug::filesystem::display_path;
-use crate::ui::components::grid_text_field::GridTextField;
-use crate::ui::components::grid_view::GridView;
+use crate::ui::components::grid_text_field::{FieldEdit, GridTextField};
+use crate::ui::components::grid_view::{GridView, ViewRows};
 use crate::ui::{components::grid_shortcut::GridShortcut, ime::Composition};
 use anyhow::{Context, Result, ensure};
 use nanobug::animation::scroll::ScrollInput;
@@ -259,14 +259,13 @@ impl Prompt {
     }
 
     /// Keep paths and queries single-line when the system commits or pastes text.
-    pub fn insert(&mut self, text: &str) {
-        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-        self.field.insert(&mut self.value, &clean);
+    pub fn insert(&mut self, text: &str) -> bool {
+        self.field.insert_filtered(&mut self.value, text)
     }
 
     /// Route motion and editing to the same field that paints the selection.
-    pub fn edit(&mut self, key: &gpui::Keystroke) -> bool {
-        self.field.edit(&mut self.value, key).is_some()
+    pub fn edit(&mut self, action: FieldEdit, extend: bool) -> bool {
+        self.field.apply(&mut self.value, action, extend)
     }
 }
 
@@ -308,11 +307,11 @@ pub(in crate::grid) struct FilePicker {
     /// Sorted indices in the visible list that match the active search input.
     search_rows: Vec<usize>,
     /// Indices of matching entries in the scan's order.
-    pub visible: Vec<usize>,
+    visible: Vec<usize>,
     /// Index within the filtered list.
-    pub selected: usize,
+    selected: usize,
     /// Independent parent, current-directory and preview viewports.
-    pub views: [GridView; 3],
+    views: [GridView; 3],
     /// Last workspace animation timestamp used by intervening wheel commands.
     scroll_time: f64,
     /// Marked paths, retained across directory changes.
@@ -321,8 +320,8 @@ pub(in crate::grid) struct FilePicker {
     pub prompt: Option<Prompt>,
     /// Native composition local to the prompt.
     pub composition: Composition,
-    /// Whether g is waiting for its second key.
-    pub goto: bool,
+    /// The same assigned buttons are used for the frame and the following pointer hit.
+    pub responses: Option<crate::ui::components::grid_confirm::GridConfirm<bool>>,
     /// Delete confirmation, when present.
     pub delete: Option<Delete>,
     /// Whether a directory read or filesystem mutation is pending.
@@ -345,6 +344,53 @@ impl FilePicker {
     /// Resolve a filtered row index to its entry.
     pub fn entry_at(&self, row: usize) -> Option<&PickerEntry> {
         self.publication.rows().values.get(row).map(AsRef::as_ref)
+    }
+
+    pub(in crate::grid) fn visible_count(&self) -> usize {
+        self.visible.len()
+    }
+
+    pub(in crate::grid) fn selected_row(&self) -> Option<usize> {
+        self.visible.get(self.selected).map(|_| self.selected)
+    }
+
+    /// Ignore out-of-range clicks instead of clamping them to the last file.
+    pub(in crate::grid) fn select_row(&mut self, row: usize) {
+        if row < self.visible_count() {
+            self.selected = row;
+        }
+    }
+
+    pub(in crate::grid) fn move_selection(&mut self, rows: isize) {
+        self.selected = self
+            .selected
+            .saturating_add_signed(rows)
+            .min(self.visible_count().saturating_sub(1));
+    }
+
+    pub(in crate::grid) fn move_edge(&mut self, last: bool) {
+        self.selected = if last {
+            self.visible_count().saturating_sub(1)
+        } else {
+            0
+        };
+    }
+
+    pub(in crate::grid) fn current_rows(&self, height: usize) -> ViewRows {
+        self.views[1].rows(self.visible_count(), height)
+    }
+
+    pub(in crate::grid) fn parent_rows(&self, height: usize) -> ViewRows {
+        let count = self
+            .listing
+            .as_ref()
+            .map_or(0, |listing| listing.parent.len());
+        self.views[0].rows(count, height)
+    }
+
+    /// Parent, current and preview layer offsets for the same animation frame.
+    pub(in crate::grid) fn scroll_fractions(&self) -> [f32; 3] {
+        self.views.each_ref().map(|view| view.y().fraction())
     }
 
     /// Install a completed listing, keeping queries on a refresh of the same directory.
@@ -383,7 +429,6 @@ impl FilePicker {
         self.prompt = None;
         self.composition.clear();
         self.filter.clear();
-        self.goto = false;
         self.refilter(preferred.as_deref());
         true
     }
@@ -479,7 +524,6 @@ impl FilePicker {
         }
         self.search.clear();
         self.search_rows.clear();
-        self.goto = false;
         true
     }
 
@@ -823,7 +867,7 @@ mod tests {
         );
         prompt.insert("👩‍💻");
         assert_eq!(prompt.value, "👩‍💻.txt");
-        assert!(prompt.edit(&gpui::Keystroke::parse("backspace").unwrap()));
+        assert!(prompt.edit(FieldEdit::Backspace, false));
         assert_eq!(prompt.value, ".txt");
     }
 

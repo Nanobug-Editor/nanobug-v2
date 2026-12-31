@@ -17,12 +17,11 @@ for slot in &slots {
     frame.button(slot.row, slot, TEXT, spacing);
 }
 let clicked = GridButtonRow::hit_at(&slots, local_x, local_y);
-let keyed = actions.key(&keystroke.key);
 ```
 
 `slots` 提供单行左对齐或居中布局，`trailing` 把最后一个动作放在右下方，空间不足时把前面的按钮向上换行。两者都返回可见列范围。`hit_at` 接收帧内行列，按钮间隔没有动作。物理键按钮可直接用 `GridButtonRow::enter_escape()`。
 
-调用方决定动作顺序、可用区域以及重复按键的处理方式。[GridShortcut](grid_shortcut.md) 将 `&Yes` 的 Y 画为词内下划线，将 `是(&Y)` 的 Y 画为上标。绘制与匹配按键使用同一份解析结果。
+调用方决定动作顺序、可用区域以及重复按键的处理方式。[GridShortcut](grid_shortcut.md) 将 `&Yes` 的 Y 画为词内下划线，将 `是(&Y)` 的 Y 画为上标。可改键的按钮用 `GridShortcut::assigned_label` 或 `assigned_button` 显示生效主键，键盘交给工作区解析。点击命中后调用相同命令，解绑时保留点击区域。
 
 网格绘制适配器提供 `frame.button_enabled(row, slot, ink, spacing, enabled)`。`enabled = false` 时所有文案片段以 50% 不透明度绘制，并保留上标或下划线。原生插件 `Content::Buttons` 自动采用此样式。禁用状态不改变尺寸和命中区域，调用方仍须在鼠标和助记键入口拒绝触发禁用动作。
 

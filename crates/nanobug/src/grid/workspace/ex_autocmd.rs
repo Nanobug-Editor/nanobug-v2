@@ -2,7 +2,10 @@
 
 use super::{Workspace, editor_splits::PaneId};
 use gpui::{Context, Window};
-use nanobug::vim::ScriptEvent;
+use nanobug::{
+    commands::{Host, Invocation, Status, TargetKind},
+    vim::ScriptEvent,
+};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -13,8 +16,23 @@ use std::{
 struct Target {
     project: u64,
     buffer: u64,
+    opening: u64,
     pane: PaneId,
     path: Option<PathBuf>,
+}
+
+impl Target {
+    fn owner(&self) -> (u64, u64, u64) {
+        (self.project, self.buffer, self.opening)
+    }
+
+    fn current(&self, ws: &Workspace) -> bool {
+        ws.projects.active_project().is_some_and(|project| {
+            let doc = &project.editor.vim().doc;
+            project.active_editor_id() == self.pane
+                && (project.plugin_scope, doc.buffer_number(), doc.opening) == self.owner()
+        })
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -109,19 +127,67 @@ mod tests {
 #[derive(Default)]
 pub(super) struct State {
     active: Option<Target>,
-    read: HashSet<(u64, u64)>,
+    read: HashSet<(u64, u64, u64)>,
+    source: Option<Trigger>,
+    pending: Option<((u64, u64, u64), Trigger)>,
     suppressed: usize,
     nesting: Vec<bool>,
 }
 
+#[derive(Clone)]
+enum Trigger {
+    Suppressed,
+    Command(Box<Invocation>),
+}
+
 impl Workspace {
+    /// An open can refresh the viewport inside the command or in the next turn.
+    /// Retain only the innermost command that actually changed this opening.
+    pub(super) fn with_script_source<R>(
+        &mut self,
+        invocation: &Invocation,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if !self.keymap.vim_enabled || !self.input_mappings.observes_script_buffers() {
+            return run(self);
+        }
+        let opening = |ws: &Workspace| {
+            ws.projects.active_project().map(|project| {
+                let doc = &project.editor.vim().doc;
+                (project.plugin_scope, doc.buffer_number(), doc.opening)
+            })
+        };
+        let before = opening(self);
+        let trigger = if invocation.guarded_inputs().is_some()
+            || !invocation.call.permits("edit.vim")
+            || self.script_events.suppressed != 0
+            || self.script_events.nesting.last() == Some(&false)
+        {
+            Trigger::Suppressed
+        } else {
+            Trigger::Command(Box::new(invocation.clone()))
+        };
+        let previous = self.script_events.source.replace(trigger);
+        let result = run(self);
+        let trigger = std::mem::replace(&mut self.script_events.source, previous).unwrap();
+        let after = opening(self);
+        if before != after && self.script_events.pending.as_ref().map(|(owner, _)| *owner) != after
+        {
+            self.script_events.pending = after
+                .filter(|owner| {
+                    self.script_events.active.as_ref().map(Target::owner) != Some(*owner)
+                })
+                .map(|owner| (owner, trigger));
+        }
+        result
+    }
+
     /// Observe buffer transitions through every native route that refreshes the workspace.
     pub(super) fn observe_script_buffer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.script_event_target();
+        let pending = self.script_events.pending.take();
         let changed = match (&self.script_events.active, &current) {
-            (Some(previous), Some(current)) => {
-                (previous.project, previous.buffer) != (current.project, current.buffer)
-            }
+            (Some(previous), Some(current)) => previous.owner() != current.owner(),
             (None, None) => false,
             _ => true,
         };
@@ -130,23 +196,43 @@ impl Workspace {
         }
         self.script_events.active = current.clone();
         let Some(target) = current else { return };
-        if let Some(path) = target.path.as_ref()
-            && self
-                .script_events
-                .read
-                .insert((target.project, target.buffer))
-        {
-            let event = if path.is_file() {
-                ScriptEvent::BufReadPost
-            } else {
-                ScriptEvent::BufNewFile
-            };
-            self.dispatch_script_event(event, &target, None, None, window, cx);
-        }
-        if self.script_event_target().is_some_and(|current| {
-            current.project == target.project && current.buffer == target.buffer
-        }) {
-            self.dispatch_script_event(ScriptEvent::BufEnter, &target, None, None, window, cx);
+        let trigger = pending
+            .filter(|(owner, _)| *owner == target.owner())
+            .map(|(_, command)| command)
+            .or_else(|| self.script_events.source.clone());
+        let read = target
+            .path
+            .as_ref()
+            .filter(|_| self.script_events.read.insert(target.owner()));
+        let mut run = |ws: &mut Self| {
+            if let Some(path) = read {
+                let event = if path.is_file() {
+                    ScriptEvent::BufReadPost
+                } else {
+                    ScriptEvent::BufNewFile
+                };
+                ws.dispatch_script_event(event, &target, None, None, window, cx);
+            }
+            if target.current(ws) {
+                ws.dispatch_script_event(ScriptEvent::BufEnter, &target, None, None, window, cx);
+            }
+        };
+        match trigger {
+            None => run(self),
+            Some(Trigger::Command(request)) if !request.call.cancellation().is_cancelled() => {
+                let result = self.dispatch_vim(&request, run);
+                if result.status() != Status::Success
+                    && self.vim_request().is_some_and(|parent| {
+                        parent
+                            .call
+                            .cancellation()
+                            .same_request(request.call.cancellation())
+                    })
+                {
+                    self.set_vim_result(result);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -183,16 +269,20 @@ impl Workspace {
             self.dispatch_script_event(event, &initial, pattern, group, window, cx);
             return;
         }
-        let numbers = self
-            .projects
-            .active()
-            .editors()
-            .flat_map(|(_, editor)| editor.buffers())
-            .map(|buffer| buffer.vim.doc.buffer_number())
-            .collect::<std::collections::BTreeSet<_>>();
+        let project = self.projects.active();
+        let targets = project
+            .session_buffer_entries()
+            .into_iter()
+            .filter(|(number, _)| project.session_buffer_loaded(*number))
+            .map(|(number, buffer)| (number, buffer.vim.doc.opening))
+            .collect::<Vec<_>>();
+        let keep = nanobug::vim::WindowModifiers {
+            keep_alt: true,
+            ..Default::default()
+        };
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         let mut original_error = None;
-        for number in numbers {
+        for (number, opening) in targets {
             let Some(project) = self
                 .projects
                 .active_project_mut()
@@ -200,25 +290,50 @@ impl Workspace {
             else {
                 break;
             };
+            if !project.session_buffer_loaded(number)
+                || project
+                    .session_buffer(number)
+                    .is_none_or(|view| view.vim.doc.opening != opening)
+            {
+                continue;
+            }
             let owner = project.editors().find_map(|(pane, editor)| {
                 editor
                     .buffers()
                     .iter()
                     .find(|buffer| buffer.vim.doc.buffer_number() == number)
-                    .map(|buffer| (pane, buffer.id))
+                    .map(|_| pane)
             });
-            if let Some((pane, id)) = owner {
+            if let Some(pane) = owner {
                 project.focus_editor_by_id(pane, now);
-                project.editor.select_buffer(id, now);
-            } else {
+            } else if project.terminal(number).is_some() {
                 continue;
             }
+            let previous = project.editor.buffer().id;
+            if !keep.with_ex_state(&self.input_mappings, || {
+                project.select_session_buffer(number, now)
+            }) {
+                continue;
+            }
+            let temporary = owner.is_none().then(|| project.editor.buffer().id);
             let Some(target) = self.script_event_target() else {
                 break;
             };
             // This temporary selection belongs to :doautoall, not a separate user-visible BufEnter.
             self.script_events.active = Some(target.clone());
-            if !self.dispatch_script_event(event, &target, pattern, group, window, cx) {
+            let ok = self.dispatch_script_event(event, &target, pattern, group, window, cx);
+            if let Some(project) = self.projects.project_by_scope_mut(initial.project) {
+                project.refresh_shared_documents();
+                if let Some(editor) = project.editor_by_id_mut(target.pane) {
+                    keep.with_ex_state(&self.input_mappings, || {
+                        editor.select_buffer(previous, now)
+                    });
+                    if let Some(id) = temporary {
+                        editor.remove_buffer_tab(id, now);
+                    }
+                }
+            }
+            if !ok {
                 original_error = self
                     .projects
                     .active_project()
@@ -232,13 +347,19 @@ impl Workspace {
             .filter(|project| project.plugin_scope == initial.project)
         {
             project.focus_editor_by_id(initial.pane, now);
-            project.select_session_buffer(initial.buffer, now);
             self.script_events.active = self.script_event_target();
         }
         if let Some(error) = original_error {
             self.set_status(error);
         }
         self.sync(window, cx);
+    }
+
+    /// Capture suppression before an asynchronous save leaves its Ex scope.
+    pub(super) fn script_write_enabled(&self) -> bool {
+        self.keymap.vim_enabled
+            && self.script_events.suppressed == 0
+            && self.script_events.nesting.last() != Some(&false)
     }
 
     /// Execute the corresponding save event, returning false if a handler failed or changed target.
@@ -255,10 +376,7 @@ impl Workspace {
         if let Some(path) = path {
             target.path = Some(path.to_owned());
         }
-        self.dispatch_script_event(event, &target, None, None, window, cx)
-            && self.script_event_target().is_some_and(|current| {
-                (current.project, current.buffer) == (target.project, target.buffer)
-            })
+        self.dispatch_script_event(event, &target, None, None, window, cx) && target.current(self)
     }
 
     /// Snapshot the active buffer so callbacks cannot accidentally use a replacement's identity.
@@ -269,6 +387,7 @@ impl Workspace {
             project: project.plugin_scope,
             pane: project.active_editor_id(),
             buffer: buffer.buffer_number(),
+            opening: buffer.opening,
             path: buffer.path.clone(),
         })
     }
@@ -283,40 +402,78 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.script_events.suppressed != 0
+        if !self.keymap.vim_enabled
+            || self.script_events.suppressed != 0
             || self.script_events.nesting.last() == Some(&false)
             || self.script_events.nesting.len() >= 10
         {
             return true;
         }
-        let callbacks = self.input_mappings.script_autocmds(
+        let mut callbacks = self.input_mappings.script_autocmds(
             event,
             group,
             target.buffer,
             target.path.as_deref(),
             pattern,
         );
-        if !callbacks.is_empty() && self.input_mappings.ex_verbose() >= 8 {
-            self.input_mappings
-                .trace_ex(8, &format!("Executing {} autocommands", event.name()));
-        }
-        for callback in callbacks {
-            if self.projects.active_project().is_none() || self.modal_open() {
+        let mut first = true;
+        loop {
+            if !target.current(self) || self.modal_open() || self.vim_stopped() {
                 return false;
             }
+            let Some(callback) = callbacks.next() else {
+                return true;
+            };
+            if first && self.input_mappings.ex_verbose() >= 8 {
+                self.input_mappings
+                    .trace_ex(8, &format!("Executing {} autocommands", event.name()));
+            }
+            first = false;
             self.set_status(String::new());
             self.script_events.nesting.push(callback.nested);
-            if self.input_mappings.ex_verbose() >= 9 {
+            let editor = &self.projects.active().editor;
+            if self.input_mappings.ex_verbose() >= 9
+                && !editor
+                    .vim()
+                    .protected_ex_input(&callback.text, editor.register())
+            {
                 self.input_mappings
                     .trace_ex(9, &format!("autocommand {}", callback.text));
             }
-            self.execute_user_ex(
-                &callback.text,
-                callback.source.as_deref(),
-                callback.source_line,
-                window,
-                cx,
-            );
+            let mut run = |ws: &mut Self| {
+                ws.execute_user_ex(
+                    &callback.text,
+                    callback.source.as_deref(),
+                    callback.source_line,
+                    window,
+                    cx,
+                );
+            };
+            if let Some(mut request) = self
+                .vim_request()
+                .cloned()
+                .filter(|r| !self.current_file(&r.target))
+            {
+                // An event on another opening has its own edit sequence. Keep all
+                // grants and cancellation, without moving the enclosing script.
+                let Ok(live) = self.resolve(TargetKind::Document, &Default::default()) else {
+                    self.script_events.nesting.pop();
+                    return false;
+                };
+                request.call = request
+                    .call
+                    .sequence_step(TargetKind::Global)
+                    .with_initial_target(live.clone());
+                request.target = live;
+                let result = self.dispatch_vim(&request, run);
+                if result.status() != Status::Success {
+                    self.set_vim_result(result);
+                    self.script_events.nesting.pop();
+                    return false;
+                }
+            } else {
+                run(self);
+            }
             self.script_events.nesting.pop();
             if self
                 .projects
@@ -326,6 +483,5 @@ impl Workspace {
                 return false;
             }
         }
-        true
     }
 }

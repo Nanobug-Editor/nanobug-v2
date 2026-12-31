@@ -123,7 +123,7 @@ impl EditorWindow {
         if let Some(buffer) = shared(opening, path) {
             return Ok(Target::Loaded(Box::new(buffer)));
         }
-        let path = path.context(i18n::text("editor.missing_filename"))?;
+        let path = path.context(i18n::text("vim_hint.closed_unnamed_mark"))?;
         if require_file && !path.is_file() {
             anyhow::bail!(i18n::format(
                 "vim_g.missing_file",

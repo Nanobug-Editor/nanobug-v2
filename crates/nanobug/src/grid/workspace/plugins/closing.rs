@@ -35,6 +35,11 @@ async fn close_reply(
 
 impl Drop for DraftClose {
     fn drop(&mut self) {
+        if let Some(submission) = self.submission.take() {
+            submission
+                .done
+                .finish(Err(nanobug::commands::Failure::cancelled()));
+        }
         // Cancel the wait, never the plugin operation or the retained input itself.
         if let Some(receive) = &self.pending {
             receive.close();
@@ -43,6 +48,15 @@ impl Drop for DraftClose {
 }
 
 impl Workspace {
+    pub(in crate::grid::workspace) fn cancel_pending_plugin_close(&mut self) {
+        self.plugins.file_close = None;
+        self.plugins.credential_close = None;
+        if self.plugins.close_draft.take().is_some() {
+            self.plugins.open = false;
+        }
+        self.plugins.skip_draft_close = false;
+        self.plugins.resume_project_windows_after_close();
+    }
     /// Keep passive close warnings attached to this temporary dialog, not a restored package browser.
     pub(in crate::grid::workspace) fn plugin_close_warning_area(&self) -> Option<Rect> {
         (self.plugins.open && self.plugins.close_draft.is_some())
@@ -67,12 +81,11 @@ impl Workspace {
         if let Some(input) = self.plugins.manager.prompt.take_if(
             |input| matches!(&input.kind, Prompt::Credential { value, .. } if !value.is_empty()),
         ) && let Prompt::Credential {
-            namespace,
-            slot,
+            target: credential,
             value,
         } = input.kind
         {
-            self.review_plugin_credential(namespace, slot, value);
+            self.review_plugin_credential(credential, value);
         }
         if self.plugins.credential_draft.is_some() || self.plugins.credential_waiting {
             self.plugins.open = true;
@@ -99,6 +112,7 @@ impl Workspace {
         self.plugins.manager.help = false;
         self.plugins.manager.selection = 0;
         self.plugins.close_draft = Some(DraftClose {
+            submission: None,
             target,
             project: project.filter(|_| target.closes_selected_tab()),
             draining: true,
@@ -174,6 +188,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.plugins.send(action) {
+            self.settle_draft_submission(Err(nanobug::commands::Failure::unavailable(
+                "plugin_manager_busy",
+            )));
+            self.warn_plugin_close(
+                i18n::text("plugin_feedback.manager_busy").into(),
+                window,
+                cx,
+            );
+            self.plugin_refresh(window, cx);
             return;
         }
         if let Some(close) = &mut self.plugins.close_draft {
@@ -197,6 +220,24 @@ impl Workspace {
         .detach();
     }
 
+    fn settle_draft_submission(&mut self, result: nanobug::commands::CommandResult<()>) {
+        if let Some(submission) = self
+            .plugins
+            .close_draft
+            .as_mut()
+            .and_then(|close| close.submission.take())
+        {
+            if let Err(failure) = &result {
+                self.notifications
+                    .mark_reported(submission.done.invocation(), failure);
+                if self.plugins.manager.prompt.is_none() {
+                    self.plugins.manager.prompt = submission.input.map(|input| *input);
+                }
+            }
+            submission.done.finish(result);
+        }
+    }
+
     /// Apply only the current acknowledgement; canceled or timed-out callbacks cannot close a new request.
     fn finish_plugin_close_reply(
         &mut self,
@@ -217,6 +258,15 @@ impl Workspace {
         }
         close.pending = None;
         close.waiting = false;
+        if close
+            .submission
+            .as_ref()
+            .is_some_and(|submission| submission.done.is_cancelled())
+        {
+            self.plugin_back();
+            self.plugin_refresh(window, cx);
+            return;
+        }
         match result
             .unwrap_or_else(|| Err(i18n::text("plugin_manager.close_service_timeout").into()))
         {
@@ -224,10 +274,16 @@ impl Workspace {
                 close.draining = false;
                 self.write_close_draft(None, window, cx);
             }
-            Ok(()) => self.finish_draft_close(window, cx),
+            Ok(()) => {
+                self.settle_draft_submission(Ok(()));
+                self.finish_draft_close(window, cx);
+            }
             Err(error) => {
                 // Keep input and the close target; show retry/cancel choices without placing errors in content.
                 close.error = None;
+                self.settle_draft_submission(Err(nanobug::commands::Failure::failed(
+                    "plugin_draft_write_failed",
+                )));
                 self.warn_plugin_close(error, window, cx);
                 self.plugin_refresh(window, cx);
             }
@@ -302,6 +358,7 @@ mod tests {
                 workspace.plugins.open = true;
                 workspace.plugins.surface.draft = "keep confirmed input".into();
                 workspace.plugins.close_draft = Some(DraftClose {
+                    submission: None,
                     target: CloseTarget::Quit,
                     project: None,
                     draining: true,
@@ -344,6 +401,7 @@ mod tests {
                     let (_new_send, new_receive) = async_channel::bounded(1);
                     workspace.plugins.open = true;
                     workspace.plugins.close_draft = Some(DraftClose {
+                        submission: None,
                         target: CloseTarget::Quit,
                         project: None,
                         draining: true,

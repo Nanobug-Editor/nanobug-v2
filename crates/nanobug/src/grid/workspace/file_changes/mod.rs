@@ -1,6 +1,8 @@
 //! Reconcile background disk observations through document and window-owned operations.
 
 use nanobug::filesystem::display_path;
+mod commands;
+pub(super) use commands::register_commands;
 mod conflict;
 mod history;
 #[cfg(all(test, windows))]
@@ -28,6 +30,10 @@ use std::{path::PathBuf, time::Duration};
 /// Only scheduling state lives in Workspace; native watches and snapshots live in the worker.
 #[derive(Default)]
 pub(super) struct State {
+    /// In-memory snapshot for one synchronous call. Never accept file contents in command JSON.
+    observed: Option<commands::Observation>,
+    /// One live monitor publication. Its paths and entries never pass through command parameters.
+    directory: Option<commands::DirectoryUpdate>,
     plugin_watches: plugins::Subscriptions,
     language_watches: plugins::LanguageSubscriptions,
     /// Repeated background errors remain visible without continually replacing the toast.
@@ -35,8 +41,8 @@ pub(super) struct State {
     pending_warnings: std::collections::HashMap<FileWarningOwner, String>,
     /// Explicit conflict comparison; passive observation never opens it or takes keyboard focus.
     pub(super) conflict: Option<conflict::ConflictSession>,
-    /// One explicit checktime command walks all captured conflicts, recapturing each before display.
-    pub(super) conflict_queue: std::collections::VecDeque<(u64, u64)>,
+    /// Wait for the original caller's comparisons and every explicit decision.
+    check: Option<conflict::Check>,
     /// Invalidates a superseded asynchronous comparison request.
     request: u64,
     /// Last published versions of explicitly live resources, separate from fixed comparison inputs.
@@ -63,6 +69,7 @@ struct DocumentTarget {
     project: u64,
     /// Session buffer identity, shared by split views.
     number: u64,
+    opening: u64,
     /// Text/metadata revision that must still match at application.
     revision: u64,
     /// Saves can change the disk baseline without changing the text revision.
@@ -97,12 +104,13 @@ struct DirectoryTarget {
 struct Capture {
     targets: Vec<DocumentTarget>,
     directories: Vec<DirectoryTarget>,
+    projects: std::collections::HashSet<u64>,
 }
 type Captures = std::collections::HashMap<u64, Capture>;
 
 impl Workspace {
     /// Keep invisible owners' feedback out of another project's window.
-    fn queue_file_warning(&mut self, owner: FileWarningOwner, message: String) {
+    pub(super) fn queue_file_warning(&mut self, owner: FileWarningOwner, message: String) {
         if self.file_changes.pending_warnings.len() < 128
             || self.file_changes.pending_warnings.contains_key(&owner)
         {
@@ -163,6 +171,7 @@ impl Workspace {
     fn resume_composed_file_changes(&mut self) {
         let projects = &self.projects;
         let mut resumed = false;
+        let pending = self.pending_text_opening();
         self.file_changes.composing.retain(|&(scope, number)| {
             let Some(project) = projects
                 .ordered()
@@ -174,11 +183,11 @@ impl Workspace {
                 return false;
             }
             let composing = project.editors().any(|(_, editor)| {
-                editor
-                    .buffers()
-                    .iter()
-                    .any(|buffer| buffer.vim.doc.buffer_number() == number)
-                    && !editor.composition().is_empty()
+                editor.buffers().iter().any(|buffer| {
+                    buffer.vim.doc.buffer_number() == number
+                        && (Some(buffer.vim.doc.opening) == pending
+                            || !editor.composition().is_empty())
+                })
             });
             resumed |= !composing;
             composing
@@ -353,6 +362,7 @@ impl Workspace {
                     Capture {
                         targets: targets.clone(),
                         directories,
+                        projects: scopes.iter().map(|owner| owner.project).collect(),
                     },
                 );
                 let pending = batch.pending_epochs.clone();
@@ -416,6 +426,7 @@ impl Workspace {
                         Some(DocumentTarget {
                             project: project.plugin_scope,
                             number,
+                            opening: doc.opening,
                             revision: doc.revision,
                             save_generation: doc.save_generation(),
                             path: normalized_path(doc.path.as_deref()?),
@@ -467,7 +478,6 @@ impl Workspace {
             return;
         }
         self.file_changes.sequence = batch.sequence;
-        let mut edits = Vec::new();
         let warnings: Vec<_> = batch
             .patterns
             .iter()
@@ -499,7 +509,15 @@ impl Workspace {
                 let Some(buffer) = project.session_buffer(target.number) else {
                     continue;
                 };
-                if buffer.vim.doc.save_generation() != target.save_generation
+                // A verified rename carries a dirty draft with the object. Neither
+                // the same Ex number reloaded later nor a new disk baseline owns it.
+                if !project.session_buffer_loaded(target.number)
+                    || (project.document_owner(target.opening).is_none()
+                        && !project
+                            .detached_documents()
+                            .any(|doc| doc.opening == target.opening))
+                    || buffer.vim.doc.disk_baseline() != target.baseline
+                    || buffer.vim.doc.save_generation() != target.save_generation
                     || (owners.is_none()
                         && buffer.vim.doc.path.as_deref().map(normalized_path).as_ref()
                             != Some(&target.path)
@@ -521,11 +539,19 @@ impl Workspace {
                 changed = true;
             }
             for project in self.projects.iter_mut() {
-                if owners.is_some_and(|owners| {
-                    !owners
-                        .iter()
-                        .any(|owner| owner.project == project.plugin_scope)
-                }) {
+                let captured = owners.map_or_else(
+                    || {
+                        captures
+                            .get(&batch.request)
+                            .is_some_and(|c| c.projects.contains(&project.plugin_scope))
+                    },
+                    |owners| {
+                        owners
+                            .iter()
+                            .any(|owner| owner.project == project.plugin_scope)
+                    },
+                );
+                if !captured {
                     continue;
                 }
                 if let Some(root) = change.destination(&project.root) {
@@ -556,27 +582,6 @@ impl Workspace {
             if observations.is_empty() {
                 continue;
             }
-            match target.owner {
-                DirectoryOwner::Project(scope, generation) => {
-                    let Some(manager) = self
-                        .projects
-                        .project_by_scope_mut(scope)
-                        .and_then(|project| project.manager.as_mut())
-                    else {
-                        self.file_changes.force = true;
-                        continue;
-                    };
-                    if manager.observation_generation() != generation {
-                        self.file_changes.force = true;
-                        continue;
-                    }
-                    changed |= manager.observe_directories(&observations);
-                }
-                DirectoryOwner::Picker(id, generation) => {
-                    changed |=
-                        self.observe_picker_directories(id, generation, &observations, window, cx);
-                }
-            }
             for directory in &observations {
                 if let Err(error) = &directory.result {
                     let owner = match target.owner {
@@ -589,6 +594,8 @@ impl Workspace {
                     );
                 }
             }
+            changed |=
+                self.publish_directory_update(target.owner.clone(), observations, window, cx);
         }
         for observed in &batch.files {
             let observed_targets = batch
@@ -601,86 +608,8 @@ impl Workspace {
                 .iter()
                 .filter(|target| target.path == observed.path)
             {
-                let Some(project) = self.projects.project_by_scope_mut(target.project) else {
-                    continue;
-                };
-                let Some(buffer) = project.session_buffer(target.number) else {
-                    continue;
-                };
-                let doc = &buffer.vim.doc;
-                if !project.session_buffer_loaded(target.number)
-                    || doc.revision != target.revision
-                    || doc.save_generation() != target.save_generation
-                    || doc.disk_baseline() != target.baseline
-                    || doc.path.as_deref().map(normalized_path).as_ref() != Some(&target.path)
-                {
-                    self.file_changes.force = true;
-                    continue;
-                }
-                if project.editors().any(|(_, editor)| {
-                    editor
-                        .buffers()
-                        .iter()
-                        .any(|buffer| buffer.vim.doc.buffer_number() == target.number)
-                        && !editor.composition().is_empty()
-                }) {
-                    self.file_changes
-                        .composing
-                        .insert((target.project, target.number));
-                    continue;
-                }
-                let location = project
-                    .session_buffers()
-                    .into_iter()
-                    .find(|&(pane, index)| {
-                        project.editor_by_id(pane).expect("retained pane").buffers()[index]
-                            .vim
-                            .doc
-                            .buffer_number()
-                            == target.number
-                    });
-                let result = if let Some((pane, index)) = location {
-                    let editor = project.editor_by_id_mut(pane).expect("retained pane");
-                    if !editor.composition().is_empty() {
-                        self.file_changes.force = true;
-                        continue;
-                    }
-                    let mut result = Ok(DiskUpdate::Unchanged);
-                    edits.push(editor.edit_buffer(index, |vim, _| {
-                        result = vim
-                            .doc
-                            .apply_disk_observation(observed, target.autoread && vim.autoread());
-                        Action::None
-                    }));
-                    result
-                } else if let Some(doc) = project.detached_document_mut(target.number) {
-                    doc.apply_disk_observation(observed, target.autoread)
-                } else {
-                    continue;
-                };
-                match result {
-                    Ok(DiskUpdate::Unchanged) => (),
-                    Ok(DiskUpdate::Reloaded | DiskUpdate::StatusChanged) => changed = true,
-                    Ok(DiskUpdate::Conflict | DiskUpdate::Missing) => {
-                        changed = true;
-                        self.queue_file_warning(
-                            FileWarningOwner::Editor(target.project, target.number),
-                            format!(
-                                "{}: {}",
-                                display_path(&observed.path),
-                                nanobug::i18n::text("document.disk_changed")
-                            ),
-                        );
-                    }
-                    Err(error) => self.queue_file_warning(
-                        FileWarningOwner::Editor(target.project, target.number),
-                        format!("{}: {error}", display_path(&observed.path)),
-                    ),
-                }
+                changed |= self.reload_observation(target, observed, window, cx);
             }
-        }
-        for edit in edits {
-            self.apply_edit(edit, window, cx);
         }
         changed |= self.apply_file_resource_changes(&batch.files, window, cx);
         if let Some(message) = warnings.into_iter().next() {

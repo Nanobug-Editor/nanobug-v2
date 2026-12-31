@@ -4,6 +4,8 @@ mod bracket_commands;
 mod command_prompt;
 mod commands;
 mod comments;
+mod editor_command;
+pub use editor_command::EditorCommand;
 #[cfg(test)]
 mod compatibility;
 mod ex_batch;
@@ -46,6 +48,7 @@ mod objects;
 mod operators;
 mod options;
 mod pattern;
+mod plain;
 mod register;
 mod replay;
 mod script;
@@ -76,25 +79,27 @@ pub use ex_window_modifiers::{
     WindowModifiers, WindowOrientation, WindowPlacement, ex_keeps_alternate, without_ex_keep_jumps,
 };
 pub use ex_windows::{ExModeChange, ViewInformation, ViewSize, WindowCommand};
-pub use file_marks::{FileMarkSnapshot, FileMarks};
-pub use filter::{run_ex_shell, run_filter};
+pub use file_marks::{FileMark, FileMarkSnapshot, FileMarks};
+pub use filter::{run_ex_shell, run_filter, run_shell_checked};
 pub use hint::{Continuation, SequenceHint, VIEW_CONTINUATIONS};
+pub use input::OperatorCount;
 pub use jumplist::{JumpHistory, JumpNeedsHost};
 pub use mappings::{
     ExOrigin, ExOriginScope, InputMappings, LEADER_KEY, MappingContinuation, PendingMappingHint,
-    TerminalStroke,
 };
 pub use menu::MenuEntry;
 pub use mode::Mode;
 pub use motions::{HorizontalScroll, ScreenMotion, ScreenMotionResolver};
 pub use options::{VimOptions, WindowOptions};
+pub use plain::PlainMotion;
 pub use register::{Kind as RegisterKind, Register};
+pub use replay::{MacroFrame, MacroInput};
 pub use script::{
     ScriptAutocmd, ScriptEvent, ScriptLine, ScriptProgram, ScriptTabScope, decode_ex_source,
 };
 pub use session_export::{ExportKind, SessionExport};
 pub use signs::{SignDefinition, SignDefinitionUpdate};
-pub use spelling::SPELL_SUGGESTION_KEYS;
+pub use spelling::{SPELL_SUGGESTION_KEYS, SpellingChange};
 
 use motions::Find;
 use nanobug_document::{Document, MarkEdit, current_mark_modifiers};
@@ -225,6 +230,8 @@ pub struct Vim {
     help_buffer: bool,
     /// Current editing mode.
     pub mode: Mode,
+    /// Nonmodal state belongs to the view, never to the shared document.
+    plain: Option<plain::State>,
     /// Command or pattern being entered, without the prompt.
     pub command: String,
     /// Visual range retained while an Ex command is being entered.
@@ -237,6 +244,7 @@ pub struct Vim {
     ex_message_spans: Vec<ExMessageSpan>,
     /// Whether the latest programmatic Ex command reported an error.
     ex_failed: bool,
+    spelling_changes: Vec<SpellingChange>,
     /// Fixed Visual endpoint in UTF-8 bytes.
     pub anchor: usize,
     /// Resume Select mode once its one temporary Visual command has completed.
@@ -327,12 +335,14 @@ impl Vim {
             read_only: false,
             help_buffer: false,
             mode: Mode::Normal,
+            plain: None,
             command: String::new(),
             command_selection: None,
             command_menu_origin: None,
             message: String::new(),
             ex_message_spans: Vec::new(),
             ex_failed: false,
+            spelling_changes: Vec::new(),
             anchor: 0,
             select_resume: false,
             input_maps: mappings::State::default(),
@@ -430,6 +440,23 @@ impl Vim {
         std::mem::take(&mut self.view.changed).then_some(self.view.top)
     }
 
+    /// Apply a semantic undo or redo, preserving the same repeat boundary as Normal mode.
+    pub fn step_history(&mut self, redo: bool, count: usize) {
+        if self.is_read_only() {
+            return;
+        }
+        self.clear_plain_selection();
+        for _ in 0..count {
+            let previous = self.doc.revision;
+            self.doc.undo(redo);
+            if self.doc.revision == previous {
+                break;
+            }
+        }
+        self.desired_column = None;
+        self.clamp_normal();
+    }
+
     /// Whether a command prefix must consume the next key before workspace mappings.
     pub fn awaiting_key(&self) -> bool {
         self.substitute_confirmation_active()
@@ -439,14 +466,22 @@ impl Vim {
             || self.input_maps.has_prefix()
     }
 
+    /// True for a standalone count a bound command can consume, never an operator argument.
+    pub fn has_command_count(&self) -> bool {
+        self.count.is_some() && self.can_take_command_count()
+    }
+
+    fn can_take_command_count(&self) -> bool {
+        !self.substitute_confirmation_active()
+            && !self.accepts_text()
+            && self.pending.is_none()
+            && self.selected_register.is_none()
+            && !self.input_maps.has_prefix()
+    }
+
     /// Take a command-mode count for a host window command if Vim owns no other pending input.
     pub fn take_window_count(&mut self) -> Option<Option<usize>> {
-        if self.substitute_confirmation_active()
-            || self.accepts_text()
-            || self.pending.is_some()
-            || self.selected_register.is_some()
-            || self.input_maps.has_prefix()
-        {
+        if !self.can_take_command_count() {
             return None;
         }
         let count = self.count.take();
@@ -468,6 +503,9 @@ impl Vim {
 
     /// Whether native text belongs to an editable field or a pending literal argument.
     pub fn accepts_text(&self) -> bool {
+        if self.mode == Mode::Plain {
+            return !self.read_only && !self.doc.is_file_surface();
+        }
         !self.substitute_confirmation_active()
             && (self.awaits_literal_argument()
                 || (self.mode.accepts_text() || self.g.select) && self.pending.is_none())
@@ -504,6 +542,7 @@ impl Vim {
 
     /// Clamp view selections and cancel pending operators when their source text changes.
     fn revalidate_document(&mut self) {
+        self.clear_plain_selection();
         self.anchor = self
             .doc
             .text
@@ -527,7 +566,10 @@ impl Vim {
             self.anchor.min(self.doc.cursor),
             self.anchor.max(self.doc.cursor),
         );
-        match self.mode {
+        if self.plain.as_ref().is_some_and(|state| state.exclusive) {
+            return (a != b).then_some(a..b);
+        }
+        match self.selection_mode()? {
             Mode::Visual => Some(a..self.doc.next(b)),
             Mode::VisualLine => {
                 let first = self.doc.location(a).0;
@@ -540,7 +582,7 @@ impl Vim {
 
     /// Selected bytes on `row`, including a rectangular Visual selection.
     pub fn selection_on_line(&self, row: usize) -> Option<Range<usize>> {
-        if self.mode != Mode::VisualBlock {
+        if self.selection_mode() != Some(Mode::VisualBlock) {
             return self.selection();
         }
         let (rows, columns) = self.block_bounds();
@@ -637,7 +679,6 @@ impl Vim {
             .ex_lines
             .as_mut()
             .map_or(checkpoint, |lines| lines.replace(&self.doc, &range, text));
-        let checkpoint = self.replay.checkpoint(self.doc.revision, checkpoint);
         self.doc
             .replace_tracking_marks(range, text, checkpoint, &edit);
         if modifiers.keep_jumps {

@@ -168,19 +168,41 @@ impl Workspace {
         }
     }
 
+    pub(super) fn refresh_manager_dialog(&self, cx: &mut Context<Self>) {
+        let Some((dialog, area)) = self.manager_dialog.as_ref().zip(self.manager_dialog_area())
+        else {
+            return;
+        };
+        let (buttons, hint) = if let Some(filter) = dialog.filter() {
+            let rows = filter.rows(area, &self.spacing);
+            self.palette_body
+                .update(cx, |panel, cx| panel.set(rows, cx));
+            let (buttons, hint) = self.filter_controls();
+            (buttons, Some(hint))
+        } else {
+            (
+                self.command_hints()
+                    .file_responses(!dialog.accepts_text() && !dialog.busy),
+                None,
+            )
+        };
+        let frame = dialog.frame(area, &self.spacing, &buttons, hint.as_deref());
+        self.popup_panel
+            .update(cx, |panel, cx| panel.set(frame, cx));
+    }
+
     /// Update the workspace and active popup frames through `cx`.
     pub(super) fn refresh_panels(&mut self, cx: &mut Context<Self>) {
+        self.refresh_command_prompt(cx);
+        self.refresh_palette(cx);
         self.refresh_project_trust(cx);
         self.prepare_markdown_sources(cx);
         self.refresh_settings(cx);
-        if let Some((dialog, area)) = self.manager_dialog.as_ref().zip(self.manager_dialog_area()) {
-            let frame = dialog.frame(area, &self.spacing);
-            self.popup_panel.update(cx, |panel, cx| panel.set(frame, cx));
-        }
+        self.refresh_manager_dialog(cx);
         self.refresh_vim_menu(cx);
         if let Some((history, area)) = self.command_window.as_ref().zip(self.command_window_area())
         {
-            history.refresh(area, &self.spacing, cx);
+            history.refresh(area, &self.spacing, &self.command_window_hint(), cx);
         }
         self.refresh_tab_bar(cx);
         self.refresh_sequence_hint(cx);
@@ -372,7 +394,7 @@ impl Workspace {
             (i18n::text("editor.markdown_preview"), FOOTER_BLUE)
         } else {
             let color = match vim.mode {
-                Mode::Insert | Mode::Replace => FOOTER_INSERT,
+                Mode::Plain | Mode::Insert | Mode::Replace => FOOTER_INSERT,
                 Mode::Visual | Mode::VisualLine | Mode::VisualBlock => FOOTER_VISUAL,
                 _ => FOOTER_BLUE,
             };
@@ -432,7 +454,7 @@ impl Workspace {
             footer.styled_label(
                 0,
                 1..cols.saturating_sub(1),
-                settings.hints(),
+                &self.settings_hint(settings),
                 TEXT,
                 &self.spacing,
                 crate::grid::render::LabelStyle::Dimmed,
@@ -455,6 +477,10 @@ impl Workspace {
                     ACCENT,
                     &self.spacing,
                 );
+                return footer;
+            }
+            if let Some(hints) = self.history_footer(cols.saturating_sub(2)) {
+                footer.key_hints(0, 1, &hints, (TEXT, TEXT), &self.spacing);
                 return footer;
             }
             footer.styled_label(
@@ -487,7 +513,11 @@ impl Workspace {
         footer.chevron(0, slots.details_tip, true, FOOTER_DETAILS);
         footer.chevron(0, slots.position_tip, true, blue);
         footer.label(0, slots.details, FOOTER_ENCODING, TEXT, &self.spacing);
-        footer.right_label(0, slots.position.end, &position, CURSOR_TEXT, &self.spacing);
+        if let Some((button, slot)) = self.macro_cancel_button() {
+            button.draw(&mut footer, 0, slot, CURSOR_TEXT, &self.spacing);
+        } else {
+            footer.right_label(0, slots.position.end, &position, CURSOR_TEXT, &self.spacing);
+        }
 
         if active.hidden_pane != Some(Focus::Editor)
             && matches!(vim.mode, Mode::Command | Mode::Search)
@@ -571,6 +601,33 @@ impl Workspace {
         footer
     }
 
+    /// Refresh a changed Explorer key without rebuilding its tree or the editor behind it.
+    pub(super) fn refresh_explorer_hints(&self, cx: &mut Context<Self>) {
+        if self.tree_filter().is_some() {
+            self.refresh_manager_dialog(cx);
+            return;
+        }
+        if self.modal_open()
+            || !self
+                .projects
+                .active_project()
+                .is_some_and(|project| project.focus == Focus::Manager && project.manager.is_some())
+        {
+            return;
+        }
+        let area = self.layout.tree;
+        let mut frame = crate::grid::windows::manager::ManagerWindow::chrome(
+            area,
+            true,
+            &self.spacing,
+            self.explorer_filter_key().as_deref(),
+        );
+        let (top, bottom) = pane_border_offsets(area, &self.workspace_pane_areas(), self.metrics);
+        frame.offset_pane_borders(top, bottom);
+        self.manager_chrome
+            .update(cx, |panel, cx| panel.set(frame, cx));
+    }
+
     /// Refresh the active project's named pane layers through `cx`, returning its optional filename preview.
     fn refresh_pane_frames(&self, cx: &mut Context<Self>) -> Option<(Rect, Frame)> {
         let layout = self.layout;
@@ -595,7 +652,11 @@ impl Workspace {
                         context(Focus::Manager, layout.tree),
                         layout.cols,
                         vim.doc.path.as_deref(),
-                        |path| self.plugins.file_status(self.projects.active().plugin_scope, path),
+                        self.explorer_filter_key().as_deref(),
+                        |path| {
+                            self.plugins
+                                .file_status(self.projects.active().plugin_scope, path)
+                        },
                     );
                     let (top, bottom) = pane_border_offsets(layout.tree, &pane_areas, self.metrics);
                     frames.chrome.offset_pane_borders(top, bottom);

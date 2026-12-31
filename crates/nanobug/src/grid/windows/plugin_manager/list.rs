@@ -3,6 +3,7 @@ use super::{
     Page,
     rows::{self, Row, RowContext, Target},
 };
+use crate::ui::components::grid_list::GridList;
 use crate::ui::update::{HostPaint, ListFrame, ListPublication, list_identity};
 use nanobug::{
     i18n,
@@ -98,6 +99,19 @@ impl ListCache {
     }
 }
 impl super::ManagerWindow {
+    /// Resolve the selected package without constructing labels or querying command availability.
+    pub(in crate::grid) fn selected_namespace(&self, ui: &RowContext<'_>) -> Option<String> {
+        if let Some(namespace) = &self.detail {
+            return Some(namespace.clone());
+        }
+        let list = self.list.rows(ui);
+        match &list.rows.values.get(list.selected)?.target {
+            Target::Details(namespace) => Some(namespace.clone()),
+            Target::Action(Action::InspectCatalog(entry)) => Some(entry.identity.namespace()),
+            _ => None,
+        }
+    }
+
     pub(in crate::grid) fn reconcile_result_selection(&mut self) {
         if self.showing_commands() {
             return;
@@ -108,6 +122,22 @@ impl super::ManagerWindow {
             self.selection = self.list.take_selection(self.selection);
         }
     }
+
+    /// Follow selection after applying any restored viewport in a single-column list.
+    pub(in crate::grid) fn advance_list(&mut self, count: usize, height: usize, now: f64) {
+        self.reconcile_result_selection();
+        if self.offset != self.list_scroll.y().target() {
+            self.list_scroll.y_mut().follow(
+                self.offset as f32,
+                count.saturating_sub(height),
+                false,
+                now,
+            );
+        }
+        GridList::follow(&mut self.list_scroll, count, height, self.selection, now);
+        self.offset = self.list_scroll.y().target();
+    }
+
     pub(in crate::grid) fn begin_list_frame(&self) -> Option<HostPaint<ListFrame<Row>>> {
         self.list.begin_frame()
     }

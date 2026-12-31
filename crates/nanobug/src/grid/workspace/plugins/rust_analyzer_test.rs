@@ -41,6 +41,28 @@ fn keys(
     }
 }
 
+/// Sample only a fully presented menu or the completed exit. Drawing one frame
+/// arms the transition even if the provider replied between native paints.
+async fn settle_completion(
+    app: &AsyncApp,
+    window: WindowHandle<Workspace>,
+    visible: bool,
+) -> Result<()> {
+    app.update(|cx| cx.update_window(window.into(), |_, native, cx| native.draw(cx).clear(cx)))?;
+    let alpha = if visible { 1. } else { 0. };
+    let state = if visible {
+        "fully visible completion"
+    } else {
+        "completion exit"
+    };
+    until(app, window, state, |workspace| {
+        Ok(workspace.completion_items().is_some() == visible
+            && workspace.motion.inline.pose().opacity == alpha
+            && !workspace.completion_scrolling())
+    })
+    .await
+}
+
 /// Send a Windows-style wheel delta at the native window-local `position`. Positive `rows` scroll up.
 fn wheel_rows(
     workspace: &mut Workspace,
@@ -654,6 +676,90 @@ fn native_rust_analyzer_combines_plugin_and_user_scan_exclusions() -> Result<()>
     )
 }
 
+/// Leave the documentation search ready for the subsequent IME and navigation checks.
+fn check_hover_field(
+    ws: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    use gpui::EntityInputHandler;
+    use nanobug::commands::{Call, Origin, Source};
+    use serde_json::json;
+
+    let x = |ws: &Workspace, cx: &gpui::App| ws.cursor.read(cx).destination().origin.x;
+    let empty = x(ws, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("中文\nignored".into()));
+    for call in [
+        Call::restricted(Origin::User(Source::Keyboard), ["hover.paste"]),
+        Call::restricted(Origin::Macro, ["hover.paste", "clipboard.read"]),
+        Call::user(Source::Direct),
+    ] {
+        ensure!(
+            ws.execute_command("hover.paste", json!({}), call, window, cx)
+                .into_ready()
+                .unwrap()
+                .is_err(),
+            "a non-interactive or unauthorized caller pasted into documentation search"
+        );
+    }
+    ensure!(x(ws, cx) == empty);
+    ws.execute_command(
+        "keymap.edit",
+        json!({"scope":"session","bindings":[
+            {"keys":"Ctrl+v","modal":"hover","mode":"input","unbind":true},
+            {"keys":"Backspace","modal":"hover","mode":"input","unbind":true},
+            {"keys":"F8","modal":"hover","mode":"input","command":"hover.paste"},
+            {"keys":"F10","modal":"hover","mode":"input","command":"edit.undo"},
+            {"keys":"F9","modal":"hover","mode":"input","command":"hover.text",
+             "args":{"action":"left","extend":true}}
+        ]}),
+        Call::user(Source::Menu),
+        window,
+        cx,
+    )
+    .into_ready()
+    .unwrap()?;
+    keys(ws, &["ctrl-v"], window, cx);
+    ensure!(x(ws, cx) == empty);
+    let doc = &ws.projects.active().editor.vim().doc;
+    ensure!(doc.can_undo(false));
+    let original = (doc.revision, doc.text.to_string());
+    keys(ws, &["f10"], window, cx);
+    ensure!(
+        ws.execute_command("edit.undo", json!({}), Call::user(Source::Menu), window, cx)
+            .into_ready()
+            .unwrap()
+            .is_err()
+    );
+    let doc = &ws.projects.active().editor.vim().doc;
+    ensure!(
+        original == (doc.revision, doc.text.to_string()) && doc.can_undo(false),
+        "a hover search key undid a document edit"
+    );
+    ws.replace_text_in_range(None, "中文", window, cx);
+    let two_han = x(ws, cx);
+    keys(ws, &["ctrl-a", "delete", "f8", "backspace"], window, cx);
+    ensure!(
+        x(ws, cx) == two_han && two_han > empty,
+        "paste must use only the first line"
+    );
+    ws.replace_text_in_range(None, "👩‍💻", window, cx);
+    keys(ws, &["f9", "delete"], window, cx);
+    ensure!(x(ws, cx) == two_han, "rebound selection split a grapheme");
+    keys(ws, &["ctrl-a", "delete"], window, cx);
+    ensure!(x(ws, cx) == empty);
+    ws.execute_command(
+        "keymap.edit",
+        json!({"scope":"session","bindings":[]}),
+        Call::user(Source::Menu),
+        window,
+        cx,
+    )
+    .into_ready()
+    .unwrap()?;
+    Ok(())
+}
+
 /// Render and scroll real Rust Markdown documentation, then restore editor paging and jump.
 #[test]
 #[ignore = "requires Windows GPUI, matching runtime, rust-analyzer on PATH, and NANOBUG_RUST_PLUGIN_ZIP"]
@@ -733,6 +839,9 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                     .as_ref()
                     .context("Plugin session")?
                     .send(Action::SetProjectExecution(scope, true))?;
+                keys(workspace, &["i"], native, cx);
+                workspace.commit_text(" ", native, cx);
+                keys(workspace, &["escape"], native, cx);
                 let vim = &mut workspace.projects.active_mut().editor.buffer_mut().vim;
                 let cursor = vim.doc.text.find("documented_total").context("Call site")? + 2;
                 vim.set_cursor(cursor);
@@ -754,7 +863,47 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 app.background_executor().timer(Duration::from_millis(50)).await;
             }
             step(app, window, |workspace, native, cx| {
-                keys(workspace, &["shift-k"], native, cx);
+                use nanobug::commands::{Call, Origin, Source, Status};
+                use serde_json::json;
+                for id in ["language.hover", "language.definition"] {
+                    let denied = workspace.execute_command(
+                        id,
+                        json!({}),
+                        Call::restricted(Origin::User(Source::Menu), ["edit.input"]),
+                        native,
+                        cx,
+                    );
+                    ensure!(denied.status() == Status::Denied, "unguarded command {id}");
+                }
+                workspace
+                    .execute_command(
+                        "keymap.edit",
+                        json!({"scope":"session","bindings":[
+                            {"keys":"K","unbind":true},
+                            {"keys":"Ctrl+]","unbind":true},
+                            {"keys":"F6","command":"language.hover"}
+                        ]}),
+                        Call::user(Source::Menu),
+                        native,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                keys(workspace, &["shift-k", "ctrl-]"], native, cx);
+                ensure!(workspace.hover_request().is_none());
+                ensure!(workspace.plugins.pending_definition.is_none());
+                keys(workspace, &["f6"], native, cx);
+                ensure!(workspace.hover_request().is_some());
+                workspace
+                    .execute_command(
+                        "keymap.edit",
+                        json!({"scope":"session","bindings":[]}),
+                        Call::user(Source::Menu),
+                        native,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
                 Ok(())
             })?;
             until(
@@ -798,7 +947,11 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 let bounds = popup.bounds();
                 // Short lines and many rows make the scrolling footer wider than the text.
                 let details = crate::grid::windows::editor::DefinitionHoverContent::new(
-                    format!("```rust\n{}```", "fn clone(&self) -> Arc<T, A>\n".repeat(40)),
+                    format!(
+                        "```rust\n{}```",
+                        "fn clone(&self) -> Arc<T, A>\n".repeat(40)
+                    ),
+                    workspace.hover_hints(false),
                 );
                 // Exercise both a narrow pane and a wide pane even on high-DPI test displays.
                 let mut compact = metrics;
@@ -885,6 +1038,16 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 let top_chrome =
                     point(body_clip.center().x, popup.bounds().top() + top_inset * 0.5);
                 keys(workspace, &["pageup"], native, cx);
+                ensure!(workspace.hover_navigation().is_none());
+                let top = workspace
+                    .definition_hover_popup(native, cx)
+                    .context("PageUp before focusing must keep the popup open")?;
+                ensure!(top.scroll_target() == 0 && top.scroll_position() == 0.);
+                let buffer = workspace.projects.active().editor.buffer();
+                ensure!(
+                    buffer.vim.doc.cursor == cursor && buffer.scroll.y().target() == editor_top,
+                    "PageUp must not reach the editor while browsing the popup"
+                );
                 wheel_rows(workspace, top_chrome, 2., native, cx);
                 let popup = workspace
                     .definition_hover_popup(native, cx)
@@ -894,6 +1057,87 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 ensure!(
                     buffer.vim.doc.cursor == cursor && buffer.scroll.y().target() == editor_top
                 );
+
+                use nanobug::commands::{Call, Source};
+                use serde_json::json;
+                let bindings = json!([
+                    {"keys":"PageDown","modal":"hover","unbind":true},
+                    {"keys":"F8","modal":"hover","command":"hover.scroll","args":{"to":"page_down"},"primary":true},
+                    {"keys":"K","modal":"hover","unbind":true},
+                    {"keys":"F9","modal":"hover","command":"hover.focus","primary":true},
+                    {"keys":"Escape","modal":"hover","unbind":true},
+                    {"keys":"F10","modal":"hover","command":"hover.back"}
+                ]);
+                workspace
+                    .execute_command(
+                        "keymap.edit",
+                        json!({"scope":"session","bindings":bindings}),
+                        Call::user(Source::Menu),
+                        native,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                Ok((editor_top, last, page))
+            })?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let labels = step(app, window, |workspace, _, cx| {
+                    Ok(workspace.popup_panel.read(cx).row_labels(0).join(" "))
+                })?;
+                if labels.contains("F8") && labels.contains("F9") {
+                    ensure!(!labels.contains("PgDn") && !labels.contains("PageDown"));
+                    break;
+                }
+                ensure!(
+                    Instant::now() < deadline,
+                    "Stale documentation hint {labels:?}"
+                );
+                app.background_executor()
+                    .timer(Duration::from_millis(15))
+                    .await;
+            }
+            step(app, window, |workspace, native, cx| {
+                use nanobug::commands::{Call, Source};
+                use serde_json::json;
+                keys(workspace, &["pagedown", "shift-k", "escape"], native, cx);
+                ensure!(
+                    workspace.hover_navigation().is_none(),
+                    "Unbound K moved into the reader"
+                );
+                ensure!(
+                    workspace
+                        .definition_hover_popup(native, cx)
+                        .context("Unbound close")?
+                        .scroll_target()
+                        == 0
+                );
+                keys(workspace, &["f8"], native, cx);
+                ensure!(
+                    workspace
+                        .definition_hover_popup(native, cx)
+                        .context("Rebound paging")?
+                        .scroll_target()
+                        == page
+                );
+                keys(workspace, &["home", "f9", "escape"], native, cx);
+                ensure!(workspace.hover_navigation().is_some());
+                keys(workspace, &["f10"], native, cx);
+                ensure!(
+                    workspace.hover_navigation().is_none()
+                        && workspace.definition_hover_text().is_some()
+                );
+                workspace
+                    .execute_command(
+                        "keymap.edit",
+                        json!({"scope":"session","bindings":[]}),
+                        Call::user(Source::Menu),
+                        native,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                ensure!(workspace.projects.active().editor.vim().doc.cursor == cursor);
 
                 wheel_rows(workspace, body_clip.center(), -0.5, native, cx);
                 ensure!(
@@ -910,7 +1154,7 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                     popup.scroll_target() == 2 && popup.scroll_position() < 2.,
                     "The wheel must request two rows before the body reaches its destination"
                 );
-                Ok((editor_top, last, page))
+                Ok(())
             })?;
             // Let real GPUI frame callbacks move the popup while sampling its visual position.
             let wait_for_position = async |target: usize,
@@ -1024,7 +1268,7 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 Ok(())
             })?;
             wait_for_position(last, &|row| row == last as f64).await?;
-            step(app, window, |workspace, native, cx| {
+            let restored_top = step(app, window, |workspace, native, cx| {
                 wheel_rows(workspace, body_clip.center(), -2., native, cx);
                 keys(workspace, &["pagedown"], native, cx);
                 let popup = workspace
@@ -1082,13 +1326,33 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                     .vim
                     .set_cursor(cursor);
                 workspace.sync(native, cx);
+                // Restoring the original caret after paging may reveal a
+                // different row. The popup may not move that target.
+                let restored_top = workspace
+                    .projects
+                    .active()
+                    .editor
+                    .buffer()
+                    .scroll
+                    .y()
+                    .target();
                 keys(workspace, &["shift-k", "escape"], native, cx);
-                Ok(())
+                Ok(restored_top)
             })?;
             // Dismissing an in-flight request must prevent a later reply from reopening the popup.
             app.background_executor()
                 .timer(Duration::from_millis(200))
                 .await;
+            // The next block compares exact caret and footer coordinates. Finish
+            // the previous editor page-up before anchoring another popup.
+            until(app, window, "editor settled after closing details", |workspace| {
+                let buffer = workspace.projects.active().editor.buffer();
+                ensure!(buffer.scroll.y().target() == restored_top && buffer.vim.doc.cursor == cursor,
+                    "editor top {editor_top}, after caret restore {restored_top}, current {}, cursor {} (expected {cursor})",
+                    buffer.scroll.y().target(), buffer.vim.doc.cursor);
+                Ok(!buffer.scroll.is_active())
+            })
+            .await?;
             step(app, window, |workspace, native, cx| {
                 ensure!(workspace.definition_hover_text().is_none());
                 let vim = workspace.projects.active().editor.vim();
@@ -1127,8 +1391,20 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 keys(workspace, &["/"], native, cx);
                 ensure!(workspace.last_cursor_space == Some(CursorSpace::HoverSearch));
                 let search = workspace.cursor.read(cx).destination();
-                ensure!(search.size.x == 2. && search.origin.y == f32::from(popup.footer_bounds(workspace.metrics.lh).top()));
+                let current = workspace
+                    .definition_hover_popup(native, cx)
+                    .context("Search popup")?;
+                let lh = workspace.metrics.lh;
+                let initial_top = f32::from(popup.footer_bounds(lh).top());
+                let current_top = f32::from(current.footer_bounds(lh).top());
+                ensure!(search.size.x == 2.);
+                ensure!(
+                    search.origin.y == initial_top && search.origin.y == current_top,
+                    "search caret {}, initial footer {initial_top}, current footer {current_top}",
+                    search.origin.y
+                );
                 ensure!(workspace.accepts_native_text());
+                check_hover_field(workspace, native, cx)?;
                 workspace.replace_and_mark_text_in_range(None, "zhong", Some(5..5), native, cx);
                 ensure!(workspace.cursor.read(cx).destination().origin.x > search.origin.x);
                 ensure!(workspace.marked_text_range(native, cx) == Some(0..5));
@@ -1146,7 +1422,10 @@ fn native_rust_analyzer_shows_definition_details_beside_caret() -> Result<()> {
                 keys(workspace, &["shift-n", "l", "h", "/", "escape"], native, cx);
                 ensure!(!workspace.accepts_native_text() && link(workspace) == Some(DOC_LINK));
                 keys(workspace, &["shift-g", "g", "escape"], native, cx);
-                ensure!(workspace.hover_navigation().is_none());
+                ensure!(
+                    workspace.hover_navigation().is_none(),
+                    "Back after an incomplete motion did not leave the reader"
+                );
                 ensure!(matches!(workspace.last_cursor_space, Some(CursorSpace::Document(_))));
                 workspace.key_down(&KeyDownEvent {
                     keystroke: Keystroke::parse("escape")?,
@@ -1626,6 +1905,69 @@ fn native_rust_analyzer_starts_on_authorized_cargo_project_open() -> Result<()> 
                     result.output.definitions,
                 );
             }
+            // The same registered control is used by Ex and direct commands.
+            // A script cannot run the next statement until Stop has actually retired.
+            let stopped = step(app, window, |ws, native, cx| {
+                use nanobug::commands::{Call, Origin, Source, Status};
+                let blocked = ws.execute_command(
+                    "language.server",
+                    serde_json::json!({"operation":"stop"}),
+                    Call::restricted(Origin::User(Source::Direct), ["edit.input"]),
+                    native,
+                    cx,
+                );
+                ensure!(
+                    blocked.status() == Status::Denied,
+                    "a read-only caller must not stop rust-analyzer"
+                );
+                let job = ws.execute_command(
+                    "language.server",
+                    serde_json::json!({"operation":"stop"}),
+                    Call::user(Source::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(
+                    job.status() == Status::Running,
+                    "the retiring server must own an outstanding receipt"
+                );
+                Ok(job)
+            })?;
+            ensure!(stopped.wait().await?.as_u64() == Some(1));
+            until(app, window, "the stopped server leaves the project", |ws| {
+                Ok(!ws.plugins.view.language_servers.contains_key(&scope))
+            })
+            .await?;
+            step(app, window, |ws, native, cx| {
+                let vim = &mut ws.projects.active_mut().editor.buffer_mut().vim;
+                vim.set_cursor(0);
+                ws.execute_ex_input(
+                    "lsp restart rust-analyzer | normal! 2G",
+                    "restart fixture",
+                    1,
+                    false,
+                    native,
+                    cx,
+                );
+                ensure!(
+                    ws.projects.active().editor.vim().doc.cursor == 0,
+                    "script resumed without a restart receipt"
+                );
+                Ok(())
+            })?;
+            until(
+                app,
+                window,
+                "the script resumes on the same Rust document after restart",
+                |ws| {
+                    let doc = &ws.projects.active().editor.vim().doc;
+                    Ok(doc.path.as_ref() == Some(&source)
+                        && doc.location(doc.cursor).0 == 1
+                        && ws.active_language_server_status()
+                            == Some(("rust-analyzer", LanguageServerPhase::Ready)))
+                },
+            )
+            .await?;
             step(app, window, |workspace, native, cx| {
                 workspace.request_close(CloseTarget::Tab, native, cx);
                 Ok(())
@@ -1779,7 +2121,7 @@ fn assert_stable_editor(
     }
     ensure!(
         compared > 0 && popup_changed,
-        "The two frames must exercise the menu"
+        "The two frames must exercise the menu ({compared} outside pixels, popup changed: {popup_changed})"
     );
     Ok(())
 }
@@ -2069,6 +2411,7 @@ fn native_rust_analyzer_completes_diagnoses_and_navigates_unsaved_rust() -> Resu
                 },
             )
             .await?;
+            settle_completion(app, window, true).await?;
             let initial_popup = step(app, window, |workspace, native, _| {
                 let metrics = workspace.metrics;
                 let (x, y, _, insert, visible) = workspace
@@ -2125,6 +2468,7 @@ fn native_rust_analyzer_completes_diagnoses_and_navigates_unsaved_rust() -> Resu
                 );
                 Ok(())
             })?;
+            settle_completion(app, window, true).await?;
             let (body, popup, caret_y, row_height, scale) =
                 step(app, window, |workspace, native, _| {
                     let editor = &workspace.projects.active().editor;
@@ -2165,6 +2509,7 @@ fn native_rust_analyzer_completes_diagnoses_and_navigates_unsaved_rust() -> Resu
                 ensure!(vim.doc.text.contains("widget.editor_only_fi +"));
                 Ok(())
             })?;
+            settle_completion(app, window, false).await?;
             let after = capture_frame(app, window)?;
             assert_stable_editor(
                 &before,

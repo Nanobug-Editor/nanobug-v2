@@ -6,6 +6,8 @@ mod caret;
 mod code;
 mod confirmation;
 mod input;
+mod intents;
+pub(in crate::grid) use intents::{Intent, Legend, LineEdit, Movement, Region};
 mod selector;
 mod view;
 mod controls;
@@ -94,6 +96,7 @@ pub(in crate::grid) enum Action {
     Cancel,
     Apply,
     Confirm,
+    Shortcuts,
     BrowseExecutable,
     DetectExecutable,
     AcceptCleanup,
@@ -108,16 +111,35 @@ pub(in crate::grid) struct ExecutableField {
     pub path: String,
 }
 
+fn navigation(key: &Legend) -> GridButtonRow<Action> {
+    GridButtonRow::new([(
+        Action::Shortcuts,
+        GridShortcut::assigned(
+            i18n::text("key_center.settings"),
+            key(Intent::Host(Action::Shortcuts)),
+        )
+        .button(),
+    )])
+}
+
 /// 与普通设置按钮使用不同的助记键；渲染和输入共用该定义。
-fn executable_buttons() -> GridButtonRow<Action> {
+fn executable_buttons(key: &Legend) -> GridButtonRow<Action> {
     GridButtonRow::new([
         (
             Action::BrowseExecutable,
-            GridShortcut::localized_button(i18n::text("settings.executable_browse")),
+            GridShortcut::assigned(
+                i18n::text("settings.executable_browse"),
+                key(Intent::Host(Action::BrowseExecutable)),
+            )
+            .button(),
         ),
         (
             Action::DetectExecutable,
-            GridShortcut::localized_button(i18n::text("settings.executable_detect")),
+            GridShortcut::assigned(
+                i18n::text("settings.executable_detect"),
+                key(Intent::Host(Action::DetectExecutable)),
+            )
+            .button(),
         ),
     ])
 }
@@ -219,8 +241,8 @@ enum Editor {
     List { cursor: usize, value: Value },
 }
 
-#[derive(Clone, Copy)]
-enum Button {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::grid) enum Button {
     Cancel,
     Reset,
     Restore,
@@ -228,7 +250,7 @@ enum Button {
     Confirm,
 }
 
-const BUTTONS: [(Button, &str); 5] = [
+pub(in crate::grid) const BUTTONS: [(Button, &str); 5] = [
     (Button::Cancel, "settings.cancel"),
     (Button::Reset, "settings.reset"),
     (Button::Restore, "settings.restore"),
@@ -236,12 +258,13 @@ const BUTTONS: [(Button, &str); 5] = [
     (Button::Confirm, "settings.confirm"),
 ];
 
-fn buttons() -> GridButtonRow<Button> {
-    GridButtonRow::new(
-        BUTTONS
-            .into_iter()
-            .map(|(button, key)| (button, GridShortcut::localized_button(i18n::text(key)))),
-    )
+fn buttons(key: &Legend) -> GridButtonRow<Button> {
+    GridButtonRow::new(BUTTONS.into_iter().map(|(button, label)| {
+        (
+            button,
+            GridShortcut::assigned(i18n::text(label), key(Intent::Button(button))).button(),
+        )
+    }))
 }
 
 /// A stable directory node. Parent links keep the hierarchy independent of backend page order.
@@ -627,17 +650,17 @@ impl Settings {
         self.reveal = true;
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn selected_tree_path(&self) -> &[String] {
         &self.nodes[self.tree_row].path
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn selected_page_id(&self) -> &str {
         &self.forms[self.page].page.id
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn selected_field_id(&self) -> Option<&str> {
         self.field().map(|field| field.id.as_str())
     }

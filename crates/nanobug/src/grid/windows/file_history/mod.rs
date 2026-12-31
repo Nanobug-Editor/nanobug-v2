@@ -1,5 +1,6 @@
 //! Local revision browsing on the same native grid surface as Git comparisons.
 
+mod commands;
 mod filter;
 #[cfg(test)]
 mod grouping_tests;

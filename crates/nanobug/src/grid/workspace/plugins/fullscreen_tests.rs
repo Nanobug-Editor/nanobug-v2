@@ -54,6 +54,7 @@ async fn wait_screen(
 fn attach_comparison(
     workspace: &mut Workspace,
     columns: usize,
+    focus: &str,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -116,7 +117,7 @@ fn attach_comparison(
     });
     let frame = Panel {
         id: format!("comparison-{columns}"),
-        focus: Some("left".into()),
+        focus: Some(focus.into()),
         panes,
         layout: Layout::Split {
             axis: Axis::Horizontal,
@@ -163,6 +164,72 @@ fn attach_comparison(
     workspace.sync(window, cx);
 }
 
+#[test]
+#[ignore = "uses native offscreen Windows workspace"]
+fn native_comparison_without_a_session_refuses_focus_and_edits() -> Result<()> {
+    use gpui::EntityInputHandler;
+    use nanobug::commands::{Call, Source};
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("project");
+    fs::create_dir(&project)?;
+    fs::write(project.join("README.md"), "source")?;
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async(
+        project,
+        options,
+        |ws| ws.plugins.options = None,
+        async move |handle, app| {
+            native_test::prepare_project_layout(handle, app).await?;
+            handle.update(app, |ws, window, cx| -> Result<()> {
+                attach_comparison(ws, 3, "result", window, cx);
+                let text = |ws: &Workspace| {
+                    ws.native_overlay()
+                        .unwrap()
+                        .editor()
+                        .unwrap()
+                        .vim()
+                        .doc
+                        .text
+                        .clone()
+                };
+                ensure!(ws.native_overlay().unwrap().focus() == "result");
+                let focus = ws.execute_command(
+                    "panel.focus_right",
+                    serde_json::json!({}),
+                    Call::user(Source::Keyboard),
+                    window,
+                    cx,
+                );
+                ensure!(focus.into_ready().unwrap().is_err());
+                ensure!(ws.native_overlay().unwrap().focus() == "result");
+                ws.execute_command(
+                    "keymap.set_vim",
+                    serde_json::json!({"enabled":false}),
+                    Call::user(Source::Menu),
+                    window,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
+                let original = text(ws);
+                press(ws, "ctrl-a", window, cx)?;
+                press(ws, "delete", window, cx)?;
+                ws.replace_text_in_range(None, "stale", window, cx);
+                ensure!(text(ws) == original);
+                ensure!(ws.projects.active().editor.vim().doc.text == "source");
+                Ok(())
+            })?
+        },
+    )
+}
+
 /// Native comparison keys expand both/all three panes, preserve controls and restore the surrounding view.
 #[test]
 #[ignore = "requires Windows DirectWrite and DirectX"]
@@ -185,7 +252,7 @@ fn native_comparison_group_fullscreen_preserves_columns_and_input() -> Result<()
                 .await;
             for columns in [2, 3] {
                 handle.update(app, |workspace, window, cx| {
-                    attach_comparison(workspace, columns, window, cx);
+                    attach_comparison(workspace, columns, "left", window, cx);
                 })?;
                 app.update_window(handle.into(), |_, window, cx| {
                     window.draw(cx).clear(cx);
@@ -251,10 +318,12 @@ fn native_comparison_group_fullscreen_preserves_columns_and_input() -> Result<()
                     .await;
                 app.update_window(handle.into(), |_, window, cx| -> Result<()> {
                     window.draw(cx).clear(cx);
-                    window.render_to_image()?.save(
-                        std::path::Path::new(env!("NANOBUG_WORKSPACE_DIR"))
-                            .join(format!("test-output/fullscreen-comparison-{columns}.png")),
-                    )?;
+                    let output =
+                        std::path::Path::new(env!("NANOBUG_WORKSPACE_DIR")).join("test-output");
+                    fs::create_dir_all(&output)?;
+                    window
+                        .render_to_image()?
+                        .save(output.join(format!("fullscreen-comparison-{columns}.png")))?;
                     Ok(())
                 })??;
                 handle.update(app, |workspace, window, cx| {

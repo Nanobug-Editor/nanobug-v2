@@ -92,7 +92,42 @@ fn native_project_trust_keyboard_mouse_and_saved_refusal() -> Result<()> {
             handle.update(app, |workspace, window, cx| {
                 assert!(workspace.plugins.view.trust_requests.is_empty());
                 assert!(!workspace.accepts_native_text());
-                press(workspace, "escape", window, cx);
+                use nanobug::{
+                    commands::{Call, Source},
+                    shortcuts::bindings::{Binding, Keymap, Layer},
+                };
+                use serde_json::json;
+                let mut keys = crate::grid::workspace::keymap::defaults();
+                keys.extend([
+                    Binding::unbind(Layer::User, "Escape")
+                        .unwrap()
+                        .modal("trust"),
+                    Binding::new(Layer::User, "F10", "trust.respond")
+                        .unwrap()
+                        .modal("trust")
+                        .args(json!({"choice":"close"})),
+                ]);
+                workspace.replace_keymap(Keymap::new(keys), cx);
+                for choice in ["project", "confirm", "review_parent"] {
+                    let result = workspace.execute_command(
+                        "trust.respond",
+                        json!({"choice":choice}),
+                        Call::user(Source::Direct),
+                        window,
+                        cx,
+                    );
+                    assert!(result.into_ready().unwrap().is_err());
+                }
+                assert_eq!(
+                    workspace
+                        .command_hints()
+                        .primary_for("trust.respond", &json!({"choice":"close"}))
+                        .as_deref(),
+                    Some("F10")
+                );
+                press(workspace, "f10", window, cx);
+                workspace
+                    .replace_keymap(Keymap::new(crate::grid::workspace::keymap::defaults()), cx);
             })?;
             until(handle, app, |workspace| {
                 workspace.project_trust_area().is_none()
@@ -208,15 +243,42 @@ fn native_project_trust_keyboard_mouse_and_saved_refusal() -> Result<()> {
                         ws.project_trust_area().is_some(),
                         "the Ex command opens management"
                     );
+                    let area = ws.project_trust_area().unwrap();
+                    let rejected = ws.execute_command(
+                        "trust.respond",
+                        serde_json::json!({"choice":"close"}),
+                        nanobug::commands::Call::background(["trust.respond"]),
+                        window,
+                        cx,
+                    );
+                    assert!(rejected.into_ready().is_some_and(|r| r.is_err()));
+                    assert!(ws.project_trust_area().is_some());
+                    native_test::middle_popup_title(ws, area, window, cx).unwrap();
+                    assert!(ws.project_trust_area().is_none() && ws.restricted_badge().is_some());
+                    press(ws, "shift-;", window, cx);
+                    ws.replace_text_in_range(None, "trust", window, cx);
+                    press(ws, "enter", window, cx);
+                    assert!(ws.project_trust_area().is_some());
                     press(ws, "escape", window, cx);
                     assert!(ws.restricted_badge().is_some());
                     ws.warn_restricted(ws.projects.active().plugin_scope, window, cx);
                     // Both locale passes can run within one toast lifetime.
-                    let saved = if locale == Locale::English { "Saved" } else { "已保存" };
-                    ws.show_notice(crate::grid::render::MessageLevel::Info, saved.into(), window, cx);
+                    let saved = if locale == Locale::English {
+                        "Saved"
+                    } else {
+                        "已保存"
+                    };
+                    ws.show_notice(
+                        crate::grid::render::MessageLevel::Info,
+                        saved.into(),
+                        window,
+                        cx,
+                    );
                 })?;
                 app.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))?;
-                app.background_executor().timer(std::time::Duration::from_millis(240)).await;
+                app.background_executor()
+                    .timer(std::time::Duration::from_millis(240))
+                    .await;
                 app.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))?;
                 capture(handle, app, "trust-blocked")?;
                 handle.update(app, |ws, window, cx| {
@@ -252,13 +314,14 @@ fn click(position: gpui::Point<gpui::Pixels>, button: MouseButton) -> MouseDownE
     }
 }
 
-/// Windows sends caption clicks outside GPUI's ordinary right-button route.
-fn post_caption_click(window: &Window, position: gpui::Point<gpui::Pixels>) {
+fn caption_point(
+    window: &Window,
+    position: gpui::Point<gpui::Pixels>,
+) -> (windows_sys::Win32::Foundation::HWND, isize) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::{
         Foundation::{HWND, POINT},
         Graphics::Gdi::ClientToScreen,
-        UI::WindowsAndMessaging::{HTCAPTION, PostMessageW, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP},
     };
     let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).unwrap().as_raw()
     else {
@@ -271,12 +334,305 @@ fn post_caption_click(window: &Window, position: gpui::Point<gpui::Pixels>) {
     };
     assert_ne!(unsafe { ClientToScreen(hwnd, &mut at) }, 0);
     let data = ((at.x as u16 as u32) | ((at.y as u16 as u32) << 16)) as isize;
+    (hwnd, data)
+}
+
+/// Windows sends caption clicks outside GPUI's ordinary right-button route.
+fn post_caption_click(window: &Window, position: gpui::Point<gpui::Pixels>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HTCAPTION, PostMessageW, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP,
+    };
+    let (hwnd, data) = caption_point(window, position);
     for message in [WM_NCRBUTTONDOWN, WM_NCRBUTTONUP] {
         assert_ne!(
             unsafe { PostMessageW(hwnd, message, HTCAPTION as usize, data) },
             0
         );
     }
+}
+
+fn with_project_tabs(
+    test: impl AsyncFnOnce(WindowHandle<Workspace>, &mut AsyncApp) -> Result<()> + 'static,
+) -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let files = ["first", "second"].map(|name| temp.path().join(name).join("file.txt"));
+    for file in &files {
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(file, "unchanged")?;
+    }
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async_with_tabs(
+        WorkspaceTabs::new(files.to_vec()),
+        options,
+        true,
+        |_| {},
+        async move |handle, app| {
+            let _keep = temp;
+            native_test::prepare_project_layout(handle, app).await?;
+            until(handle, app, |ws| ws.plugins.view.project_trust.len() == 2)
+                .await
+                .with_context(|| {
+                    handle
+                        .update(app, |ws, _, _| {
+                            format!(
+                                "tabs {}, started {}, trust entries {}",
+                                ws.projects.len(),
+                                ws.plugins.session.is_some(),
+                                ws.plugins.view.project_trust.len()
+                            )
+                        })
+                        .unwrap_or_default()
+                })?;
+            test(handle, app).await
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires an isolated native Windows workspace"]
+fn native_project_menu_rejects_caption_release_after_reordering_or_switching_tabs() -> Result<()> {
+    use crate::grid::workspace::tabs::CaptionTarget;
+    use nanobug::commands::{Call, Source};
+    use serde_json::json;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HTCAPTION, SendMessageW, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP,
+    };
+    with_project_tabs(async move |handle, app| {
+        let user = Call::user(Source::Palette);
+        for command in ["project.move", "project.select"] {
+            let (hwnd, at) = handle.update(app, |ws, w, _| -> Result<_> {
+                let (_, bounds) = ws
+                    .tabs
+                    .click_targets(ws.tab_metrics())
+                    .find(|(target, _)| *target == CaptionTarget::Project(1))
+                    .context("second project tab")?;
+                Ok(caption_point(w, bounds.center()))
+            })??;
+            // SAFETY: both messages are sent synchronously to this fixture's live HWND.
+            unsafe { SendMessageW(hwnd, WM_NCRBUTTONDOWN, HTCAPTION as usize, at) };
+            handle.update(app, |ws, w, cx| {
+                ws.execute_command(command, json!({"index":1}), user.clone(), w, cx)
+                    .into_ready()
+                    .unwrap()
+            })??;
+            unsafe { SendMessageW(hwnd, WM_NCRBUTTONUP, HTCAPTION as usize, at) };
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                ensure!(
+                    ws.vim_menu.is_none(),
+                    "stale caption press survived {command}"
+                );
+                ensure!(ws.projects.selected == 1 && ws.project_trust_area().is_none());
+                if command == "project.move" {
+                    ws.execute_command("workspace.undo_layout", json!({}), user.clone(), w, cx)
+                        .into_ready()
+                        .unwrap()?;
+                    ensure!(ws.projects.selected == 0);
+                }
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires an isolated native Windows workspace"]
+fn native_project_menu_rejects_missing_trust_authority_before_navigation_or_activation()
+-> Result<()> {
+    use nanobug::commands::{Call, Origin, Source, Status};
+    use serde_json::json;
+    with_project_tabs(async move |handle, app| {
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            let args = json!({"kind":"project", "project":ws.projects.project(1).plugin_scope});
+            let blocked = Call::restricted(
+                Origin::User(Source::Menu),
+                ["menu.control", "project.select"],
+            );
+            ensure!(
+                ws.execute_command("menu.open", args.clone(), blocked.clone(), w, cx)
+                    .status()
+                    == Status::Denied
+            );
+            ensure!(
+                ws.projects.selected == 0 && ws.vim_menu.is_none(),
+                "rejected menu switched projects"
+            );
+            ws.execute_command("menu.open", args, Call::user(Source::Menu), w, cx)
+                .into_ready()
+                .unwrap()?;
+            ensure!(ws.projects.selected == 1 && ws.vim_menu.is_some());
+            ensure!(
+                ws.execute_command("menu.activate", json!({}), blocked, w, cx)
+                    .status()
+                    == Status::Denied
+            );
+            ensure!(ws.project_trust_area().is_none() && ws.vim_menu.is_some());
+            press(ws, "enter", w, cx);
+            ensure!(ws.project_trust_area().is_some() && ws.vim_menu.is_none());
+            Ok(())
+        })?
+    })
+}
+
+/// The project menu follows the clicked project and reflects changes to the active keymap.
+#[test]
+#[ignore = "requires an isolated native Windows workspace"]
+fn native_project_menu_rebinds_and_checks_authority_before_switching_projects() -> Result<()> {
+    use crate::grid::workspace::tabs::CaptionTarget;
+    use nanobug::commands::{Call, Origin, Source, Status};
+    use serde_json::json;
+
+    with_project_tabs(async move |handle, app| {
+        let user = Call::user(Source::Palette);
+        let (args, close) = handle.update(app, |ws, w, cx| -> Result<_> {
+            let target = ws.projects.project(1).plugin_scope;
+            let args = json!({"kind":"project", "project":target});
+            let edit = |ws: &mut Workspace,
+                        binding: serde_json::Value,
+                        w: &mut Window,
+                        cx: &mut Context<Workspace>|
+             -> Result<()> {
+                ws.execute_command(
+                    "keymap.edit",
+                    json!({"scope":"session","bindings":[binding]}),
+                    user.clone(),
+                    w,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
+                Ok(())
+            };
+            let shortcut = |ws: &Workspace| -> Result<Option<String>> {
+                let item = ws
+                    .vim_menu
+                    .as_ref()
+                    .context("project menu")?
+                    .menu
+                    .selected()
+                    .context("trust action")?;
+                ensure!(item.enabled);
+                Ok(item.shortcut.clone())
+            };
+            edit(
+                ws,
+                json!({"keys":"F8","command":"trust.manage","primary":true}),
+                w,
+                cx,
+            )?;
+            let position = ws
+                .tabs
+                .click_targets(ws.tab_metrics())
+                .find(|(tab, _)| *tab == CaptionTarget::Project(1))
+                .context("second tab")?
+                .1
+                .center();
+            ws.right_mouse_down(
+                &MouseDownEvent {
+                    button: MouseButton::Right,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            ensure!(ws.projects.active().plugin_scope == target);
+            ensure!(
+                shortcut(ws)?.as_deref() == Some("F8"),
+                "trust shortcut {:?}",
+                shortcut(ws)?
+            );
+            edit(ws, json!({"keys":"F8","unbind":true}), w, cx)?;
+            ensure!(
+                shortcut(ws)?.is_none(),
+                "after unbinding F8: {:?}",
+                shortcut(ws)?
+            );
+            edit(
+                ws,
+                json!({"keys":"F12","command":"trust.manage","primary":true}),
+                w,
+                cx,
+            )?;
+            ensure!(shortcut(ws)?.as_deref() == Some("F12"));
+            press(ws, "enter", w, cx);
+            ensure!(
+                ws.project_trust_area().is_some() && ws.projects.active().plugin_scope == target
+            );
+            press(ws, "escape", w, cx);
+            ws.execute_command("project.select", json!({"index":0}), user.clone(), w, cx)
+                .into_ready()
+                .unwrap()?;
+            let restricted =
+                Call::restricted(Origin::User(Source::Menu), ["menu.control", "trust.manage"]);
+            ensure!(
+                ws.execute_command("menu.open", args.clone(), restricted, w, cx)
+                    .status()
+                    == Status::Denied
+            );
+            ensure!(
+                ws.execute_command("menu.open", args.clone(), user.macro_playback(), w, cx)
+                    .status()
+                    == Status::Denied
+            );
+            ensure!(ws.projects.selected == 0 && ws.vim_menu.is_none());
+            ws.execute_command("menu.open", args.clone(), user.clone(), w, cx)
+                .into_ready()
+                .unwrap()?;
+            ensure!(
+                ws.projects.active().plugin_scope == target
+                    && shortcut(ws)?.as_deref() == Some("F12")
+            );
+            press(ws, "escape", w, cx);
+            ws.execute_command(
+                "keymap.set_vim",
+                json!({"scope":"project","enabled":false}),
+                user.clone(),
+                w,
+                cx,
+            )
+            .into_ready()
+            .unwrap()?;
+            edit(ws, json!({"keys":"F12","unbind":true}), w, cx)?;
+            edit(
+                ws,
+                json!({"keys":"F9","command":"menu.open","args":{"kind":"project"}}),
+                w,
+                cx,
+            )?;
+            press(ws, "f9", w, cx);
+            ensure!(
+                shortcut(ws)?.is_none(),
+                "with Vim disabled: {:?}",
+                shortcut(ws)?
+            );
+            press(ws, "escape", w, cx);
+            Ok((
+                args,
+                ws.execute_command("project.close_tab", json!({}), user.clone(), w, cx),
+            ))
+        })??;
+        close.wait().await?;
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            ensure!(
+                ws.execute_command("menu.open", args, user, w, cx).status() == Status::Unavailable
+            );
+            ensure!(
+                ws.projects.selected == 0
+                    && ws.vim_menu.is_none()
+                    && ws.project_trust_area().is_none()
+            );
+            Ok(())
+        })?
+    })
 }
 
 /// Only the foreground directory asks. Inherited and explicit answers survive tab changes.
@@ -344,7 +700,13 @@ fn native_project_trust_start_page_switch_inheritance_and_reopen() -> Result<()>
             })
             .await?;
             handle.update(app, |ws, window, cx| {
-                ws.manage_project_trust(window, cx);
+                ws.run_user_command(
+                    "trust.manage",
+                    serde_json::json!({}),
+                    nanobug::commands::Call::user(nanobug::commands::Source::Keyboard),
+                    window,
+                    cx,
+                );
                 press(ws, "d", window, cx);
                 press(ws, "enter", window, cx);
                 assert!(ws.project_trust_area().is_some());
@@ -425,7 +787,13 @@ fn native_project_trust_start_page_switch_inheritance_and_reopen() -> Result<()>
             handle.update(app, |ws, window, cx| {
                 assert!(ws.select_tab(second, window, cx));
                 ws.sync(window, cx);
-                ws.manage_project_trust(window, cx);
+                ws.run_user_command(
+                    "trust.manage",
+                    serde_json::json!({}),
+                    nanobug::commands::Call::user(nanobug::commands::Source::Keyboard),
+                    window,
+                    cx,
+                );
                 press(ws, "u", window, cx);
             })?;
             capture(handle, app, "trust-revoke")?;
@@ -563,7 +931,7 @@ fn native_project_trust_resumes_git_after_first_grant() -> Result<()> {
                 handle.update(app, |workspace, _, _| {
                 eprintln!("execution={:?}; dialog={}; deferred={}; message={}; manager={:?}; notice={:?}",
                     workspace.plugins.view.project_execution, workspace.plugins.trust_dialog.is_some(), workspace.plugins.trust_command.is_some(),
-                    workspace.plugins.view.message, workspace.plugins.manager.feedback, workspace.plugins.surface.native().and_then(|panel| panel.frame().notice.as_ref()));
+                    workspace.plugins.view.message, workspace.notifications.latest().map(|toast| toast.message()), workspace.plugins.surface.native().and_then(|panel| panel.frame().notice.as_ref()));
             })?;
                 capture(handle, app, "git-resume")?;
             }

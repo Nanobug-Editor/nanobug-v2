@@ -15,16 +15,17 @@ use nanobug::{
     i18n,
     plugins::{
         package::{CommandContext, Installed},
-        session::{Key, State, View},
+        session::{InstanceCommands, Key, State, View},
     },
 };
 use nanobug_plugin_sdk::Instance;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) struct Menu {
     pub(super) previous: (usize, usize),
     scroll: GridView,
     installed: Arc<Vec<Installed>>,
+    instances: Arc<BTreeMap<Key, Arc<InstanceCommands>>>,
     pub(super) rows: Vec<Row>,
 }
 
@@ -50,7 +51,10 @@ impl ManagerWindow {
             for record in view.installed.iter().filter(|r| r.enabled) {
                 let manifest = &record.release.manifest;
                 let name = manifest.display(locale).0;
-                for command in manifest.commands.iter().filter(|c| c.applies(context)) {
+                for command in view
+                    .user_commands(project, record)
+                    .filter(|c| c.applies(context))
+                {
                     let key = Key {
                         namespace: manifest.identity().namespace(),
                         instance: Instance {
@@ -70,6 +74,7 @@ impl ManagerWindow {
             previous: (self.selection, self.offset),
             scroll: std::mem::take(&mut self.list_scroll),
             installed: view.installed.clone(),
+            instances: view.command_instances.clone(),
             rows,
         });
         self.selection = 0;
@@ -90,8 +95,15 @@ impl ManagerWindow {
             |record: &&Installed| record.release.manifest.identity().namespace() == key.namespace;
         let before = menu.installed.iter().find(matches)?;
         let current = view.installed.iter().find(matches)?;
+        let same = match (menu.instances.get(key), view.command_instances.get(key)) {
+            (Some(prior), Some(live)) => live.same_registration(prior, id),
+            (None, None) => true,
+            _ => false,
+        };
         (active == Some(key.instance.project)
+            && same
             && current.enabled
+            && current.grants == before.grants
             && current.release.digest == before.release.digest
             && view.modules.get(key) == Some(&State::Ready))
         .then(|| (key.clone(), id.clone()))
@@ -175,11 +187,11 @@ impl ManagerView<'_> {
         }
         let hints = GridKeyHints::fit(
             entries.w,
-            [
-                (i18n::text("picker.hint_move"), "j/k"),
-                (i18n::text("plugin_manager.run_command"), "Enter"),
-                (i18n::text("picker.hint_back"), "q/Esc"),
-            ],
+            self.presentation
+                .keys
+                .footer
+                .iter()
+                .map(|(action, key)| (i18n::text(action), key.as_str())),
             self.spacing,
         );
         frame.key_hints(

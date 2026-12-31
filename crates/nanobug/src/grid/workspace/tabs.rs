@@ -1,6 +1,8 @@
 //! Character layout, shortcuts, pointer gestures and animated selection for the workspace tab strip.
 
 mod caption;
+mod commands;
+pub(super) use commands::{default_bindings, register_commands};
 #[cfg(all(test, windows))]
 mod caption_tests;
 mod pages;
@@ -16,9 +18,11 @@ use crate::{
         theme::{MUTED, TEXT, style},
     },
 };
+#[cfg(windows)]
+use gpui::Point;
 use gpui::{
-    App, AppContext, Bounds, Context, Entity, Keystroke, ParentElement, Pixels, Point, Styled,
-    Window, div, point, px, rgb,
+    App, AppContext, Bounds, Context, Entity, Keystroke, ParentElement, Pixels, Styled, Window,
+    div, point, px, rgb,
 };
 use nanobug::{
     animation::transition::{Effect, Tween},
@@ -144,13 +148,27 @@ impl Workspace {
         {
             return None;
         }
-        Some(TabPress {
+        Some(self.capture_caption_press(position, target))
+    }
+
+    #[cfg(windows)]
+    fn capture_caption_press(&self, position: Point<Pixels>, target: CaptionTarget) -> TabPress {
+        TabPress {
             shell: self.shell_stamp(),
             position,
             target,
             revision: self.projects.revision,
-            pages,
-        })
+            pages: self.tabpage_selection(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn caption_press_is_current(&self, press: TabPress, position: Point<Pixels>) -> bool {
+        self.shell_action_is_current(&press.shell)
+            && press.revision == self.projects.revision
+            && press.pages == self.tabpage_selection()
+            && (position - press.position).magnitude() <= TAB_CLICK_TOLERANCE
+            && self.tabs.tab_at(position, self.tab_metrics()) == Some(press.target)
     }
 
     /// Switch a caption `press` released at `position` over the same tab in `window` through `cx`.
@@ -162,12 +180,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.shell_action_is_current(&press.shell)
-            && press.revision == self.projects.revision
-            && press.pages == self.tabpage_selection()
-            && (position - press.position).magnitude() <= TAB_CLICK_TOLERANCE
-            && self.tabs.tab_at(position, self.tab_metrics()) == Some(press.target)
-        {
+        if self.caption_press_is_current(press, position) {
             self.activate_caption_target(press.target, window, cx);
         }
     }
@@ -179,16 +192,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.is_some()
-            && (target == CaptionTarget::Project(self.projects.selected)
-                || target == CaptionTarget::Page(self.tabpage_selection().1)
-                || !self.leave_settings(window, cx))
-        {
-            return;
-        }
         match target {
-            CaptionTarget::Project(index) => self.activate_project_tab(index, window, cx),
-            CaptionTarget::Page(index) => self.select_editor_page(index, window, cx),
+            CaptionTarget::Project(index) => self.run_user_command(
+                "project.select",
+                serde_json::json!({"index":index}),
+                nanobug::commands::Call::user(nanobug::commands::Source::Pointer),
+                window,
+                cx,
+            ),
+            CaptionTarget::Page(index) if self.leave_settings(window, cx) => self.run_user_command(
+                "tabpage.select",
+                serde_json::json!({"index":index}),
+                nanobug::commands::Call::user(nanobug::commands::Source::Pointer),
+                window,
+                cx,
+            ),
+            _ => {}
         }
     }
 
@@ -208,37 +227,6 @@ impl Workspace {
     ) {
         if self.caption_enabled() && self.select_tab(index, window, cx) {
             self.sync(window, cx);
-        }
-    }
-
-    /// Apply the already-routed `shortcut` in `window`, resetting help on tab switches.
-    pub(super) fn project_shortcut(
-        &mut self,
-        shortcut: ProjectShortcut,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let current = self.projects.selected;
-        let last = self.projects.len() - 1;
-        let target = match shortcut {
-            ProjectShortcut::Select(offset) => {
-                let target = current.saturating_add_signed(offset).min(last);
-                if target != current
-                    && self.leave_settings(window, cx)
-                    && self.select_tab(target, window, cx)
-                {
-                    self.sync(window, cx);
-                }
-                return;
-            }
-            ProjectShortcut::Move(offset) => current.saturating_add_signed(offset).min(last),
-            ProjectShortcut::First => 0,
-            ProjectShortcut::Last => last,
-        };
-        if target != current {
-            self.projects.move_selected(target);
-            self.refresh_tab_bar(cx);
-            cx.notify();
         }
     }
 

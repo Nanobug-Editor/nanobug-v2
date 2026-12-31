@@ -12,6 +12,10 @@ use crate::grid::{
     windows::editor::{MarkdownPreview, MarkdownViewMode},
 };
 
+mod commands;
+pub(super) use commands::{default_bindings, register_commands};
+use nanobug::commands::{Call, Execution, Failure, Invocation, Source, Target};
+
 /// An activated Markdown link after resolving it against the source document.
 #[derive(Debug, PartialEq, Eq)]
 enum LinkTarget {
@@ -176,7 +180,7 @@ impl Workspace {
         let Some(project) = self.projects.active_project() else {
             return false;
         };
-        let Some((pane, area)) = self.editor_rects().into_iter().find(|&(pane, area)| {
+        let Some((pane, _)) = self.editor_rects().into_iter().find(|&(pane, area)| {
             project
                 .editor_by_id(pane)
                 .and_then(|editor| editor.markdown_preview_area(area))
@@ -191,18 +195,32 @@ impl Workspace {
             .expect("visible editor");
         if !horizontal && vertical != px(0.) && editor.composition().is_empty() {
             let delta = editor.markdown_wheel_pixels(-f32::from(vertical));
-            self.update_markdown_scroll(pane, area, ScrollInput::Wheel(delta), window, cx);
+            if delta != 0 {
+                let target = Target {
+                    pane: Some(pane),
+                    buffer: Some(editor.buffer().id),
+                    ..Default::default()
+                };
+                self.run_user_command(
+                    "markdown.scroll_pixels",
+                    serde_json::json!({"delta":delta}),
+                    Call::user(Source::Pointer).with_target(target),
+                    window,
+                    cx,
+                );
+            }
         }
         true
     }
 
     /// Activate a clicked `href` in the current preview through `window` and `cx`.
-    pub(super) fn open_markdown_link(
+    fn open_markdown_link(
         &mut self,
         href: &str,
+        request: &Invocation,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Execution {
         let source = self
             .projects
             .active_project()
@@ -219,11 +237,23 @@ impl Workspace {
                         &[("path", &display_path(&path))],
                     ));
                     self.refresh_footer(cx);
-                    return;
+                    return Execution::failure(Failure::unavailable("missing_file"));
                 };
                 if source != Some(path.as_path()) {
+                    let Some(path_text) = path.to_str() else {
+                        return Execution::failure(Failure::unavailable("invalid_path"));
+                    };
                     self.finish_editor_input(window, cx);
-                    self.open(path.clone(), window, cx);
+                    let opened = self.execute_command(
+                        "file.open",
+                        serde_json::json!({"mode":"workspace","path":path_text}),
+                        request.call.clone(),
+                        window,
+                        cx,
+                    );
+                    if opened.status() != nanobug::commands::Status::Success {
+                        return opened;
+                    }
                 }
                 let editor = &mut self.projects.active_mut().editor;
                 let fragment = fragment.filter(|_| {
@@ -239,8 +269,9 @@ impl Workspace {
                     self.reveal_markdown_anchor(&fragment, window, cx);
                 }
             }
-            None => {}
+            None => return Execution::failure(Failure::unavailable("unsupported_link")),
         }
+        Execution::success(serde_json::Value::Null)
     }
 
     /// Smoothly reveal `fragment` in the active document's preview.

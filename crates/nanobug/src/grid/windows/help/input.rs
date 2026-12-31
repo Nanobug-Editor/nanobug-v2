@@ -4,11 +4,8 @@ use super::{
     HelpWindow,
     list::{HelpList, Scope},
 };
-use crate::{
-    grid::render::{Metrics, Rect},
-    ui::keys::normal_character,
-};
-use gpui::{KeyDownEvent, Keystroke, Pixels, Point};
+use crate::grid::render::{Metrics, Rect};
+use gpui::{Pixels, Point};
 use nanobug::animation::scroll::ScrollInput;
 
 /// Effect of a help action on the workspace and its native input handler.
@@ -17,8 +14,6 @@ pub(in crate::grid) enum HelpCommand {
     Close,
     /// Repaint help after applying the given scroll intent.
     Update(ScrollInput),
-    /// Let GPUI deliver committed or composing text to the filter.
-    Text,
     /// Commit clipboard text to the filter.
     Paste,
     /// Leave the filter prompt, clearing the query if `cancel` is true.
@@ -28,23 +23,16 @@ pub(in crate::grid) enum HelpCommand {
 }
 
 impl HelpWindow {
-    /// Handle `event` in a viewport of `height` list rows at animation time `now`.
-    pub(in crate::grid) fn key(
+    pub(in crate::grid) fn operate(
         &mut self,
-        event: &KeyDownEvent,
+        action: HelpAction,
         height: usize,
         now: f64,
     ) -> HelpCommand {
-        self.list.as_mut().map_or(HelpCommand::Ignore, |list| {
-            list.key(event, height, now, !self.composition.is_empty())
-        })
-    }
-
-    /// Keep the query across both shortcut catalogs.
-    pub(in crate::grid) fn select_scope(&mut self, scope: Scope, now: f64) -> bool {
-        self.list
-            .as_mut()
-            .is_some_and(|list| list.select_scope(scope, now))
+        let Some(list) = &mut self.list else {
+            return HelpCommand::Ignore;
+        };
+        list.operate(action, height, now)
     }
 
     /// End search at animation time `now`; clear the query when `cancel` is true.
@@ -61,154 +49,195 @@ impl HelpWindow {
         true
     }
 
-    /// Inspect the key or select the row at window-local `position` inside `area`.
-    /// Snap at `now` so the clicked row stays under the pointer as it settles.
-    pub(in crate::grid) fn press(
-        &mut self,
+    /// A hit retains the row under the pointer even during smooth scrolling.
+    pub(in crate::grid) fn hit(
+        &self,
         position: Point<Pixels>,
         area: Rect,
         metrics: Metrics,
-        now: f64,
-    ) -> bool {
+    ) -> Option<(usize, usize)> {
         let body = self.body(area);
         let metrics = Self::content_metrics(metrics);
         let (x, y) = metrics.cell(position);
         if !body.contains(x, y) || !self.composition.is_empty() {
-            return false;
+            return None;
         }
-        let Some(list) = &mut self.list else {
-            return false;
-        };
-        list.cancel_navigation();
+        let list = self.list.as_ref()?;
         let local = f32::from(position.y - metrics.origin.y) / metrics.lh - body.y as f32;
         let row = (local + list.scroll.y().position()).floor() as usize;
-        let Some(entry) = list.binding_at(row) else {
-            return false;
+        Some((list.binding_at(row)?, list.scroll.y().first_cell()))
+    }
+
+    pub(in crate::grid) fn select(
+        &mut self,
+        row: usize,
+        hit_top: Option<usize>,
+        height: usize,
+        now: f64,
+    ) -> ScrollInput {
+        let Some(list) = self.list.as_mut() else {
+            return ScrollInput::Advance;
         };
+        list.cancel_navigation();
         list.finish_filter(false, now);
-        list.selected = entry;
-        list.scroll
-            .y_mut()
-            .snap(row.saturating_sub(y - body.y), now);
-        true
+        let input = list.select_row(row);
+        // The hit identifies the displayed frame. Never use a command argument as
+        // a scroll destination, even when a sequence was activated with the mouse.
+        let scroll = list.scroll.y();
+        let lines = list.selected_lines();
+        if height > 0
+            && hit_top == Some(scroll.first_cell())
+            && lines.end > scroll.first_cell()
+            && lines.start < scroll.position().ceil() as usize + height
+        {
+            let top = (scroll.position().round() as usize)
+                .clamp((lines.start + 1).saturating_sub(height), lines.start);
+            return ScrollInput::Position(top);
+        }
+        input
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::grid) enum HelpAction {
+    Close,
+    Filter,
+    Cancel,
+    Apply,
+    Backspace,
+    Paste,
+    Count(u8),
+    Scope(Scope),
+    Adjacent(bool),
+    Move(Move),
+    Repeat(bool),
+}
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::grid) enum Move {
+    Next,
+    Previous,
+    PageDown,
+    PageUp,
+    First,
+    Last,
+}
+
+/// Help's only default assignments. The resolver owns prefixes, modes and repeat policy.
+pub(in crate::grid) const HELP_KEYS: &[(&str, HelpAction)] = {
+    use self::Move as Direction;
+    use HelpAction::*;
+    &[
+        ("Ctrl+h", Adjacent(false)),
+        ("Ctrl+Left", Adjacent(false)),
+        ("Ctrl+l", Adjacent(true)),
+        ("Ctrl+Right", Adjacent(true)),
+        ("q", Close),
+        ("/", Filter),
+        ("Escape", Cancel),
+        ("Enter", Apply),
+        ("Backspace", Backspace),
+        ("Ctrl+v", Paste),
+        ("Cmd+v", Paste),
+        ("j", Move(Direction::Next)),
+        ("Down", Move(Direction::Next)),
+        ("k", Move(Direction::Previous)),
+        ("Up", Move(Direction::Previous)),
+        ("PageDown", Move(Direction::PageDown)),
+        ("PageUp", Move(Direction::PageUp)),
+        ("g g", Move(Direction::First)),
+        ("G", Move(Direction::Last)),
+        ("n", Repeat(false)),
+        ("N", Repeat(true)),
+        ("0", Count(0)),
+        ("1", Count(1)),
+        ("2", Count(2)),
+        ("3", Count(3)),
+        ("4", Count(4)),
+        ("5", Count(5)),
+        ("6", Count(6)),
+        ("7", Count(7)),
+        ("8", Count(8)),
+        ("9", Count(9)),
+    ]
+};
+
+impl HelpAction {
+    pub(in crate::grid) fn text(self) -> Option<bool> {
+        match self {
+            Self::Apply | Self::Backspace | Self::Paste => Some(true),
+            Self::Cancel | Self::Scope(_) | Self::Adjacent(_) => None,
+            _ => Some(false),
+        }
     }
 }
 
 impl HelpList {
-    /// Resolve `event` using the visible `height`, monotonic `now` and whether IME is `composing`.
-    pub(super) fn key(
-        &mut self,
-        event: &KeyDownEvent,
-        height: usize,
-        now: f64,
-        composing: bool,
-    ) -> HelpCommand {
-        use HelpCommand::{Close, FinishFilter, Ignore, Paste, Text, Update};
-
-        let key = &event.keystroke;
-        let raw = key.key.as_str();
-        let modifiers = key.modifiers;
-        let modified = modifiers.alt || modifiers.platform || modifiers.function;
-        if let Some(right) = scope_key(key) {
-            let scope = self.adjacent(right);
-            return if self.select_scope(scope, now) {
-                Update(ScrollInput::Advance)
-            } else {
-                Ignore
-            };
-        }
-        if self.is_filtering() {
-            if raw == "v" && (modifiers.control || modifiers.platform) && !modifiers.alt {
-                return Paste;
-            }
-            if composing || modified || modifiers.control || modifiers.shift {
-                return Text;
-            }
-            return match raw {
-                "enter" | "escape" => FinishFilter {
-                    cancel: raw == "escape",
-                },
-                "backspace" => {
-                    self.filter_backspace(now);
-                    Update(ScrollInput::Advance)
-                }
-                _ => Text,
-            };
-        }
-
-        if modified || modifiers.control {
-            self.cancel_navigation();
-            return Ignore;
-        }
-        let character = normal_character(key);
-        let printable = character.as_deref().unwrap_or(raw);
-        if event.is_held && matches!(printable, "escape" | "/") {
-            return Ignore;
-        }
-        if let [digit @ b'0'..=b'9'] = printable.as_bytes()
-            && (*digit != b'0' || self.count != 0)
+    pub(super) fn operate(&mut self, action: HelpAction, height: usize, now: f64) -> HelpCommand {
+        use HelpCommand::{Close, FinishFilter, Ignore, Paste, Update};
+        if action
+            .text()
+            .is_some_and(|text| text != self.is_filtering())
         {
-            if self.count < 1000 {
-                self.count = self.count * 10 + usize::from(*digit - b'0');
+            return Ignore;
+        }
+        if let HelpAction::Count(digit) = action {
+            if self.count < 1000 && digit < 10 {
+                self.count = self.count * 10 + usize::from(digit);
             }
             return Ignore;
         }
         let count = std::mem::take(&mut self.count);
-        let pending_g = self.pending_g.take();
         let rows = count.max(1) as isize;
-        match printable {
-            "q" if !modifiers.shift && !event.is_held => Close,
-            "escape" if !modifiers.shift => {
-                self.finish_filter(true, now);
-                Update(ScrollInput::Advance)
-            }
-            "/" => {
-                self.start_filter();
-                Update(ScrollInput::Advance)
-            }
-            "g" => {
-                if let Some(prefix) = pending_g {
-                    Update(self.select_row(prefix * count.max(1) - 1))
-                } else {
-                    self.pending_g = Some(count.max(1));
-                    Ignore
+        let input = match action {
+            HelpAction::Scope(scope) => {
+                if !self.select_scope(scope, now) {
+                    return Ignore;
                 }
+                ScrollInput::Advance
             }
-            _ if pending_g.is_some() => Ignore,
-            "G" => Update(self.select_row(if count == 0 {
-                self.len().saturating_sub(1)
-            } else {
-                count - 1
-            })),
-            "j" | "down" => Update(self.move_selection(rows)),
-            "k" | "up" => Update(self.move_selection(-rows)),
-            "pageup" => {
-                Update(self.select_row(self.entry_at(self.selected_line().saturating_sub(height))))
+            HelpAction::Adjacent(right) => {
+                if !self.select_scope(self.adjacent(right), now) {
+                    return Ignore;
+                }
+                ScrollInput::Advance
             }
-            "pagedown" => {
-                let target = self.entry_at(self.selected_line().saturating_add(height));
-                Update(self.select_row(target.max(self.selected + 1)))
+            HelpAction::Close => return Close,
+            HelpAction::Paste => return Paste,
+            HelpAction::Apply => return FinishFilter { cancel: false },
+            HelpAction::Cancel if self.is_filtering() => return FinishFilter { cancel: true },
+            HelpAction::Cancel => {
+                self.finish_filter(true, now);
+                ScrollInput::Advance
             }
-            "n" | "N" => Update(self.repeat_search(printable == "N")),
-            _ => Ignore,
-        }
-    }
-}
-
-/// Match either page-switch alias for `key` without treating other Ctrl chords as navigation.
-fn scope_key(key: &Keystroke) -> Option<bool> {
-    let modifiers = key.modifiers;
-    if !modifiers.control
-        || modifiers.alt
-        || modifiers.platform
-        || modifiers.function
-        || modifiers.shift
-    {
-        return None;
-    }
-    match key.key.as_str() {
-        "h" | "left" => Some(false),
-        "l" | "right" => Some(true),
-        _ => None,
+            HelpAction::Backspace => {
+                self.filter_backspace(now);
+                ScrollInput::Advance
+            }
+            HelpAction::Filter => {
+                self.start_filter();
+                ScrollInput::Advance
+            }
+            HelpAction::Count(_) => return Ignore,
+            HelpAction::Repeat(backward) => self.repeat_search(backward),
+            HelpAction::Move(direction) => match direction {
+                Move::First => self.select_row(count.saturating_sub(1)),
+                Move::Last => self.select_row(if count == 0 {
+                    self.len().saturating_sub(1)
+                } else {
+                    count - 1
+                }),
+                Move::Next => self.move_selection(rows),
+                Move::Previous => self.move_selection(-rows),
+                Move::PageUp => {
+                    self.select_row(self.entry_at(self.selected_line().saturating_sub(height)))
+                }
+                Move::PageDown => {
+                    let target = self.entry_at(self.selected_line().saturating_add(height));
+                    self.select_row(target.max(self.selected + 1))
+                }
+            },
+        };
+        Update(input)
     }
 }

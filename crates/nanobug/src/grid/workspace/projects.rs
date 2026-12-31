@@ -2,6 +2,7 @@
 
 use nanobug::filesystem::display_path;
 mod buffers;
+pub(super) mod history;
 mod session;
 mod terminal_panel;
 
@@ -85,7 +86,9 @@ pub(super) enum SplitDocument {
 }
 
 /// A project's tabpage retains its outer layout and its tree of independent editors.
+#[derive(Clone)]
 struct EditorPage {
+    identity: std::sync::Arc<()>,
     /// Vim t: variables follow the Tabpage identity through moves and split focus changes.
     script_scope: nanobug::vim::ScriptTabScope,
     /// Explorer and editor-group geometry when this page is selected again.
@@ -145,6 +148,7 @@ pub(super) struct Project {
     previous_page: Option<usize>,
     /// Every editor except the one materialized in `editor`, indexed by stable pane ID.
     inactive_editors: HashMap<PaneId, EditorWindow>,
+    retiring: Option<HashMap<PaneId, EditorWindow>>,
     /// Recently closed named files in this project, newest at the back.
     pub(super) closed_tabs: std::collections::VecDeque<super::tab_menu::ClosedTab>,
     /// Retain PTYs by Ex buffer number even if their last pane is closed.
@@ -213,6 +217,7 @@ impl Project {
             editor_first: false,
             manager_height: None,
             pages: vec![EditorPage {
+                identity: Default::default(),
                 script_scope: Default::default(),
                 layout: PageLayout::default(),
                 splits: EditorSplits::new(0),
@@ -225,6 +230,7 @@ impl Project {
             active_page: 0,
             previous_page: None,
             inactive_editors: HashMap::new(),
+            retiring: None,
             closed_tabs: Default::default(),
             terminal_buffers: HashMap::new(),
             shortcut_terminal: None,
@@ -340,6 +346,7 @@ impl Project {
     fn isolated_page(&self, pane: PaneId) -> EditorPage {
         let layout = self.page_layout();
         EditorPage {
+            identity: Default::default(),
             script_scope: Default::default(),
             layout: PageLayout {
                 focus: Focus::Editor,
@@ -370,7 +377,7 @@ impl Project {
         };
         self.select_page(next, now);
         for id in self.pages.remove(closed).splits.ids() {
-            self.inactive_editors.remove(&id);
+            self.retire_editor(id);
             self.arguments.forget_pane(id);
             self.result_lists.forget(id);
         }
@@ -390,7 +397,7 @@ impl Project {
                 self.pages.push(page);
             } else {
                 for id in page.splits.ids() {
-                    self.inactive_editors.remove(&id);
+                    self.retire_editor(id);
                     self.arguments.forget_pane(id);
                     self.result_lists.forget(id);
                 }
@@ -576,6 +583,11 @@ impl Project {
             .filter_map(|id| self.editor_by_id(id).map(|editor| (id, editor)))
     }
 
+    /// Prefer the focused view when a checked operation visits a shared buffer.
+    pub(super) fn editors_mut(&mut self) -> impl Iterator<Item = &mut EditorWindow> {
+        std::iter::once(&mut self.editor).chain(self.inactive_editors.values_mut())
+    }
+
     /// Attach shared Vim `mappings` before any of this project's windows render.
     pub(super) fn set_input_mappings(&mut self, mappings: &nanobug::vim::InputMappings) {
         self.editor.set_input_mappings(mappings.clone());
@@ -690,7 +702,7 @@ impl Project {
         }
         self.pages[self.active_page].editor_zoomed = false;
         self.install_editor(closed);
-        self.inactive_editors.remove(&closed);
+        self.retire_editor(closed);
         self.arguments.forget_pane(closed);
         self.result_lists.forget(closed);
         true
@@ -701,7 +713,7 @@ impl Project {
         self.pages[self.active_page].editor_zoomed = false;
         let active = self.active_editor_id();
         for id in self.splits().ids().into_iter().filter(|&id| id != active) {
-            self.inactive_editors.remove(&id);
+            self.retire_editor(id);
             self.arguments.forget_pane(id);
             self.result_lists.forget(id);
         }
@@ -872,6 +884,7 @@ enum TabContent {
 
 /// One tab and its position in the activation history.
 struct Tab {
+    identity: u64,
     /// Retained state of the page or project.
     content: TabContent,
     /// Revision at which this tab was last selected, or zero if unvisited.
@@ -1204,7 +1217,12 @@ impl WorkspaceTabs {
     /// Append `content` without changing selection, and return its tab index.
     fn push(&mut self, content: TabContent) -> usize {
         let index = self.tabs.len();
-        self.tabs.push(Tab { content, used: 0 });
+        static NEXT_TAB: AtomicU64 = AtomicU64::new(1);
+        self.tabs.push(Tab {
+            identity: NEXT_TAB.fetch_add(1, Ordering::Relaxed),
+            content,
+            used: 0,
+        });
         self.revision += 1;
         index
     }
@@ -1337,6 +1355,8 @@ impl WorkspaceTabs {
         tab: usize,
         number: u64,
         path: Option<PathBuf>,
+        exclusive: bool,
+        force: bool,
     ) -> anyhow::Result<()> {
         let view = self
             .project(tab)
@@ -1348,7 +1368,7 @@ impl WorkspaceTabs {
         let own_file = target
             .as_ref()
             .is_none_or(|target| view.vim.doc.path.as_ref() == Some(target));
-        if own_file && view.vim.file_read_only() {
+        if own_file && view.vim.file_read_only() && !force {
             anyhow::bail!(i18n::text("ex.read_only_file"));
         }
         if !own_file
@@ -1361,13 +1381,21 @@ impl WorkspaceTabs {
         {
             anyhow::bail!(i18n::text("editor_close.path_open"));
         }
-        let doc = self
+        let vim = &mut self
             .project_mut(tab)
-            .detached_document_mut(number)
-            .expect("retained buffer");
-        doc.refresh_shared();
-        doc.save(path.as_deref())?;
-        if let Some(path) = doc.path.clone() {
+            .detached_buffer_mut(number)
+            .expect("retained buffer")
+            .vim;
+        if exclusive {
+            vim.doc
+                .save_new(path.as_deref().expect("new path checked"))?;
+        } else {
+            vim.doc.save(path.as_deref())?;
+        }
+        if own_file && force && vim.file_read_only() {
+            vim.set_file_read_only(false);
+        }
+        if let Some(path) = vim.doc.path.clone() {
             for manager in self
                 .iter_mut()
                 .filter_map(|project| project.manager.as_mut())
@@ -1500,20 +1528,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        #[cfg(windows)]
-        let cancel_preedit = self
-            .projects
-            .start()
-            .and_then(|page| page.picker.as_ref())
-            .is_some_and(|picker| !picker.composition.is_empty());
+        if index != self.projects.selected && !self.picker_operation_pending() {
+            self.finish_text_input(window, cx);
+        }
         if self.picker_operation_pending() || !self.projects.select(index) {
             return false;
         }
         self.reset_tab_view(window, cx);
-        #[cfg(windows)]
-        if cancel_preedit {
-            self.sync_native_ime(window, cx, true);
-        }
         true
     }
 
@@ -1536,14 +1557,28 @@ impl Workspace {
     }
 
     /// Release the confirmed close `target` after completing the Session write or warning.
-    fn finish_close_after_session(
+    pub(super) fn finish_close_after_session(
         &mut self,
         target: CloseTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.close_current(target) {
+            return;
+        }
+        let snapshot = matches!(
+            target,
+            CloseTarget::Page
+                | CloseTarget::OtherPages
+                | CloseTarget::Split(_)
+                | CloseTarget::OtherSplits
+                | CloseTarget::Editor
+                | CloseTarget::EditorTitle(..)
+                | CloseTarget::BufferRange(..)
+        )
+        .then(|| self.projects.active_mut().begin_layout_close());
         match target {
-            CloseTarget::Editor => self.hide_pane(Focus::Editor),
+            CloseTarget::Editor => self.hide_pane(Focus::Editor, window, cx),
             CloseTarget::Split(pane) => self.finish_close_editor_split(pane, window, cx),
             CloseTarget::Page => self.finish_close_editor_page(window, cx),
             CloseTarget::OtherPages => {
@@ -1574,8 +1609,10 @@ impl Workspace {
                 self.finish_close_buffer_range(pane, reference, range, window, cx)
             }
             CloseTarget::Tab | CloseTarget::LastEditorTitle(_) => {
+                self.layout_history
+                    .forget_project(self.projects.active_project().map(|p| p.plugin_scope));
                 if let Some(project) = self.projects.active_project() {
-                    self.ex_batch_undo.remove(&project.plugin_scope);
+                    self.edit_groups.remove(&project.plugin_scope);
                 }
                 if self.projects.close_tab() {
                     self.reset_tab_view(window, cx);
@@ -1584,7 +1621,8 @@ impl Workspace {
                 }
             }
             CloseTarget::AllProjects => {
-                self.ex_batch_undo.clear();
+                self.layout_history.forget_all_projects();
+                self.edit_groups.clear();
                 self.projects.tabs.clear();
                 let start = self.projects.add_start();
                 self.projects.activate(start);
@@ -1628,16 +1666,28 @@ impl Workspace {
             }
         }
         self.prune_resolved_drafts();
+        if let Some(snapshot) = snapshot {
+            self.record_layout(snapshot, None);
+        }
+        self.settle_close(Ok(()));
     }
 
     /// Reset transient workspace state and apply the selected tab's cursor settings.
     pub(super) fn reset_tab_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.retire_inactive_tree_filter(window, cx);
+        // A command can run before the next paint. Retire the old project's
+        // registrations and condition snapshot as part of the switch itself.
+        self.sync_plugin_projects();
+        self.sync_plugin_bindings(window, cx);
+        self.sync_keymap_project(window, cx);
         self.file_history.close();
         self.file_picker = None;
         self.vim_menu = None;
-        self.remove_recent_project = None;
+        self.retire_stale_prompt();
+        self.retire_inactive_trust();
+        self.cancel_recent_removal();
         self.help.close();
-        self.prefix = None;
+        self.cancel_registered_prefix(cx);
         self.hovered_controls = None;
         self.pane_resize = None;
         self.wheel = 0.;
@@ -1695,6 +1745,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.try_open_project(path, window, cx);
+    }
+
+    pub(super) fn try_open_project(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let root = fs::canonicalize(path).and_then(|root| {
             if root.is_dir() {
                 Ok(root)
@@ -1703,38 +1762,31 @@ impl Workspace {
             }
         });
         match root {
-            Ok(root) => self.open_project_path(root, None, window, cx),
+            Ok(root) => {
+                self.open_project_path(root, window, cx);
+                return true;
+            }
             Err(error) => self.set_status(i18n::format(
                 "workspace.open_project_failed",
                 &[("path", &display_path(path)), ("error", &error)],
             )),
         }
+        false
     }
 
-    /// Open `root` with optional `file` in `window` and record the project in recent history.
-    /// Directory actions replace a start page. File actions use the owning project tab.
+    /// Directory actions replace a start page or select the owning project tab.
     pub(super) fn open_project_path(
         &mut self,
         root: PathBuf,
-        file: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if file
-            .as_deref()
-            .is_some_and(|path| !self.allow_file_open(path))
-        {
-            return;
-        }
-        if file.is_none() && self.projects.start().is_some() {
+        if self.projects.start().is_some() {
             self.projects.replace_start_with_project(root.clone());
             self.reset_tab_view(window, cx);
         } else {
-            let (index, added) = self.projects.add(root.clone(), file.clone());
+            let (index, _) = self.projects.add(root.clone(), None);
             self.select_tab(index, window, cx);
-            if !added && let Some(file) = file {
-                self.open(file, window, cx);
-            }
         }
         self.recent_projects.record(&root);
     }

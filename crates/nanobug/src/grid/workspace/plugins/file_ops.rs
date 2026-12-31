@@ -7,6 +7,7 @@ use super::{
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{Context, Window};
+use nanobug::commands::{Execution, Failure, Invocation};
 use nanobug::filesystem::{HistoryOperation, OperationHistory, PathChange, move_exclusive};
 use nanobug::plugins::{
     file_operations::{
@@ -240,20 +241,54 @@ impl Plan {
     }
 
     /// Execute the approved plan in `profile`, optionally protecting files with durable `history`.
-    fn execute(self, profile: &Path, history: Option<&OperationHistory>) -> (Vec<PathChange>, Vec<String>) {
-        let history = match history.map(|history| {
-            let operations = self.entries.iter().map(|entry| match &entry.operation {
-                FileOperation::SetContents{contents,..}=>if contents.is_some(){HistoryOperation::Create(entry.sources[0].path.clone())}else{HistoryOperation::Delete(entry.sources[0].path.clone())},
-                FileOperation::Create { .. } => HistoryOperation::Create(entry.sources[0].path.clone()),
-                FileOperation::Remove { .. } => HistoryOperation::Delete(entry.sources[0].path.clone()),
-                FileOperation::Move { .. } => HistoryOperation::Move {
-                    from: entry.sources[0].path.clone(), to: entry.sources[1].path.clone(),
-                },
-            }).collect::<Vec<_>>();
-            history.prepare(&operations, nanobug::i18n::text("plugin_manager.file_operations"))
-        }).transpose() {
+    fn execute(
+        self,
+        profile: &Path,
+        history: Option<&OperationHistory>,
+    ) -> (Vec<PathChange>, Vec<String>, bool) {
+        let history = match history
+            .map(|history| {
+                let operations = self
+                    .entries
+                    .iter()
+                    .map(|entry| match &entry.operation {
+                        FileOperation::SetContents { contents, .. } => {
+                            if contents.is_some() {
+                                HistoryOperation::Create(entry.sources[0].path.clone())
+                            } else {
+                                HistoryOperation::Delete(entry.sources[0].path.clone())
+                            }
+                        }
+                        FileOperation::Create { .. } => {
+                            HistoryOperation::Create(entry.sources[0].path.clone())
+                        }
+                        FileOperation::Remove { .. } => {
+                            HistoryOperation::Delete(entry.sources[0].path.clone())
+                        }
+                        FileOperation::Move { .. } => HistoryOperation::Move {
+                            from: entry.sources[0].path.clone(),
+                            to: entry.sources[1].path.clone(),
+                        },
+                    })
+                    .collect::<Vec<_>>();
+                history.prepare(
+                    &operations,
+                    nanobug::i18n::text("plugin_manager.file_operations"),
+                )
+            })
+            .transpose()
+        {
             Ok(history) => history,
-            Err(error) => return (Vec::new(), vec![nanobug::i18n::format("plugin_feedback.file_not_run_error", &[("error", &(format!("{error:#}")))])]),
+            Err(error) => {
+                return (
+                    Vec::new(),
+                    vec![nanobug::i18n::format(
+                        "plugin_feedback.file_not_run_error",
+                        &[("error", &(format!("{error:#}")))],
+                    )],
+                    false,
+                );
+            }
         };
         let intents = self.entries.iter().map(Entry::intent).collect();
         let mut journal = match FileOperationJournal::start(
@@ -270,7 +305,7 @@ impl Plan {
                         .iter()
                         .map(|entry| nanobug::i18n::format("plugin_feedback.file_not_run", &[("label", &(entry.label))])),
                 );
-                return (Vec::new(), report);
+                return (Vec::new(), report, false);
             }
         };
         let mut changes = Vec::new();
@@ -332,7 +367,7 @@ impl Plan {
         if let Some(history) = history && let Err(error) = history.finish(&successful) {
             report.push(nanobug::i18n::format("plugin_feedback.file_history_warning", &[("error", &(format!("{error:#}")))]));
         }
-        (changes, report)
+        (changes, report, !failed)
     }
 }
 
@@ -346,6 +381,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let scope = owner.key.instance.project;
+        let recipient = self.plugin_manager_recipient();
         let Some(root) = self
             .projects
             .ordered()
@@ -366,20 +402,26 @@ impl Workspace {
                     {
                         return;
                     }
-                    match result {
+                    let warning = match result {
                         Ok(plan) if plan.owner.current(&workspace.plugins.view) => {
                             workspace.plugins.file_plan = Some(plan);
                             workspace.plugins.file_report.clear();
                             workspace.plugins.open = true;
                             workspace.plugins.manager.selection = 0;
                             workspace.plugins.manager.offset = 0;
+                            None
                         }
-                        Ok(_) => {
-                            workspace.plugins.manager.feedback =
-                                Some(nanobug::i18n::text("plugin_feedback.files_changed").into())
-                        }
-                        Err(error) => {
-                            workspace.plugins.manager.feedback = Some(format!("{error:#}"))
+                        Ok(_) => Some(nanobug::i18n::text("plugin_feedback.files_changed").into()),
+                        Err(error) => Some(format!("{error:#}")),
+                    };
+                    if let Some(message) = warning
+                        && workspace.plugin_manager_recipient() == recipient
+                    {
+                        let level = crate::grid::render::MessageLevel::Warning;
+                        if recipient.is_some() {
+                            workspace.plugin_manager_notice(level, message, window, cx);
+                        } else if !workspace.plugins.open {
+                            workspace.show_notice(level, message, window, cx);
                         }
                     }
                     workspace.plugin_refresh(window, cx);
@@ -389,31 +431,53 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn apply_plugin_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(plan) = self.plugins.file_plan.take() else {
-            return;
-        };
-        if !plan.owner.current(&self.plugins.view) {
-            self.plugins.manager.feedback =
-                Some(nanobug::i18n::text("plugin_feedback.files_changed_other").into());
-            return;
-        }
-        let Some(profile) = self.plugins.view.operation_root.clone() else {
-            self.plugins.manager.feedback = Some(nanobug::i18n::text("plugin_feedback.files_history_unavailable").into());
-            self.plugins.file_plan = Some(plan);
-            return;
-        };
+    fn file_plan_clean(&self, plan: &Plan) -> bool {
         let dirty = self.projects.dirty_paths().collect::<BTreeSet<_>>();
-        if plan
+        !plan
             .entries
             .iter()
             .flat_map(|entry| &entry.sources)
             .any(|source| dirty.contains(&source.path))
-        {
-            self.plugins.manager.feedback =
-                Some(nanobug::i18n::text("plugin_feedback.files_save_buffers").into());
+    }
+
+    pub(super) fn apply_plugin_files(
+        &mut self,
+        req: &Invocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Execution<()> {
+        let Some(plan) = self.plugins.file_plan.take() else {
+            return Execution::failure(Failure::unavailable("no_file_plan"));
+        };
+        let scope = Some(plan.owner.key.instance.project);
+        if self.plugins.active != scope || !plan.owner.current(&self.plugins.view) {
+            return Execution::failure(self.plugin_manager_failure(
+                req,
+                Failure::unavailable("stale_plugin_plan"),
+                nanobug::i18n::text("plugin_feedback.files_changed_other").into(),
+                window,
+                cx,
+            ));
+        }
+        let Some(profile) = self.plugins.view.operation_root.clone() else {
             self.plugins.file_plan = Some(plan);
-            return;
+            return Execution::failure(self.plugin_manager_failure(
+                req,
+                Failure::unavailable("file_history_unavailable"),
+                nanobug::i18n::text("plugin_feedback.files_history_unavailable").into(),
+                window,
+                cx,
+            ));
+        };
+        if !self.file_plan_clean(&plan) {
+            self.plugins.file_plan = Some(plan);
+            return Execution::failure(self.plugin_manager_failure(
+                req,
+                Failure::unavailable("dirty_file"),
+                nanobug::i18n::text("plugin_feedback.files_save_buffers").into(),
+                window,
+                cx,
+            ));
         }
         let (lease, ended) = async_channel::bounded(1);
         let (reply, response) = async_channel::bounded(1);
@@ -425,17 +489,32 @@ impl Workspace {
             reply,
         }) {
             self.plugins.file_plan = Some(plan);
-            return;
+            return Execution::failure(Failure::unavailable("plugin_busy"));
         }
         self.plugins.file_busy = true;
-        let history = self.file_history.store.as_ref().map(|store| OperationHistory::new(store.clone(), plan.root.clone()));
+        let (task, done) = req.pending();
+        let history = self
+            .file_history
+            .store
+            .as_ref()
+            .map(|store| OperationHistory::new(store.clone(), plan.root.clone()));
         let background = cx.background_executor().clone();
         cx.spawn_in(window, async move |workspace, cx| {
             let permitted = response.recv().await.unwrap_or_else(|_| {
                 Err(nanobug::i18n::text("plugin_feedback.files_manager_stopped").into())
             });
-            let (changes, report) = match permitted {
-                Ok(()) => {
+            // A file can become dirty while the session is acquiring our write lease.
+            // That lease keeps the release alive through the last journal entry.
+            let ready = workspace
+                .read_with(cx, |ws, _| {
+                    !done.is_cancelled()
+                        && ws.plugins.active == scope
+                        && plan.owner.current(&ws.plugins.view)
+                        && ws.file_plan_clean(&plan)
+                })
+                .unwrap_or(false);
+            let (changes, report, success) = match permitted {
+                Ok(()) if ready => {
                     background
                         .spawn(async move {
                             let outcome = plan.execute(&profile, history.as_ref());
@@ -444,7 +523,12 @@ impl Workspace {
                         })
                         .await
                 }
-                Err(error) => (Vec::new(), vec![error]),
+                Ok(()) => (
+                    Vec::new(),
+                    vec![nanobug::i18n::text("plugin_feedback.files_changed").into()],
+                    false,
+                ),
+                Err(error) => (Vec::new(), vec![error], false),
             };
             let _ = cx.update(|window, cx| {
                 workspace.update(cx, |workspace, cx| {
@@ -461,6 +545,11 @@ impl Workspace {
                     workspace.plugins.manager.selection = 0;
                     workspace.plugins.manager.offset = 0;
                     workspace.sync(window, cx);
+                    done.finish(if success {
+                        Ok(())
+                    } else {
+                        Err(Failure::failed("file_plan_failed"))
+                    });
                     if let Some(target) = workspace.plugins.file_close.take() {
                         workspace.request_close(target, window, cx);
                     }
@@ -468,6 +557,7 @@ impl Workspace {
             });
         })
         .detach();
+        task
     }
 }
 
@@ -478,24 +568,44 @@ mod tests {
     use nanobug_plugin_sdk::Instance;
 
     #[test]
-    fn fixed_binary_file_plan_preserves_original_and_refuses_stale_bytes()->Result<()> {
-        let directory=tempfile::tempdir()?;let root=directory.path().canonicalize()?;let profile=tempfile::tempdir()?;
-        let old=b"\0original\xff";fs::write(root.join("picture.bin"),old)?;
-        let hash=FileContents::from_bytes(old).sha256();
-        let operation=FileOperation::SetContents{path:"picture.bin".into(),expected_sha256:Some(hash.clone()),contents:Some(b"\0replacement\xfe".to_vec()),executable:false};
-        let plan=Plan::prepare(owner(),root.clone(),vec![operation.clone()])?;
-        fs::write(root.join("picture.bin"),b"external")?;
-        let (changes,_)=plan.execute(profile.path(),None);assert!(changes.is_empty());assert_eq!(fs::read(root.join("picture.bin"))?,b"external");
-        assert!(Plan::prepare(owner(),root.clone(),vec![operation.clone()]).is_err());
-        fs::write(root.join("picture.bin"),old)?;
-        let plan=Plan::prepare(owner(),root.clone(),vec![operation])?;
-        let (changes,report)=plan.execute(profile.path(),None);assert_eq!(changes.len(),1,"{report:?}");
-        assert_eq!(fs::read(root.join("picture.bin"))?,b"\0replacement\xfe");
-        assert_eq!(fs::read(profile.path().join("file-operation-backups").join(hash))?,old);
-        let create=FileOperation::SetContents{path:"absent.bin".into(),expected_sha256:None,contents:Some(old.to_vec()),executable:false};
-        let plan=Plan::prepare(owner(),root.clone(),vec![create])?;
-        fs::write(root.join("absent.bin"),b"collision")?;
-        assert!(plan.execute(profile.path(),None).0.is_empty());assert_eq!(fs::read(root.join("absent.bin"))?,b"collision");
+    fn fixed_binary_file_plan_preserves_original_and_refuses_stale_bytes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path().canonicalize()?;
+        let profile = tempfile::tempdir()?;
+        let old = b"\0original\xff";
+        fs::write(root.join("picture.bin"), old)?;
+        let hash = FileContents::from_bytes(old).sha256();
+        let operation = FileOperation::SetContents {
+            path: "picture.bin".into(),
+            expected_sha256: Some(hash.clone()),
+            contents: Some(b"\0replacement\xfe".to_vec()),
+            executable: false,
+        };
+        let plan = Plan::prepare(owner(), root.clone(), vec![operation.clone()])?;
+        fs::write(root.join("picture.bin"), b"external")?;
+        let (changes, _, _) = plan.execute(profile.path(), None);
+        assert!(changes.is_empty());
+        assert_eq!(fs::read(root.join("picture.bin"))?, b"external");
+        assert!(Plan::prepare(owner(), root.clone(), vec![operation.clone()]).is_err());
+        fs::write(root.join("picture.bin"), old)?;
+        let plan = Plan::prepare(owner(), root.clone(), vec![operation])?;
+        let (changes, report, _) = plan.execute(profile.path(), None);
+        assert_eq!(changes.len(), 1, "{report:?}");
+        assert_eq!(fs::read(root.join("picture.bin"))?, b"\0replacement\xfe");
+        assert_eq!(
+            fs::read(profile.path().join("file-operation-backups").join(hash))?,
+            old
+        );
+        let create = FileOperation::SetContents {
+            path: "absent.bin".into(),
+            expected_sha256: None,
+            contents: Some(old.to_vec()),
+            executable: false,
+        };
+        let plan = Plan::prepare(owner(), root.clone(), vec![create])?;
+        fs::write(root.join("absent.bin"), b"collision")?;
+        assert!(plan.execute(profile.path(), None).0.is_empty());
+        assert_eq!(fs::read(root.join("absent.bin"))?, b"collision");
         Ok(())
     }
 
@@ -514,7 +624,7 @@ mod tests {
         ])?;
         let profile = tempfile::tempdir()?;
         let history = OperationHistory::new(store.clone(), root.clone());
-        let (changes, report) = plan.execute(profile.path(), Some(&history));
+        let (changes, report, _) = plan.execute(profile.path(), Some(&history));
         assert_eq!(changes.len(), 2, "{report:?}");
         let moved = store.list_file(&root, &root.join("new.txt"))?;
         let created = store.list_file(&root, &root.join("created.txt"))?;
@@ -578,7 +688,7 @@ mod tests {
             "plugin_feedback.file_not_run",
             &[("label", &plan.entries[2].label)],
         );
-        let (changes, status) = plan.execute(profile.path(), None);
+        let (changes, status, _) = plan.execute(profile.path(), None);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].from, root.join("first.txt"));
         assert!(changes[0].to.is_none());
@@ -618,7 +728,7 @@ mod tests {
         fs::write(&to, "user's target")?;
         assert!(Plan::prepare(owner(), root, vec![operation]).is_err());
         let profile = tempfile::tempdir()?;
-        let (changes, status) = plan.execute(profile.path(), None);
+        let (changes, status, _) = plan.execute(profile.path(), None);
         assert!(changes.is_empty());
         assert!(status[0].starts_with(i18n::text("plugin_feedback.file_failed")));
         assert_eq!(fs::read_to_string(from)?, "source text");
@@ -644,7 +754,7 @@ mod tests {
             "plugin_feedback.file_not_run",
             &[("label", &plan.entries[0].label)],
         );
-        let (changes, report) = plan.execute(profile.path(), None);
+        let (changes, report, _) = plan.execute(profile.path(), None);
         assert!(changes.is_empty());
         assert!(report.contains(&skipped));
         assert!(!root.join("new.txt").exists());

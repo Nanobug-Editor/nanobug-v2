@@ -114,7 +114,7 @@ fn native_large_editor_versions_follow_input_undo_and_save() -> Result<()> {
                             .ok_or_else(|| anyhow::anyhow!("unpainted editor"))?;
                         let doc = &ws.projects.active().editor.vim().doc;
                         ensure!((stamp.opening, stamp.revision) == (doc.opening, doc.revision));
-                        ensure!(doc.text.starts_with("变化")); eprintln!("undo iteration={iteration}, focus={:?}, revision={}, prefix={:?}, modal={} await={}", ws.projects.active().focus, doc.revision, ws.prefix, ws.modal_open(), ws.projects.active().editor.vim().awaiting_key());
+                        ensure!(doc.text.starts_with("变化")); eprintln!("undo iteration={iteration}, focus={:?}, revision={}, prefix={:?}, modal={} await={}", ws.projects.active().focus, doc.revision, ws.keymap.resolver.prefix(), ws.modal_open(), ws.projects.active().editor.vim().awaiting_key());
                         ws.key_down(
                             &KeyDownEvent {
                                 keystroke: Keystroke::parse("u")?,

@@ -1,42 +1,50 @@
 //! Execute menu actions against the captured tab, not the current keyboard focus.
+use super::{TabAction, TabTarget, Workspace};
+use gpui::{Context, Window};
+use nanobug::commands::{Cancellation, Failure};
 use nanobug::filesystem::display_path;
-use super::super::{editor_close::CloseTarget, projects::SplitDocument};
-use super::{BufferRange, Focus, TabAction, TabTarget, Workspace};
-use crate::grid::render::MessageLevel;
-use gpui::{ClipboardItem, Context, Window};
 use nanobug::i18n;
 use std::path::{Path, PathBuf};
-
-pub(super) fn copy_text(action: TabAction, path: &Path, root: &Path) -> Option<String> {
-    use TabAction::*;
-    let value = match action {
-        Name => Path::new(path.file_name()?),
-        Absolute => path,
-        Relative => path.strip_prefix(root).ok()?,
-        Directory => path.parent()?,
-        _ => return None,
-    };
-    Some(display_path(value).into_owned())
-}
 
 impl Workspace {
     pub(in crate::grid::workspace) fn activate_tab_action(
         &mut self,
         target: TabTarget,
         action: TabAction,
+        call: nanobug::commands::Call,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = self.run_tab_action(target, action, window, cx) {
-            self.warn_file_change(format!("{error:#}"), window, cx);
+        let request = call.cancellation().clone();
+        if let Err(error) = self.run_tab_action(target, action, call, window, cx) {
+            self.show_tab_error(&request, error, window, cx);
+        } else if matches!(action, TabAction::Pin(_)) {
+            return; // The pin command already synchronized the workspace.
         }
         self.sync(window, cx);
+    }
+
+    fn show_tab_error(
+        &mut self,
+        request: &Cancellation,
+        error: anyhow::Error,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if error.downcast_ref::<Failure>().is_some_and(|failure| {
+            failure.code == super::super::file_commands::UNFORMATTED
+                || self.notifications.reported(request, failure)
+        }) {
+            return;
+        }
+        self.warn_file_change(format!("{error:#}"), window, cx);
     }
 
     fn run_tab_action(
         &mut self,
         target: TabTarget,
         action: TabAction,
+        call: nanobug::commands::Call,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
@@ -50,170 +58,160 @@ impl Workspace {
         let editor = project.editor_by_id(target.pane).unwrap();
         let buffer = &editor.buffers()[index];
         let path = buffer.vim.doc.path.as_deref();
-        let now = self.scroll_epoch.elapsed().as_secs_f64();
+        if let Some((id, args)) = super::operations::tab_operation(action) {
+            self.run_user_command(id, args, call, window, cx);
+            return Ok(());
+        }
         match action {
-            Name | Absolute | Relative | Directory => {
-                if let Some(text) = path.and_then(|p| copy_text(action, p, &project.root)) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    self.show_notice(
-                        MessageLevel::Info,
-                        i18n::text("tab_menu.copied").into(),
-                        window,
-                        cx,
-                    );
-                }
-            }
-            System => {
-                if let Some(path) = path {
-                    cx.reveal_path(path);
-                }
-            }
-            Reveal => {
-                let Some(path) = path.map(Path::to_owned) else {
-                    return Ok(());
-                };
-                self.finish_editor_input(window, cx);
-                let project = self.projects.active_mut();
-                if let Some(manager) = project.manager.as_mut() {
-                    anyhow::ensure!(manager.reveal_path(&path)?, i18n::text("tab_menu.missing"));
-                    project.hidden_pane = project.hidden_pane.filter(|p| *p != Focus::Manager);
-                    project.focus_pane(Focus::Manager);
-                }
+            Name | Absolute | Relative | Directory | System | Reveal => {
+                let (id, args) = super::super::file_operations::tab_path_command(action).unwrap();
+                self.execute_command(id, args, call, window, cx)
+                    .into_ready()
+                    .unwrap()?;
             }
             Save | SaveAs => {
                 if action == SaveAs || path.is_none() {
-                    self.pick_tab_save_path(target, path.map(Path::to_owned), window, cx);
+                    self.pick_tab_save_path(call, path.map(Path::to_owned), window, cx);
                 } else {
-                    self.save_tab(target, None)?;
-                }
-            }
-            Split { stacked, first } => {
-                let Some(view) = buffer.split_view() else {
-                    return Ok(());
-                };
-                self.focus_editor_pane(target.pane, window, cx);
-                self.open_editor_split_at(
-                    stacked,
-                    first,
-                    SplitDocument::SharedView(Box::new(view)),
-                    None,
-                    window,
-                    cx,
-                );
-            }
-            Move(destination) => {
-                self.finish_editor_input(window, cx);
-                if self
-                    .projects
-                    .active_mut()
-                    .move_tab_to(target, destination, now)
-                {
-                    self.reset_tab_view(window, cx);
+                    self.save_tab(call, None, window, cx)?;
                 }
             }
             Pin(pinned) => {
-                self.projects
-                    .active_mut()
-                    .editor_by_id_mut(target.pane)
-                    .unwrap()
-                    .set_tab_pinned(target.buffer, pinned);
-            }
-            Close => self.close_editor_title(target.pane, target.buffer, window, cx),
-            Others | Left | Right | Saved | All => {
-                let range = match action {
-                    Others => BufferRange::Others,
-                    Left => BufferRange::Left,
-                    Right => BufferRange::Right,
-                    Saved => BufferRange::Saved,
-                    All => BufferRange::All,
-                    _ => unreachable!(),
-                };
-                if project.active_editor_id() == target.pane
-                    && range
-                        .indices(editor, target.buffer)
-                        .any(|i| i == editor.active_index())
-                {
-                    self.finish_editor_input(window, cx);
-                }
-                self.request_close(
-                    CloseTarget::BufferRange(target.pane, target.buffer, range),
+                let result = self.invoke_command(
+                    super::commands::PIN,
+                    super::commands::Pin { pinned },
+                    call,
                     window,
                     cx,
                 );
-            }
-            Reopen => {
-                let Some(tab) = project.closed_tabs.back().cloned() else {
-                    return Ok(());
-                };
-                if !tab.path.is_file() {
-                    self.projects.active_mut().closed_tabs.pop_back();
-                    anyhow::bail!(
-                        "{} · {}",
-                        i18n::text("tab_menu.missing"),
-                        display_path(&tab.path)
-                    );
+                if result.into_ready().is_some_and(|result| result.is_err()) {
+                    anyhow::bail!(i18n::text("tab_menu.stale"));
                 }
-                if !self.allow_file_open(&tab.path) {
-                    return Ok(());
-                }
-                if !self.focus_editor_pane(target.pane, window, cx) {
-                    self.finish_editor_input(window, cx);
-                }
-                let project = self.projects.active_mut();
-                let existing = project
-                    .editor
-                    .buffers()
-                    .iter()
-                    .any(|b| b.vim.doc.path.as_ref() == Some(&tab.path));
-                project.open_editor_file(tab.path, now)?;
-                project.closed_tabs.pop_back();
-                if !existing {
-                    let id = project.editor.buffer().id;
-                    project.editor.set_tab_pinned(id, tab.pinned);
-                    if !project.editor.is_file_surface() {
-                        let text = &project.editor.vim().doc.text;
-                        let cursor = text.floor_char_boundary(tab.cursor.min(text.len()));
-                        project.editor.jump_to(cursor);
-                    }
-                }
-                self.finish_file_jump();
             }
             Settings => {
-                self.open_settings(window, cx);
-                if let Some(settings) = &mut self.settings {
-                    settings.focus_page("core.appearance.editor_tabs");
-                }
+                // The original tab was validated above. The settings window is global, so
+                // inherit authorization and cancellation without attaching the document.
+                self.execute_command(
+                    "settings.open",
+                    serde_json::json!({"page":"core.appearance.editor_tabs"}),
+                    call.with_target(Default::default()),
+                    window,
+                    cx,
+                )
+                .into_ready()
+                .expect("opening a settings page is synchronous")?;
+            }
+            _ => unreachable!("routed above"),
+        }
+        Ok(())
+    }
+
+    pub(super) fn reopen_tab(
+        &mut self,
+        target: TabTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let now = self.scroll_epoch.elapsed().as_secs_f64();
+        let project = self.projects.active();
+        let Some(tab) = project.closed_tabs.back().cloned() else {
+            return Ok(());
+        };
+        if !tab.path.is_file() {
+            self.projects.active_mut().closed_tabs.pop_back();
+            anyhow::bail!(
+                "{} · {}",
+                i18n::text("tab_menu.missing"),
+                display_path(&tab.path)
+            );
+        }
+        anyhow::ensure!(
+            self.allow_file_open(&tab.path),
+            i18n::text("tab_menu.stale")
+        );
+        if !self.focus_editor_pane(target.pane, window, cx) {
+            self.finish_editor_input(window, cx);
+        }
+        let project = self.projects.active_mut();
+        let existing = project
+            .editor
+            .buffers()
+            .iter()
+            .any(|b| b.vim.doc.path.as_ref() == Some(&tab.path));
+        project.open_editor_file(tab.path, now)?;
+        project.closed_tabs.pop_back();
+        if !existing {
+            let id = project.editor.buffer().id;
+            project.editor.set_tab_pinned(id, tab.pinned);
+            if !project.editor.is_file_surface() {
+                let text = &project.editor.vim().doc.text;
+                let cursor = text.floor_char_boundary(tab.cursor.min(text.len()));
+                project.editor.jump_to(cursor);
             }
         }
+        self.finish_file_jump();
+
         Ok(())
     }
 
     pub(super) fn save_tab(
         &mut self,
-        target: TabTarget,
+        call: nanobug::commands::Call,
         path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        let Some(index) = self
-            .projects
-            .active_project()
-            .and_then(|p| p.tab_index(target))
-        else {
-            anyhow::bail!(i18n::text("tab_menu.stale"))
+        use super::super::file_commands::{SAVE, SaveArgs, SaveMode, UNFORMATTED};
+        let args = SaveArgs {
+            mode: if path.is_some() {
+                SaveMode::As
+            } else {
+                SaveMode::Write
+            },
+            path,
+            ..Default::default()
         };
-        let rename = path.is_some();
-        self.projects
-            .save_editor_buffer(self.projects.selected, target.pane, index, path)?;
-        let project = self.projects.active_mut();
-        project.refresh_shared_documents();
-        if rename && let Some(manager) = project.manager.as_mut() {
-            manager.refresh()?;
+        let target = call.target().clone();
+        let request = call.cancellation().clone();
+        let execution = self.invoke_command(SAVE, args, call, window, cx);
+        if execution.status() == nanobug::commands::Status::Running {
+            cx.spawn_in(window, async move |view, cx| {
+                if let Err(error) = execution.wait().await
+                    && error.status != nanobug::commands::Status::Cancelled
+                    && error.code != UNFORMATTED
+                {
+                    let _ = cx.update(|window, cx| {
+                        let _ = view.update(cx, |ws, cx| {
+                            if !ws.notifications.reported(&request, &error)
+                                && ws
+                                    .projects
+                                    .active_project()
+                                    .is_some_and(|p| Some(p.plugin_scope) == target.project)
+                            {
+                                ws.warn_file_change(
+                                    i18n::text("tab_menu.stale").into(),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        });
+                    });
+                }
+            })
+            .detach();
+        } else if let Some(Err(error)) = execution.into_ready() {
+            // A specific toast only replaces the generic UI message, never the failure.
+            if error.code == UNFORMATTED || self.notifications.reported(&request, &error) {
+                return Err(error.into());
+            }
+            anyhow::bail!(i18n::text("tab_menu.stale"));
         }
         Ok(())
     }
 
     fn pick_tab_save_path(
         &self,
-        target: TabTarget,
+        call: nanobug::commands::Call,
         path: Option<PathBuf>,
         window: &Window,
         cx: &mut Context<Self>,
@@ -234,12 +232,20 @@ impl Workspace {
                 .and_then(|picked| picked);
             let _ = cx.update(|window, cx| {
                 let _ = view.update(cx, |workspace, cx| {
+                    let request = call.cancellation().clone();
                     let result = result.and_then(|path| match path {
-                        Some(path) => workspace.save_tab(target, Some(path)),
+                        Some(destination)
+                            if workspace
+                                .file_buffer(call.target())
+                                .is_some_and(|buffer| buffer.vim.doc.path == path) =>
+                        {
+                            workspace.save_tab(call, Some(destination), window, cx)
+                        }
+                        Some(_) => Err(anyhow::anyhow!(i18n::text("tab_menu.stale"))),
                         None => Ok(()),
                     });
                     if let Err(error) = result {
-                        workspace.warn_file_change(format!("{error:#}"), window, cx);
+                        workspace.show_tab_error(&request, error, window, cx);
                     }
                     workspace.sync(window, cx);
                 });

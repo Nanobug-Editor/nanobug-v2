@@ -82,7 +82,9 @@ fn plugin_readme_english_fallback_missing_and_localized() -> Result<()> {
                 ensure!(view.browser_state(area).document);
                 ensure!(view.layout_overview(area, ws.metrics, window, cx).is_some());
                 ensure!(view.inspector_layer(area).is_none());
-                ensure!(view.browser_key("l").is_none());
+                press(ws, "l", window, cx)?;
+                ensure!(ws.plugin_manager_view().readme_filename().as_deref() == Some("README"));
+                ensure!(ws.plugin_manager_view().browser_state(area).document);
                 for key in ["tab", "j", "3"] {
                     press(ws, key, window, cx)?;
                 }
@@ -101,7 +103,10 @@ fn plugin_readme_english_fallback_missing_and_localized() -> Result<()> {
                 }
                 let view = ws.plugin_manager_view();
                 ensure!(view.readme_filename().as_deref() == Some("README_zh"));
-                ensure!(view.browser_key("L").is_none());
+                press(ws, "shift-l", window, cx)?;
+                let view = ws.plugin_manager_view();
+                ensure!(view.readme_filename().as_deref() == Some("README_zh"));
+                ensure!(view.browser_state(area).document);
                 let summary = view.plugin_list_layout(area).summary;
                 let y = summary.y + 1;
                 let x = (summary.x..summary.x + summary.w)
@@ -255,7 +260,10 @@ fn plugin_multilingual_readme_browser() -> Result<()> {
                 ensure!(state.height == layout.detail.h - 2 && state.count > state.height);
                 ensure!(view.inspector_layer(area).is_none());
                 ensure!(view.layout_overview(area, ws.metrics, window, cx).is_some());
-                ensure!(view.browser_key("l").is_none() && !ws.accepts_native_text());
+                press(ws, "l", window, cx)?;
+                ensure!(!ws.accepts_native_text());
+                ensure!(ws.plugin_manager_view().readme_filename().as_deref() == Some("README_zh"));
+                ensure!(ws.plugin_manager_view().browser_state(area).document);
                 let wheel = |row: usize| gpui::ScrollEvent {
                     position: ws.metrics.at(
                         (area.x + layout.detail.x + 2) as f32 + 0.5,
@@ -349,10 +357,38 @@ fn plugin_multilingual_readme_browser() -> Result<()> {
                 press(ws, "3", window, cx)?;
                 ensure!(ws.plugin_manager_view().reading_review());
                 ensure!(ws.plugin_manager_view().readme_filename().as_deref() == Some("README"));
-                ensure!(ws.plugin_manager_view().browser_key("l").is_none());
+                press(ws, "l", window, cx)?;
+                ensure!(ws.plugin_manager_view().reading_review());
+                ensure!(ws.plugin_manager_view().readme_filename().as_deref() == Some("README"));
+                let area = ws.plugin_manager_area();
+                let view = ws.plugin_manager_view();
+                let layout = view.plugin_list_layout(area);
+                ensure!(!layout.compact);
+                let x = (0..area.w)
+                    .find(|&x| view.tab_at(area, (x, layout.list.y)).is_some())
+                    .context("missing visible source title")?;
+                let title = ws.metrics.at(
+                    (area.x + x) as f32 + 0.5,
+                    (area.y + layout.list.y) as f32 + 0.5,
+                );
+                ensure!(ws.middle_close_plugin_title(title, window, cx));
+                ensure!(
+                    !ws.plugin_manager_view().reading_review() && ws.plugins.view.review.is_some(),
+                    "middle-clicking the source title must return to the pending review"
+                );
+                press(ws, "3", window, cx)?;
+                ensure!(ws.plugin_manager_view().reading_review());
                 i18n::set_locale(Locale::SimplifiedChinese);
                 ws.plugin_refresh(window, cx);
                 ensure!(ws.plugin_manager_view().readme_filename().as_deref() == Some("README_zh"));
+                let mut narrow = area;
+                narrow.w = 52;
+                let view = ws.plugin_manager_view();
+                ensure!(view.plugin_list_layout(narrow).compact);
+                ensure!(
+                    (0..narrow.w).all(|x| view.tab_at(narrow, (x, 0)).is_none()),
+                    "hidden source tabs must not intercept compact README clicks"
+                );
                 press(ws, "escape", window, cx)?;
                 ensure!(
                     !ws.plugin_manager_view().reading_review() && ws.plugins.view.review.is_some()

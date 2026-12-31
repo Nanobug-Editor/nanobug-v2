@@ -1,4 +1,8 @@
 //! Project activity selection and drag ordering shared by all project tabs.
+mod commands;
+pub(super) use commands::{default_bindings, register_commands};
+use nanobug::commands::{Call, CommandResult, Execution, Failure, Source};
+use serde_json::json;
 mod shortcuts;
 #[cfg(test)]
 mod tests;
@@ -64,6 +68,8 @@ pub(super) struct Button {
 }
 
 struct Press {
+    scope: u64,
+    order: Vec<String>,
     start: Point<Pixels>,
     action: Action,
     dragging: bool,
@@ -72,6 +78,7 @@ struct Press {
 
 #[derive(Default)]
 pub(super) struct ActivityBar {
+    plugin_keys: Vec<commands::Shortcut>,
     path: Option<PathBuf>,
     // Retain positions even when the active project lacks a particular plugin.
     order: Vec<String>,
@@ -146,23 +153,52 @@ impl ActivityBar {
         buttons.partition_point(|b| self.rank(&b.action.id()) < self.rank(SPLIT))
     }
 
-    fn place(&mut self, id: String, before: Option<&str>) {
+    fn place(&mut self, id: String, before: Option<&str>) -> CommandResult<()> {
         if before == Some(&id) {
-            return;
+            return Ok(());
         }
-        self.order.retain(|s| s != &id);
-        let index = before.map_or(self.order.len(), |next| self.rank(next));
-        self.order.insert(index, id);
+        let mut next = self.order.clone();
+        next.retain(|s| s != &id);
+        let index = before
+            .and_then(|next_id| next.iter().position(|v| v == next_id))
+            .unwrap_or(next.len());
+        next.insert(index, id);
+        self.commit_order(next)
+    }
+
+    fn commit_order(&mut self, next: Vec<String>) -> CommandResult<()> {
+        if self.order == next {
+            return Ok(());
+        }
         if let Some(path) = &self.path {
-            let values = self
-                .order
+            let values = next
                 .iter()
                 .map(String::as_str)
                 .collect::<toml_edit::Array>();
-            if let Err(error) = settings::save_ui_value(path, ORDER, values.into()) {
-                eprintln!("Could not save activity order: {error:#}");
-            }
+            settings::save_ui_value(path, ORDER, values.into())
+                .map_err(|_| Failure::failed("activity_order_write_failed"))?;
         }
+        self.order = next;
+        Ok(())
+    }
+
+    /// Keep the slots of plugins discovered after this gesture. Hidden entries
+    /// are retained by identifier, including across disable and reinstall.
+    pub(super) fn replay_order(
+        &mut self,
+        expected: &[String],
+        destination: &[String],
+    ) -> CommandResult<()> {
+        let mut next = self.order.clone();
+        let mut slots = next.iter_mut().filter(|id| expected.contains(id));
+        for (old, new) in expected.iter().zip(destination) {
+            let item = slots
+                .next()
+                .filter(|item| *item == old)
+                .ok_or_else(|| Failure::unavailable("stale_layout"))?;
+            item.clone_from(new);
+        }
+        self.commit_order(next)
     }
 }
 
@@ -248,8 +284,7 @@ impl Workspace {
         (width > 0. && area.size.height > px(0.)).then(|| button_bounds(area, px(width)))
     }
 
-    fn activity_layout(&mut self, input: ScrollInput) -> Option<Layout> {
-        let bounds = self.activity_bounds()?;
+    fn activity_buttons(&self) -> Vec<Button> {
         let mut buttons = vec![
             Button {
                 action: Action::Files,
@@ -273,6 +308,12 @@ impl Workspace {
             },
         ];
         self.append_plugin_activities(&mut buttons);
+        buttons
+    }
+
+    fn activity_layout(&mut self, input: ScrollInput) -> Option<Layout> {
+        let bounds = self.activity_bounds()?;
+        let mut buttons = self.activity_buttons();
         let split = self.activity.arrange(&mut buttons);
         let capacity = ((bounds.size.height / bounds.size.width).floor() as usize).max(1);
         let step = bounds.size.height / capacity as f32;
@@ -339,6 +380,8 @@ impl Workspace {
             && let Some(button) = layout.hit(position)
         {
             self.activity.press = Some(Press {
+                scope: self.projects.active().plugin_scope,
+                order: self.activity.order.clone(),
                 start: position,
                 action: button.action.clone(),
                 dragging: false,
@@ -379,39 +422,65 @@ impl Workspace {
         let Some(layout) = self.activity_layout(ScrollInput::Advance) else {
             return true;
         };
+        if press.scope != self.projects.active().plugin_scope || press.order != self.activity.order
+        {
+            return true;
+        }
         if press.dragging || (press.start - position).magnitude() > 4. {
             if layout.buttons.iter().any(|b| b.action == press.action)
                 && let Some((before, _)) = layout.insertion(position)
             {
-                self.activity.place(press.action.id(), before.as_deref());
+                let mut args = json!({"id":press.action.id()});
+                if let Some(before) = before {
+                    args["before"] = before.into();
+                }
+                self.run_user_command(
+                    "activity.move",
+                    args,
+                    Call::user(Source::Pointer),
+                    window,
+                    cx,
+                );
             }
         } else if layout
             .hit(position)
             .is_some_and(|b| b.enabled && b.action == press.action)
         {
-            self.activate_activity(press.action, window, cx);
+            self.click_activity(press.action, window, cx);
         }
         true
     }
 
-    fn activate_activity(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    fn activate_activity(
+        &mut self,
+        action: Action,
+        request: &nanobug::commands::Invocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Execution {
+        let call = request.call.clone();
+        let done = || Execution::success(serde_json::Value::Null);
         if self.file_history.window.is_some() {
             if matches!(action, Action::History) {
-                return;
+                return done();
             }
             self.file_history.close();
         }
-        if self.settings.is_some()
-            && (matches!(action, Action::Settings) || !self.leave_settings(window, cx))
-        {
-            return;
+        if self.settings.is_some() {
+            if matches!(action, Action::Settings) {
+                return done();
+            }
+            if !self.leave_settings(window, cx) {
+                return Execution::failure(Failure::cancelled());
+            }
         }
         // A plugin command may toggle its panel. Re-selecting the visible activity must
         // preserve the panel and its input state without invoking the command again.
         if let Action::Command(key, id, _) = &action
             && self.plugin_activity_selected(key, id)
+            && !self.plugin_activity_pending(key, id)
         {
-            return;
+            return done();
         }
         if self.docked_plugins() && !matches!(action, Action::Plugins) {
             self.finish_plugin_prompt(true, window, cx);
@@ -420,26 +489,35 @@ impl Workspace {
         }
         self.cancel_pending_pane_input();
         self.dismiss_sequence_hint(cx);
-        self.prefix = None;
         self.finish_terminal_normal(window, cx);
         match action {
-            Action::History => self.open_history_for(true, window, cx),
-            Action::Plugins => {
-                if !self.plugins.open {
-                    self.open_plugin_manager(window, cx);
-                }
-            }
-            Action::Files => {
-                self.dismiss_activity_surface();
-                self.select_pane(Focus::Manager);
-                self.sync(window, cx);
-            }
-            Action::Settings => {
-                self.open_settings(window, cx);
-            }
+            Action::History => self.execute_command(
+                "history.open",
+                json!({"source":"explorer"}),
+                call,
+                window,
+                cx,
+            ),
+            Action::Plugins if self.plugins.open => done(),
+            Action::Plugins => self.execute_command(
+                "plugins.open_manager",
+                json!({}),
+                call.with_target(Default::default()),
+                window,
+                cx,
+            ),
+            Action::Files => self.execute_command("explorer.focus", json!({}), call, window, cx),
+            Action::Settings => self.execute_command(
+                "settings.open",
+                json!({}),
+                call.with_target(Default::default()),
+                window,
+                cx,
+            ),
             Action::Command(key, id, _) => {
-                self.open_plugin_activity(key, id, window, cx);
+                let result = self.open_plugin_activity(key, id, request, window, cx);
                 self.plugin_refresh(window, cx);
+                result
             }
         }
     }

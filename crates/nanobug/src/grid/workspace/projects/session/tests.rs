@@ -12,6 +12,99 @@ fn tabs_with_store(directory: &Path) -> WorkspaceTabs {
     tabs
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_project_session_warning_cannot_close_a_replacement_or_later_draft() -> Result<()> {
+    use crate::grid::workspace::native_test;
+    use nanobug::{
+        commands::{Call, Source, Status},
+        plugins::session::Options,
+        vim::Action,
+    };
+    let fixture = tempfile::tempdir()?;
+    let first = fixture.path().join("first");
+    let second = fixture.path().join("second");
+    let blocked = fixture.path().join("blocked");
+    fs::write(&blocked, "file instead of a directory")?;
+    for root in [&first, &second] {
+        fs::create_dir(root)?;
+        fs::write(root.join("README.md"), "base")?;
+    }
+    let options = Options::take(&mut vec!["--no-plugins".into()], fixture.path())?;
+    native_test::run_async(
+        first,
+        options,
+        |_| {},
+        async move |handle, app| {
+            native_test::prepare_project_layout(handle, app).await?;
+            handle.update(app, |ws, window, cx| -> Result<()> {
+                ws.projects.use_project_session_store(blocked);
+                let (index, _) = ws.projects.add(second.canonicalize()?, None);
+                let opening = ws.projects.project(index).plugin_scope;
+                ensure!(!ws.save_closing_project_sessions(CloseTarget::Tab));
+                let answer = ws.session_close_response(CloseTarget::Tab);
+                ensure!(ws.select_tab(index, window, cx));
+                answer(ws, true, window, cx);
+                ensure!(
+                    ws.projects.active().plugin_scope == opening
+                        && ws.projects.indexed().count() == 2,
+                    "old warning closed the new project"
+                );
+                let answer = ws.session_close_response(CloseTarget::Tab);
+                ws.projects.active_mut().editor.edit(|vim, _| {
+                    vim.doc.replace(0..4, "draft", true);
+                    Action::None
+                });
+                answer(ws, true, window, cx);
+                ws.session_close_response(CloseTarget::Tab)(ws, false, window, cx);
+                ensure!(
+                    ws.projects.active().plugin_scope == opening
+                        && ws.projects.active().editor.vim().doc.text == "draft"
+                );
+                ensure!(fs::read_to_string(second.join("README.md"))? == "base");
+                let close =
+                    |ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+                        ws.execute_command(
+                            "project.close_tab",
+                            serde_json::json!({}),
+                            Call::user(Source::Keyboard),
+                            window,
+                            cx,
+                        )
+                    };
+                let first = close(ws, window, cx);
+                ensure!(first.status() == Status::Running && ws.editor_close.is_some());
+                let abandoned = ws.session_close_response(CloseTarget::Tab);
+                ws.cancel_editor_close(Source::Keyboard, window, cx);
+                ensure!(first.status() == Status::Cancelled);
+                let next = close(ws, window, cx);
+                abandoned(ws, true, window, cx);
+                ensure!(next.status() == Status::Running && ws.editor_close.is_some());
+                ensure!(ws.projects.active().editor.vim().doc.text == "draft");
+                ws.cancel_editor_close(Source::Keyboard, window, cx);
+                ensure!(next.status() == Status::Cancelled);
+                ws.execute_command(
+                    "file.save",
+                    serde_json::json!({}),
+                    Call::user(Source::Keyboard),
+                    window,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
+                ws.session_close_response(CloseTarget::Tab)(ws, true, window, cx);
+                ensure!(
+                    ws.projects.indexed().count() == 1
+                        && ws.projects.active().plugin_scope != opening
+                );
+                ensure!(fs::read_to_string(second.join("README.md"))? == "draft");
+                Ok(())
+            })?
+        },
+    )
+}
+
 #[test]
 fn quickfix_windows_are_transient_and_leave_the_source_layout_intact() -> Result<()> {
     use crate::grid::windows::editor::{Buffer, ResultList};
@@ -332,9 +425,9 @@ fn restores_explorer_navigation_and_reads_older_sessions() -> Result<()> {
     tabs.replace_start_with_project(root.clone());
     let manager = tabs.active_mut().manager.as_mut().unwrap();
     assert!(manager.reveal_path(&deleted)?);
-    manager.key("s", None);
+    manager.toggle_mark();
     assert!(manager.select_path(&selected));
-    manager.key("s", None);
+    manager.toggle_mark();
     let row = manager.tree().selected;
     manager.track_view(ScrollInput::Position(row), 1, 0.);
     assert!(tabs.session_batch(None).unwrap().write().is_empty());

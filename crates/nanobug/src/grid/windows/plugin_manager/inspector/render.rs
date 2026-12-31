@@ -14,15 +14,22 @@ impl ManagerView<'_> {
     fn list_actions(&self, layout: &ListLayout) -> Vec<ButtonSlot<BrowserAction>> {
         let area = layout.action_area();
         let available = area.w;
-        let mut zip = BrowserAction::Zip.shortcut();
-        let mut commands = BrowserAction::Commands.shortcut();
+        let mut zip = self.action_shortcut(BrowserAction::Zip);
+        let mut commands = self.action_shortcut(BrowserAction::Commands);
         let width = |s: &GridShortcut<'_>| s.columns(self.spacing);
         if width(&zip) + width(&commands) + 1 > available {
-            zip = GridShortcut::localized(i18n::text("plugin_manager.local_zip_short")).button();
+            zip = GridShortcut::assigned_label(
+                i18n::text("plugin_manager.local_zip_short"),
+                Some(zip.legend()),
+            );
         }
         if width(&zip) + width(&commands) + 1 > available {
-            commands = commands.key_only();
-            zip = zip.key_only();
+            if !commands.legend().is_empty() {
+                commands = commands.key_only();
+            }
+            if !zip.legend().is_empty() {
+                zip = zip.key_only();
+            }
         }
         GridButtonRow::new([
             (BrowserAction::Commands, commands),
@@ -118,7 +125,13 @@ impl ManagerView<'_> {
                 }
             }
         }
-        TitleTabs::numbered(slot, titles, compact, self.spacing, 3)
+        TitleTabs::assigned(
+            slot,
+            titles,
+            compact,
+            self.spacing,
+            &self.presentation.keys.details,
+        )
     }
 
     /// Markdown and list pages share the space immediately inside the tab border.

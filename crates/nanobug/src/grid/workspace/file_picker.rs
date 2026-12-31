@@ -1,6 +1,11 @@
 //! Connect the picker to workspace tabs, native input, and background filesystem work.
 
+mod commands;
 mod focused;
+mod operations;
+pub(super) use commands::{default_bindings, register_commands};
+use nanobug::commands::{Call, Completion, Execution, Failure, Invocation, Source};
+use serde_json::{Value, json};
 #[cfg(all(test, windows))]
 mod native_tests;
 
@@ -8,27 +13,19 @@ use super::{
     Workspace,
     layout::{FOOTER_ROWS, ShellWindow},
 };
-use crate::ui::components::grid_confirm::GridConfirm;
-use crate::{
-    grid::{
-        PreviewHighlighter,
-        render::{GridLayer, MessageLevel, Metrics, Panel, Rect},
-        windows::{
-            editor::EditorWindow,
-            file_picker::{
-                Browse, Delete, FilePicker, Listing, PickerLayout, Preview, Prompt, PromptKind,
-                delete_buttons, jump_path,
-            },
-        },
+use crate::grid::{
+    PreviewHighlighter,
+    render::{GridLayer, MessageLevel, Metrics, Panel, Rect},
+    windows::{
+        editor::EditorWindow,
+        file_picker::{Browse, FilePicker, Listing, PickerLayout, Preview, Prompt, PromptKind},
     },
-    ui::keys::normal_character,
 };
 use focused::FocusedFile;
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, KeyDownEvent, MouseDownEvent, Task, Window,
 };
-use nanobug::filesystem::{FileTransfers, TransferKind};
-use nanobug::shortcuts::picker as cmd;
+use nanobug::filesystem::FileTransfers;
 use nanobug::{animation::scroll::ScrollInput, i18n};
 use super::file_operations::Operation;
 use std::{
@@ -41,7 +38,10 @@ enum PickerMode {
     /// Open a project or standalone file, with the workspace's usual starting location.
     Open,
     /// Enter chooses the highlighted directory; l continues browsing without selecting it.
-    ChooseDirectory { finish: SelectionHandler },
+    ChooseDirectory {
+        request: u64,
+        finish: SelectionHandler,
+    },
     /// Enter directories and return a matching file path to the caller.
     Choose {
         /// Allowed file extensions without dots. An empty list permits every regular file.
@@ -69,6 +69,8 @@ pub(super) struct PickerSession {
     pub(super) text_panel: Entity<Panel>,
     /// Current mode's bottom shortcut row.
     pub(super) footer_panel: Entity<Panel>,
+    /// Measured with the retained footer so the caret cannot overlap rebound keys.
+    command_slot: std::ops::Range<usize>,
     /// Pending directory load, canceled when the session closes.
     scan: Option<Task<()>>,
     /// Independent query generation; cancelling a task does not retract an already queued reply.
@@ -82,7 +84,10 @@ pub(super) struct PickerSession {
     /// Preview delivery, replaced when its selected path changes.
     preview: Option<Task<()>>,
     /// Active filesystem operation whose result must be reconciled.
-    operation: Option<Task<()>>,
+    operation: bool,
+    /// One scan, preview or prompt can own a suspended command.
+    pending: Option<Completion<Value>>,
+    cancel_prompt: Option<Task<()>>,
     /// Copy or cut clipboard and transaction staging.
     transfers: FileTransfers,
     /// Two-column preview entered from the list, if any.
@@ -131,13 +136,16 @@ impl PickerSession {
             content_panel: cx.new(|_| Panel::new(metrics)),
             text_panel: cx.new(|_| Panel::new(metrics)),
             footer_panel: cx.new(|_| Panel::new(metrics)),
+            command_slot: 0..0,
             scan: None,
             scan_request: 0,
             preview_path: None,
             preview_invalidated: false,
             preview_generation: 0,
             preview: None,
-            operation: None,
+            operation: false,
+            pending: None,
+            cancel_prompt: None,
             transfers: FileTransfers::default(),
             focused: None,
         }
@@ -242,37 +250,34 @@ impl Workspace {
         observations: &[nanobug::filesystem::changes::DirectoryObservation],
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(session) = &mut self.file_picker else {
-            return false;
-        };
-        if session.panel.entity_id() != owner
-            || session.state.scan_generation != generation
-            || session.state.busy
-        {
-            self.file_changes.force = true;
-            return false;
-        }
+    ) -> nanobug::commands::CommandResult<bool> {
+        let session = self
+            .file_picker
+            .as_mut()
+            .filter(|session| {
+                session.panel.entity_id() == owner
+                    && session.state.scan_generation == generation
+                    && !session.state.busy
+            })
+            .ok_or_else(|| Failure::unavailable("stale_directory"))?;
         if !session
             .state
             .observe_directories(observations, session.extensions())
         {
-            return false;
+            return Ok(false);
         }
         self.update_picker(window, cx);
-        true
+        Ok(true)
     }
 
-    /// Open a picker in `window` through `cx`, revealing the active project or standalone file.
-    pub(super) fn open_file_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let initial = self.projects.active_project().map(|project| {
+    fn initial_picker_location(&self) -> Option<Browse> {
+        self.projects.active_project().map(|project| {
             if project.manager.is_some() {
                 Browse::reveal_directory(&project.root)
             } else {
                 Browse::Path(project.root.clone(), project.editor.vim().doc.path.clone())
             }
-        });
-        self.start_file_picker(PickerMode::Open, initial, None, window, cx);
+        })
     }
 
     /// Browse in `window` through `cx`, showing files matching `extensions`.
@@ -309,9 +314,18 @@ impl Workspace {
         )
     }
 
+    /// A stale plugin request cannot dismiss a picker opened by another caller.
+    pub(super) fn plugin_directory_request(&self) -> Option<u64> {
+        match &self.file_picker.as_ref()?.mode {
+            PickerMode::ChooseDirectory { request, .. } => Some(*request),
+            _ => None,
+        }
+    }
+
     /// Use the built-in browser for directory selection, preserving the original plugin callback.
     pub(super) fn choose_directory(
         &mut self,
+        request: u64,
         initial: Option<PathBuf>,
         finish: impl FnOnce(&mut Workspace, Option<PathBuf>, &mut Window, &mut Context<Workspace>)
         + 'static,
@@ -323,6 +337,7 @@ impl Workspace {
         }
         self.start_file_picker(
             PickerMode::ChooseDirectory {
+                request,
                 finish: Box::new(finish),
             },
             initial.map(|path| Browse::Path(path, None)),
@@ -344,6 +359,7 @@ impl Workspace {
         if self.file_picker.is_some() {
             return false;
         }
+        self.finish_text_input(window, cx);
         let ordinary_location = match mode {
             PickerMode::Open => self.file_picker_directory.as_ref(),
             PickerMode::Choose { .. } | PickerMode::ChooseDirectory { .. } => None,
@@ -363,7 +379,6 @@ impl Workspace {
             (Some(directory), None) => Some(Browse::Path(directory, None)),
             (None, initial) => initial,
         };
-        self.prefix = None;
         self.hovered_controls = None;
         self.pane_resize = None;
         self.wheel = 0.;
@@ -389,22 +404,41 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_picker_question();
+        if let Some(session) = &mut self.file_picker {
+            session.end_request(Err(Failure::cancelled()));
+        }
         let Some(PickerSession { mode, .. }) = self.file_picker.take() else {
             return;
         };
         self.wheel = 0.;
-        self.prefix = None;
         self.hovered_controls = None;
-        if let PickerMode::Choose { finish, .. } | PickerMode::ChooseDirectory { finish } = mode {
+        if let PickerMode::Choose { finish, .. } | PickerMode::ChooseDirectory { finish, .. } = mode
+        {
             finish(self, selected, window, cx);
         }
+    }
+
+    /// The ordinary directory list can remain behind a shell dialog. A chooser, text
+    /// prompt or suspended operation must keep ownership until it answers its caller.
+    pub(super) fn idle_picker_browsing(&self) -> bool {
+        self.shortcut_modal() == Some("picker")
+            && self.file_picker.as_ref().is_some_and(|session| {
+                !session.choosing_file()
+                    && !session.previewing_file()
+                    && !session.operation
+                    && session.pending.is_none()
+                    && !session.state.busy
+                    && session.state.prompt.is_none()
+                    && session.state.delete.is_none()
+            })
     }
 
     /// Whether a picker operation still needs to apply its result before the window can close.
     pub(super) fn picker_operation_pending(&self) -> bool {
         self.file_picker
             .as_ref()
-            .is_some_and(|session| session.operation.is_some())
+            .is_some_and(|session| session.operation)
     }
 
     /// Position the picker over the work area below the project tabs.
@@ -438,7 +472,7 @@ impl Workspace {
     }
 
     /// Whether opening the picker shortcuts would leave the current operation intact.
-    fn file_picker_help_available(&self) -> bool {
+    pub(super) fn file_picker_help_available(&self) -> bool {
         self.file_picker
             .as_ref()
             .is_some_and(|session| !session.state.busy && session.state.delete.is_none())
@@ -449,9 +483,9 @@ impl Workspace {
         if self.small_modal_open() || self.help.is_open() || !self.file_picker_help_available() {
             return;
         }
-        self.dismiss_leader_hint(cx);
+        self.cancel_registered_prefix(cx);
+        let owner = self.shortcut_context();
         let session = self.file_picker.as_mut().expect("active picker");
-        session.state.goto = false;
         session.state.composition.clear();
         let text_preview = session.focused_editor().is_some();
         if let Some(editor) = session.focused_editor_mut() {
@@ -464,7 +498,7 @@ impl Workspace {
             text_preview,
             session.choosing_file(),
         );
-        self.populate_shortcut_help();
+        self.populate_shortcut_help(owner);
         self.sync(window, cx);
     }
 
@@ -473,9 +507,20 @@ impl Workspace {
         let layout = self.file_picker_layout();
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         let active = !self.help.is_open() && !self.small_modal_open();
-        let Some(session) = &mut self.file_picker else {
+        let Some(session) = &self.file_picker else {
             return;
         };
+        let hints = self.command_hints();
+        let (footer, command_slot) =
+            session.footer_frame(self.layout.footer_cols, &self.spacing, &hints);
+        let responses = session
+            .state
+            .delete
+            .as_ref()
+            .map(|_| hints.file_responses(true));
+        let session = self.file_picker.as_mut().unwrap();
+        session.command_slot = command_slot;
+        session.state.responses = responses;
         let frame = if let Some(file) = &session.focused {
             session.state.advance_file_parent(layout, now);
             let content = session
@@ -502,7 +547,6 @@ impl Workspace {
             session.state.frame(layout, active, &self.spacing)
         };
         session.panel.update(cx, |panel, cx| panel.set(frame, cx));
-        let footer = session.footer_frame(self.layout.footer_cols, &self.spacing);
         session
             .footer_panel
             .update(cx, |panel, cx| panel.set(footer, cx));
@@ -516,6 +560,7 @@ impl Workspace {
     pub(super) fn file_picker_layers(&self) -> Option<Vec<GridLayer>> {
         let session = self.file_picker.as_ref()?;
         let layout = self.file_picker_layout();
+        let fractions = session.state.scroll_fractions();
         let mut layers = vec![GridLayer {
             panel: session.panel.clone(),
             bounds: layout.area.pixels(self.metrics),
@@ -524,7 +569,7 @@ impl Workspace {
         }];
         if let Some(file) = &session.focused {
             let mut bounds = layout.area.pixels(self.metrics);
-            bounds.origin.y -= gpui::px(session.state.views[0].y().fraction() * self.metrics.lh);
+            bounds.origin.y -= gpui::px(fractions[0] * self.metrics.lh);
             bounds.size.height += gpui::px(self.metrics.lh);
             let clip = Rect {
                 x: layout.area.x + layout.parent.x,
@@ -544,8 +589,7 @@ impl Workspace {
                 .enumerate()
             {
                 let mut bounds = layout.area.pixels(self.metrics);
-                bounds.origin.y -=
-                    gpui::px(session.state.views[index].y().fraction() * self.metrics.lh);
+                bounds.origin.y -= gpui::px(fractions[index] * self.metrics.lh);
                 bounds.size.height += gpui::px(self.metrics.lh);
                 let clip = Rect {
                     x: layout.area.x + rect.x,
@@ -563,7 +607,7 @@ impl Workspace {
                 layers.push(GridLayer::scrolled(
                     &session.text_panel,
                     layout.text_area(),
-                    session.state.views[2].y().fraction(),
+                    fractions[2],
                     self.metrics,
                 ));
             }
@@ -581,7 +625,6 @@ impl Workspace {
     fn browse_picker(&mut self, request: Browse, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.file_picker.as_mut().expect("active picker");
         session.state.busy = true;
-        session.state.goto = false;
         let extensions = session.extensions();
         session.scan_request = session
             .scan_request
@@ -618,6 +661,20 @@ impl Workspace {
             return false;
         };
         session.state.busy = false;
+        if session
+            .pending
+            .as_ref()
+            .is_some_and(Completion::is_cancelled)
+        {
+            session.end_request(Err(Failure::cancelled()));
+            self.sync(window, cx);
+            return false;
+        }
+        let result = listing
+            .as_ref()
+            .map(|_| Value::Null)
+            .map_err(|_| Failure::failed("picker_scan_failed"));
+        session.end_request(result);
         match listing {
             Ok(listing) => session.install_listing(listing, false, &mut self.file_picker_directory),
             Err(error) => {
@@ -749,281 +806,7 @@ impl Workspace {
         {
             return self.focused_file_key(event, window, cx);
         }
-        let key = &event.keystroke;
-        let raw = key.key.as_str();
-        let character = normal_character(key);
-        let command = character.as_deref().unwrap_or(raw);
-        let modifiers = key.modifiers;
-        let preview_height = self.file_picker_layout().preview.h;
-        let session = self.file_picker.as_mut().expect("active picker");
-        if session.state.prompt.is_some() {
-            if (modifiers.control || modifiers.platform) && !modifiers.alt && raw == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.file_picker_commit(&text, false, window, cx);
-                }
-                return true;
-            }
-            if !session.state.composition.is_empty() || modifiers.alt || modifiers.function {
-                return false;
-            }
-            if !modifiers.control
-                && !modifiers.platform
-                && !modifiers.shift
-                && matches!(raw, "enter" | "escape")
-            {
-                if !event.is_held {
-                    self.finish_picker_prompt(raw == "escape", window, cx);
-                }
-                return true;
-            }
-            let preferred = session.state.entry().map(|entry| entry.path.clone());
-            let prompt = session.state.prompt.as_mut().expect("prompt");
-            if !prompt.edit(key) {
-                return false;
-            }
-            session.state.update_prompt_matches(preferred.as_deref());
-            self.update_picker(window, cx);
-            return true;
-        }
-        if modifiers.alt || modifiers.control || modifiers.platform || modifiers.function {
-            return true;
-        }
-        if command == "escape"
-            && !event.is_held
-            && session.operation.is_none()
-            && session.state.delete.is_none()
-            && (session.state.clear_search() || session.state.clear_filter())
-        {
-            self.update_picker(window, cx);
-            return true;
-        }
-        if session.state.busy {
-            if command == cmd::CLOSE && session.operation.is_none() && !event.is_held {
-                self.dismiss_file_picker(raw, window, cx);
-            }
-            return true;
-        }
-        if session.state.delete.is_some() {
-            if matches!(command, cmd::SCROLL_DOWN | cmd::SCROLL_UP) {
-                session.state.scroll_preview(
-                    if command == cmd::SCROLL_DOWN { 5 } else { -5 },
-                    preview_height,
-                );
-                self.sync(window, cx);
-                return true;
-            }
-            if !event.is_held {
-                let confirm = match raw {
-                    "enter" => Some(true),
-                    "escape" => Some(false),
-                    _ => GridConfirm::new(delete_buttons()).key(raw),
-                };
-                if let Some(confirm) = confirm {
-                    self.confirm_picker_delete(confirm, window, cx);
-                }
-            }
-            return true;
-        }
-        if event.is_held
-            && (session.state.goto
-                || !matches!(
-                    command,
-                    cmd::DOWN
-                        | cmd::UP
-                        | cmd::ARROW_UP
-                        | cmd::ARROW_DOWN
-                        | cmd::SCROLL_DOWN
-                        | cmd::SCROLL_UP
-                        | cmd::NEXT
-                        | cmd::PREVIOUS
-                ))
-        {
-            return true;
-        }
-        if command == cmd::CLOSE {
-            self.dismiss_file_picker(raw, window, cx);
-            return true;
-        }
-        if session.state.goto {
-            session.state.goto = false;
-            match command {
-                cmd::GOTO => session.state.selected = 0,
-                cmd::HOME_KEY | cmd::DOWNLOADS_KEY => {
-                    let path = if command == cmd::HOME_KEY {
-                        dirs::home_dir()
-                    } else {
-                        dirs::download_dir()
-                    };
-                    if let Some(path) = path {
-                        self.browse_picker(Browse::Path(path, None), window, cx);
-                        return true;
-                    }
-                    self.show_picker_message(
-                        MessageLevel::Warning,
-                        i18n::text("picker.no_directory").into(),
-                        window,
-                        cx,
-                    );
-                }
-                cmd::PATH_KEY => self.start_picker_prompt(PromptKind::Jump, String::new(), 0),
-                _ => {}
-            }
-            self.update_picker(window, cx);
-            return true;
-        }
-        let session = self.file_picker.as_mut().expect("active picker");
-        match command {
-            cmd::DOWN | cmd::ARROW_DOWN => {
-                session.state.selected =
-                    (session.state.selected + 1).min(session.state.visible.len().saturating_sub(1))
-            }
-            cmd::UP | cmd::ARROW_UP => {
-                session.state.selected = session.state.selected.saturating_sub(1)
-            }
-            cmd::LAST | cmd::END => {
-                session.state.selected = session.state.visible.len().saturating_sub(1)
-            }
-            cmd::HOME => session.state.selected = 0,
-            cmd::SCROLL_DOWN => session.state.scroll_preview(5, preview_height),
-            cmd::SCROLL_UP => session.state.scroll_preview(-5, preview_height),
-            cmd::GOTO => session.state.goto = true,
-            cmd::PARENT | cmd::LEFT => {
-                if let Some(directory) = session.state.directory() {
-                    if let Some(parent) = directory.parent() {
-                        let request =
-                            Browse::Path(parent.to_path_buf(), Some(directory.to_path_buf()));
-                        self.browse_picker(request, window, cx);
-                        return true;
-                    }
-                    #[cfg(windows)]
-                    {
-                        let request = Browse::Drives(Some(directory.to_path_buf()));
-                        self.browse_picker(request, window, cx);
-                        return true;
-                    }
-                }
-            }
-            cmd::OPEN | cmd::RIGHT => {
-                if let Some(entry) = session.state.entry() {
-                    let path = entry.path.clone();
-                    if entry.directory {
-                        self.browse_picker(Browse::Path(path, None), window, cx);
-                    } else {
-                        self.enter_file_preview(path, window, cx);
-                    }
-                    return true;
-                }
-            }
-            cmd::ACCEPT => {
-                self.activate_picker_selection(window, cx);
-                return true;
-            }
-            cmd::EXTERNAL => {
-                if let Some(entry) = session.state.entry().filter(|entry| !entry.directory)
-                    && !matches!(session.state.preview, Preview::Text(_))
-                {
-                    let operation = Operation::External(entry.path.clone());
-                    self.run_picker_operation(operation, window, cx);
-                    return true;
-                }
-            }
-            cmd::FILTER => {
-                let filter = session.state.filter.clone();
-                let end = filter.len();
-                self.start_picker_prompt(PromptKind::Filter, filter, end);
-            }
-            cmd::SEARCH => {
-                let search = session.state.search.clone();
-                let end = search.len();
-                self.start_picker_prompt(PromptKind::Search, search, end);
-            }
-            cmd::NEXT | cmd::PREVIOUS => session.state.repeat_search(command == cmd::PREVIOUS),
-            cmd::CREATE if session.state.directory().is_some() => {
-                self.start_picker_prompt(PromptKind::Create, String::new(), 0)
-            }
-            cmd::RENAME if session.state.directory().is_some() => {
-                if let Some(entry) = session.state.entry()
-                    && let Some(name) = entry.path.file_name().and_then(|name| name.to_str())
-                {
-                    let end = if entry.directory {
-                        name.len()
-                    } else {
-                        entry
-                            .path
-                            .file_stem()
-                            .and_then(|stem| stem.to_str())
-                            .map_or(name.len(), str::len)
-                    };
-                    let kind = PromptKind::Rename(entry.path.clone());
-                    let name = name.to_owned();
-                    self.start_picker_prompt(kind, name, end);
-                }
-            }
-            cmd::MARK if session.state.directory().is_some() => {
-                if let Some(path) = session.state.entry().map(|entry| entry.path.clone())
-                    && !session.state.marked.remove(&path)
-                {
-                    session.state.marked.insert(path);
-                }
-                let message =
-                    i18n::format("manager.marked", &[("count", &session.state.marked.len())]);
-                self.show_picker_message(MessageLevel::Info, message, window, cx);
-            }
-            cmd::YANK | cmd::COPY | cmd::CUT => {
-                let cut = command == cmd::CUT;
-                let kind = if cut {
-                    TransferKind::Cut
-                } else {
-                    TransferKind::Copy
-                };
-                let (level, message) = match session.transfers.capture(&session.state.marked, kind)
-                {
-                    Ok(count) => (
-                        MessageLevel::Info,
-                        i18n::format(
-                            if cut { "manager.cut" } else { "manager.copied" },
-                            &[("count", &count)],
-                        ),
-                    ),
-                    Err(error) => (MessageLevel::Warning, error.to_string()),
-                };
-                self.show_picker_message(level, message, window, cx);
-            }
-            cmd::PASTE | cmd::PUT if session.state.directory().is_some() => {
-                self.run_picker_operation(Operation::Paste, window, cx);
-                return true;
-            }
-            cmd::DELETE | cmd::FORCE_DELETE if session.state.directory().is_some() => {
-                let mut paths: Vec<_> = session
-                    .state
-                    .marked
-                    .iter()
-                    .filter(|path| {
-                        !path
-                            .ancestors()
-                            .skip(1)
-                            .any(|parent| session.state.marked.contains(parent))
-                    })
-                    .cloned()
-                    .collect();
-                if paths.is_empty()
-                    && let Some(entry) = session.state.entry()
-                {
-                    paths.push(entry.path.clone());
-                }
-                if !paths.is_empty() {
-                    paths.sort();
-                    session.state.reset_preview_scroll();
-                    session.state.delete = Some(Delete {
-                        paths,
-                        permanent: command == cmd::FORCE_DELETE,
-                    });
-                }
-            }
-            _ => return true,
-        }
-        self.update_picker(window, cx);
-        true
+        !self.accepts_native_text()
     }
 
     /// Start editing `kind` with its initial `value` selected through byte `end`.
@@ -1064,64 +847,10 @@ impl Workspace {
         let Some(prompt) = &mut state.prompt else {
             return;
         };
-        prompt.insert(text);
-        state.composition.clear();
-        state.update_prompt_matches(preferred.as_deref());
-        self.update_picker(window, cx);
-    }
-
-    /// Apply or `cancel` the prompt, dispatching filesystem work only for committed edits.
-    pub(super) fn finish_picker_prompt(
-        &mut self,
-        cancel: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let state = &mut self.file_picker.as_mut().expect("active picker").state;
-        if cancel && state.clear_filter() {
-            self.update_picker(window, cx);
-            return;
+        if prompt.insert(text) {
+            state.update_prompt_matches(preferred.as_deref());
         }
-        let preferred = state.entry().map(|entry| entry.path.clone());
-        let prompt = state.prompt.take().expect("active prompt");
         state.composition.clear();
-        if cancel {
-            state.refilter(preferred.as_deref());
-        } else {
-            match prompt.kind {
-                PromptKind::Filter => {
-                    state.filter = prompt.value;
-                    state.refilter(preferred.as_deref());
-                }
-                PromptKind::Search => {
-                    if !state.apply_search(prompt.value) && !state.search.is_empty() {
-                        let message =
-                            i18n::format("editor.search_not_found", &[("query", &state.search)]);
-                        self.show_picker_message(MessageLevel::Warning, message, window, cx);
-                    }
-                }
-                PromptKind::Jump => match jump_path(&prompt.value, state.directory()) {
-                    Ok(path) => {
-                        self.browse_picker(Browse::Path(path, None), window, cx);
-                        return;
-                    }
-                    Err(error) => self.show_picker_message(
-                        MessageLevel::Warning,
-                        error.to_string(),
-                        window,
-                        cx,
-                    ),
-                },
-                PromptKind::Create => {
-                    self.run_picker_operation(Operation::Create(prompt.value), window, cx);
-                    return;
-                }
-                PromptKind::Rename(path) => {
-                    self.run_picker_operation(Operation::Rename(path, prompt.value), window, cx);
-                    return;
-                }
-            }
-        }
         self.update_picker(window, cx);
     }
 
@@ -1188,7 +917,7 @@ impl Workspace {
                 if path.is_dir() {
                     // Keep the picker open when the directory cannot be read as a project.
                     fs::read_dir(&path)?;
-                    self.open_project_path(path, None, window, cx);
+                    self.open_project_path(path, window, cx);
                     Ok(())
                 } else {
                     self.open_standalone_file(path, window, cx)
@@ -1210,30 +939,16 @@ impl Workspace {
         self.sync(window, cx);
     }
 
-    /// Confirm or cancel the selected deletion through the same keyboard and pointer action.
-    pub(super) fn confirm_picker_delete(
-        &mut self,
-        confirm: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let state = &mut self.file_picker.as_mut().expect("active picker").state;
-        let delete = state.delete.take();
-        state.reset_preview_scroll();
-        if let Some(delete) = delete.filter(|_| confirm) {
-            self.run_picker_operation(Operation::Delete(delete), window, cx);
-        } else {
-            self.sync(window, cx);
-        }
-    }
-
     /// Apply a background `operation`, then reconcile open buffers and refresh the listing.
     fn run_picker_operation(
         &mut self,
         operation: Operation,
+        req: &Invocation,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Execution {
+        let (job, reply) = req.pending();
+        let cancellation = req.call.cancellation().clone();
         let dirty = self.projects.dirty_paths().collect::<Vec<_>>();
         let roots = self.file_operation_roots();
         let session = self.file_picker.as_mut().expect("active picker");
@@ -1260,9 +975,20 @@ impl Workspace {
         let mut transfers = std::mem::take(&mut session.transfers);
         transfers.set_history(history);
         session.state.busy = true;
+        session.operation = true;
+        let owner = session.panel.entity_id();
         let worker = cx.background_executor().spawn(async move {
+            if cancellation.is_cancelled() {
+                return (None, transfers, None);
+            }
             let refresh = !matches!(operation, Operation::External(_));
-            let outcome = operation.run(directory.as_deref(), &mut transfers, &dirty, &roots);
+            let outcome = operation.run(
+                directory.as_deref(),
+                &mut transfers,
+                &dirty,
+                &roots,
+                &cancellation,
+            );
             let listing = if refresh {
                 directory.as_deref().and_then(|directory| {
                     let target = directory.ancestors().find(|path| path.is_dir())?;
@@ -1274,19 +1000,31 @@ impl Workspace {
             } else {
                 None
             };
-            (outcome, transfers, listing)
+            (Some(outcome), transfers, listing)
         });
-        session.operation = Some(cx.spawn_in(window, async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let (outcome, transfers, listing) = worker.await;
             let _ = cx.update(|window, cx| {
                 let _ = view.update(cx, |workspace, cx| {
-                    workspace.reconcile_file_operations(&outcome.changes);
-                    let Some(session) = &mut workspace.file_picker else {
+                    if let Some(outcome) = &outcome {
+                        workspace.reconcile_file_operations(&outcome.changes);
+                    }
+                    let Some(session) = workspace
+                        .file_picker
+                        .as_mut()
+                        .filter(|s| s.panel.entity_id() == owner)
+                    else {
+                        reply.finish(Err(Failure::unavailable("inactive_target")));
                         return;
                     };
-                    session.operation = None;
+                    session.operation = false;
                     session.transfers = transfers;
                     session.state.busy = false;
+                    let Some(outcome) = outcome else {
+                        reply.finish(Err(Failure::cancelled()));
+                        workspace.sync(window, cx);
+                        return;
+                    };
                     let mut message = outcome.status;
                     let mut level = outcome.level;
                     if let Some(listing) = listing {
@@ -1320,9 +1058,15 @@ impl Workspace {
                     });
                     workspace.show_picker_message(level, message, window, cx);
                     workspace.update_picker(window, cx);
+                    reply.finish(if level == MessageLevel::Error {
+                        Err(Failure::failed("file_mutation_failed"))
+                    } else {
+                        Ok(Value::Null)
+                    });
                 });
             });
-        }));
+        })
+        .detach();
         self.show_picker_message(
             MessageLevel::Info,
             i18n::text("picker.working").into(),
@@ -1330,6 +1074,7 @@ impl Workspace {
             cx,
         );
         self.sync(window, cx);
+        job
     }
 
     /// Select or activate a visible row or delete button from a pointer `event`.
@@ -1359,9 +1104,10 @@ impl Workspace {
         let (x, y) = (x - layout.area.x, y - layout.area.y);
         if session.state.delete.is_some() {
             if event.click_count == 1
-                && let Some(confirm) = layout.delete_hit(x, y, &self.spacing)
+                && let Some(confirm) =
+                    layout.delete_hit(x, y, &self.spacing, session.state.responses.as_ref())
             {
-                self.confirm_picker_delete(confirm, window, cx);
+                self.picker_response(confirm, Source::Pointer, window, cx);
             }
             return;
         }
@@ -1376,36 +1122,24 @@ impl Workspace {
             self.sync(window, cx);
             return;
         }
-        session.state.goto = false;
         if layout.current.contains(x, y) {
             let local_y = (f32::from(event.position.y - self.metrics.origin.y) / self.metrics.lh)
                 - (layout.area.y + layout.current.y) as f32;
-            let Some(row) = session.state.views[1]
-                .rows(session.state.visible.len(), layout.current.h)
-                .hit(local_y)
-            else {
+            let Some(row) = session.state.current_rows(layout.current.h).hit(local_y) else {
                 return;
             };
-            if row < session.state.visible.len() {
-                let activate = row == session.state.selected && event.click_count > 1;
-                session.state.selected = row;
-                if activate {
-                    self.activate_picker_selection(window, cx);
-                    return;
-                }
-            }
+            let activate = session.state.selected_row() == Some(row) && event.click_count > 1;
+            let (id, args) = if activate {
+                ("picker.accept", json!({}))
+            } else {
+                ("picker.select", json!({"row":row}))
+            };
+            self.run_user_command(id, args, Call::user(Source::Pointer), window, cx);
+            return;
         } else if layout.parent.contains(x, y) {
             let local_y = (f32::from(event.position.y - self.metrics.origin.y) / self.metrics.lh)
                 - (layout.area.y + layout.parent.y) as f32;
-            let count = session
-                .state
-                .listing
-                .as_ref()
-                .map_or(0, |listing| listing.parent.len());
-            let Some(row) = session.state.views[0]
-                .rows(count, layout.parent.h)
-                .hit(local_y)
-            else {
+            let Some(row) = session.state.parent_rows(layout.parent.h).hit(local_y) else {
                 return;
             };
             if let Some(entry) = session
@@ -1415,8 +1149,13 @@ impl Workspace {
                 .and_then(|listing| listing.parent.get(row))
                 && entry.directory
             {
-                let request = Browse::Path(entry.path.clone(), None);
-                self.browse_picker(request, window, cx);
+                self.run_user_command(
+                    "picker.select",
+                    json!({"parent":true,"row":row}),
+                    Call::user(Source::Pointer),
+                    window,
+                    cx,
+                );
                 return;
             }
         }
@@ -1459,14 +1198,19 @@ impl Workspace {
         if state.busy || state.prompt.is_some() {
             return;
         }
-        if layout.preview.contains(x, y) {
-            state.scroll_preview(rows, layout.preview.h);
+        let to = if layout.preview.contains(x, y) {
+            "preview"
         } else if state.delete.is_none() && layout.current.contains(x, y) {
-            state.selected = state
-                .selected
-                .saturating_add_signed(rows)
-                .min(state.visible.len().saturating_sub(1));
-        }
-        self.update_picker(window, cx);
+            "list"
+        } else {
+            return;
+        };
+        self.run_user_command(
+            "picker.scroll",
+            json!({"to":to,"rows":rows}),
+            Call::user(Source::Pointer),
+            window,
+            cx,
+        );
     }
 }

@@ -1,9 +1,10 @@
 //! Native command line and typed requests for file, window or shell operations.
 
+use super::editor_command::PromptAction;
 use super::{Mode, Register, ScreenMotionResolver, Vim};
 use nanobug_i18n as i18n;
 use nanobug_plugin_sdk::files::display_path;
-use nanobug_shortcuts::vim::{insert, prompt};
+use nanobug_shortcuts::vim::insert;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -707,7 +708,8 @@ impl ExCommand {
     fn takes_bang(self) -> bool {
         matches!(
             self,
-            Self::Write
+            Self::Edit
+                | Self::Write
                 | Self::SaveAs
                 | Self::Update
                 | Self::WriteQuit
@@ -725,6 +727,10 @@ impl ExCommand {
 impl Vim {
     /// Run an Ex `line` programmatically using the same dispatch as the command prompt.
     pub fn execute_ex_line(&mut self, line: &str, register: &mut Register) -> Action {
+        if self.is_plain() {
+            self.ex_failed = true;
+            return Action::None;
+        }
         let line = line.trim_start().trim_start_matches(':').trim_start();
         if super::ex_echo_highlight::argument(line).is_none() {
             self.clear_ex_message();
@@ -759,21 +765,147 @@ impl Vim {
         super::script::statements(line)
     }
 
+    /// Keep guarded operands out of the full line, including pipelines where
+    /// dispatch may wait for the host before reaching the protected operation.
+    pub fn protected_ex_input(&self, line: &str, register: &Register) -> bool {
+        // Bound inspection independently of the script interpreter. A recursive
+        // or excessively large expansion cannot safely be recorded.
+        self.protected_ex_start(line, register).is_some()
+    }
+
+    pub(super) fn protected_ex_start(&self, line: &str, register: &Register) -> Option<usize> {
+        self.inspect_ex_input(line, register, &mut 16)
+    }
+
+    fn inspect_ex_input(
+        &self,
+        line: &str,
+        register: &Register,
+        remaining: &mut u8,
+    ) -> Option<usize> {
+        let offset = |tail: &str| tail.as_ptr() as usize - line.as_ptr() as usize;
+        let mut protected_statement = |mut statement: &str| {
+            loop {
+                let (_, _, body) = super::ex_window_modifiers::command_modifiers(statement.trim());
+                if let Some(command) = super::ex_windows::preview_continuation(body) {
+                    return Some(offset(command));
+                }
+                let (name, tail) = body.split_once(char::is_whitespace)?;
+                let tail = tail.trim_start();
+                let name =
+                    name.trim_start_matches(|c: char| c.is_ascii_digit() || ",%.$".contains(c));
+                match ExCommand::parse(name) {
+                    Some((ExCommand::Terminal, _)) => return Some(offset(tail)),
+                    Some((ExCommand::RunBatch(_), _)) => statement = tail,
+                    _ if name.len() >= 3 && "noautocmd".starts_with(name) => statement = tail,
+                    _ if matches!(name, "execute" | "exe") => {
+                        if *remaining == 0 {
+                            return Some(offset(tail));
+                        }
+                        *remaining -= 1;
+                        return super::expression::protected_literal(tail, |text| {
+                            self.script_lines(text, 1).iter().any(|line| {
+                                !line.literal
+                                    && self
+                                        .inspect_ex_input(&line.text, register, remaining)
+                                        .is_some()
+                            })
+                        })
+                        .then(|| offset(tail));
+                    }
+                    _ if name
+                        .starts_with(|c: char| c.is_ascii_uppercase() || "'+-;".contains(c)) =>
+                    {
+                        if *remaining == 0 || body.len() > 64 * 1024 {
+                            return Some(offset(tail));
+                        }
+                        let Some(Ok(Action::UserEx { text, .. })) =
+                            self.user_ex_invocation(body, register)
+                        else {
+                            return None;
+                        };
+                        *remaining -= 1;
+                        return self
+                            .inspect_ex_input(&text, register, remaining)
+                            .map(|_| offset(tail));
+                    }
+                    _ => return None,
+                }
+            }
+        };
+        if line.contains('|') {
+            Self::ex_statements(line).find_map(protected_statement)
+        } else {
+            protected_statement(line)
+        }
+    }
+
     /// Preserve command tails that interpret their own command separators in a script.
     pub fn source_statements<'a>(&self, line: &'a str) -> Vec<&'a str> {
+        let mut statements = Vec::new();
+        for statement in Self::ex_statements(line) {
+            if self.owns_ex_tail(statement) {
+                let offset = statement.as_ptr() as usize - line.as_ptr() as usize;
+                statements.push(&line[offset..]);
+                break;
+            }
+            statements.push(statement);
+        }
+        statements
+    }
+
+    fn needs_host_pipeline(&self, line: &str) -> bool {
+        let statements = self.source_statements(line);
+        if statements.len() < 2 {
+            return false;
+        }
+        for statement in statements {
+            let (_, _, body) = super::ex_window_modifiers::command_modifiers(statement);
+            let name = body.split([' ', '\t', '|']).next().unwrap_or_default();
+            match ExCommand::parse(name) {
+                Some((
+                    ExCommand::Batch
+                    | ExCommand::BatchBang
+                    | ExCommand::RunBatch(_)
+                    | ExCommand::Substitute
+                    | ExCommand::Terminal
+                    | ExCommand::Set,
+                    _,
+                )) => return false,
+                Some((ExCommand::Script, _)) => {}
+                Some(_) => return true,
+                None if matches!(
+                    name.trim_end_matches('!'),
+                    "sleep" | "sl" | "runtime" | "ru"
+                ) =>
+                {
+                    return true;
+                }
+                None => {}
+            }
+            // A script prefix runs in the model unless a following action needs
+            // the host. Never search an unknown command's arguments for actions.
+            if !Self::is_script_statement(body) {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn owns_ex_tail(&self, line: &str) -> bool {
         let (_, _, body) = super::ex_window_modifiers::command_modifiers(line);
         if self
             .ex_range(body)
             .is_some_and(|(_, body)| body.starts_with('!'))
         {
-            return vec![line];
+            return true;
         }
         let command = body.trim_start_matches(|ch: char| !ch.is_ascii_alphabetic());
         let name = command
             .split(|ch: char| !(ch.is_ascii_alphabetic() || ch == '!'))
             .next()
             .unwrap_or("");
-        if matches!(
+        matches!(
             name.trim_end_matches('!'),
             "fu" | "func" | "function" | "g" | "global" | "v" | "vglobal" | "norm" | "normal"
         ) || matches!(ExCommand::parse(name), Some((ExCommand::RunBatch(_), _)))
@@ -782,11 +914,6 @@ impl Vim {
                 && ["append", "change", "insert"]
                     .iter()
                     .any(|verb| verb.starts_with(name.trim_end_matches('!')))
-        {
-            vec![line]
-        } else {
-            Self::ex_statements(line).collect()
-        }
     }
 
     /// Open the `prompt`, retaining the Visual range for Ex commands and the search `count`.
@@ -804,6 +931,8 @@ impl Vim {
         self.command_pos = 0;
         self.command_prompt.reset();
         self.command_prompt.overstrike = false;
+        self.command_prompt.search_opening =
+            (self.mode == Mode::Search).then(super::command_prompt::Opening::new);
         self.command_prompt.search_origin = (self.mode == Mode::Search).then_some(self.doc.cursor);
         self.command_prompt.search_preview = None;
         self.search_count = count;
@@ -845,45 +974,55 @@ impl Vim {
             self.register_input_key(key, register);
             return Action::None;
         }
-        if key == prompt::HISTORY && self.expression_prompt.is_none() {
+        if let Some(action) = PromptAction::parse(key, self.mode) {
+            return self.apply_prompt_action(action, register, resolve_screen);
+        }
+        self.command_prompt.reset();
+        if matches!(key, insert::LITERAL | "Ctrl+Shift+v") {
+            self.begin_literal_input(key);
+        } else if key.graphemes(true).count() == 1 {
+            self.command_insert(key);
+        }
+        Action::None
+    }
+
+    pub(super) fn apply_prompt_action(
+        &mut self,
+        action: PromptAction,
+        register: &mut Register,
+        resolve_screen: &mut ScreenMotionResolver<'_>,
+    ) -> Action {
+        use PromptAction::*;
+        if action == History && self.expression_prompt.is_none() {
             return Action::CommandWindow(self.prompt);
         }
-        match key {
-            prompt::NEXT | prompt::PREVIOUS if self.mode == Mode::Search => {
-                self.preview_search(if key == prompt::NEXT { 1 } else { -1 });
+        match action {
+            SearchNext | SearchPrevious if self.mode == Mode::Search => {
+                self.preview_search(if action == SearchNext { 1 } else { -1 });
                 return Action::None;
             }
-            prompt::EXTEND if self.mode == Mode::Search => {
+            SearchExtend if self.mode == Mode::Search => {
                 self.extend_prompt_search();
                 return Action::None;
             }
-            prompt::COMPLETE | prompt::COMPLETE_TAB | prompt::COMPLETE_BACK
-                if self.cycle_command_completion(key == prompt::COMPLETE_BACK, true, register) =>
+            Complete | CompleteBack
+                if self.cycle_command_completion(action == CompleteBack, true, register) =>
             {
                 return Action::None;
             }
-            prompt::FINISH if self.cancel_command_completion() => return Action::None,
-            prompt::ALL | prompt::LIST | prompt::COMMON
-                if self.mode == Mode::Command && self.prompt == ':' =>
-            {
-                self.complete_command_group(key, register);
+            Finish if self.cancel_command_completion() => return Action::None,
+            All | List | Common if self.mode == Mode::Command && self.prompt == ':' => {
+                self.complete_command_group(action.name(), register);
                 return Action::None;
             }
-            prompt::NEWER | prompt::OLDER
-                if self.cycle_command_completion(key == prompt::OLDER, false, register) =>
-            {
+            Newer | Older if self.cycle_command_completion(action == Older, false, register) => {
                 return Action::None;
             }
-            prompt::UP
-            | prompt::DOWN
-            | prompt::NEWER
-            | prompt::OLDER
-            | prompt::PAGE_UP
-            | prompt::PAGE_DOWN => {
+            Previous | Next | Newer | Older | PageUp | PageDown => {
                 self.recall_command(
                     register,
-                    matches!(key, prompt::UP | prompt::OLDER | prompt::PAGE_UP),
-                    matches!(key, prompt::UP | prompt::DOWN),
+                    matches!(action, Previous | Older | PageUp),
+                    matches!(action, Previous | Next),
                 );
                 self.preview_search(0);
                 return Action::None;
@@ -900,19 +1039,27 @@ impl Vim {
                 .graphemes(true)
                 .next()
                 .map_or(0, str::len);
-        match key {
-            prompt::ENTER | prompt::NEWLINE | prompt::RETURN => {
+        match action {
+            Submit => {
+                let protected = self.protected_ex_draft(register);
+                if protected && self.replay.playing_register() {
+                    return self.reject_macro_step(register);
+                }
                 let mode = self.mode;
                 let preview = self.end_prompt_search();
                 self.mode = Mode::Normal;
                 self.command_pos = 0;
                 let command = std::mem::take(&mut self.command);
                 let remember = if self.prompt == ':' {
+                    register.finish_ex_recording(protected);
                     !self.repeats_previous_ex(&command, register)
                 } else {
                     !super::ex_window_modifiers::ex_keeps_patterns()
                 };
-                if remember {
+                if protected {
+                    self.replay.sequence.clear();
+                    register.command_history.block_ex_repeat();
+                } else if remember {
                     register.command_history.remember(self.prompt, &command);
                 }
                 let selection = self.command_selection.take();
@@ -964,23 +1111,23 @@ impl Vim {
                     return action;
                 }
             }
-            "Left" => self.command_pos = left,
-            "Right" => self.command_pos = right,
-            "Ctrl+Left" | "Shift+Left" => {
+            Left => self.command_pos = left,
+            Right => self.command_pos = right,
+            WordLeft => {
                 let head = self.command[..pos].trim_end();
                 self.command_pos = head
                     .rfind(char::is_whitespace)
                     .map_or(0, |at| at + head[at..].chars().next().unwrap().len_utf8());
             }
-            "Ctrl+Right" | "Shift+Right" => {
+            WordRight => {
                 let rest = &self.command[pos..];
                 let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
                 self.command_pos = self.command.len() - rest[end..].trim_start().len();
             }
-            "Insert" => self.command_prompt.overstrike = !self.command_prompt.overstrike,
-            prompt::HOME | prompt::START => self.command_pos = 0,
-            prompt::END | prompt::FINISH => self.command_pos = self.command.len(),
-            prompt::BACKSPACE | insert::ERASE => {
+            ToggleReplace => self.command_prompt.overstrike = !self.command_prompt.overstrike,
+            Start => self.command_pos = 0,
+            End | Finish => self.command_pos = self.command.len(),
+            Backspace => {
                 self.command.replace_range(left..pos, "");
                 self.command_pos = left;
                 if pos == 0 && self.command.is_empty() {
@@ -996,21 +1143,21 @@ impl Vim {
                     self.preview_search(0);
                 }
             }
-            prompt::DELETE if pos == right => {
+            Delete if pos == right => {
                 self.command.replace_range(left..pos, "");
                 self.command_pos = left;
                 self.preview_search(0);
             }
-            prompt::DELETE => {
+            Delete => {
                 self.command.replace_range(pos..right, "");
                 self.preview_search(0);
             }
-            prompt::DELETE_START => {
+            DeleteStart => {
                 self.command.drain(..pos);
                 self.command_pos = 0;
                 self.preview_search(0);
             }
-            prompt::DELETE_WORD => {
+            DeleteWord => {
                 let head = self.command[..pos].trim_end();
                 let start = head
                     .rfind(char::is_whitespace)
@@ -1019,17 +1166,10 @@ impl Vim {
                 self.command_pos = start;
                 self.preview_search(0);
             }
-            insert::REGISTER => {
-                self.pending = Some(super::Pending::RegisterInput { modifier: None })
+            Register => self.pending = Some(super::Pending::RegisterInput { modifier: None }),
+            Digraph | Literal => {
+                self.begin_literal_input(action.name());
             }
-            insert::DIGRAPH
-            | insert::LITERAL
-            | insert::QUOTE
-            | "Ctrl+Shift+v"
-            | insert::SHIFT_QUOTE => {
-                self.begin_literal_input(key);
-            }
-            _ if key.graphemes(true).count() == 1 => self.command_insert(key),
             _ => {}
         }
         Action::None
@@ -1046,7 +1186,7 @@ impl Vim {
         resolve_screen: &mut ScreenMotionResolver<'_>,
     ) -> Action {
         register.input_maps.clear_ex_diagnostic();
-        register.input_maps.trace_ex_line(text);
+        self.trace_ex_line(text, register);
         let previous = self.message.clone();
         let sequence = register.input_maps.ex_output_sequence();
         let action =
@@ -1080,6 +1220,16 @@ impl Vim {
         register: &mut Register,
         resolve_screen: &mut ScreenMotionResolver<'_>,
     ) -> Action {
+        // These commands leave the model to do work in the host. Hand the
+        // *whole* pipeline to the existing script runner so that it can wait
+        // for each result, including interactive confirmation.
+        if text.contains('|')
+            && selection.is_none()
+            && !super::script::defining_function(register)
+            && self.needs_host_pipeline(text)
+        {
+            return Action::ExPipeline(text.into());
+        }
         if self.configure_options(text, register) || self.configure_input(text, register) {
             return Action::None;
         }
@@ -1339,6 +1489,14 @@ impl Vim {
             }
             Some((Theme | Font | FontSize | Zoom, _)) => {
                 Action::Appearance(name.into(), args.into())
+            }
+            Some((Edit, force)) if force || args.is_empty() || args.starts_with('+') => {
+                Action::Files(super::FileCommand {
+                    operation: super::FileOperation::Edit,
+                    count: None,
+                    force,
+                    arguments: args.into(),
+                })
             }
             Some((Edit, _)) if args == "#" => Action::AlternateBuffer(None),
             Some((Edit, _))

@@ -183,6 +183,27 @@ fn native_image_input_routes_keys_wheel_drag_and_ime() -> Result<()> {
                             .queued().last().is_some_and(|event|matches!(event,nanobug_plugin_sdk::preview::Event::Key(key) if key=="w"))
                     );
 
+                    // The guest receives only unclaimed raw events. A user binding or
+                    // explicit mask must win before the file-surface event channel.
+                    let events = |ws:&Workspace| ws.projects.active().editor
+                        .file_surface().unwrap().queued().len();
+                    let initial=events(workspace);
+                    workspace.execute_command("keymap.edit",serde_json::json!({
+                        "scope":"session","bindings":[
+                            {"keys":"w","when":"host.file_view","unbind":true},
+                            {"keys":":","when":"host.file_view","unbind":true},
+                            {"keys":"F8","when":"host.file_view","command":"vim.open_ex"}
+                        ]
+                    }),nanobug::commands::Call::user(nanobug::commands::Source::Menu),window,cx)
+                        .into_ready().unwrap()?;
+                    press(workspace,"w",window,cx)?;
+                    press(workspace,":",window,cx)?;
+                    ensure!(events(workspace)==initial,"a masked event reached the guest");
+                    ensure!(!workspace.accepts_text_input(window,cx));
+                    press(workspace,"f8",window,cx)?;
+                    ensure!(workspace.accepts_text_input(window,cx));
+                    press(workspace,"escape",window,cx)?;
+                    ensure!(events(workspace)==initial && !workspace.accepts_text_input(window,cx));
                     let image_pane = workspace.projects.active().active_editor_id();
                     let image_number = workspace.projects.active().editor.vim().doc.buffer_number();
                     press(workspace, "ctrl-w", window, cx)?;

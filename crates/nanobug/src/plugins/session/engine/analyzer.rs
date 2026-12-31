@@ -637,6 +637,7 @@ impl Engine {
                         }),
                     };
                     output.map(|output| CallResult {
+                        panel: None,
                         generation: binding.generation,
                         version: Some(version(&call.document)),
                         output,

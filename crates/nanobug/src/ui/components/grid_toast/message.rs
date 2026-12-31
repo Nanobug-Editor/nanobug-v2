@@ -17,6 +17,12 @@ pub(crate) struct GridToast {
 }
 
 impl GridToast {
+    /// Inspect the complete displayed message before wrapping or clipping in native tests.
+    #[cfg(all(test, windows))]
+    pub(crate) fn message(&self) -> &str {
+        &self.text
+    }
+
     /// Compare incoming `text` and `level` with the visible message after display normalization.
     /// Owners use this to coalesce repeated feedback without replacing its dismissal task.
     pub(crate) fn matches_message(&self, level: MessageLevel, text: &str) -> bool {

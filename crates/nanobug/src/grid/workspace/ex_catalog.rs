@@ -1,9 +1,9 @@
 //! Index local help files and display diagnostics from the native workspace.
 
-use nanobug::filesystem::display_path;
 use super::{Workspace, argument_list::argument_words};
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{Context, Window};
+use nanobug::filesystem::display_path;
 use nanobug::{document::Document, i18n, vim::Action};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -21,8 +21,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use super::editor_close::CloseTarget;
-        if matches!(close, "wqa" | "wqall") && !self.write_ex_buffers(true, window, cx) {
+        if matches!(close, "wqa" | "wqall") {
+            let save = self.write_ex_buffers(true, false, window, cx);
+            self.follow_ex_write(
+                save,
+                Some(Box::new(move |ws, window, cx, error| {
+                    if let Some(error) = error {
+                        ws.set_status(error);
+                    } else {
+                        ws.restart_from_ex("qa", command, window, cx);
+                    }
+                })),
+                window,
+                cx,
+            );
             return;
         }
         let force = close.ends_with('!');
@@ -39,12 +51,12 @@ impl Workspace {
             self.set_status(i18n::text("ex.unsaved_buffers").into());
             return;
         }
-        self.restart_ex_command = Some(command);
-        if force {
-            self.force_ex_close(CloseTarget::Restart, window, cx);
-        } else {
-            self.request_close(CloseTarget::Restart, window, cx);
-        }
+        self.exit_from_ex(
+            "app.restart",
+            serde_json::json!({"force":force,"command":command}),
+            window,
+            cx,
+        );
     }
 
     /// Search the effective runtime path for `patterns` and run the matched scripts as Ex.
@@ -58,6 +70,9 @@ impl Workspace {
         let patterns = argument_words(patterns);
         if patterns.is_empty() {
             self.set_status(i18n::text("ex.runtime_path").into());
+            self.set_vim_result(nanobug::commands::Execution::failure(
+                nanobug::commands::Failure::failed("runtime_path"),
+            ));
             return;
         }
         let options = self.input_mappings.options();
@@ -96,6 +111,9 @@ impl Workspace {
             }
         }
         if statements.is_empty() {
+            self.set_vim_result(nanobug::commands::Execution::failure(
+                nanobug::commands::Failure::failed("runtime_not_found"),
+            ));
             self.set_status(i18n::format(
                 "ex.runtime_not_found",
                 &[("pattern", &patterns.join(" "))],
@@ -106,28 +124,26 @@ impl Workspace {
     }
 
     /// Update `directory` (or all configured help directories) and remember it for :help.
-    pub(super) fn index_ex_help(&mut self, directory: &str, list_self: bool) {
-        let directories = if directory == "ALL" {
+    pub(super) fn index_ex_help(&mut self, directory: Option<PathBuf>, list_self: bool) -> bool {
+        let directories = if let Some(path) = directory {
+            vec![path]
+        } else {
             self.local_help_directories()
                 .into_iter()
                 .filter(|dir| dir.is_dir())
                 .collect()
-        } else if let Some(path) = self.file_operand(directory) {
-            vec![path]
-        } else {
-            self.set_status(i18n::text("ex.help_tags_argument").into());
-            return;
         };
         for directory in directories {
             if let Err(error) = write_help_tags(&directory, list_self) {
                 self.set_status(format!("{error:#}"));
-                return;
+                return false;
             }
             if !self.help_tag_directories.contains(&directory) {
                 self.help_tag_directories.push(directory);
             }
         }
         self.set_status(String::new());
+        true
     }
 
     /// Resolve a local `topic`, with `@ll` selecting the explicitly translated index.
@@ -181,7 +197,7 @@ impl Workspace {
         components: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let wanted = components.split_whitespace().collect::<Vec<_>>();
         let mut listing = String::new();
         for component in ["nanobug", "plugins", "lsp"] {
@@ -245,8 +261,10 @@ impl Workspace {
                 "ex.health_no_component",
                 &[("components", &components)],
             ));
+            false
         } else {
             self.action(Action::ShowListing(listing), window, cx);
+            true
         }
     }
 }
@@ -256,12 +274,17 @@ fn write_help_tags(directory: &Path, list_self: bool) -> Result<()> {
     ensure!(
         directory.is_dir(),
         "{}",
-        i18n::format("ex.help_tags_directory", &[("path", &display_path(directory))])
+        i18n::format(
+            "ex.help_tags_directory",
+            &[("path", &display_path(directory))]
+        )
     );
     let mut files = vec![directory.to_path_buf()];
     let mut tags = BTreeMap::<String, BTreeMap<String, String>>::new();
     while let Some(folder) = files.pop() {
-        for entry in fs::read_dir(&folder).with_context(|| format!("Read {}", display_path(&folder)))? {
+        for entry in
+            fs::read_dir(&folder).with_context(|| format!("Read {}", display_path(&folder)))?
+        {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
                 files.push(entry.path());

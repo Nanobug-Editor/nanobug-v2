@@ -12,6 +12,15 @@ impl Engine {
         reply: Option<Answer>,
         timeout: Duration,
     ) {
+        if matches!(
+            event,
+            PluginEvent::CommandCompleted { .. } | PluginEvent::BeforeSave { .. }
+        ) {
+            if let Some(reply) = reply {
+                let _ = reply.try_send(Err("command_subscription_required".into()));
+            }
+            return;
+        }
         if !self.invoke_analyzer(&key, &event, reply.as_ref(), timeout) {
             self.invoke(key, event, reply, timeout);
         }
@@ -145,13 +154,51 @@ impl Engine {
         kind: CallKind,
         credential: Option<CredentialChange>,
     ) -> bool {
+        self.invoke_scoped(
+            key,
+            event,
+            reply,
+            timeout,
+            kind,
+            credential.map(InvocationScope::Credential),
+        )
+    }
+
+    pub(super) fn invoke_scoped(
+        &mut self,
+        key: Key,
+        event: PluginEvent,
+        reply: Option<Answer>,
+        timeout: Duration,
+        kind: CallKind,
+        scope: Option<InvocationScope>,
+    ) -> bool {
+        let mut save_document = None;
+        let mut save_deadline = None;
+        let (credential, command, format_document) = match scope {
+            Some(InvocationScope::BeforeSave(doc, deadline)) => {
+                save_document = doc;
+                save_deadline = Some(deadline);
+                (None, None, None)
+            }
+            Some(InvocationScope::Credential(change)) => (Some(change), None, None),
+            Some(InvocationScope::Command(scope)) => (None, Some(scope), None),
+            Some(InvocationScope::Format(doc)) => (None, None, Some(doc)),
+            None => (None, None, None),
+        };
         let id = self.next();
         let allowed = !self.installation.busy(&key.namespace)
             && self.profile_dispatch_allowed(&key)
             && self.lifecycle.wanted.contains_key(&key)
             && (matches!(kind, CallKind::Service | CallKind::RejectedService | CallKind::Continued | CallKind::UserContinuation { .. } | CallKind::ReadContinuation { .. })
                 || !self.installation.ready_candidates.contains(&key.namespace));
-        let quiet = matches!(kind, CallKind::CanvasPassive(_) | CallKind::Continued | CallKind::UiControl);
+        let quiet = matches!(
+            kind,
+            CallKind::CanvasPassive(_)
+                | CallKind::Continued
+                | CallKind::UiControl
+                | CallKind::CommandCompleted
+        );
         let passive = matches!(kind, CallKind::CanvasPassive(_));
         if passive
             && self
@@ -172,6 +219,8 @@ impl Engine {
                 kind,
                 CallKind::User
                     | CallKind::Explicit
+                    | CallKind::CommandCompleted
+                    | CallKind::BeforeSave(_)
                     | CallKind::BackgroundDiagnose
                     | CallKind::BackgroundDiagnoseResult
                     | CallKind::Format
@@ -182,9 +231,29 @@ impl Engine {
             ))
             && self.is_draining(key.instance.project);
         if allowed && !closing && kind == CallKind::User { self.ui_request(&key, &event, id); }
-        let input = if kind == CallKind::UiControl {
+        let input = if matches!(kind, CallKind::BeforeSave(_)) {
+            self.input_with_document(&key, event, false, save_document.as_ref())
+        } else if matches!(kind, CallKind::UiControl | CallKind::CommandCompleted) {
             self.input_with_document(&key, event, false, None)
-        } else { self.input(&key, event, kind == CallKind::User) };
+        } else if let Some(doc) = &format_document {
+            // A background tab is never temporarily advertised as the active document.
+            self.records
+                .get(&key.namespace)
+                .filter(|record| {
+                    doc.text.len() <= MAX_DOC
+                        && record.enabled
+                        && record.grants.contains(&Permission::ReadDocument)
+                        && record.grants.contains(&Permission::EditDocument)
+                        && self.lifecycle.wanted.get(&key).is_some_and(|module| {
+                            module
+                                .provides
+                                .contains(&crate::plugins::package::Provider::Format)
+                        })
+                })
+                .and_then(|_| self.input_with_document(&key, event, false, Some(doc)))
+        } else {
+            self.input(&key, event, kind == CallKind::User)
+        };
         let profile_generation = self.profile_generation(&key);
         let send = || -> anyhow::Result<()> {
             anyhow::ensure!(
@@ -217,9 +286,8 @@ impl Engine {
                     "Module could not use its saved settings"
                 );
                 anyhow::ensure!(
-                    live.last
-                        .as_ref()
-                        .is_none_or(|last| last.2 == input.settings),
+                    live.adopted_settings()
+                        .is_some_and(|last| last.2 == input.settings),
                     "Module is adopting updated settings"
                 );
             }
@@ -249,6 +317,10 @@ impl Engine {
                 _ => None,
             };
             let syntax_reply = input.syntax_highlighting;
+            let ui_session = input.ui.as_ref().map(|grant| grant.session);
+            if let Some(deadline) = save_deadline {
+                anyhow::ensure!(Instant::now() < deadline, "Save check timed out");
+            }
             worker.post(Request::Call {
                 id,
                 instance: key.instance.clone(),
@@ -264,12 +336,15 @@ impl Engine {
             runtime.calls.insert(
                 id,
                 Call {
+                    command,
+                    ui_session,
                     instance: key.instance.clone(),
                     version,
                     profile_generation,
                     documents,
                     format_path,
-                    deadline: Instant::now() + timeout,
+                    format_document,
+                    deadline: save_deadline.unwrap_or_else(|| Instant::now() + timeout),
                     started: Instant::now(),
                     kind,
                     syntax_reply,
@@ -377,6 +452,42 @@ impl Engine {
             namespace: namespace.to_owned(),
             instance: call.instance.clone(),
         };
+        if matches!(
+            call.kind,
+            CallKind::CommandCompleted | CallKind::BeforeSave(_)
+        ) {
+            // No business output from observers. Never strand a negotiated UI publisher.
+            if let Reply::Result { output, .. } = &reply {
+                self.discard_ui(
+                    &key,
+                    runtime.generation,
+                    call.ui_session,
+                    output.ui.as_ref(),
+                );
+            }
+            if let CallKind::BeforeSave(serial) = call.kind {
+                self.save_check_result(&key, runtime, serial, call, reply);
+            } else if matches!(reply, Reply::Error { .. }) || Instant::now() >= call.deadline {
+                self.log(namespace, "Command notification failed or timed out");
+            }
+            return;
+        }
+        if let Some(scope) = &call.command
+            && let Err(reason) = self.validate_command_scope(scope)
+        {
+            if let Reply::Result { output, .. } = &reply {
+                self.discard_ui(
+                    &key,
+                    runtime.generation,
+                    call.ui_session,
+                    output.ui.as_ref(),
+                );
+            }
+            if let Some(reply) = call.reply {
+                let _ = reply.try_send(Err(reason.into()));
+            }
+            return;
+        }
         let mut settings_reply = call.kind == CallKind::Open;
         if call.kind == CallKind::Refresh
             && let Some(live) = runtime.instances.get_mut(&call.instance)
@@ -448,6 +559,20 @@ impl Engine {
                 );
             }
         }
+        if settings_reply
+            && call.kind == CallKind::Refresh
+            && let Some(live) = runtime.instances.get_mut(&call.instance)
+            && let Some(pending) = live.settings_retry.as_mut()
+        {
+            let result = if pending.cancellation.is_cancelled() {
+                Err(crate::commands::Failure::cancelled())
+            } else if !settings_current || live.settings_error.is_some() {
+                Err(crate::commands::Failure::failed("plugin_settings_rejected"))
+            } else {
+                Ok(())
+            };
+            pending.outcome = Some(result);
+        }
         match reply {
             Reply::Closed { project, .. }
                 if call.kind == CallKind::Close && call.instance.project == project =>
@@ -489,6 +614,7 @@ impl Engine {
                 if call.kind == CallKind::Open {
                     live.open_job = false;
                     live.opened = true;
+                    self.open_command_instance(&key, runtime.generation, id);
                     self.log(namespace, &format!("Module {} ready", call.instance.module));
                 }
                 let current = self
@@ -502,16 +628,32 @@ impl Engine {
                     });
                 let valid = self.lifecycle.wanted.contains_key(&key)
                     && self.projects.contains_key(&call.instance.project)
-                    && (call.version.is_none() || call.version == current)
+                    && (call.version.is_none()
+                        || call.version == current
+                        || call.format_document.is_some())
                     && call.profile_generation == self.profile_generation(&key)
                     && Instant::now() <= call.deadline;
                 if !valid || settings_reply && !settings_current {
+                    self.discard_ui(
+                        &key,
+                        runtime.generation,
+                        call.ui_session,
+                        output.ui.as_ref(),
+                    );
                     if let Some(reply) = call.reply {
                         let _ = reply.try_send(Err("Plugin result is out of date".into()));
                     }
                     return;
                 }
                 let mut output = *output;
+                if let Some(scope) = &call.command
+                    && !scope.restrict_output(&mut output)
+                {
+                    if let Some(reply) = call.reply {
+                        let _ = reply.try_send(Err("permission_denied".into()));
+                    }
+                    return;
+                }
                 if call.kind == CallKind::UiControl {
                     // Presentation feedback cannot acknowledge a save, mutate a draft or start
                     // another business operation. Those results retain their original channel.
@@ -596,6 +738,19 @@ impl Engine {
                 if output.await_service {
                     let request = (output.services.len() == 1)
                         .then(|| output.services.pop().expect("one service"));
+                    if !rejected_settings
+                        && live.settings_error.is_none()
+                        && let Some(
+                            request @ ServiceRequest {
+                                operation: Service::Command { .. },
+                                ..
+                            },
+                        ) = request
+                    {
+                        runtime.service_requests = runtime.service_requests.saturating_add(1);
+                        self.await_command(key, runtime.generation, call, request);
+                        return;
+                    }
                     // A file/tool reply can feed the syntax service; a syntax reply cannot recurse.
                     let syntax_followup = !call.syntax_reply
                         && request.as_ref().is_some_and(|request| {
@@ -649,10 +804,7 @@ impl Engine {
                 {
                     panel.open_file = None;
                 }
-                if let Some(path) = output.open_file.take()
-                    && let Err(error) = self.open_file_intent(&key, runtime.generation, id, path, call.kind == CallKind::User && !rejected_settings) {
-                    output.message = error;
-                }
+                let before = self.view.surfaces.get(&key).map(|s| s.revision);
                 let surface = output.surface.take();
                 let delta = output.canvas_delta.take();
                 let publication = output.ui.take();
@@ -681,14 +833,62 @@ impl Engine {
                         _ => {}
                     } }
                 }
+                // Only an accepted publication can contribute a panel request. A separate
+                // navigation operation survives a busy or coalesced presentation.
+                let accepted = self
+                    .view
+                    .surfaces
+                    .get(&key)
+                    .filter(|s| s.generation == runtime.generation && Some(s.revision) != before)
+                    .and_then(|s| Some((s, s.frame.panel.as_ref()?)));
+                let opened = accepted
+                    .filter(|(_, panel)| !panel.closed && call.reply.is_some())
+                    .map(
+                        |(surface, panel)| crate::plugins::session::PanelPublication {
+                            generation: surface.generation,
+                            revision: surface.revision,
+                            id: panel.id.clone(),
+                        },
+                    );
+                let panel_path = accepted.map(|(_, panel)| panel).and_then(|panel| {
+                    let request = panel.open_file.as_ref()?;
+                    let identity = (panel.id.clone(), request.id);
+                    if live.opened_panel_file.as_ref() == Some(&identity) {
+                        return None;
+                    }
+                    live.opened_panel_file = Some(identity);
+                    Some(request.path.clone())
+                });
+                if let Some(path) = output.open_file.take().or(panel_path)
+                    && let Err(error) = self.open_file_intent(
+                        &key,
+                        runtime.generation,
+                        id,
+                        path,
+                        call.kind == CallKind::User && !rejected_settings,
+                    )
+                {
+                    output.message = error;
+                }
                 if !rejected_settings {
                     // A user invocation dispatched before the close barrier must finish its
                     // already accepted write. The barrier only seals newly emitted continuations.
                     let authority = (call.kind==CallKind::User || !self.is_draining(key.instance.project))
                         .then(|| call.kind.service_authority()).flatten();
-                    let continuation_enabled = self.records.get(namespace).is_some_and(|record|
-                        record.release.manifest.experiments.get("native_panel").is_some_and(|contract|
-                            nanobug_plugin_sdk::panel::accepts_contract(contract, nanobug_plugin_sdk::panel::SHARED_DOCUMENT_CONTRACT)));
+                    let continuation_enabled = self.records.get(namespace).is_some_and(|record| {
+                        record.release.manifest.command_contract()
+                            || record
+                                .release
+                                .manifest
+                                .experiments
+                                .get("native_panel")
+                                .is_some_and(|contract| {
+                                    nanobug_plugin_sdk::panel::accepts_contract(
+                                        contract,
+                                        nanobug_plugin_sdk::panel::SHARED_DOCUMENT_CONTRACT,
+                                    )
+                                })
+                    });
                     for (index, request) in std::mem::take(&mut output.services).into_iter().enumerate() {
                         if call.kind==CallKind::RejectedService {continue;}
                         // Legacy guests never negotiated callback chaining or rejection callbacks.
@@ -696,7 +896,14 @@ impl Engine {
                             && (call.syntax_reply || !matches!(&request.operation,Service::HighlightSyntax{..})))) {continue;}
                         // A result token cannot replace another request's single-use authority.
                         let stamp=(key.clone(),runtime.generation,request.token);
-                        if continuation_enabled && self.requests.continuations.contains_key(&stamp) {
+                        if continuation_enabled
+                            && (self.requests.continuations.contains_key(&stamp)
+                                || self.command_token_pending(
+                                    &key,
+                                    runtime.generation,
+                                    request.token,
+                                ))
+                        {
                             self.log(namespace,"Rejected duplicate in-flight service token");
                             continue;
                         }
@@ -743,6 +950,7 @@ impl Engine {
                         generation: runtime.generation,
                         version: call.version,
                         output,
+                        panel: opened,
                     }));
                 }
             }

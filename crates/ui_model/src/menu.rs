@@ -98,18 +98,68 @@ impl ContextMenu {
         Ok(())
     }
 
-    /// Keep actions valid through unrelated paints, but not changed targets or retired instances.
+    /// Construct the exact host argument, including a copy of object fields for older guests.
+    pub fn action_argument(&self, payload: &Value, entry: Option<&str>) -> Value {
+        let mut argument = payload.as_object().cloned().unwrap_or_default();
+        argument.insert("menu_instance".into(), self.id.into());
+        argument.insert("menu_source".into(), self.source.clone().into());
+        argument.insert("menu_target".into(), self.target.clone());
+        argument.insert("menu_entry".into(), entry.into());
+        argument.insert("menu_payload".into(), payload.clone());
+        Value::Object(argument)
+    }
+
+    /// Current host input always names its source and includes the full callback argument.
+    pub fn validates_host_action(&self, action: &str, argument: &Value) -> bool {
+        argument.get("menu_source").and_then(Value::as_str) == Some(&self.source)
+            && self.declared_argument(action, argument).as_ref() == Some(argument)
+    }
+
+    /// Check a declaration or a delivered UI callback in the publishing guest.
+    /// Only the host may authorize delivery, using [Self::validates_host_action].
     pub fn validates_action(&self, action: &str, argument: &Value) -> bool {
-        if argument.get("menu_instance").and_then(Value::as_u64) != Some(self.id)
-            || argument.get("menu_target") != Some(&self.target) {
+        let Some(mut expected) = self.declared_argument(action, argument) else {
             return false;
+        };
+        if argument == &expected {
+            return true;
         }
-        if self.on_close.as_deref() == Some(action) { return true; }
-        self.tree.levels.values().flat_map(|level| &level.items).any(|entry| {
-            entry.selectable() && argument.get("menu_entry").and_then(Value::as_str) == Some(entry.id.as_str())
-                && matches!(&entry.kind, MenuKind::Action { action: declared, argument: payload }
-                    if declared == action && argument.get("menu_payload") == Some(payload))
-        })
+        if argument.get("menu_source").is_none() {
+            // Preserve the original four-field SDK declaration check.
+            return argument.as_object().is_some_and(|fields| fields.len() == 4)
+                && ["menu_instance", "menu_target", "menu_entry", "menu_payload"]
+                    .iter()
+                    .all(|key| argument.get(*key) == expected.get(*key));
+        }
+        // After authorization the session stamps these two fields. Business values
+        // with the same names must still match the untouched nested menu_payload.
+        let Some(revision) = argument.get("panel_revision").and_then(Value::as_u64) else {
+            return false;
+        };
+        expected["pane"] = "@menu".into();
+        expected["panel_revision"] = revision.into();
+        argument == &expected
+    }
+
+    fn declared_argument(&self, action: &str, argument: &Value) -> Option<Value> {
+        let Some(entry_id) = argument.get("menu_entry").and_then(Value::as_str) else {
+            return (self.on_close.as_deref() == Some(action))
+                .then(|| self.action_argument(&Value::Null, None));
+        };
+        let entry = self
+            .tree
+            .levels
+            .values()
+            .flat_map(|level| &level.items)
+            .find(|entry| entry.selectable() && entry_id == entry.id)?;
+        let MenuKind::Action {
+            action: declared,
+            argument: payload,
+        } = &entry.kind
+        else {
+            return None;
+        };
+        (declared == action).then(|| self.action_argument(payload, Some(entry_id)))
     }
 }
 
@@ -177,6 +227,40 @@ impl MenuTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn context_menu_commands_match_source_entry_and_exact_host_argument() {
+        let menu: ContextMenu = serde_json::from_value(json!({
+            "id": 5, "source": "left", "target": {"row": "a"},
+            "anchor": {"type": "selection", "row": "a"},
+            "tree": {"root": "rows", "levels": {"rows": {
+                "title": "Files", "items": [{
+                    "id": "open", "label": "Open",
+                    "kind": {"kind": "action", "action": "go", "argument": {"path": "a"}}
+                }]
+            }}}, "on_close": "close"
+        }))
+        .unwrap();
+        menu.validate().unwrap();
+        let mut argument = json!({
+            "menu_instance": 5, "menu_source": "left", "menu_target": {"row": "a"},
+            "menu_entry": "open", "menu_payload": {"path": "a"}, "path": "a"
+        });
+        assert!(menu.validates_action("go", &argument));
+        assert!(!menu.validates_action("close", &argument));
+        argument["menu_source"] = json!("right");
+        assert!(!menu.validates_action("go", &argument));
+        argument["menu_source"] = json!("left");
+        argument["path"] = json!("b");
+        assert!(!menu.validates_action("go", &argument));
+        argument.as_object_mut().unwrap().remove("path");
+        argument["menu_entry"] = Value::Null;
+        argument["menu_payload"] = Value::Null;
+        assert!(menu.validates_action("close", &argument));
+        argument["menu_payload"] = json!({"path": "b"});
+        assert!(!menu.validates_action("close", &argument));
+    }
 
     #[test]
     fn empty_levels_are_valid_but_recursive_or_missing_submenus_are_rejected() {

@@ -53,7 +53,7 @@ pub(in crate::grid) struct OverviewLayer {
 }
 
 impl OverviewLayer {
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn foreground_of(&self, needle: &str) -> Option<gpui::Hsla> {
         self.layout.foreground_of(needle)
     }

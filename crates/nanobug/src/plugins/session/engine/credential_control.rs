@@ -5,9 +5,155 @@ use crate::plugins::{
     credentials::{Credentials, DeleteOutcome},
     session::Key,
 };
+use crate::{
+    commands::{Cancellation, Failure},
+    plugins::session::{CleanupTarget, CredentialTarget, PackageReply as Reply},
+};
 use nanobug_plugin_sdk::{CredentialChange, PluginEvent, ServiceResult};
 use std::{collections::BTreeMap, time::Duration};
 use zeroize::Zeroizing;
+
+type Review = (CredentialTarget, Cancellation, Reply);
+
+impl Engine {
+    pub(super) fn clean_retained(
+        &mut self,
+        target: CleanupTarget,
+        review: Option<(Cancellation, Reply)>,
+    ) {
+        let CleanupTarget {
+            namespace,
+            digest,
+            local,
+            credentials,
+        } = target;
+        let (cancellation, pending) = review.unzip();
+        let cancellation = cancellation.unwrap_or_default();
+        let result = if cancellation.is_cancelled() {
+            Err(Failure::cancelled())
+        } else if self.installation.occupied()
+            || self.records.contains_key(&namespace)
+            || self
+                .view
+                .retained
+                .get(&namespace)
+                .is_none_or(|r| r.digest != digest)
+            || !local && !credentials
+        {
+            self.message(crate::i18n::text("plugin_feedback.cleanup_uninstalled"));
+            Err(Failure::unavailable("package_changed"))
+        } else if local {
+            self.store
+                .clone()
+                .with_retained(&namespace, &digest, || self.clean_local(&namespace))
+                .map(|_| self.message(crate::i18n::text("plugin_feedback.cleanup_done")))
+                .map_err(|error| {
+                    self.message(crate::i18n::format(
+                        "plugin_feedback.clean_data",
+                        &[("error", &format!("{error:#}"))],
+                    ));
+                    Failure::failed("plugin_cleanup_failed")
+                })
+        } else {
+            Ok(())
+        };
+        if result.is_ok() && credentials {
+            self.remove_retained_credentials(namespace, digest, cancellation, pending);
+        } else if let Some(reply) = pending {
+            self.installation.queue_receipt(reply, result);
+            self.changed = true;
+        }
+    }
+
+    fn remove_retained_credentials(
+        &mut self,
+        namespace: String,
+        digest: String,
+        cancellation: Cancellation,
+        pending: Option<Reply>,
+    ) {
+        let store = self.store.clone();
+        self.queue_credential_delete(namespace, None, pending, move |credential, namespace, _| {
+            anyhow::ensure!(!cancellation.is_cancelled(), "Cleanup cancelled");
+            store.with_retained(namespace, &digest, || credential.delete(namespace, None))
+        });
+    }
+
+    pub(super) fn delete_credential(
+        &mut self,
+        namespace: String,
+        slot: Option<String>,
+        review: Option<Review>,
+    ) {
+        if let Some((target, cancellation, reply)) = &review
+            && (cancellation.is_cancelled()
+                || self.installation.occupied()
+                || !self
+                    .records
+                    .get(&namespace)
+                    .is_some_and(|record| target.allows(record)))
+        {
+            self.installation.queue_receipt(
+                reply.clone(),
+                Err(Failure::denied("credential_access_denied")),
+            );
+            self.changed = true;
+            return;
+        }
+        if slot
+            .as_ref()
+            .is_some_and(|name| !self.can_use_credential(&namespace, name))
+        {
+            return;
+        }
+        let store = self.store.clone();
+        let pending = review.as_ref().map(|(_, _, reply)| reply.clone());
+        self.queue_credential_delete(
+            namespace,
+            slot,
+            pending,
+            move |credential, namespace, slot| {
+                let authorized = review.as_ref().is_none_or(|(target, cancellation, _)| {
+                    !cancellation.is_cancelled()
+                        && store
+                            .reviewed(namespace, &target.digest)
+                            .is_some_and(|record| target.allows(&record))
+                });
+                if authorized {
+                    credential.delete(namespace, slot)
+                } else {
+                    Err(anyhow::anyhow!(crate::i18n::text(
+                        "command_prompt.credential_denied"
+                    )))
+                }
+            },
+        );
+    }
+
+    fn queue_credential_delete(
+        &mut self,
+        namespace: String,
+        slot: Option<String>,
+        pending: Option<Reply>,
+        delete: impl FnOnce(&Credentials, &str, Option<&str>) -> anyhow::Result<DeleteOutcome>
+        + Send
+        + 'static,
+    ) {
+        let credential = self.credentials.clone();
+        let finish = self.finish.clone();
+        let busy = pending.clone();
+        if !self.credential_io.submit(move || {
+            let result = delete(&credential, &namespace, slot.as_deref());
+            let _ = finish.send(ResultEvent::Credential(namespace, slot, result, pending));
+        }) {
+            if let Some(reply) = busy {
+                self.installation
+                    .queue_receipt(reply, Err(Failure::unavailable("credential_busy")));
+            }
+            self.message(crate::i18n::text("plugin_feedback.credentials_busy"));
+        }
+    }
+}
 
 /// Only revision numbers are retained here. Saved values live in the system credential store.
 #[derive(Default)]

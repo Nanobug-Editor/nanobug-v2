@@ -34,6 +34,41 @@ impl Default for Development {
 }
 
 impl Engine {
+    pub(super) fn save_developer_settings(
+        &mut self,
+        namespace: String,
+        settings: developer::DeveloperSettings,
+    ) -> crate::commands::CommandResult<()> {
+        if !self.view.development
+            || !self
+                .releases
+                .get(&namespace)
+                .is_some_and(|release| release.development)
+            || settings
+                .source
+                .as_ref()
+                .is_some_and(|path| !path.is_absolute())
+            || settings.automatic && settings.source.is_none()
+        {
+            return Err(crate::commands::Failure::unavailable(
+                "development_profile_required",
+            ));
+        }
+        let mut next = self.view.developer_settings.clone();
+        next.insert(namespace.clone(), settings);
+        if let Err(error) = write_json(&self.store.state_root().join("developer.json"), &next) {
+            self.message(format!("{error:#}"));
+            return Err(crate::commands::Failure::failed(
+                "development_settings_failed",
+            ));
+        }
+        self.view.developer_settings = next;
+        self.development.developer_stamps.remove(&namespace);
+        self.cancel_development(&namespace);
+        self.message(crate::i18n::text("plugin_feedback.development_saved"));
+        Ok(())
+    }
+
     pub(super) fn cancel_development(&mut self, namespace: &str) {
         for (key, cancelled) in self
             .development
@@ -88,6 +123,10 @@ impl Engine {
             return;
         }
         if let Some(change) = self.development.developer_ready.take() {
+            if matches!(&change, Change::Development(_, build) if build.cancelled.load(Ordering::Acquire))
+            {
+                return;
+            }
             if let Change::Development(package, _) = &change
                 && let Some(previous) = self.records.get(&change.namespace())
                 && (!package
@@ -107,7 +146,7 @@ impl Engine {
                 return;
             }
             self.installation.pending_change = Some(change);
-            self.view.installing = true;
+            self.begin_installation();
             self.message(crate::i18n::text("plugin_feedback.build_waiting"));
             return;
         }
@@ -143,11 +182,17 @@ impl Engine {
         let Some(namespace) = namespace else {
             return;
         };
+        self.start_development_build(namespace, force);
+    }
+
+    pub(super) fn start_development_build(
+        &mut self,
+        namespace: String,
+        force: bool,
+    ) -> Option<Arc<AtomicBool>> {
         self.development.developer_due = Instant::now() + Duration::from_millis(750);
         self.development.developer_last.clone_from(&namespace);
-        let Some(release) = self.releases.get(&namespace).cloned() else {
-            return;
-        };
+        let release = self.releases.get(&namespace).cloned()?;
         let settings = self
             .view
             .developer_settings
@@ -169,7 +214,10 @@ impl Engine {
             let result = developer::run(store, release, build);
             let _ = finish.send(ResultEvent::Development(key, digest, result));
         }) {
-            self.development.developer_job = Some((namespace, cancelled));
+            self.development.developer_job = Some((namespace, cancelled.clone()));
+            Some(cancelled)
+        } else {
+            None
         }
     }
 }

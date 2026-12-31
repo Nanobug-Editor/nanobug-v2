@@ -11,14 +11,21 @@ use nanobug_i18n as i18n;
 use std::{ops::Range, path::Path};
 use unicode_segmentation::UnicodeSegmentation;
 
+pub(super) const LOWER: char = '\u{2}';
+pub(super) const UPPER: char = '\u{3}';
+pub(super) const SWAP_CASE: char = '\u{4}';
+pub(super) const ROT13: char = '\u{5}';
+pub(super) const FORMAT: char = '\u{6}';
+pub(super) const FORMAT_KEEP: char = '\u{7}';
+
 /// Editable operators whose motion prefix starts with g.
 const OPERATORS: &[(char, &str, &str)] = &[
-    ('\u{2}', "gu", "vim_g.lower"),
-    ('\u{3}', "gU", "vim_g.upper"),
-    ('\u{4}', "g~", "vim_g.swap"),
-    ('\u{5}', "g?", "vim_g.rot13"),
-    ('\u{6}', "gq", "vim_g.format"),
-    ('\u{7}', "gw", "vim_g.format_keep"),
+    (LOWER, "gu", "vim_g.lower"),
+    (UPPER, "gU", "vim_g.upper"),
+    (SWAP_CASE, "g~", "vim_g.swap"),
+    (ROT13, "g?", "vim_g.rot13"),
+    (FORMAT, "gq", "vim_g.format"),
+    (FORMAT_KEEP, "gw", "vim_g.format_keep"),
     (COMMENT_OPERATOR, "gc", "vim_g.comment"),
     (super::script::USER_OPERATOR, "g@", "vim_g.user_operator"),
 ];
@@ -358,7 +365,6 @@ impl Vim {
             "&" => self.repeat_substitution_all(),
             "+" | "-" => {
                 self.doc.undo_chronological(key == "+", n);
-                self.replay.reset_macro_undo(self.doc.revision);
                 self.clamp_normal();
             }
             ";" | "," => self.change_position(key == ",", n),

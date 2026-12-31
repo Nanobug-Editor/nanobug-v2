@@ -4,7 +4,9 @@ use nanobug_ui_model::display_path;
 mod history;
 pub mod numbered_marks;
 pub mod settings;
+mod staged;
 use anyhow::{Context, Result, ensure};
+pub use staged::StagedFile;
 
 use std::{
     env,
@@ -12,6 +14,37 @@ use std::{
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
+
+/// Resolve a data path for dependencies that pass names directly to native file APIs.
+/// Keep the caller's original spelling for configuration, identity and display.
+pub fn native_path(path: &Path) -> io::Result<PathBuf> {
+    // Resolve relative names and '..' before adding any Windows verbatim prefix.
+    // A destination may not exist yet or may be a link that must itself be replaced.
+    let path = std::path::absolute(path)?;
+    #[cfg(windows)]
+    {
+        use std::{
+            ffi::OsString,
+            os::windows::ffi::{OsStrExt, OsStringExt},
+            path::{Component, Prefix},
+        };
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return Ok(path);
+        };
+        let (prefix, skip) = match prefix.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            Prefix::UNC(..) => (r"\\?\UNC\", 2),
+            _ => return Ok(path),
+        };
+        let wide: Vec<_> = prefix
+            .encode_utf16()
+            .chain(path.as_os_str().encode_wide().skip(skip))
+            .collect();
+        Ok(OsString::from_wide(&wide).into())
+    }
+    #[cfg(not(windows))]
+    Ok(path)
+}
 
 /// Windows Setup ships a marker so all accounts use their own writable profile.
 /// A portable or source build keeps its profile beside the executable.
@@ -138,6 +171,18 @@ pub fn copy_missing_file(source: &Path, destination: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn native_data_paths_preserve_shares_and_verbatim_names() -> Result<()> {
+        let share = Path::new(r"\\server\共享\profiles\..\keys.json");
+        let extended = Path::new(r"\\?\UNC\server\共享\keys.json");
+        assert_eq!(native_path(share)?, extended);
+        assert_eq!(native_path(extended)?, extended);
+        let verbatim = Path::new(r"\\?\C:\profile.\keys.json");
+        assert_eq!(native_path(verbatim)?, verbatim);
+        Ok(())
+    }
 
     #[cfg(windows)]
     #[test]

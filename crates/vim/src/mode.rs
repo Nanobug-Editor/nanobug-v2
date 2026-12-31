@@ -5,6 +5,8 @@ use nanobug_i18n as i18n;
 /// Editing mode, independent of native focus and cursor animation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
+    /// Nonmodal document editing, independent of Vim Insert sessions.
+    Plain,
     /// Character motions and editing operators.
     Normal,
     /// Native text entry and IME composition.
@@ -26,7 +28,7 @@ pub enum Mode {
 impl Mode {
     /// Whether committed text edits the document in this mode.
     pub fn is_insert(self) -> bool {
-        matches!(self, Self::Insert | Self::Replace)
+        matches!(self, Self::Plain | Self::Insert | Self::Replace)
     }
 
     /// Whether the native IME and clipboard can commit text in this mode.
@@ -42,6 +44,7 @@ impl Mode {
     /// Localized short mode name displayed in the status line.
     pub fn label(self) -> &'static str {
         i18n::text(match self {
+            Self::Plain => "mode.plain",
             Self::Normal => "mode.normal",
             Self::Insert => "mode.insert",
             Self::Replace => "mode.replace",

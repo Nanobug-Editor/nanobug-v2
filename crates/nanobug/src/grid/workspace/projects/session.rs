@@ -283,6 +283,7 @@ impl ProjectSnapshot {
             .pages
             .into_iter()
             .map(|page| EditorPage {
+                identity: Default::default(),
                 script_scope: Default::default(),
                 layout: page.layout,
                 splits: page.splits,
@@ -457,6 +458,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let finish = self.session_close_response(target);
         cx.spawn_in(window, async move |weak, cx| {
             let Ok(answer) = cx.update(|window, cx| {
                 window.prompt(
@@ -469,11 +471,10 @@ impl Workspace {
             }) else {
                 return;
             };
-            let _ = answer.await;
+            let accepted = answer.await.ok() == Some(0);
             let _ = cx.update(|window, cx| {
                 weak.update(cx, |workspace, cx| {
-                    workspace.finish_close_after_session(target, window, cx);
-                    workspace.sync(window, cx);
+                    finish(workspace, accepted, window, cx);
                 })
             });
         })

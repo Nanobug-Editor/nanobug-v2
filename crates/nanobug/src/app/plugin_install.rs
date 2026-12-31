@@ -1,7 +1,8 @@
 //! Headless ZIP installation before native startup, with one machine-readable batch receipt.
 
-use nanobug::filesystem::display_path;
 use anyhow::{Context, Result, bail, ensure};
+use nanobug::commands::{Call, Command, CommandResult, Failure, NoArgs, Origin, Source};
+use nanobug::filesystem::display_path;
 use nanobug::plugins::session::{Options, Session, ZipInstallResult};
 use serde::Serialize;
 use std::{
@@ -10,6 +11,8 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+
+const INSTALL: Command<NoArgs, ()> = Command::new("plugins.install_zips");
 
 /// An explicit installation invocation, independent of editor startup and session recovery.
 struct Request {
@@ -115,17 +118,33 @@ pub(super) fn run_if_requested(args: &[OsString], cwd: &Path) -> Option<i32> {
     if !requested(args) {
         return None;
     }
-    let (request, mut report_file) = match parse(args, cwd).and_then(|request| {
-        let report = reserve_report(&request)?;
-        Ok((request, report))
-    }) {
+    let request = match parse(args, cwd) {
         Ok(request) => request,
         Err(error) => {
             eprintln!("{error:#}");
             return Some(2);
         }
     };
-    let (session, _notifications) = Session::start(request.options);
+    let call = Call::restricted(Origin::User(Source::Direct), [INSTALL.id]);
+    Some(match install(request, call) {
+        Ok(()) => 0,
+        Err(error) if error.code == "install_report_unavailable" => 2,
+        Err(_) => 1,
+    })
+}
+
+fn install(request: Request, call: Call) -> CommandResult<()> {
+    super::headless::package(INSTALL, "plugin_feedback.install_zips", call, move || {
+        install_batch(&request)
+    })
+}
+
+fn install_batch(request: &Request) -> CommandResult<()> {
+    let mut report_file = reserve_report(request).map_err(|error| {
+        eprintln!("{error:#}");
+        Failure::failed("install_report_unavailable")
+    })?;
+    let (session, _notifications) = Session::start(request.options.clone());
     let results = session
         .install_zips(request.archives.clone())
         .and_then(|reply| {
@@ -169,7 +188,11 @@ pub(super) fn run_if_requested(args: &[OsString], cwd: &Path) -> Option<i32> {
             code = 1;
         }
     }
-    Some(code)
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(Failure::failed("plugin_install_failed"))
+    }
 }
 
 /// Detect installer switches before `--`, without treating another option's value as a switch.
@@ -307,4 +330,47 @@ fn reserve_report(request: &Request) -> Result<Option<File>> {
             )
         })
         .map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nanobug::commands::Status;
+
+    #[test]
+    fn headless_install_denies_unapproved_batches_before_reserving_a_report() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let grant = ["plugins.install_zips"];
+        let direct = Origin::User(Source::Direct);
+        let cancelled = Call::restricted(direct.clone(), grant);
+        cancelled.cancellation().cancel();
+        for (call, expected) in [
+            (
+                Call::restricted(direct, ["plugins.choose_zip"]),
+                Status::Denied,
+            ),
+            (
+                Call::restricted(Origin::User(Source::Menu), grant),
+                Status::Denied,
+            ),
+            (Call::restricted(Origin::Background, grant), Status::Denied),
+            (cancelled, Status::Cancelled),
+        ] {
+            let request = parse(
+                &[
+                    "--plugin-profile".into(),
+                    "profile".into(),
+                    "--install-plugin".into(),
+                    "missing.zip".into(),
+                    "--install-report".into(),
+                    "receipt.json".into(),
+                ],
+                root.path(),
+            )?;
+            let failure = install(request, call).unwrap_err();
+            assert!(!root.path().join("receipt.json").exists(), "{failure:?}");
+            assert_eq!(failure.status, expected);
+        }
+        Ok(())
+    }
 }

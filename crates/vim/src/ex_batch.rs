@@ -495,7 +495,6 @@ impl Vim {
             self.ex_argument_error(argument);
             return;
         }
-        self.replay.reset_macro_undo(self.doc.revision);
         self.desired_column = None;
         self.clamp_normal();
     }
@@ -1258,10 +1257,9 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_substitution_tracks_shift_and_ignores_normal_mappings() {
+    fn confirmed_substitution_tracks_shift_and_restores_the_batch() {
         let mut vim = Vim::new(Document::new("abc abc\nabc abc\n"));
         let mut register = Register::default();
-        ex(&mut vim, &mut register, "nnoremap y x");
         ex(&mut vim, &mut register, "%s/abc/你好/gc");
         assert_eq!(vim.substitution_match(), Some(0..3));
         assert!(!vim.accepts_text());

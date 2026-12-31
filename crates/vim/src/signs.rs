@@ -26,7 +26,7 @@ pub struct SignDefinition {
 
 /// Attributes specified by a single :sign define command.
 /// Omitted style fields keep their previous value. An empty value clears a field.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SignDefinitionUpdate {
     /// Bitmap filename to store.
     pub icon: Option<PathBuf>,

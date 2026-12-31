@@ -6,10 +6,12 @@ use super::{
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AsyncApp, EntityInputHandler, WindowHandle};
+use nanobug::commands::{Call, Source, Status};
 use nanobug::plugins::{
     package::InstallStore,
     session::{ConfigScope, Options, Session},
 };
+use serde_json::json;
 use std::{
     fs,
     io::Write,
@@ -145,7 +147,33 @@ fn native_executable_settings_browse_detect_apply_cancel() -> Result<()> {
             .await?;
             handle.update(app, |ws, win, cx| -> Result<()> {
                 browse_to(ws, &page, win, cx)?;
-                keys(ws, &["tab", "b"], win, cx)?;
+                keys(ws, &["tab"], win, cx)?;
+                let browse = ws.execute_command(
+                    "settings.browse_executable",
+                    json!({}),
+                    Call::user(Source::Keyboard),
+                    win,
+                    cx,
+                );
+                ensure!(browse.status() == Status::Running);
+                let nested = ws.execute_command(
+                    "settings.open",
+                    json!({}),
+                    Call::user(Source::Menu),
+                    win,
+                    cx,
+                );
+                ensure!(
+                    nested.status() == Status::Unavailable && ws.settings.is_none(),
+                    "settings.open cannot replace the suspended executable field"
+                );
+                keys(ws, &["escape"], win, cx)?;
+                ensure!(
+                    browse.status() == Status::Cancelled
+                        && ws.settings.is_some()
+                        && ws.file_picker.is_none()
+                );
+                keys(ws, &["b"], win, cx)?;
                 ensure!(
                     ws.file_picker.is_some() && ws.settings.is_none(),
                     "Browse must open the built-in picker"
@@ -175,8 +203,21 @@ fn native_executable_settings_browse_detect_apply_cancel() -> Result<()> {
                 }) && !ws.settings_writing
             })
             .await?;
-            handle.update(app, |ws, win, cx| keys(ws, &["a"], win, cx))??;
+            let apply = handle.update(app, |ws, win, cx| {
+                ws.execute_command(
+                    "settings.apply",
+                    json!({}),
+                    Call::user(Source::Keyboard),
+                    win,
+                    cx,
+                )
+            })?;
+            ensure!(
+                apply.status() == Status::Running,
+                "apply must await the supervisor response"
+            );
             until(app, handle, |ws| !ws.settings_writing).await?;
+            ensure!(apply.status() == Status::Success);
             handle.update(app, |ws, win, cx| -> Result<()> {
                 let view = ws.plugins.session.as_ref().context("session")?.view();
                 ensure!(
@@ -190,8 +231,21 @@ fn native_executable_settings_browse_detect_apply_cancel() -> Result<()> {
                 keys(ws, &["f"], win, cx)
             })??;
             until(app, handle, |ws| !ws.settings_writing).await?;
-            handle.update(app, |ws, win, cx| keys(ws, &["escape"], win, cx))??;
+            let cancel = handle.update(app, |ws, win, cx| {
+                ws.execute_command(
+                    "settings.cancel",
+                    json!({}),
+                    Call::user(Source::Keyboard),
+                    win,
+                    cx,
+                )
+            })?;
+            ensure!(
+                cancel.status() == Status::Running,
+                "cancel must await rollback"
+            );
             until(app, handle, |ws| ws.settings.is_none()).await?;
+            ensure!(cancel.status() == Status::Success);
             handle.update(app, |ws, _, _| -> Result<()> {
                 let view = ws.plugins.session.as_ref().context("session")?.view();
                 ensure!(

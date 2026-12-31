@@ -373,7 +373,7 @@ pub(super) fn motion_resolver<'a>(
             return Some((doc.cursor, column));
         };
         let line = doc.line_range(target.line);
-        let end = if line.is_empty() {
+        let end = if line.is_empty() || vim.is_plain() {
             line.end
         } else {
             doc.previous(line.end)

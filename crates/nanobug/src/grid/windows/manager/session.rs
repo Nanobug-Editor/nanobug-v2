@@ -196,7 +196,10 @@ impl ManagerWindow {
         );
         let selected = selected.unwrap_or(0);
         let changed = self.tree.selected != selected;
-        self.tree.selected = selected;
+        if changed {
+            self.clear_count();
+            self.tree.selected = selected;
+        }
         (changed, delta)
     }
 }
@@ -211,7 +214,7 @@ mod tests {
         let project = tempfile::tempdir()?;
         std::fs::create_dir(project.path().join("src"))?;
         let mut manager = ManagerWindow::new(project.path().into());
-        manager.key("enter", None);
+        manager.activate();
         let saved = serde_json::to_value(manager.project_snapshot())?;
         let mut reopened = ManagerWindow::new(project.path().into());
         reopened.restore_project_snapshot(serde_json::from_value(saved)?);
@@ -220,7 +223,7 @@ mod tests {
             reopened.tree.entries[reopened.tree.selected].path,
             project.path()
         );
-        reopened.key("enter", None);
+        reopened.activate();
         assert_eq!(reopened.tree.entries.len(), 2);
 
         let old = serde_json::json!({

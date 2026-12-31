@@ -4,6 +4,19 @@ use super::{Buffer, EditorWindow};
 use crate::{grid::windows::terminal::Terminal, ui::ime::Composition};
 
 impl EditorWindow {
+    /// Change the input policy in every retained view without changing the active tab.
+    pub(in crate::grid) fn set_vim_enabled(&mut self, enabled: bool) {
+        if self.vim().is_plain() == enabled {
+            self.composition.clear();
+            if let Some(terminal) = self.terminal_mut() {
+                terminal.clear_prefix();
+            }
+        }
+        for buffer in &mut self.buffers {
+            buffer.vim.set_vim_enabled(enabled, &mut self.register);
+        }
+    }
+
     /// Update this pane and its retained buffers after editing global settings.
     pub(in crate::grid) fn follow_vim_preferences(
         &mut self,
@@ -87,15 +100,17 @@ impl EditorWindow {
     }
 
     /// Route preview operations to the active image without exposing the buffer collection.
-    pub(in crate::grid) fn file_surface_mut(&mut self) -> Option<&mut super::file_surface::FileSurface> {
+    pub(in crate::grid) fn file_surface_mut(
+        &mut self,
+    ) -> Option<&mut super::file_surface::FileSurface> {
         self.buffers[self.active].file_surface.as_mut()
     }
 
     /// Point the ordinary Vim search prompt at the focused PTY's output.
-    pub(in crate::grid) fn prepare_terminal_search(&mut self, key: char) {
+    pub(in crate::grid) fn prepare_terminal_search(&mut self, line_only: bool) {
         let buffer = &mut self.buffers[self.active];
         if let Some(terminal) = &mut buffer.terminal {
-            terminal.prepare_search(&mut buffer.vim, key);
+            terminal.prepare_search(&mut buffer.vim, line_only);
         }
     }
 
@@ -212,6 +227,37 @@ impl EditorWindow {
         &self.register
     }
 
+    pub(in crate::grid) fn record_macro_input(&mut self, input: nanobug::vim::MacroInput) {
+        self.buffers[self.active]
+            .vim
+            .record_macro_input(input, &mut self.register);
+    }
+
+    pub(in crate::grid) fn record_macro_sequence(
+        &mut self,
+        inputs: impl IntoIterator<Item = nanobug::vim::MacroInput>,
+    ) {
+        self.buffers[self.active]
+            .vim
+            .record_macro_sequence(inputs, &mut self.register);
+    }
+
+    pub(in crate::grid) fn take_macro_frame(
+        &mut self,
+        name: Option<char>,
+    ) -> Option<nanobug::vim::MacroFrame> {
+        self.buffers[self.active]
+            .vim
+            .take_macro_frame(name, &mut self.register)
+    }
+
+    pub(in crate::grid) fn next_macro_input(
+        &mut self,
+        frame: &mut nanobug::vim::MacroFrame,
+    ) -> Option<nanobug::vim::MacroInput> {
+        frame.next_input(&mut self.buffers[self.active].vim)
+    }
+
     /// Attach `marks` from this Session to each named buffer already retained in the pane.
     pub(in crate::grid) fn set_file_marks(&mut self, marks: nanobug::vim::FileMarks) {
         self.register.set_file_marks(marks);
@@ -251,6 +297,16 @@ impl EditorWindow {
     /// Hand a standalone normal-mode count to the workspace window-command parser.
     pub(in crate::grid) fn take_window_count(&mut self) -> Option<Option<usize>> {
         self.buffers[self.active].vim.take_window_count()
+    }
+
+    pub(in crate::grid) fn resume_operator_count(
+        &mut self,
+        id: &str,
+        count: nanobug::vim::OperatorCount,
+    ) -> Option<&'static str> {
+        self.buffers[self.active]
+            .vim
+            .resume_operator_count(id, count)
     }
 
     /// End a Visual selection for window navigation or an outside click, retaining it for gv.

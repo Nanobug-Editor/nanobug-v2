@@ -1,15 +1,59 @@
 //! Temporary focused-window presentation, independent of the saved project and split layout.
 
 use super::{Workspace, editor_splits::PaneId, layout::Focus};
-use gpui::{Context, KeyDownEvent, Window};
+use gpui::{Context, Window};
+use nanobug::commands::{
+    CommandResult, Definition, Execution, Failure, Invocation, Parameter, Risk, TargetKind, Type,
+    declare_commands,
+};
+use nanobug::shortcuts::{
+    bindings::{Binding, Layer},
+    global::{FULLSCREEN, MAXIMIZE},
+};
+use serde::{Deserialize, Serialize};
 
 /// The space occupied by the selected text window or comparison group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Mode {
     /// Fill the main body while keeping the project tabs and status line.
     Content,
     /// Fill the native display and hide workspace chrome outside command entry.
     Screen,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Toggle {
+    mode: Mode,
+}
+
+declare_commands! {
+    pub(super) fn register_commands(registry: &mut super::command_bus::HostRegistry) {
+        const TOGGLE: Command<Toggle, bool> = "workspace.toggle_fullscreen" {
+            definition: Definition::new("commands.fullscreen", TargetKind::Pane)
+                .parameter(Parameter::new("mode", Type::choices(["content", "screen"])).default_value("content"))
+                .returns(Type::Bool)
+                .preset_name(serde_json::json!({"mode":"content"}),"commands.maximize")
+                .preset_name(serde_json::json!({"mode":"screen"}),"commands.fullscreen")
+                .permission("workspace.presentation")
+                .risk(Risk::Low),
+            available: available,
+            handler: |ws, ui, _, args| {
+                Execution::ready(ws.toggle_fullscreen(args.mode, ui.window, ui.cx))
+            },
+        }
+    }
+}
+
+fn available(workspace: &Workspace, invocation: &Invocation, _: &Toggle) -> CommandResult<()> {
+    let target = &invocation.target;
+    if !workspace.projects.active_project().is_some_and(|project| {
+        Some(project.plugin_scope) == target.project
+            && Some(project.active_editor_id()) == target.pane
+    }) {
+        return Err(Failure::unavailable("inactive_pane"));
+    }
+    workspace.fullscreen_target().map(|_| ())
 }
 
 /// Stable owner of a temporary presentation; changing owners restores the normal layout.
@@ -44,57 +88,52 @@ pub(super) struct State {
     restore_native: bool,
 }
 
+/// Defaults stay in this domain. The per-window resolver owns overrides and repeat handling.
+pub(super) fn default_bindings(bindings: &mut Vec<Binding>) {
+    for (keys, mode) in [(MAXIMIZE, Mode::Content), (FULLSCREEN, Mode::Screen)] {
+        bindings.push(
+            Binding::new(Layer::Profile, keys, TOGGLE.id)
+                .expect("fullscreen key")
+                .when(r#"focus == "editor" || focus == "terminal" || focus == "native""#)
+                .expect("fullscreen context")
+                .args(serde_json::json!({ "mode": mode })),
+        );
+    }
+}
+
 impl Workspace {
-    /// Consume Alt+f/Alt+Shift+f before Vim, plugin and PTY input, including insert mode.
-    pub(super) fn fullscreen_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let key = &event.keystroke;
-        use nanobug::shortcuts::global::{FULLSCREEN, MAXIMIZE};
-        let command = crate::ui::keys::chord(key);
-        if !matches!(command.as_ref(), MAXIMIZE | FULLSCREEN)
-            || self.modal_open()
-            || self.command_window.is_some()
-            || self.vim_menu.is_some()
-        {
-            return false;
+    fn fullscreen_target(&self) -> CommandResult<Target> {
+        let unavailable = || Failure::unavailable("no_fullscreen_target");
+        if self.modal_open() {
+            return Err(unavailable());
         }
-        self.sync_fullscreen(window);
-        let target = if self.native_overlay_focused() {
-            let Some(panel) = self.native_overlay() else {
-                return false;
-            };
-            let Some(panes) = panel.fullscreen_target() else {
-                return false;
-            };
-            Target::Native {
+        if self.native_overlay_focused() {
+            let panel = self.native_overlay().ok_or_else(unavailable)?;
+            Ok(Target::Native {
                 panel: panel.frame().id.clone(),
-                panes,
-            }
+                panes: panel.fullscreen_target().ok_or_else(unavailable)?,
+            })
         } else {
-            let Some(project) = self.projects.active_project() else {
-                return false;
-            };
+            let project = self.projects.active_project().ok_or_else(unavailable)?;
             if project.focus != Focus::Editor || self.native_overlay().is_some() {
-                return false;
+                return Err(unavailable());
             }
-            Target::Editor {
+            Ok(Target::Editor {
                 project: project.plugin_scope,
                 page: project.active_page(),
                 pane: project.active_editor_id(),
-            }
-        };
-        if event.is_held {
-            return true;
+            })
         }
-        let mode = if command == FULLSCREEN {
-            Mode::Screen
-        } else {
-            Mode::Content
-        };
+    }
+
+    fn toggle_fullscreen(
+        &mut self,
+        mode: Mode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> CommandResult<bool> {
+        self.sync_fullscreen(window);
+        let target = self.fullscreen_target()?;
         let previous = self.fullscreen.take();
         let previous_mode = previous.as_ref().map(|state| state.mode);
         let native_was_fullscreen = previous.as_ref().map_or_else(
@@ -116,14 +155,14 @@ impl Workspace {
                 restore_native,
             });
         }
-        self.prefix = None;
+        self.cancel_registered_prefix(cx);
         self.hint_delay = super::leader_hint::HintDelay::Idle;
         self.pane_resize = None;
         self.hovered_controls = None;
         self.last_cursor_space = None;
         self.last_cursor_pane_origin = None;
         self.sync(window, cx);
-        true
+        Ok(previous_mode != Some(mode))
     }
 
     /// Restore presentation when its owner closes or focus leaves it; apply native grouping in `window`.
@@ -190,6 +229,7 @@ impl Workspace {
     /// Keep command/search entry visible even when the ordinary status line is hidden.
     pub(super) fn show_workspace_footer(&self) -> bool {
         !self.screen_fullscreen()
+            || self.playback.is_some()
             || self.settings.is_some()
             || self
                 .native_overlay()

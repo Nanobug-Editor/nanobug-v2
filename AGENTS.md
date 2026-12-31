@@ -64,3 +64,17 @@
 - 标题、字符按钮、选择栏和菜单的助记键统一使用 [GridShortcut](docs/ui_components/grid_shortcut.md)。在 `assets/i18n/` 译文中用一个 `&` 标记助记字母。词内有合适的字母时用 `&Yes`、`本地 &ZIP 安装`，按 `LabelStyle::Key` 绘制金色下划线。中文可用 `是(&Y)`、`否(&N)`，绘制时去掉圆括号，将字母显示为金色上标。数字助记键同样使用上标。
 - 字符按钮保留外层方括号。按实际字宽衔接各段，整项测量完再向上取整到网格列。渲染、按键匹配和点击布局使用同一份助记键信息。同一作用域内的助记键保持唯一，字母忽略大小写。Enter、Esc 这类物理键保留完整键名下划线。
 - 参照[编辑区保存确认弹窗](crates/nanobug/src/grid/workspace/editor_close.rs)实现。变更后用每种支持的语言验证上标和下划线位置，确认按键和点击触发同一动作，禁用项不能触发。
+
+## Agent skills
+
+### Issue tracker
+
+本项目使用 [GitHub Issues](docs/agents/issue-tracker.md) 跟踪规格、工单和依赖。
+
+### Triage labels
+
+按[分诊标签表](docs/agents/triage-labels.md)区分待评估、待补充、可交给智能体、需人工处理和不处理的议题。
+
+### Domain docs
+
+采用[单一领域上下文](docs/agents/domain.md)，使用根目录术语表和项目的架构决策记录。

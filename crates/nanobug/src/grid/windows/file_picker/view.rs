@@ -1,6 +1,6 @@
 //! Render the three browser columns, prompt, and selection in the shared character grid.
 
-use super::{FilePicker, PickerEntry, Preview, PromptKind, delete_buttons, display_path, same_row};
+use super::{FilePicker, PickerEntry, Preview, PromptKind, display_path, same_row};
 use crate::ui::components::grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm};
 use crate::ui::components::grid_file_row::{FileRowState, GridFileRow};
 use crate::ui::components::grid_popup::GridPopup;
@@ -43,8 +43,7 @@ impl PickerLayout {
                     picker
                         .prompt
                         .as_ref()
-                        .is_some_and(|prompt| !prompt.kind.is_floating())
-                        || picker.goto,
+                        .is_some_and(|prompt| !prompt.kind.is_floating()),
                 )
             }
         });
@@ -134,8 +133,12 @@ impl PickerLayout {
     }
 
     /// Positions of the localized delete buttons and their actions.
-    fn buttons(self, spacing: &TextSpacing) -> Vec<ConfirmButton<bool>> {
-        GridConfirm::new(delete_buttons()).slots(
+    fn buttons(
+        self,
+        spacing: &TextSpacing,
+        choices: &GridConfirm<bool>,
+    ) -> Vec<ConfirmButton<bool>> {
+        choices.slots(
             2..self.area.w.saturating_sub(1),
             ButtonAlign::Start,
             2,
@@ -144,9 +147,15 @@ impl PickerLayout {
     }
 
     /// Resolve a click in area-relative `x`, `y` to the displayed confirmation button.
-    pub fn delete_hit(self, x: usize, y: usize, spacing: &TextSpacing) -> Option<bool> {
+    pub fn delete_hit(
+        self,
+        x: usize,
+        y: usize,
+        spacing: &TextSpacing,
+        choices: Option<&GridConfirm<bool>>,
+    ) -> Option<bool> {
         (y == self.delete_buttons_row()).then_some(())?;
-        GridConfirm::hit(&self.buttons(spacing), x)
+        GridConfirm::hit(&self.buttons(spacing, choices?), x)
     }
 }
 
@@ -462,27 +471,6 @@ impl FilePicker {
             Preview::Failed(error) => error,
         };
         frame.label(rect.y, rect.x + 1..rect.x + rect.w, label, MUTED, spacing);
-        if matches!(self.preview, Preview::Unavailable) && rect.h > 1 {
-            let executable = cfg!(windows)
-                && self.entry().is_some_and(|entry| {
-                    entry
-                        .path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                });
-            let key = if executable {
-                "picker.run_hint"
-            } else {
-                "picker.external_hint"
-            };
-            frame.label(
-                rect.y + 1,
-                rect.x + 1..rect.x + rect.w,
-                i18n::text(key),
-                MUTED,
-                spacing,
-            );
-        }
     }
 
     /// Build the separate text frame for the right column using the current syntax spans.
@@ -549,23 +537,17 @@ impl FilePicker {
                 GOLD,
                 spacing,
             );
-            for button in layout.buttons(spacing) {
+            for button in self
+                .responses
+                .iter()
+                .flat_map(|choices| layout.buttons(spacing, choices))
+            {
                 frame.button(layout.delete_buttons_row(), &button, TEXT, spacing);
             }
             return;
         }
-        if self.prompt.is_some() {
-            if self.floating_prompt_area(layout).is_none() {
-                self.draw_prompt(frame, layout, spacing);
-            }
-        } else if self.goto {
-            frame.label(
-                input,
-                2..end,
-                i18n::text("picker.goto_hints"),
-                MUTED,
-                spacing,
-            );
+        if self.prompt.is_some() && self.floating_prompt_area(layout).is_none() {
+            self.draw_prompt(frame, layout, spacing);
         }
     }
 
@@ -828,11 +810,6 @@ mod tests {
         assert_eq!(idle.current.y, 2);
         assert_eq!(idle.input_row(), area.h - 1);
 
-        picker.goto = true;
-        let jump = PickerLayout::new(area, Some(&picker));
-        assert_eq!(jump.input_row(), area.h - 2);
-
-        picker.goto = false;
         picker.delete = Some(Delete {
             paths: Vec::new(),
             permanent: false,

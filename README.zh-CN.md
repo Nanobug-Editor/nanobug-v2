@@ -14,4 +14,4 @@ Nanobug V2 是一款使用 Rust 和 GPUI 构建的原生桌面代码编辑器。
 cargo run --locked
 ```
 
-在 `--` 后传入文件或目录路径，可在启动时打开它。快捷键和开发说明见[文档导航](docs/README.md)。
+在 `--` 后传入文件或目录路径，可在启动时打开它。按 `Ctrl+Shift+P` 打开命令面板。默认启用 Vim，可在[快捷键设置](docs/guide/shortcuts.md#常规编辑)中为全局或当前项目关闭。更多指南和开发说明见[文档导航](docs/README.md)。

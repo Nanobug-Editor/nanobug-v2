@@ -35,7 +35,10 @@ fn direct_zip_batches_queue_without_losing_packages_or_picker_state() -> anyhow:
     let remembered = initial_review.local_zip_directory.clone();
 
     let busy = receipt(editor.install_zips(vec![upgrade.clone()])?);
-    assert!(busy[0].result.as_ref().unwrap_err().contains("busy"));
+    assert_eq!(
+        busy[0].result.as_ref().unwrap_err(),
+        i18n::text("plugin_feedback.installer_finish_first")
+    );
     assert_eq!(
         editor.view().review.as_ref().unwrap().token,
         initial_review.review.as_ref().unwrap().token

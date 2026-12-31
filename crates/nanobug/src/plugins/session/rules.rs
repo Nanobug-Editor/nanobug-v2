@@ -7,7 +7,7 @@ use super::{
 use crate::plugins::{
     package::{ApprovedRulePaths, InstallStore, Release, read_limited},
     pipe::Worker,
-    query::{self, ContextData, Dependency},
+    query::{self, ContextData, Dependency, FileCheck},
 };
 use nanobug_plugin_wire::{ErrorKind, Reply, Request};
 use nanobug_plugin_sdk::{Permission};
@@ -152,7 +152,7 @@ type Data = (Result<Value, String>, Option<Dependency>);
 enum ResultEvent {
     Started(anyhow::Result<Worker>),
     Source(u64, anyhow::Result<String>),
-    Data(u64, u32, Data),
+    Data(u64, u32, Box<Data>),
     Validate(u64, Judgment, bool),
     Change(Key, u64, Vec<Dependency>, bool),
 }
@@ -392,7 +392,7 @@ impl Rules {
             self.serial += 1;
             let id = self.serial;
             if !pool.submit(move || {
-                let current = query::files_current(&deps);
+                let current = query::files_current(&deps, FileCheck::Poll);
                 let _ = finish.send(ResultEvent::Change(key, id, deps, current));
             }) {
                 break;
@@ -492,7 +492,7 @@ impl Rules {
                     let _ = finish.send(ResultEvent::Data(
                         id,
                         number,
-                        query::run(&context, kind, &args),
+                        Box::new(query::run(&context, kind, &args)),
                     ));
                 }) {
                     job.pending_queries += 1;
@@ -605,12 +605,13 @@ impl Rules {
                     self.reschedule(id);
                 }
             }
-            ResultEvent::Data(id, number, (result, dependency)) => {
+            ResultEvent::Data(id, number, data) => {
                 if let Some(job) = self
                     .running
                     .get_mut(&id)
                     .filter(|job| !job.input.cancelled.load(Ordering::Acquire))
                 {
+                    let (result, dependency) = *data;
                     job.pending_queries -= 1;
                     job.deps.extend(dependency);
                     if job.sent {
@@ -716,11 +717,17 @@ impl Rules {
             {
                 let deps = job.deps.clone();
                 let finish = self.finish.clone();
+                let deadline = job.input.deadline;
+                let cancelled = job.input.cancelled.clone();
                 job.validating = pool.submit(move || {
+                    let check = FileCheck::Validate {
+                        deadline,
+                        cancelled: &cancelled,
+                    };
                     let _ = finish.send(ResultEvent::Validate(
                         id,
                         judgment,
-                        query::files_current(&deps),
+                        query::files_current(&deps, check),
                     ));
                 });
             }

@@ -11,6 +11,17 @@ pub(in crate::grid) struct TabTarget {
     pub buffer: u64,
 }
 
+impl From<TabTarget> for nanobug::commands::Target {
+    fn from(target: TabTarget) -> Self {
+        Self {
+            project: Some(target.scope),
+            pane: Some(target.pane),
+            buffer: Some(target.buffer),
+            ..Default::default()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::grid) enum TabAction {
     Save,
@@ -36,6 +47,7 @@ pub(in crate::grid) enum TabAction {
 
 pub(in crate::grid) struct TabMenu {
     pub target: TabTarget,
+    pub command_target: nanobug::commands::Target,
     pub first_row: usize,
     actions: BTreeMap<String, TabAction>,
 }
@@ -58,6 +70,7 @@ pub(in crate::grid) struct TabOptions {
     pub rows: bool,
     pub destinations: Vec<(usize, String)>,
     pub pinned: bool,
+    pub pin_disabled: bool,
     pub left: bool,
     pub right: bool,
     pub saved: bool,
@@ -170,7 +183,7 @@ impl VimMenu {
         let can_move = !options.destinations.is_empty();
         let sep = super::ManagerMenu::separator;
         let items = vec![
-            row("tab_menu.save", options.save, Save, Some(":w")),
+            row("tab_menu.save", options.save, Save, None),
             row("tab_menu.save_as", options.save_as, SaveAs, None),
             sep(0),
             row("tab_menu.name", options.path, Name, None),
@@ -186,20 +199,20 @@ impl VimMenu {
                 } else {
                     "tab_menu.pin"
                 },
-                true,
+                !options.pin_disabled,
                 Pin(!options.pinned),
                 None,
             ),
             sep(2),
-            row("tab_menu.close", true, Close, Some("Space bd")),
+            row("tab_menu.close", true, Close, None),
             row(
                 "tab_menu.others",
                 options.left || options.right,
                 Others,
-                Some("Space bo"),
+                None,
             ),
-            row("tab_menu.left", options.left, Left, Some("Space bl")),
-            row("tab_menu.right", options.right, Right, Some("Space br")),
+            row("tab_menu.left", options.left, Left, None),
+            row("tab_menu.right", options.right, Right, None),
             row("tab_menu.saved", options.saved, Saved, None),
             row("tab_menu.all", options.all, All, None),
             sep(3),
@@ -238,6 +251,7 @@ impl VimMenu {
             caption: None,
             tabs: Some(TabMenu {
                 target,
+                command_target: target.into(),
                 first_row: anchor.1,
                 actions,
             }),

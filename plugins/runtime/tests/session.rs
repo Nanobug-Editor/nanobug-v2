@@ -47,6 +47,7 @@ mod sql_dialect;
 #[path = "session/service_continuations.rs"]
 mod service_continuations;
 
+use nanobug::i18n;
 use nanobug::plugins::{
     package::{InstallStore, UI_CONTRACT},
     session::{Action, ConfigScope, Key, Options, Project, Rule, Session, State, View},
@@ -144,6 +145,13 @@ fn session(profile: &Path, development: bool) -> Session {
     )
     .unwrap();
     Session::start(opts).0
+}
+
+fn localized_error_prefix(key: &'static str) -> &'static str {
+    i18n::text(key)
+        .split_once("{error}")
+        .expect("localized error includes its cause")
+        .0
 }
 
 fn wait(session: &Session, predicate: impl Fn(&View) -> bool) -> Arc<View> {
@@ -621,7 +629,9 @@ wasm = 'main.wasm'
     let second_scope = ConfigScope::Project(2);
     stage(first_scope);
     wait(&session, |view| {
-        view.message.starts_with("Apply is waiting")
+        view.configurations[&first_scope].draft.is_some()
+            && !applied(view, first_scope)
+            && view.message == i18n::text("plugin_feedback.apply_waiting")
     });
     stage(second_scope);
     let view = wait(&session, |view| applied(view, second_scope));
@@ -1012,7 +1022,9 @@ fn install_rule_scope_and_draft_recovery() {
         [Permission::ReadProject]
     );
     session.send(Action::CancelInstall).unwrap();
-    wait(&session, |view| view.message == "Cancelled");
+    wait(&session, |view| {
+        view.review.is_none() && view.message == i18n::text("plugin_feedback.cancelled")
+    });
     let namespace = install(&session, zip, "1.0.0");
     assert!(session.view().workers.is_empty());
     let one = project(temp.path(), 1);
@@ -1184,7 +1196,7 @@ fn broken_update_restores_previous_package_before_use() {
     bundle(&zip, "^0.1.0", "return true;", true, "1.1.0", true);
     approve_zip(&session, zip, "1.1.0");
     let restored = wait(&session, |view| {
-        view.message.contains("Previous version restored")
+        view.message == i18n::text("plugin_feedback.restored")
             && view.modules.get(&key) == Some(&State::Ready)
     });
     assert_eq!(
@@ -1248,10 +1260,10 @@ fn interrupted_update_reopens_the_last_confirmed_version_after_candidate_failure
     let reopened = session(&profile, false);
     reopened.projects(Some(workspace.id), vec![workspace]);
     let view = wait(&reopened, |view| {
-        view.message.contains("Previous version restored")
+        view.message == i18n::text("plugin_feedback.restored")
             || matches!(view.modules.get(&owner), Some(State::Failed(_)))
     });
-    assert!(view.message.contains("Previous version restored"));
+    assert!(view.message == i18n::text("plugin_feedback.restored"));
     assert_eq!(
         store.list().unwrap()[0].release.digest,
         first.release.digest
@@ -1291,7 +1303,7 @@ fn update_that_rejects_saved_settings_never_takes_over() {
     );
     approve_zip(&session, zip, "1.1.0");
     let view = wait(&session, |view| {
-        view.message.contains("Previous version restored")
+        view.message == i18n::text("plugin_feedback.restored")
             && view.modules.get(&owner) == Some(&State::Ready)
             && view.surfaces.contains_key(&owner)
     });
@@ -1335,7 +1347,7 @@ fn an_update_requiring_new_permissions_keeps_the_running_version_on_cancel() {
     assert_eq!(view.workers[&namespace], pid);
     session.send(Action::CancelInstall).unwrap();
     let view = wait(&session, |view| {
-        view.review.is_none() && view.message == "Cancelled"
+        view.review.is_none() && view.message == i18n::text("plugin_feedback.cancelled")
     });
     assert_eq!(view.workers[&namespace], pid);
     assert_eq!(
@@ -1397,7 +1409,7 @@ fn update_waits_for_a_confirmed_file_plan_and_can_be_deferred() {
     assert_eq!(view.installed[0].release.digest, previous);
     session.send(Action::CancelInstall).unwrap();
     wait(&session, |view| {
-        !view.waiting_for_operations && view.message == "Cancelled"
+        !view.waiting_for_operations && view.message == i18n::text("plugin_feedback.cancelled")
     });
     assert_eq!(
         session.view().runtime_status[&namespace].generation,
@@ -1550,7 +1562,8 @@ fn marketplace_keeps_its_snapshot_until_the_next_explicit_open() {
     fs::write(&catalog, b"broken catalog").unwrap();
     session.send(Action::OpenMarketplace).unwrap();
     let view = wait(&session, |view| {
-        view.message.contains("Could not read Marketplace")
+        view.message
+            .starts_with(localized_error_prefix("plugin_feedback.read_marketplace"))
     });
     assert!(version_is(&view, "1.1.0"));
     assert!(view.workers.is_empty());
@@ -1675,7 +1688,9 @@ fn uninstall_can_be_cancelled_and_offline_cleanup_removes_only_selected_local_da
     editor.send(Action::Uninstall(namespace.clone())).unwrap();
     wait(&editor, |view| view.waiting_for_operations);
     editor.send(Action::CancelInstall).unwrap();
-    let current = wait(&editor, |view| view.message == "Cancelled");
+    let current = wait(&editor, |view| {
+        !view.waiting_for_operations && view.message == i18n::text("plugin_feedback.cancelled")
+    });
     assert_eq!(current.workers[&namespace], pid);
     assert_eq!(current.runtime_status[&namespace].generation, generation);
     drop(lease);
@@ -1718,7 +1733,9 @@ fn uninstall_can_be_cancelled_and_offline_cleanup_removes_only_selected_local_da
             credentials: false,
         })
         .unwrap();
-    wait(&offline, |view| view.message.contains("cleared"));
+    wait(&offline, |view| {
+        view.message == i18n::text("plugin_feedback.cleanup_done")
+    });
     assert!(offline.view().workers.is_empty());
     assert!(
         !fs::read_to_string(profile.join("drafts.json"))
@@ -2073,6 +2090,7 @@ fn rust_sdk_canvas_runs_in_the_actual_worker() {
         session
             .send(Action::CanvasAction {
                 key: key.clone(),
+                generation: view.surfaces[&key].generation,
                 revision,
                 viewport,
                 kind,
@@ -2131,6 +2149,7 @@ fn rust_sdk_canvas_runs_in_the_actual_worker() {
     session
         .send(Action::SurfaceAction {
             key: key.clone(),
+            generation: view.surfaces[&key].generation,
             revision: view.surfaces[&key].revision,
             action: "heading".into(),
             argument: serde_json::json!({"x": 20., "y": 24.}),
@@ -2191,6 +2210,7 @@ fn rust_sdk_canvas_runs_in_the_actual_worker() {
     session
         .send(Action::SurfaceAction {
             key: key.clone(),
+            generation: updated.surfaces[&key].generation,
             revision: updated.surfaces[&key].revision,
             action: "heading".into(),
             argument: serde_json::Value::Null,

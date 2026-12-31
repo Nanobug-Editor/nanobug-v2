@@ -82,6 +82,56 @@ fn sdk_canvas_reuses_images_rejects_stale_viewport_and_releases_on_close() {
             .get(&key)
             .is_some_and(|surface| surface.revision > unchanged)
     });
+    // A negotiated surface starts a fresh epoch sequence on each worker. Exercise a
+    // retained real hit through that boundary, including the same action name.
+    let stale = Action::SurfaceAction {
+        key: key.clone(),
+        generation: first.surfaces[&key].generation,
+        revision: initial,
+        action: "reuse".into(),
+        argument: json!({"x":40.0,"y":40.0}),
+    };
+    session
+        .send(Action::SetEnabled(namespace.clone(), false))
+        .unwrap();
+    wait(&session, |view| {
+        !view.surfaces.contains_key(&key) && !view.workers.contains_key(&namespace)
+    });
+    session
+        .send(Action::SetEnabled(namespace.clone(), true))
+        .unwrap();
+    let replacement = wait(&session, |view| {
+        view.surfaces
+            .get(&key)
+            .is_some_and(|s| s.generation != first.surfaces[&key].generation)
+    });
+    let current = &replacement.surfaces[&key];
+    assert_eq!(current.revision, initial, "old and new frame epochs differ");
+    let before = wait(&session, |view| {
+        view.runtime_status[&namespace].pending == 0
+    });
+    session.send(stale).unwrap();
+    command(&session, &key, "state");
+    let after = wait(&session, |view| {
+        let status = view.runtime_status[&namespace];
+        status.pending == 0 && status.completed > before.runtime_status[&namespace].completed
+    });
+    assert_eq!(
+        after.surfaces[&key].revision, current.revision,
+        "an obsolete Canvas hit was delivered to the replacement worker"
+    );
+    session
+        .send(Action::SurfaceAction {
+            key: key.clone(),
+            generation: current.generation,
+            revision: current.revision,
+            action: "reuse".into(),
+            argument: json!({"x":40.0,"y":40.0}),
+        })
+        .unwrap();
+    wait(&session, |view| {
+        view.surfaces[&key].revision > current.revision
+    });
     session.projects(None, vec![]);
     wait(&session, |view| !view.surfaces.contains_key(&key));
     drop(first);

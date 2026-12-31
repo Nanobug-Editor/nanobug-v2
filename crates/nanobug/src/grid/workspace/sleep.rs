@@ -8,12 +8,47 @@ use crate::{
     },
     ui::text::TextSpacing,
 };
-use gpui::{ClipboardItem, Context, KeyDownEvent, Modifiers, Task, Window};
+use gpui::{ClipboardItem, Context, KeyDownEvent, Task, Window};
+use nanobug::commands::{
+    Cancellation, Completion, Definition, Failure, FocusTarget, Parameter, Risk, TargetKind, Type,
+    declare_commands,
+};
 use nanobug::{animation::scroll::ScrollInput, vim::Action};
-use std::time::Duration;
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
-/// Work released after an Ex sleep still belongs to the active source view.
-type ExContinuation = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+#[derive(Serialize, Deserialize)]
+struct Delay {
+    millis: u64,
+    hide_caret: bool,
+}
+
+declare_commands! {
+    pub(super) fn register_commands(registry: &mut super::command_bus::HostRegistry) {
+        const DELAY: Command<Delay, ()> = "vim.wait" {
+            definition: Definition::new("commands.vim_wait", TargetKind::Focused)
+                .permission("edit.vim")
+                .parameter(Parameter::new("millis", Type::Unsigned))
+                .parameter(Parameter::new("hide_caret", Type::Bool).default_value(false))
+                .risk(Risk::Low),
+            available: |ws, request, args| {
+                if !ws.keymap.vim_enabled || ws.editor_sleep.is_some()
+                    || request.target.focus != Some(FocusTarget::Editor)
+                    || Instant::now().checked_add(Duration::from_millis(args.millis)).is_none()
+                {
+                    Err(Failure::unavailable("vim_unavailable"))
+                } else {
+                    Ok(())
+                }
+            },
+            handler: |ws, ui, request, args| {
+                let (execution, done) = request.pending();
+                ws.start_editor_sleep(Duration::from_millis(args.millis), args.hide_caret, Some(done), ui.window, ui.cx);
+                execution
+            },
+        }
+    }
+}
 
 /// Which editor suspended playback and receives the timer result.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,8 +71,8 @@ pub(super) struct Sleep {
     queued: Vec<KeyDownEvent>,
     /// Whether the Ex bang hides the cursor during this pause.
     hide_caret: bool,
-    /// Sourced Ex statements that resume when the delay completes.
-    resume_ex: Option<ExContinuation>,
+    sourced: bool,
+    done: Option<Completion<()>>,
 }
 
 impl Workspace {
@@ -59,61 +94,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_editor_sleep(duration, hide_caret, None, window, cx);
-    }
-
-    /// Pause a sourced script, resuming only after the originating view's timer finishes.
-    pub(super) fn sleep_with_ex_continuation(
-        &mut self,
-        duration: Duration,
-        hide_caret: bool,
-        resume: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.start_editor_sleep(duration, hide_caret, Some(Box::new(resume)), window, cx);
-    }
-
-    /// Whether a nested sourced script has deferred its remaining statements.
-    pub(super) fn ex_sleep_is_pending(&self) -> bool {
-        self.editor_sleep
-            .as_ref()
-            .is_some_and(|sleep| sleep.resume_ex.is_some())
-    }
-
-    /// Release a caller's remaining statements after the nested source finishes waiting.
-    pub(super) fn then_ex_sleep(
-        &mut self,
-        resume: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
-    ) -> bool {
-        self.append_ex_sleep(None, Box::new(resume)).is_ok()
-    }
-
-    /// Chain work to a source timer, retaining its original view across successive pauses.
-    fn append_ex_sleep(
-        &mut self,
-        source: Option<(Source, u64)>,
-        resume: ExContinuation,
-    ) -> Result<(), ExContinuation> {
-        let Some(sleep) = &mut self.editor_sleep else {
-            return Err(resume);
-        };
-        if source.is_some_and(|source| source != sleep.source) {
-            return Err(resume);
+        if matches!(self.active_vim_input(), Some((Source::Editor, _))) {
+            let args = Delay {
+                millis: duration.as_millis().try_into().unwrap_or(u64::MAX),
+                hide_caret,
+            };
+            let result = self.invoke_command(DELAY, args, self.vim_call(), window, cx);
+            self.follow_ex_command(result, window, cx);
+        } else {
+            self.start_editor_sleep(duration, hide_caret, None, window, cx);
         }
-        let Some(previous) = sleep.resume_ex.take() else {
-            return Err(resume);
-        };
-        let source = sleep.source;
-        sleep.resume_ex = Some(Box::new(move |workspace, window, cx| {
-            previous(workspace, window, cx);
-            if let Err(resume) = workspace.append_ex_sleep(Some(source), resume)
-                && workspace.editor_sleep.is_none()
-            {
-                resume(workspace, window, cx);
-            }
-        }));
-        Ok(())
     }
 
     /// Create the shared interruptible timer for typed input and Ex source continuations.
@@ -121,7 +111,7 @@ impl Workspace {
         &mut self,
         duration: Duration,
         hide_caret: bool,
-        resume_ex: Option<ExContinuation>,
+        done: Option<Completion<()>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -129,12 +119,31 @@ impl Workspace {
             return;
         };
         let source = (source, editor.vim().doc.opening);
-        let timer = cx.background_executor().timer(duration);
+        let deadline = Instant::now() + duration;
+        let token = done
+            .as_ref()
+            .map(|done| done.invocation().call.cancellation().clone())
+            .unwrap_or_default();
         let task = cx.spawn_in(window, async move |workspace, cx| {
-            timer.await;
+            use std::{future::poll_fn, pin::pin, task::Poll};
+            let mut cancelled = pin!(token.cancelled());
+            while Instant::now() < deadline && !token.is_cancelled() {
+                let mut timer = pin!(
+                    cx.background_executor()
+                        .timer(deadline.saturating_duration_since(Instant::now()))
+                );
+                poll_fn(|cx| {
+                    if cancelled.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(());
+                    }
+                    timer.as_mut().poll(cx)
+                })
+                .await;
+            }
+            let interrupted = token.is_cancelled();
             let _ = cx.update(|window, cx| {
                 let _ = workspace.update(cx, |workspace, cx| {
-                    workspace.finish_editor_sleep(false, window, cx);
+                    workspace.finish_editor_sleep(interrupted, window, cx);
                 });
             });
         });
@@ -143,7 +152,8 @@ impl Workspace {
             source,
             queued: Vec::new(),
             hide_caret,
-            resume_ex,
+            sourced: self.ex_source_depth != 0,
+            done,
         });
         if hide_caret {
             self.update_cursor(window, cx);
@@ -157,30 +167,18 @@ impl Workspace {
             .is_some_and(|sleep| sleep.hide_caret)
     }
 
-    /// Defer `event` during a sleep, or cancel the delay and typeahead on Ctrl+C.
-    pub(super) fn pause_editor_input(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    pub(super) fn in_script_sleep(&self) -> bool {
+        self.editor_sleep
+            .as_ref()
+            .is_some_and(|sleep| sleep.sourced)
+    }
+
+    /// The interrupt command has already had its chance to consume this input.
+    pub(super) fn pause_editor_input(&mut self, event: &KeyDownEvent) -> bool {
         let Some(sleep) = &mut self.editor_sleep else {
             return false;
         };
-        let key = &event.keystroke;
-        let escape_source = sleep.resume_ex.is_some()
-            && key.key == "escape"
-            && key.modifiers == Modifiers::default();
-        if escape_source
-            || key.key == "c"
-                && key.modifiers
-                    == (Modifiers {
-                        control: true,
-                        ..Modifiers::default()
-                    })
-        {
-            self.finish_editor_sleep(true, window, cx);
-        } else if sleep.queued.len() < 10_000 {
+        if sleep.queued.len() < 10_000 {
             sleep.queued.push(event.clone());
         }
         true
@@ -190,8 +188,11 @@ impl Workspace {
     pub(super) fn active_vim_input(&self) -> Option<(Source, &EditorWindow)> {
         if let Some(history) = &self.command_window {
             Some((Source::History, &history.editor))
-        } else if self.help.is_open() || self.small_modal_open() || self.plugins.owns_input()
-            || self.builtin_native_open() {
+        } else if self.help.is_open()
+            || self.small_modal_open()
+            || self.plugins.owns_input()
+            || self.builtin_native_open()
+        {
             None
         } else if let Some(preview) = &self.file_picker {
             Some((Source::Preview, preview.focused_editor()?))
@@ -202,7 +203,7 @@ impl Workspace {
     }
 
     /// Resume the source buffer and release its pending keys, or cancel both when interrupted.
-    fn finish_editor_sleep(
+    pub(super) fn finish_editor_sleep(
         &mut self,
         interrupted: bool,
         window: &mut Window,
@@ -211,12 +212,22 @@ impl Workspace {
         let Some(sleep) = self.editor_sleep.take() else {
             return;
         };
+        self.keymap.interrupt = None;
         if !self
             .active_vim_input()
             .is_some_and(|(source, editor)| (source, editor.vim().doc.opening) == sleep.source)
+            || !interrupted
+                && sleep
+                    .done
+                    .as_ref()
+                    .is_some_and(|done| done.invocation().revalidate(self).is_err())
         {
             if sleep.hide_caret {
                 self.update_cursor(window, cx);
+            }
+            self.resume_macro_sleep(true, window, cx);
+            if let Some(done) = sleep.done {
+                done.finish(Err(Failure::cancelled()));
             }
             return;
         }
@@ -230,13 +241,56 @@ impl Workspace {
                 editor.resume_sleep(area, spacing)
             }
         });
+        if let Some(done) = sleep.done {
+            if interrupted {
+                done.finish(Err(Failure::cancelled()));
+                return;
+            }
+            if !sleep.queued.is_empty() && (sleep.sourced || self.playback.is_some()) {
+                self.sleep_keys
+                    .push((done.invocation().call.cancellation().clone(), sleep.queued));
+                done.finish(Ok(()));
+                return;
+            }
+            done.finish(Ok(()));
+        }
+        self.resume_macro_sleep(interrupted, window, cx);
         if !interrupted {
-            if let Some(resume) = sleep.resume_ex {
-                resume(self, window, cx);
+            self.deliver_after_sleep(sleep.queued, window, cx);
+        }
+    }
+
+    pub(super) fn release_sleep_keys(
+        &mut self,
+        token: &Cancellation,
+        success: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut queued = Vec::new();
+        self.sleep_keys.retain_mut(|(owner, keys)| {
+            if owner.same_request(token) {
+                queued.append(keys);
+                return false;
             }
-            for key in sleep.queued {
-                self.key_down(&key, window, cx);
+            true
+        });
+        if success && !token.is_cancelled() {
+            self.deliver_after_sleep(queued, window, cx);
+        }
+    }
+
+    fn deliver_after_sleep(
+        &mut self,
+        queued: Vec<KeyDownEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for key in queued {
+            if self.command_prompt.is_some() {
+                break;
             }
+            self.key_down(&key, window, cx);
         }
     }
 

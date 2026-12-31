@@ -5,15 +5,19 @@ use crate::grid::{
     render::{GridLayer, Rect},
     windows::{
         manager::{Entry, Explorer},
-        start::{
-            ProjectPicker, ProjectPickerAction, RemoveProject, StartAction, StartHit, StartLayout,
-            StartPage,
-        },
+        start::{ProjectPicker, RemoveProject, StartAction, StartHit, StartLayout, StartPage},
     },
 };
-use gpui::{Context, KeyDownEvent, MouseDownEvent, Pixels, Point, Task, Window};
-use nanobug::i18n;
+use gpui::{Context, MouseDownEvent, Pixels, Point, Task, Window};
+use nanobug::commands::{Call, Execution, Invocation, Source};
+use serde_json::json;
 use std::path::{Path, PathBuf};
+
+mod commands;
+pub(super) mod launcher;
+mod remove;
+pub(super) use commands::{default_bindings, register_commands};
+pub(super) use remove::Removal;
 
 #[cfg(all(test, windows))]
 mod tests;
@@ -39,21 +43,38 @@ impl Workspace {
             self.select_tab(index, window, cx);
             self.projects.start_mut().unwrap().temporary_picker = true;
         }
-        self.start_action(StartAction::Projects, window, cx);
+        let page = self
+            .projects
+            .start_mut()
+            .expect("recent projects need a start page");
+        page.status.clear();
+        page.select_action(StartAction::Projects);
+        self.recent_projects.refresh();
+        page.picker = Some(Box::new(ProjectPicker::new(&self.recent_projects.roots)));
+        self.sync(window, cx);
+    }
+
+    fn recent_picker(&self) -> Option<&ProjectPicker> {
+        self.projects.start()?.picker.as_deref()
     }
 
     /// Both Escape and closing the last pane return to the surface that opened the picker.
-    fn close_project_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_project_picker(
+        &mut self,
+        req: &Invocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Execution<()> {
         let other_tabs = self.projects.len() > 1;
         let page = self.projects.start_mut().expect("visible project picker");
         if page.temporary_picker && other_tabs {
-            self.request_close(CloseTarget::Tab, window, cx);
-        } else {
-            page.temporary_picker = false;
-            page.picker = None;
-            page.status.clear();
+            return self.close_for_command(CloseTarget::Tab, req, window, cx);
         }
+        page.temporary_picker = false;
+        page.picker = None;
+        page.status.clear();
         self.sync(window, cx);
+        Execution::success(())
     }
 
     /// Open a fresh start tab in `window` and display it through `cx`.
@@ -84,11 +105,13 @@ impl Workspace {
                 .as_ref()
                 .and_then(|preview| preview.rows.as_ref())
                 .map(|result| result.as_deref().map_err(String::as_str));
+            let hints = self.command_hints();
             let frame = page.frame(
                 layout,
                 self.recent_projects.error.as_deref(),
                 StartPage::content_metrics(self.metrics),
                 &self.spacing,
+                |action| hints.primary_for("start.activate", &serde_json::json!({"action":action})),
             );
             if let StartLayout::Projects(area) = layout
                 && let Some(picker) = &page.picker
@@ -113,11 +136,7 @@ impl Workspace {
         let Some(StartLayout::Projects(layout)) = self.start_layout() else {
             return;
         };
-        let count = self
-            .start_preview
-            .as_ref()
-            .and_then(|p| p.rows.as_ref()?.as_ref().ok())
-            .map_or(0, Vec::len);
+        let count = self.start_preview_rows();
         if let Some(picker) = self.projects.start_mut().and_then(|p| p.picker.as_mut()) {
             picker.track(
                 layout.project_rows(),
@@ -127,6 +146,14 @@ impl Workspace {
             );
         }
     }
+
+    fn start_preview_rows(&self) -> usize {
+        self.start_preview
+            .as_ref()
+            .and_then(|preview| preview.rows.as_ref()?.as_ref().ok())
+            .map_or(0, Vec::len)
+    }
+
     /// Fixed chrome followed by the clipped bodies that belong to this start tab.
     pub(super) fn start_layers(&self, layout: Option<StartLayout>) -> Vec<GridLayer> {
         let Some(layout) = layout else {
@@ -153,7 +180,7 @@ impl Workspace {
 
     /// Check the full list once on entry. Leaving the picker cancels delivery.
     fn sync_recent_paths(&mut self, cx: &mut Context<Self>) {
-        let Some(picker) = self.projects.start().and_then(|page| page.picker.as_ref()) else {
+        let Some(picker) = self.recent_picker() else {
             self.start_path_check = None;
             return;
         };
@@ -178,11 +205,10 @@ impl Workspace {
 
     /// Scan the visible selection off the UI thread, replacing stale preview requests.
     pub(super) fn sync_start_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.refresh_recent_hints();
         self.sync_recent_paths(cx);
         let selected = self
-            .projects
-            .start()
-            .and_then(|page| page.picker.as_ref())
+            .recent_picker()
             .filter(|picker| picker.shows_preview())
             .and_then(|picker| picker.selected_root());
         if selected
@@ -223,85 +249,6 @@ impl Workspace {
         });
     }
 
-    /// Handle a non-leader launcher `event` and its ASCII `character` in `window` through `cx`.
-    pub(super) fn start_page_key(
-        &mut self,
-        event: &KeyDownEvent,
-        character: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let key = &event.keystroke;
-        let mods = key.modifiers;
-        if mods.control || mods.alt || mods.platform || mods.function {
-            return;
-        }
-        let Some(page) = self.projects.start_mut() else {
-            return;
-        };
-        let action = if key.key == "enter" {
-            Some(page.selected_action())
-        } else {
-            character.and_then(StartAction::from_key)
-        };
-        if !event.is_held
-            && let Some(action) = action
-        {
-            if action == StartAction::Quit {
-                self.held_close_key = Some(key.key.clone());
-            }
-            self.start_action(action, window, cx);
-            return;
-        }
-        match key.key.as_str() {
-            "up" | "k" => page.move_menu(-1),
-            "down" | "j" => page.move_menu(1),
-            _ => return,
-        }
-        self.update_cursor(window, cx);
-        cx.notify();
-    }
-
-    /// Apply the picker action for `event` in `window` through `cx`, returning whether it consumed the key.
-    /// `character` is the printable ASCII command resolved before native text translation.
-    pub(super) fn project_picker_key(
-        &mut self,
-        event: &KeyDownEvent,
-        character: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(StartLayout::Projects(layout)) = self.start_layout() else {
-            return true;
-        };
-        let page = self
-            .projects
-            .start_mut()
-            .expect("picker is on a start page");
-        let picker = page.picker.as_mut().expect("visible project picker");
-        match picker.key(event, character, layout.project_rows()) {
-            ProjectPickerAction::Update => {}
-            ProjectPickerAction::Open => {
-                self.open_selected_project(window, cx);
-                return true;
-            }
-            ProjectPickerAction::ConfirmRemove => {
-                self.remove_recent_project = picker.selected_root().map(|root| RemoveProject {
-                    root: root.to_path_buf(),
-                });
-            }
-            ProjectPickerAction::Close => {
-                self.close_project_picker(window, cx);
-                return true;
-            }
-            ProjectPickerAction::Text => return false,
-            ProjectPickerAction::Ignore => return true,
-        }
-        page.status.clear();
-        self.sync(window, cx);
-        true
-    }
-
     /// Return the bounds of an active recent-project confirmation in workspace cells.
     pub(super) fn remove_recent_project_area(&self) -> Option<Rect> {
         self.remove_recent_project
@@ -315,27 +262,10 @@ impl Workspace {
             &self.remove_recent_project,
             self.remove_recent_project_area(),
         ) {
-            let frame = prompt.frame(area, &self.spacing);
+            let frame = prompt.frame(area, &self.spacing, self.removal_keys());
             self.popup_panel
                 .update(cx, |panel, cx| panel.set(frame, cx));
         }
-    }
-
-    /// Consume `event` while the recent-project confirmation owns input in `window` through `cx`.
-    pub(super) fn remove_recent_project_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.remove_recent_project.is_none() {
-            return false;
-        }
-        if let Some(confirm) = RemoveProject::key_choice(event) {
-            self.held_close_key = Some(event.keystroke.key.clone());
-            self.finish_remove_recent_project(confirm, window, cx);
-        }
-        true
     }
 
     /// Use `event` to answer the confirmation in `window` through `cx` and consume clicks behind it.
@@ -349,35 +279,16 @@ impl Workspace {
             return false;
         };
         if event.click_count == 1
-            && let Some(confirm) =
-                RemoveProject::click_choice(area, self.metrics.cell(event.position), &self.spacing)
+            && let Some(confirm) = RemoveProject::click_choice(
+                area,
+                self.metrics.cell(event.position),
+                &self.spacing,
+                self.removal_keys(),
+            )
         {
             self.finish_remove_recent_project(confirm, window, cx);
         }
         true
-    }
-
-    /// If `confirm` is true, persist the removal, then restore picker focus in `window` through `cx`.
-    pub(super) fn finish_remove_recent_project(
-        &mut self,
-        confirm: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(prompt) = self.remove_recent_project.take() else {
-            return;
-        };
-        if confirm {
-            match self.recent_projects.remove(&prompt.root) {
-                Ok(()) => self
-                    .projects
-                    .refresh_project_pickers(&self.recent_projects.roots),
-                Err(error) => {
-                    self.set_status(i18n::format("start.remove_failed", &[("error", &error)]))
-                }
-            }
-        }
-        self.sync(window, cx);
     }
 
     /// Close the recent-project pane named by a middle click, returning to the launcher after both close.
@@ -390,22 +301,59 @@ impl Workspace {
         let Some(StartLayout::Projects(layout)) = self.start_layout() else {
             return false;
         };
-        let page = self
-            .projects
-            .start_mut()
-            .expect("picker is on a start page");
-        let picker = page.picker.as_mut().expect("visible project picker");
         let metrics = StartPage::content_metrics(self.metrics);
-        match picker.close_title_at(layout, position, metrics, &self.spacing) {
-            ProjectPickerAction::Close => {
-                self.close_project_picker(window, cx);
-                return true;
-            }
-            ProjectPickerAction::Update => {}
-            _ => return false,
-        }
-        self.sync(window, cx);
+        let Some(pane) = self
+            .recent_picker()
+            .and_then(|picker| picker.pane_title_at(layout, position, metrics, &self.spacing))
+        else {
+            return false;
+        };
+        self.run_user_command(
+            "project.recent_close_pane",
+            json!({"pane":pane}),
+            Call::user(Source::Pointer),
+            window,
+            cx,
+        );
         true
+    }
+
+    fn start_hit(&self, position: Point<Pixels>) -> Option<(StartLayout, StartHit)> {
+        let metrics = StartPage::content_metrics(self.metrics);
+        let (x, _) = metrics.cell(position);
+        let y = f32::from(position.y - metrics.origin.y) / metrics.lh;
+        let layout = self.start_layout()?;
+        let hit = layout.hit(self.projects.start()?, x, y)?;
+        Some((layout, hit))
+    }
+
+    fn recent_project_at(&self, position: Point<Pixels>) -> Option<(usize, &Path)> {
+        let (_, StartHit::Project(index)) = self.start_hit(position)? else {
+            return None;
+        };
+        Some((index, self.recent_picker()?.row_root(index)?))
+    }
+
+    /// Root capture must remember the painted row before the filter can reorder it.
+    /// Consume a stale press so it cannot arm a double click on its replacement.
+    pub(super) fn flush_recent_hit(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.button != gpui::MouseButton::Left
+            || self.pending_text_opening().is_none()
+            || self.shortcut_modal() != Some("recent")
+        {
+            return false;
+        }
+        let row = self
+            .recent_project_at(event.position)
+            .map(|(index, path)| (index, path.to_owned()));
+        self.flush_pending_text(window, cx);
+        self.recent_project_at(event.position)
+            != row.as_ref().map(|(index, path)| (*index, path.as_path()))
     }
 
     /// Apply a press to a launcher row, the project filter, or a project row in `window`.
@@ -415,41 +363,45 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let metrics = StartPage::content_metrics(self.metrics);
-        let (x, _) = metrics.cell(event.position);
-        let y = f32::from(event.position.y - metrics.origin.y) / metrics.lh;
-        let Some(layout) = self.start_layout() else {
+        if self.flush_recent_hit(event, window, cx) {
+            return;
+        }
+        let Some((layout, hit)) = self.start_hit(event.position) else {
             return;
         };
-        let page = self
-            .projects
-            .start_mut()
-            .expect("start layout belongs to a start page");
-        match (layout, layout.hit(page, x, y), event.click_count) {
-            (_, Some(StartHit::Menu(action)), 1) => self.start_action(action, window, cx),
-            (StartLayout::Projects(layout), Some(StartHit::Filter), 1) => {
-                page.picker
-                    .as_mut()
-                    .expect("visible project picker")
-                    .press_filter(
-                        layout,
-                        event.position,
-                        StartPage::content_metrics(self.metrics),
-                        &self.spacing,
-                        event.modifiers.shift,
-                    );
-                self.sync(window, cx);
+        let metrics = StartPage::content_metrics(self.metrics);
+        if let StartLayout::Projects(_) = layout {
+            self.flush_pending_text(window, cx);
+        }
+        let call = Call::user(Source::Pointer);
+        match (layout, hit, event.click_count) {
+            (_, StartHit::Menu(action), 1) => {
+                self.run_user_command("start.activate", json!({"action":action}), call, window, cx)
             }
-            (StartLayout::Projects(_), Some(StartHit::Project(index)), count @ (1 | 2)) => {
-                let picker = page.picker.as_mut().expect("visible project picker");
-                picker.focus_list();
-                if count == 2 && picker.selected() == Some(index) {
-                    self.open_selected_project(window, cx);
-                } else {
-                    picker.select(index);
-                    page.status.clear();
-                    self.sync(window, cx);
-                }
+            (StartLayout::Projects(layout), StartHit::Filter, 1) => {
+                let Some(picker) = self.recent_picker() else {
+                    return;
+                };
+                let args =
+                    match picker.filter_byte_at(layout, event.position, metrics, &self.spacing) {
+                        Some(byte) => json!({"byte":byte, "extend":event.modifiers.shift}),
+                        None => json!({}),
+                    };
+                self.run_user_command("project.recent_filter", args, call, window, cx);
+            }
+            (StartLayout::Projects(_), StartHit::Project(index), 1) => {
+                self.run_user_command(
+                    "project.recent_select",
+                    json!({"index":index}),
+                    call,
+                    window,
+                    cx,
+                );
+            }
+            (StartLayout::Projects(_), StartHit::Project(index), 2)
+                if self.recent_picker().is_some_and(|p| p.clicked_row(index)) =>
+            {
+                self.run_user_command("project.open", json!({}), call, window, cx);
             }
             _ => {}
         }
@@ -463,71 +415,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if offset == 0 {
+            return;
+        }
         let Some(StartLayout::Projects(projects)) = self.start_layout() else {
             return;
         };
         let (x, y) = StartPage::content_metrics(self.metrics).cell(position);
-        let picker = self
-            .projects
-            .start_mut()
-            .and_then(|page| page.picker.as_mut())
-            .expect("visible project picker");
-        if projects.over_preview(x, y) {
-            let count = self
-                .start_preview
-                .as_ref()
-                .and_then(|preview| preview.rows.as_ref())
-                .and_then(|result| result.as_ref().ok())
-                .map_or(0, Vec::len);
-            picker.scroll_preview(
-                offset,
-                count,
-                projects.preview_rows(),
-                self.scroll_epoch.elapsed().as_secs_f64(),
-            );
+        let (id, args) = if projects.over_preview(x, y) {
+            ("project.recent_scroll_preview", json!({"rows": offset}))
         } else if projects.over_list(x, y) {
-            picker.move_selection(offset);
+            let to = if offset < 0 { "up" } else { "down" };
+            (
+                "project.recent_move",
+                json!({"to": to, "count": offset.unsigned_abs().min(9999)}),
+            )
         } else {
             return;
-        }
-        self.sync(window, cx);
-    }
-
-    /// Open the highlighted project, leaving the picker visible if its directory is unavailable.
-    fn open_selected_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self
-            .projects
-            .start()
-            .and_then(|page| page.picker.as_ref())
-            .and_then(|picker| picker.selected_root())
-            .map(Path::to_path_buf);
-        if let Some(root) = root {
-            self.set_status(String::new());
-            self.open_project(&root, window, cx);
-            self.sync(window, cx);
-        }
-    }
-
-    /// Execute launcher `action` from its shortcut, Enter or a click in `window`.
-    fn start_action(&mut self, action: StartAction, window: &mut Window, cx: &mut Context<Self>) {
-        let page = self.projects.start_mut().expect("launcher is visible");
-        page.status.clear();
-        page.select_action(action);
-        match action {
-            StartAction::Projects => {
-                self.recent_projects.refresh();
-                page.picker = Some(Box::new(ProjectPicker::new(&self.recent_projects.roots)));
-            }
-            StartAction::Open => {
-                self.open_file_picker(window, cx);
-                return;
-            }
-            StartAction::Config => {
-                self.open_settings(window, cx);
-                return;
-            }
-            StartAction::Quit => self.request_close(CloseTarget::Tab, window, cx),
-        }
-        self.sync(window, cx);
+        };
+        self.run_user_command(id, args, Call::user(Source::Pointer), window, cx);
     }
 }

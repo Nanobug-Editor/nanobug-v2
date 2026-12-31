@@ -11,7 +11,12 @@ use crate::grid::{
     windows::editor::{CompletionMenu, EditResult},
     workspace::layout::Focus,
 };
-use gpui::{Context, KeyDownEvent, Task, Window};
+use gpui::{Context, Task, Window};
+
+mod commands;
+mod operations;
+pub(in crate::grid::workspace) use commands::{default_bindings, register_commands};
+use nanobug::commands::{Call, Execution, Failure, Invocation};
 use nanobug::{
     document::Document,
     i18n,
@@ -26,6 +31,7 @@ use nanobug_plugin_sdk::{
     Diagnostic, Edit, Instance, Permission, PluginEvent,
     language::{Completion, Definition},
 };
+pub(super) use operations::Response;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -121,6 +127,7 @@ impl CompletionPopup {
         self.results.revision = doc.revision;
         self.results.cursor = doc.cursor;
         self.results.request = 0;
+        self.results.response.finish(Err(Failure::cancelled()));
         self.replies.clear();
         true
     }
@@ -143,6 +150,8 @@ pub(super) struct LanguageResults {
     request: u64,
     kind: Provider,
     pending: usize,
+    response: Response,
+    answered: bool,
     /// The first provider failure, shown if the request produced no usable results.
     error: Option<String>,
     completions: Candidates,
@@ -152,6 +161,23 @@ pub(super) struct LanguageResults {
 }
 
 impl LanguageResults {
+    /// A provider can validly return an empty list. Finishing only after all
+    /// providers settle keeps partial results interactive without acknowledging
+    /// an unfinished script step.
+    fn acknowledge(&mut self, current: bool) {
+        if self.pending != 0 {
+            return;
+        }
+        let outcome = if !current {
+            Err(Failure::unavailable("stale_language_request"))
+        } else if !self.answered {
+            Err(Failure::failed("language_provider_failed"))
+        } else {
+            Ok(())
+        };
+        self.response.finish(outcome);
+    }
+
     /// Whether this list can be navigated with Insert-mode completion controls.
     pub(super) fn is_completion(&self) -> bool {
         self.kind == Provider::Complete
@@ -180,6 +206,7 @@ impl LanguageResults {
         else {
             return selection;
         };
+        self.answered = true;
         if self.kind == Provider::Complete {
             let prefix = completion_prefix(doc);
             let selected = self
@@ -390,23 +417,26 @@ impl Workspace {
         .then_some((project.plugin_scope, &vim.doc))
     }
 
-    /// Return the ordered candidate labels and selected row for the current editor snapshot.
-    pub(in crate::grid::workspace) fn completion_items(&self) -> Option<(Vec<&str>, usize)> {
-        let (scope, doc) = self.completion_target()?;
+    fn current_completion(&self) -> Option<&CompletionPopup> {
         let popup = self.plugins.completion.as_ref()?;
+        let (scope, doc) = self.completion_target()?;
         (scope == popup.results.scope
             && popup.results.matches(doc)
             && !popup.candidates().is_empty())
-        .then(|| {
-            (
-                popup
-                    .candidates()
-                    .iter()
-                    .map(|(item, _)| item.label.as_str())
-                    .collect(),
-                popup.selection,
-            )
-        })
+        .then_some(popup)
+    }
+
+    /// Return the ordered candidate labels and selected row for the current editor snapshot.
+    pub(in crate::grid::workspace) fn completion_items(&self) -> Option<(Vec<&str>, usize)> {
+        let popup = self.current_completion()?;
+        Some((
+            popup
+                .candidates()
+                .iter()
+                .map(|(item, _)| item.label.as_str())
+                .collect(),
+            popup.selection,
+        ))
     }
 
     /// Hit testing reads the last sampled frame. Painting advances the popup's own spring.
@@ -446,22 +476,43 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((menu, labels, selected)) = self.completion_menu(window) else {
+        let Some((menu, ..)) = self.completion_menu(window) else {
             return false;
         };
         if !menu.bounds().contains(&event.position) {
             return false;
         }
-        let count = labels.len();
         let delta = self.take_wheel_rows(event).saturating_neg();
-        if delta != 0
-            && let Some(popup) = &mut self.plugins.completion
-        {
-            popup.selection =
-                crate::ui::components::grid_list::GridList::moved(selected, delta, count);
-            cx.notify();
+        if delta != 0 {
+            self.run_user_command(
+                "completion.move",
+                serde_json::json!({"rows":delta}),
+                nanobug::commands::Call::user(nanobug::commands::Source::Pointer),
+                window,
+                cx,
+            );
         }
         true
+    }
+
+    /// Outside motion cancels a live choice even before the editor accumulates a whole row.
+    pub(in crate::grid::workspace) fn wheel_outside_completion(
+        &mut self,
+        event: &gpui::ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_completion().is_none() {
+            self.dismiss_completion(cx);
+        } else if event.delta.pixel_delta(gpui::px(self.metrics.lh)) != Default::default() {
+            self.run_user_command(
+                "completion.cancel",
+                serde_json::json!({}),
+                Call::user(nanobug::commands::Source::Pointer),
+                window,
+                cx,
+            );
+        }
     }
 
     /// Cancel pending completion and remove visible candidates without changing editor mode.
@@ -516,6 +567,8 @@ impl Workspace {
                 request: 0,
                 kind: Provider::Complete,
                 pending: 0,
+                response: Response::default(),
+                answered: false,
                 error: None,
                 completions,
                 diagnostics: Vec::new(),
@@ -585,9 +638,10 @@ impl Workspace {
                         (scope, doc.opening, doc.revision, doc.cursor, &doc.path)
                             == (stamp.0, stamp.1, stamp.2, stamp.3, &stamp.4)
                     }) {
-                        workspace.request_language(
-                            Provider::Complete,
-                            LanguageDisplay::Completion { automatic: true },
+                        workspace.execute_command(
+                            "completion.automatic",
+                            serde_json::json!({}),
+                            Call::background(["completion.automatic"]),
                             window,
                             cx,
                         );
@@ -597,81 +651,8 @@ impl Workspace {
         }));
     }
 
-    /// Route candidate navigation and acceptance while ordinary typing stays in the editor.
-    pub(in crate::grid::workspace) fn completion_keydown(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let key = &event.keystroke;
-        use nanobug::shortcuts::editor::completion::*;
-        let chord = crate::ui::keys::chord(key);
-        let ctrl = key.modifiers.control;
-        if matches!(chord.as_ref(), CANCEL | DISMISS)
-            && (self.plugins.completion.is_some() || self.plugins.completion_delay.is_some())
-        {
-            self.dismiss_completion(cx);
-            return true;
-        }
-        let movement = match chord.as_ref() {
-            NEXT | DOWN => Some(1),
-            PREV | UP => Some(-1),
-            _ => None,
-        };
-        let accept = matches!(chord.as_ref(), CONFIRM | ACCEPT | TAB);
-        if (accept || movement.is_some())
-            && let Some((count, selected)) = self
-                .completion_menu(window)
-                .map(|(_, items, selected)| (items.len(), selected))
-                .or_else(|| {
-                    // Explicit native completion chords work even when the popup cannot fit.
-                    if !ctrl || self.plugins.completion.as_ref()?.prefix_start.is_none() {
-                        return None;
-                    }
-                    self.completion_items()
-                        .map(|(items, selected)| (items.len(), selected))
-                })
-        {
-            if accept {
-                if !event.is_held {
-                    self.accept_completion_at(selected, window, cx);
-                }
-                return true;
-            }
-            if let Some(movement) = movement
-                && let Some(popup) = &mut self.plugins.completion
-            {
-                popup.selection =
-                    (selected as isize + movement).rem_euclid(count as isize) as usize;
-                cx.notify();
-            }
-            return true;
-        }
-        // A native text commit or plain Backspace updates the list after the edit lands.
-        if key.modifiers.control
-            || key.modifiers.alt
-            || key.modifiers.platform
-            || key.modifiers.function
-            || !(key
-                .key_char
-                .as_ref()
-                .is_some_and(|text| !text.chars().any(char::is_control))
-                || key.key.chars().count() == 1
-                || matches!(key.key.as_str(), "space" | "backspace"))
-        {
-            self.dismiss_completion(cx);
-        }
-        false
-    }
-
     /// Apply the candidate at `index` only while its snapshot and editor mode still match.
-    pub(in crate::grid::workspace) fn accept_completion_at(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn accept_completion_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let edit = self.completion_target().and_then(|(scope, doc)| {
             let popup = self.plugins.completion.as_ref()?;
             (scope == popup.results.scope && popup.results.matches(doc))
@@ -693,20 +674,25 @@ impl Workspace {
         }
     }
 
-    /// Request document results from the command or the Insert-mode completion shortcut.
-    pub(in crate::grid::workspace) fn plugin_language(
-        &mut self,
-        kind: Provider,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.dismiss_completion(cx);
-        let display = if kind == Provider::Complete && self.completion_target().is_some() {
-            LanguageDisplay::Completion { automatic: false }
-        } else {
-            LanguageDisplay::List
-        };
-        self.request_language(kind, display, window, cx);
+    /// A queued reply can outlive both the worker and its permission grant.
+    /// Read the Session publication directly, even before its next paint.
+    pub(super) fn language_generation(&self, key: &Key, kind: Provider) -> Option<u64> {
+        let view = self.plugins.session.as_ref()?.view();
+        if view.modules.get(key) != Some(&State::Ready)
+            || !view.installed.iter().any(|record| {
+                record.enabled
+                    && record.release.manifest.identity().namespace() == key.namespace
+                    && record.grants.contains(&Permission::ReadDocument)
+                    && (kind != Provider::Format
+                        || record.grants.contains(&Permission::EditDocument))
+                    && record.release.manifest.modules.iter().any(|module| {
+                        module.id == key.instance.module && module.provides.contains(&kind)
+                    })
+            })
+        {
+            return None;
+        }
+        Some(view.runtime_status.get(&key.namespace)?.generation)
     }
 
     /// Find ready plugins for `kind` on `path` in `scope`, retaining the runtime generation.
@@ -751,11 +737,12 @@ impl Workspace {
     /// Query ready providers and publish their replies to the requested editor surface.
     fn request_language(
         &mut self,
+        invocation: &Invocation,
         kind: Provider,
         display: LanguageDisplay,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Execution<()> {
         let automatic = matches!(display, LanguageDisplay::Completion { automatic: true });
         let definition = kind == Provider::Definition;
         if definition {
@@ -763,7 +750,7 @@ impl Workspace {
         }
         self.sync_plugin_projects();
         let Some(project) = self.projects.active_project() else {
-            return;
+            return Execution::failure(Failure::unavailable("no_document"));
         };
         let doc = &project.editor.vim().doc;
         if doc.text.len() > nanobug_plugin_sdk::MAX_DOCUMENT_BYTES {
@@ -772,7 +759,7 @@ impl Workspace {
             } else {
                 self.set_status(i18n::text("editor.plugin_document_too_large").into());
             }
-            return;
+            return Execution::failure(Failure::unavailable("document_too_large"));
         }
         let (scope, opening, revision, cursor) =
             (project.plugin_scope, doc.opening, doc.revision, doc.cursor);
@@ -788,7 +775,7 @@ impl Workspace {
                 });
                 if moved {
                     self.sync(window, cx);
-                    return;
+                    return Execution::success(());
                 }
             }
             if automatic {
@@ -796,8 +783,9 @@ impl Workspace {
             } else {
                 self.set_status("No active language provider".into());
             }
-            return;
+            return Execution::failure(Failure::unavailable("no_language_provider"));
         }
+        let (pending, response) = Response::begin(invocation);
         self.plugins.request_id += 1;
         let request = self.plugins.request_id;
         let popup = matches!(display, LanguageDisplay::Completion { .. });
@@ -810,6 +798,8 @@ impl Workspace {
             request,
             kind,
             pending: 0,
+            response,
+            answered: false,
             error: None,
             completions: Vec::new(),
             diagnostics: Vec::new(),
@@ -827,6 +817,7 @@ impl Workspace {
                 else {
                     return true;
                 };
+                results.answered = true;
                 results.add_diagnostics(source.clone(), doc, live.diagnostics.iter().cloned());
                 false
             });
@@ -888,6 +879,26 @@ impl Workspace {
                     .unwrap_or_else(|_| Err("Plugin request stopped".into()));
                 let _ = cx.update(|window, cx| {
                     workspace.update(cx, |workspace, cx| {
+                        let active = if popup {
+                            workspace
+                                .plugins
+                                .completion
+                                .as_ref()
+                                .map(|popup| &popup.results)
+                        } else if definition {
+                            workspace.plugins.pending_definition.as_ref()
+                        } else {
+                            workspace.plugins.language.as_ref()
+                        };
+                        let Some(active) = active.filter(|results| results.request == request)
+                        else {
+                            return;
+                        };
+                        let valid = if popup || definition {
+                            active.response.check(workspace).is_ok()
+                        } else {
+                            active.response.owns_list(workspace)
+                        };
                         let popup_current = !popup || workspace.completion_target().is_some();
                         let definition_current = !definition
                             || !workspace.modal_open()
@@ -896,6 +907,7 @@ impl Workspace {
                                     project.focus == Focus::Editor
                                         && project.editor.vim().mode == vim::Mode::Normal
                                 });
+                        let live = workspace.language_generation(&key, kind) == Some(generation);
                         let (results, selection, mut retained) = if popup {
                             let Some(popup) = &mut workspace.plugins.completion else {
                                 return;
@@ -916,22 +928,13 @@ impl Workspace {
                             };
                             (results, &mut workspace.plugins.manager.selection, None)
                         };
-                        if results.request != request {
-                            return;
-                        }
-                        let live = workspace.plugins.view.modules.get(&key) == Some(&State::Ready)
-                            && workspace
-                                .plugins
-                                .view
-                                .runtime_status
-                                .get(&key.namespace)
-                                .is_some_and(|status| status.generation == generation);
                         let doc = workspace
                             .projects
                             .active_project()
                             .filter(|project| project.plugin_scope == scope)
                             .map(|project| &project.editor.vim().doc);
-                        let current = popup_current
+                        let current = valid
+                            && popup_current
                             && definition_current
                             && doc.is_some_and(|doc| results.matches(doc));
                         let result = match result {
@@ -961,6 +964,9 @@ impl Workspace {
                             _ => None,
                         };
                         *selection = results.receive(name, doc, result, *selection);
+                        if !definition {
+                            results.acknowledge(current);
+                        }
                         if let Some(retained) = retained.as_mut()
                             && !retained.is_empty()
                             && !results.completions.is_empty()
@@ -1011,19 +1017,30 @@ impl Workspace {
             }
         }
         if !popup && !definition {
+            if let Some(results) = self.plugins.language.as_mut() {
+                results.acknowledge(true);
+            }
             self.plugin_refresh(window, cx);
         } else if popup && !automatic {
             cx.notify();
         }
+        pending
     }
 
     /// Present a completed definition query only while its originating editor is still active.
     fn finish_definition(&mut self, current: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(results) = self.plugins.pending_definition.take().filter(|_| current) else {
+        let Some(mut results) = self.plugins.pending_definition.take() else {
             return;
         };
+        if !current {
+            results.acknowledge(false);
+            return;
+        }
         match results.definitions.as_slice() {
             [] => {
+                results
+                    .response
+                    .finish(Err(Failure::unavailable("definition_unavailable")));
                 let empty = results.empty_label();
                 self.set_status(results.error.unwrap_or_else(|| empty.into()));
                 self.sync(window, cx);
@@ -1034,6 +1051,7 @@ impl Workspace {
                 self.use_definition(destination, window, cx);
             }
             _ => {
+                results.acknowledge(true);
                 self.plugins.outline = None;
                 self.plugins.language = Some(results);
                 self.open_document_list();
@@ -1078,6 +1096,7 @@ impl Workspace {
         self.apply_edit(
             EditResult {
                 action: vim::Action::None,
+                spelling: Vec::new(),
                 changed_path,
             },
             window,
@@ -1093,7 +1112,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(results) = self.plugins.language.take() else {
+        let Some(mut results) = self.plugins.language.take() else {
             return;
         };
         self.plugins.open = false;
@@ -1112,9 +1131,13 @@ impl Workspace {
                 })
                 .is_ok_and(|visited| visited)
         {
+            results.acknowledge(true);
             self.sync(window, cx);
             return;
         }
+        results
+            .response
+            .finish(Err(Failure::unavailable("definition_unavailable")));
         self.set_status(i18n::text("editor.definition_unavailable").into());
         self.sync(window, cx);
     }
@@ -1175,6 +1198,7 @@ mod tests {
 
     fn completions(doc: &Document, values: &[&str]) -> CallResult {
         CallResult {
+            panel: None,
             generation: 1,
             version: Some((doc.opening, doc.revision)),
             output: Output {
@@ -1199,6 +1223,8 @@ mod tests {
                 request: 1,
                 kind: Provider::Complete,
                 pending: 0,
+                response: Response::default(),
+                answered: false,
                 error: None,
                 completions: ["Render", "Result"]
                     .into_iter()
@@ -1246,6 +1272,8 @@ mod tests {
             request: 1,
             kind: Provider::Complete,
             pending: 4,
+            response: Response::default(),
+            answered: false,
             error: None,
             completions: Vec::new(),
             diagnostics: Vec::new(),
@@ -1327,6 +1355,8 @@ mod tests {
             request: 1,
             kind: Provider::Diagnose,
             pending: 3,
+            response: Response::default(),
+            answered: false,
             error: None,
             completions: Vec::new(),
             diagnostics: Vec::new(),
@@ -1339,6 +1369,7 @@ mod tests {
             message: "Inspect this".into(),
         };
         let response = || CallResult {
+            panel: None,
             generation: 1,
             version: Some((doc.opening, doc.revision)),
             output: Output {

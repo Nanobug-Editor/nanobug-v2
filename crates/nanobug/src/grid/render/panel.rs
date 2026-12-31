@@ -473,20 +473,20 @@ impl Panel {
     }
 
     /// Inspect the document identity acknowledged by actual paint, never by preparation alone.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn presented_document(&self) -> Option<super::DocumentBinding> {
         self.publication.displayed().and_then(|data| data.frame.document)
     }
     /// Read-only test observation; never requests a frame or a GPU readback.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn presented_terminal(&self) -> Option<((u64,u64),std::time::Instant)> {
         Some((self.publication.displayed()?.frame.terminal?,self.publication.painted_at()?))
     }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn presented_at(&self) -> Option<std::time::Instant> { self.publication.painted_at() }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn presented_times(&self) -> Option<(std::time::Instant,std::time::Instant)> { self.publication.presented_times() }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn presented_contains(&self, text: &str) -> bool {
         self.publication.displayed().is_some_and(|data| (0..data.frame.rows.len()).any(|row| data.frame.row_text(row).contains(text)))
     }

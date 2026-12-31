@@ -25,7 +25,13 @@ fn install_git(session: &Session) -> String {
     let review = loop {
         let view = session.view();
         if let Some(review) = &view.review { break review.clone(); }
-        assert!(!view.message.starts_with("Install rejected:"), "{}",view.message);
+        assert!(
+            !view.message.starts_with(super::localized_error_prefix(
+                "plugin_feedback.install_rejected"
+            )),
+            "{}",
+            view.message
+        );
         assert!(inspection.elapsed() < Duration::from_secs(40), "cold ZIP inspection timed out: {}",view.message);
         std::thread::sleep(Duration::from_millis(30));
     };

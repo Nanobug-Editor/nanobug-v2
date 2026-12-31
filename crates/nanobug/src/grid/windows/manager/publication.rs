@@ -127,8 +127,17 @@ mod tests {
         let second = manager.publication.borrow_mut().prepare(&manager.tree).unwrap();
         assert_eq!(second.ids[3], id);
         let body = ManagerWindow::body(area);
-        let event = MouseDownEvent { position: metrics.at((body.x + 2) as f32, body.y as f32 + 2.5), click_count: 2, ..Default::default() };
-        assert_eq!(manager.press(&event, area, metrics, Some(b.clone()), 0.).unwrap().open, Some(b.clone()));
+        let event = MouseDownEvent {
+            position: metrics.at((body.x + 2) as f32, body.y as f32 + 2.5),
+            click_count: 2,
+            ..Default::default()
+        };
+        let hit = manager
+            .press(&event, area, metrics, Some(b.clone()), 0.)
+            .unwrap();
+        manager.select_row(hit.row);
+        assert!(hit.activate);
+        assert_eq!(manager.activate(), Some(b.clone()));
         assert_eq!(manager.tree.entries[manager.tree.selected].path, b);
         let selection = manager.publication.borrow_mut().prepare(&manager.tree).unwrap();
         assert!(Arc::ptr_eq(&second.entries, &selection.entries));

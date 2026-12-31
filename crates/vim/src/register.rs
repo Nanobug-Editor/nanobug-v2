@@ -1,6 +1,10 @@
 //! Text registers and recorded key sequences shared by an editor's buffers.
 
-use super::{FileMarks, command_prompt::Histories, replay::Stroke};
+use super::{
+    FileMarks,
+    command_prompt::Histories,
+    replay::{RecordedStroke, Stroke},
+};
 use std::{
     borrow::Cow,
     collections::BTreeMap,
@@ -31,6 +35,11 @@ pub(super) struct Contents {
 /// A register slot that Ex output can update after the originating window loses focus.
 pub(super) type RedirectedRegister = Arc<Mutex<Contents>>;
 
+struct Recording {
+    keys: Arc<[RecordedStroke]>,
+    authored: bool,
+}
+
 /// Unnamed register and named register bank, shared across open buffers.
 #[derive(Default)]
 pub struct Register {
@@ -45,9 +54,12 @@ pub struct Register {
     /// Shared slots allocated only for registers selected as redirection destinations.
     redirected: BTreeMap<char, RedirectedRegister>,
     /// Key tokens for registers filled by macro recording.
-    macros: BTreeMap<char, Vec<Stroke>>,
+    macros: BTreeMap<char, Recording>,
     /// Target and keys of the current recording.
-    pub(super) recording: Option<(char, Vec<Stroke>)>,
+    pub(super) recording: Option<(char, Vec<RecordedStroke>)>,
+    /// Ex edits are provisional until the whole prompt has been classified.
+    pub(super) ex_recording: Option<super::replay::ExRecording>,
+    pub(super) host_recording: bool,
     /// Most recently played and recorded register names.
     pub(super) last_played: Option<char>,
     pub(super) last_recorded: Option<char>,
@@ -112,10 +124,11 @@ impl Register {
         let mut listing = String::from("Type Name Content\n");
         for name in names {
             let value = self.read(Some(name));
-            let text = if let Some(strokes) = self.macros.get(&name) {
-                strokes
+            let text = if let Some(recording) = self.macros.get(&name) {
+                recording
+                    .keys
                     .iter()
-                    .map(Stroke::register_text)
+                    .map(|key| key.stroke.register_text())
                     .collect::<String>()
             } else {
                 value.text
@@ -160,6 +173,11 @@ impl Register {
     /// Whether the current keystrokes are being recorded into a macro.
     pub fn is_recording_macro(&self) -> bool {
         self.recording.is_some()
+    }
+
+    /// @: and @= have dedicated Vim history instead of ordinary register data.
+    pub fn repeats_special_register(&self) -> bool {
+        matches!(self.last_played, Some(':' | '='))
     }
 
     /// Return the revision of the most recent yank.
@@ -334,17 +352,22 @@ impl Register {
 
     /// Commit the recording to its register. Uppercase names append.
     pub(super) fn stop_recording(&mut self) {
+        self.finish_ex_recording(true);
+        let mut authored = self.host_recording;
+        self.host_recording = false;
         let Some((name, mut keys)) = self.recording.take() else {
             return;
         };
         let target = name.to_ascii_lowercase();
         if name.is_ascii_uppercase() {
-            let mut previous = self.macro_keys(target);
+            let mut previous = self.macro_snapshot(target).0.to_vec();
+            authored &=
+                previous.is_empty() || self.macros.get(&target).is_some_and(|old| old.authored);
             previous.append(&mut keys);
             keys = previous;
         }
         self.last_recorded = Some(target);
-        let text = keys.iter().map(Stroke::register_text).collect();
+        let text = keys.iter().map(|key| key.stroke.register_text()).collect();
         let value = Contents {
             text,
             kind: Kind::Character,
@@ -354,16 +377,36 @@ impl Register {
         } else {
             self.store_named(target, value);
         }
-        self.macros.insert(target, keys);
+        self.macros.insert(
+            target,
+            Recording {
+                keys: keys.into(),
+                authored,
+            },
+        );
     }
 
     /// Read executable keys from a recorded or yanked `name`.
     pub(super) fn macro_keys(&self, name: char) -> Vec<Stroke> {
+        self.macro_snapshot(name)
+            .0
+            .iter()
+            .map(|key| key.stroke.clone())
+            .collect()
+    }
+
+    pub(super) fn macro_snapshot(&self, name: char) -> (Arc<[RecordedStroke]>, bool) {
         let name = name.to_ascii_lowercase();
-        if let Some(keys) = self.macros.get(&name) {
-            return keys.clone();
+        if let Some(recording) = self.macros.get(&name) {
+            return (recording.keys.clone(), recording.authored);
         }
-        text_keys(&self.read(Some(name)).text)
+        (
+            text_keys(&self.read(Some(name)).text)
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            false,
+        )
     }
 }
 

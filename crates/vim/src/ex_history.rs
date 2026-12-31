@@ -2,8 +2,6 @@
 
 use super::{Action, Register, ScreenMotionResolver, Vim};
 use nanobug_i18n as i18n;
-use nanobug_plugin_sdk::files::display_path;
-use std::{collections::HashSet, fmt::Write as _};
 
 /// Undo commands available through the command line.
 pub(super) const NAMES: &[&str] = &[
@@ -27,38 +25,21 @@ impl Vim {
             .split_once(char::is_whitespace)
             .unwrap_or((message_command.trim_start(), ""));
         if verb.len() >= 3 && "messages".starts_with(verb) && matches!(args.trim(), "" | "clear") {
-            let listing = register
-                .input_maps
-                .ex_messages(count.parse().ok(), !args.trim().is_empty());
-            return Some(if listing.text.is_empty() {
-                Action::None
-            } else if listing.spans.is_empty() {
-                Action::ShowListing(listing.text)
-            } else {
-                Action::ShowStyledListing(listing)
-            });
+            return Some(Action::WindowExtras(super::WindowCommand::Information(
+                super::ViewInformation::Messages {
+                    count: count.parse().ok(),
+                    clear: !args.trim().is_empty(),
+                },
+            )));
         }
         if !verb.is_empty()
             && "oldfiles".starts_with(verb)
             && count.is_empty()
             && args.trim().is_empty()
         {
-            let mut visited = HashSet::new();
-            let mut listing = String::new();
-            for mark in register
-                .numbered_marks
-                .iter()
-                .filter(|mark| !mark.path.as_os_str().is_empty())
-            {
-                if visited.insert(&mark.path) {
-                    let _ = writeln!(listing, "{}: {}", visited.len(), display_path(&mark.path));
-                }
-            }
-            return Some(if listing.is_empty() {
-                Action::None
-            } else {
-                Action::ShowListing(listing)
-            });
+            return Some(Action::WindowExtras(super::WindowCommand::Information(
+                super::ViewInformation::OldFiles,
+            )));
         }
         let end = text.bytes().take_while(u8::is_ascii_alphabetic).count();
         let (name, tail) = text.split_at(end);

@@ -106,12 +106,12 @@ impl Publication {
             .is_some_and(|shown| shown.matches(preview))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn displayed_version(&self) -> Option<(u64, u64)> {
         self.view.displayed().map(|data| data.document)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn displayed_bytes(&self) -> Option<usize> {
         self.view.displayed().map(|data| data.layout.retained_bytes())
     }

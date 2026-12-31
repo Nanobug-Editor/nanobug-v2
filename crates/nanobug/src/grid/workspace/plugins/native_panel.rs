@@ -5,6 +5,28 @@ use crate::grid::windows::native_panel::{Effect, NativePanel};
 use crate::grid::workspace::viewport::CursorSpace;
 use gpui::{ClipboardItem, InteractiveElement, ScrollEvent, Point, Pixels};
 use nanobug::animation::scroll::ScrollInput;
+use nanobug::commands::{Call, Execution};
+use nanobug::plugins::session::PanelOrigin;
+
+pub(in crate::grid::workspace) mod commands;
+pub(super) mod controls;
+mod editing;
+mod selection;
+pub(super) use selection::Selection;
+
+#[derive(Clone, Debug)]
+pub(super) enum Opening {
+    AwaitingReply,
+    Published(nanobug::plugins::session::PanelPublication),
+}
+
+/// A raw point stays local for the synchronous command dispatch. Serialized callers cannot provide it.
+struct Press {
+    position: Point<Pixels>,
+    clicks: usize,
+    modifiers: gpui::Modifiers,
+    context: bool,
+}
 
 /// Scroll origin captured before a native pane processes an input or advances an animation frame.
 struct NativeCursorScroll {
@@ -48,27 +70,121 @@ mod tests {
         native_test::run_async_visible(project, options, |workspace| workspace.plugins.options = None,
             async move |handle, app| {
                 let _keep_project = temp;
-                app.update(|app| handle.update(app, |workspace, window, cx| {
-                    let project = workspace.projects.active().plugin_scope;
-                    let key = session::Key { namespace: "fold-repaint-test".into(), instance: Instance { project, module: "panel".into() } };
-                    let surface = session::Surface { publication: None, generation: 1, revision: 1, frame: Arc::new(GridSurface { panel: Some(frame), ..Default::default() }), drawing: None, draft: String::new() };
-                    workspace.plugins.view = Arc::new(session::View { surfaces: BTreeMap::from([(key.clone(), surface.clone())]), ..Default::default() });
-                    workspace.plugins.active = Some(project);
-                    workspace.plugins.surface.attach(key, &surface, true);
-                    workspace.sync(window, cx);
-                    // Begin this toggle regression from an explicitly expanded comparison.
-                    workspace.key_down(&KeyDownEvent { keystroke: gpui::Keystroke::parse("alt-z").unwrap(), is_held: false, prefer_character_input: false }, window, cx);
-                }))?;
-                app.background_executor().timer(std::time::Duration::from_millis(150)).await;
-                let before = app.update_window(handle.into(), |_, window, _| window.render_to_image())??;
-                app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
-                    workspace.key_down(&KeyDownEvent { keystroke: gpui::Keystroke::parse("alt-z").unwrap(), is_held: false, prefer_character_input: false }, window, cx);
-                    for id in ["new", "old"] {
-                        let row = workspace.native_overlay().unwrap().rendered_text_row(id, 3, cx).context("retained text layer")?;
-                        ensure!(row.contains('⋯'), "{id}: fold state changed but published row is still stale: {row:?}");
-                    }
-                    Ok(())
-                }))??;
+                app.update(|app| {
+                    handle.update(app, |workspace, window, cx| -> Result<()> {
+                        let project = workspace.projects.active().plugin_scope;
+                        let key = session::Key {
+                            namespace: "fold-repaint-test".into(),
+                            instance: Instance {
+                                project,
+                                module: "panel".into(),
+                            },
+                        };
+                        let surface = session::Surface {
+                            publication: None,
+                            generation: 1,
+                            revision: 1,
+                            frame: Arc::new(GridSurface {
+                                panel: Some(frame),
+                                ..Default::default()
+                            }),
+                            drawing: None,
+                            draft: String::new(),
+                        };
+                        workspace.plugins.view = Arc::new(session::View {
+                            surfaces: BTreeMap::from([(key.clone(), surface.clone())]),
+                            ..Default::default()
+                        });
+                        workspace.plugins.active = Some(project);
+                        workspace.plugins.surface.attach(key, &surface, true);
+                        workspace.sync(window, cx);
+                        // Begin this toggle regression from an explicitly expanded comparison.
+                        let panel = workspace.native_overlay().expect("comparison attached");
+                        ensure!(
+                            panel.fold_shortcut().is_some(),
+                            "the declared fold binding must be available"
+                        );
+                        ensure!(
+                            !panel.editor().unwrap().vim().doc.hidden_rows().is_empty(),
+                            "comparison starts folded"
+                        );
+                        let context = workspace.shortcut_context();
+                        let assigned = workspace
+                            .keymap
+                            .resolver
+                            .map()
+                            .resolve(&"Alt+z".parse()?, &context)
+                            .and_then(|b| b.command.as_deref());
+                        ensure!(
+                            assigned == Some("panel.fold"),
+                            "no fold binding before the first paint"
+                        );
+                        workspace.key_down(
+                            &KeyDownEvent {
+                                keystroke: gpui::Keystroke::parse("alt-z").unwrap(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                        ensure!(
+                            workspace
+                                .native_overlay()
+                                .unwrap()
+                                .editor()
+                                .unwrap()
+                                .vim()
+                                .doc
+                                .hidden_rows()
+                                .is_empty(),
+                            "first Alt+z must expand the comparison"
+                        );
+                        Ok(())
+                    })
+                })??;
+                app.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                let before =
+                    app.update_window(handle.into(), |_, window, _| window.render_to_image())??;
+                app.update(|app| {
+                    handle.update(app, |workspace, window, cx| -> Result<()> {
+                        workspace.key_down(
+                            &KeyDownEvent {
+                                keystroke: gpui::Keystroke::parse("alt-z").unwrap(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                        ensure!(
+                            !workspace
+                                .native_overlay()
+                                .unwrap()
+                                .editor()
+                                .unwrap()
+                                .vim()
+                                .doc
+                                .hidden_rows()
+                                .is_empty(),
+                            "second Alt+z must collapse the comparison"
+                        );
+                        for id in ["new", "old"] {
+                            let row = workspace
+                                .native_overlay()
+                                .unwrap()
+                                .rendered_text_row(id, 3, cx)
+                                .context("retained text layer")?;
+                            ensure!(
+                                row.contains('⋯'),
+                                "{id}: fold state changed but published row is still stale: {row:?}"
+                            );
+                        }
+                        Ok(())
+                    })
+                })??;
                 // Observe the production event loop. No sync, movement key, forced draw or redraw request.
                 app.background_executor().timer(std::time::Duration::from_millis(150)).await;
                 let after = app.update_window(handle.into(), |_, window, _| window.render_to_image())??;
@@ -93,6 +209,53 @@ mod tests {
                     }
                     Ok(())
                 }))??;
+                for binding in [
+                    serde_json::json!({"keys":"Alt+z", "focus":"native", "unbind":true}),
+                    serde_json::json!({"keys":"F8", "focus":"native", "command":"panel.fold", "primary":true}),
+                ] {
+                    handle
+                        .update(app, |ws, window, cx| {
+                            ws.execute_command(
+                                "keymap.edit",
+                                serde_json::json!({"binding":binding}),
+                                Call::user(nanobug::commands::Source::Menu),
+                                window,
+                                cx,
+                            )
+                        })?
+                        .wait()
+                        .await?;
+                }
+                handle.update(app, |ws, window, cx| -> Result<()> {
+                    ensure!(ws.command_hints().primary("panel.fold").as_deref() == Some("F8"));
+                    let hidden = |ws: &Workspace| {
+                        ws.native_overlay()
+                            .unwrap()
+                            .editor()
+                            .unwrap()
+                            .vim()
+                            .doc
+                            .hidden_rows()
+                            .to_vec()
+                    };
+                    let before = hidden(ws);
+                    for token in ["alt-z", "f8"] {
+                        ws.key_down(
+                            &KeyDownEvent {
+                                keystroke: gpui::Keystroke::parse(token)?,
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
+                        ensure!(
+                            (hidden(ws) == before) == (token == "alt-z"),
+                            "unexpected fold for {token}"
+                        );
+                    }
+                    Ok(())
+                })??;
                 Ok(())
             },
         )
@@ -220,36 +383,156 @@ mod tests {
 }
 
 impl Workspace {
-    /// Resolve grants against their exact module generation and join the owning Session buffer.
-    fn bind_native_documents(&mut self){
-        let Some(key)=self.plugins.surface.key.clone()else{return};
-        let Some(generation)=self.plugins.view.surfaces.get(&key).map(|surface|surface.generation)else{return};
-        let snapshots=self.plugins.surface.native().map(|panel|panel.snapshot_bindings()).unwrap_or_default();
-        for (pane,snapshot) in snapshots{
-            if self.plugins.surface.native().is_some_and(|panel|panel.has_snapshot(&pane,snapshot)){continue;}
-            let grant=self.plugins.view.comparison_bindings.get(&snapshot.handle).filter(|grant|grant.owner==key&&grant.generation==generation).cloned();
-            if let Some(grant)=grant{
-                if let Some(panel)=self.plugins.surface.native_mut(){panel.bind_snapshot(&pane,snapshot,&grant.data);}
-            }else if let Some(panel)=self.plugins.surface.native_mut(){panel.queue_notice("比较文档引用已失效，请重新选择文件".into());}
+    /// Join the focused editable pane to its retained host buffer without activating a tab.
+    /// Query the live in-memory grants again on completion, even if UI publication is delayed.
+    pub(in crate::grid::workspace) fn native_file_target(
+        &self,
+    ) -> Option<nanobug::commands::Target> {
+        if self.builtin_native_open() || !self.plugins.surface.focused || self.plugins.open {
+            return None;
         }
-        let requests=self.plugins.surface.native().map(|panel|panel.document_bindings()).unwrap_or_default();
-        for (pane,handle) in requests {
-            let grant=self.plugins.view.document_bindings.get(&handle).filter(|grant|grant.owner==key&&grant.generation==generation).cloned();
-            if grant.is_some() && self.plugins.surface.native().is_some_and(|panel|panel.bound_document(&pane,handle)) {
-                if let Some(panel)=self.plugins.surface.native_mut(){panel.refresh_bound_document(&pane);}continue;
+        let panel = self.plugins.surface.native()?;
+        let handle = panel.writable_binding()?;
+        let doc = &panel.editor()?.vim().doc;
+        self.native_bound_target(handle, doc)
+    }
+
+    fn native_bound_target(
+        &self,
+        handle: u64,
+        doc: &nanobug::document::Document,
+    ) -> Option<nanobug::commands::Target> {
+        use nanobug::commands::{FocusTarget, Target};
+        let key = self.plugins.surface.key.as_ref()?;
+        let view = self.plugins.session.as_ref()?.view();
+        let generation = view.surfaces.get(key)?.generation;
+        if self.plugins.surface.accepted_surface()?.generation != generation {
+            return None;
+        }
+        let grant = view.document_bindings.get(&handle)?;
+        let project = self.projects.active_project()?;
+        let buffer = project.session_buffer(doc.buffer_number())?;
+        let owner = &buffer.vim.doc;
+        if key.instance.project != project.plugin_scope
+            || &grant.owner != key
+            || grant.generation != generation
+            || doc.path.as_ref() != Some(&grant.path)
+            || owner.path != doc.path
+            || !doc.is_current_snapshot()
+            || owner.revision != doc.revision
+        {
+            return None;
+        }
+        Some(Target {
+            project: Some(project.plugin_scope),
+            focus: Some(FocusTarget::NativeDocument { handle, generation }),
+            opening: Some(owner.opening),
+            buffer_number: Some(doc.buffer_number()),
+            ..Default::default()
+        })
+    }
+
+    /// Resolve grants against their exact module generation and join the owning Session buffer.
+    fn bind_native_documents(&mut self) {
+        let Some(key) = self.plugins.surface.key.clone() else {
+            return;
+        };
+        let Some(view) = self.plugins.session.as_ref().map(|session| session.view()) else {
+            return;
+        };
+        let Some(generation) = view.surfaces.get(&key).map(|surface| surface.generation) else {
+            return;
+        };
+        if !self
+            .plugins
+            .surface
+            .accepted_surface()
+            .is_some_and(|frame| frame.generation == generation)
+        {
+            return;
+        }
+        let snapshots = self
+            .plugins
+            .surface
+            .native()
+            .map(|panel| panel.snapshot_bindings())
+            .unwrap_or_default();
+        for (pane, snapshot) in snapshots {
+            if self
+                .plugins
+                .surface
+                .native()
+                .is_some_and(|panel| panel.has_snapshot(&pane, snapshot))
+            {
+                continue;
             }
-            let tab=self.projects.indexed().find(|(_,project)|project.plugin_scope==key.instance.project).map(|(tab,_)|tab);
-            let doc=grant.zip(tab).and_then(|(grant,tab)|{
-                let scope=self.projects.project_mut(tab).root.clone();
-                let mut doc=self.projects.project_mut(tab).comparison_document(&grant.path).ok()?;
-                match self.recovery.restore_shared(&scope,&mut doc){
-                    Ok(Some(message))=>if let Some(panel)=self.plugins.surface.native_mut(){panel.queue_notice(message);},
-                    Err(error)=>if let Some(panel)=self.plugins.surface.native_mut(){panel.queue_notice(format!("{error:#}"));},
-                    _=>{}
+            let grant = view
+                .comparison_bindings
+                .get(&snapshot.handle)
+                .filter(|grant| grant.owner == key && grant.generation == generation)
+                .cloned();
+            if let Some(grant) = grant {
+                if let Some(panel) = self.plugins.surface.native_mut() {
+                    panel.bind_snapshot(&pane, snapshot, &grant.data);
+                }
+            } else if let Some(panel) = self.plugins.surface.native_mut() {
+                panel.queue_notice("比较文档引用已失效，请重新选择文件".into());
+            }
+        }
+        let requests = self
+            .plugins
+            .surface
+            .native()
+            .map(|panel| panel.document_bindings())
+            .unwrap_or_default();
+        for (pane, handle) in requests {
+            let grant = view
+                .document_bindings
+                .get(&handle)
+                .filter(|grant| grant.owner == key && grant.generation == generation)
+                .cloned();
+            if grant.is_some()
+                && self
+                    .plugins
+                    .surface
+                    .native()
+                    .is_some_and(|panel| panel.bound_document(&pane, handle))
+            {
+                if let Some(panel) = self.plugins.surface.native_mut() {
+                    panel.refresh_bound_document(&pane);
+                }
+                continue;
+            }
+            let tab = self
+                .projects
+                .indexed()
+                .find(|(_, project)| project.plugin_scope == key.instance.project)
+                .map(|(tab, _)| tab);
+            let doc = grant.zip(tab).and_then(|(grant, tab)| {
+                let scope = self.projects.project_mut(tab).root.clone();
+                let mut doc = self
+                    .projects
+                    .project_mut(tab)
+                    .comparison_document(&grant.path)
+                    .ok()?;
+                match self.recovery.restore_shared(&scope, &mut doc) {
+                    Ok(Some(message)) => {
+                        if let Some(panel) = self.plugins.surface.native_mut() {
+                            panel.queue_notice(message);
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(panel) = self.plugins.surface.native_mut() {
+                            panel.queue_notice(format!("{error:#}"));
+                        }
+                    }
+                    _ => {}
                 }
                 Some(doc)
             });
-            if let Some(panel)=self.plugins.surface.native_mut(){panel.bind_document(&pane,handle,doc);}
+            if let Some(panel) = self.plugins.surface.native_mut() {
+                panel.bind_document(&pane, handle, doc);
+            }
         }
     }
     /// Borrow the active native panel with its independent `spacing`, metrics, mappings and clock.
@@ -269,6 +552,32 @@ impl Workspace {
         };
         Some(apply(panel, &self.spacing, self.metrics, &self.input_mappings,
             self.scroll_epoch.elapsed().as_secs_f64()))
+    }
+
+    /// A pending shortcut cannot follow a list caret onto another row. Check animation
+    /// steps too, as the spring can move the caret after the wheel event has returned.
+    fn with_native_navigation<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut NativePanel, &crate::ui::text::TextSpacing, Metrics, f64) -> R,
+    ) -> Option<R> {
+        let pending = self.keymap.resolver.prefix().is_some()
+            && self.native_overlay_focused()
+            && self.shortcut_modal().is_none();
+        let (result, changed) = self.with_native_overlay(|panel, spacing, metrics, _, now| {
+            let before = if pending && !panel.menu_open() {
+                panel.focused_list_row().map(str::to_owned)
+            } else {
+                None
+            };
+            let result = apply(panel, spacing, metrics, now);
+            let changed = before.is_some() && before.as_deref() != panel.focused_list_row();
+            (result, changed)
+        })?;
+        if changed {
+            self.cancel_registered_prefix(cx);
+        }
+        Some(result)
     }
 
     /// Capture the focused native viewport without exposing its retained state to other windows.
@@ -330,19 +639,32 @@ impl Workspace {
         self.plugins.surface.retain_native(|key| {
             self.plugins.view.surfaces.contains_key(key)
         });
-        if let Some((key, previous)) = self.plugins.pending_native_open.clone()
-            && Some(key.instance.project) == self.plugins.active
-            && let Some(surface) = self.plugins.view.surfaces.get(&key)
-            && surface.revision != previous
-            && surface
-                .frame
-                .panel
-                .as_ref()
-                .is_some_and(|panel| !panel.closed)
-        {
-            self.plugins.surface.attach(key, surface, true);
-            self.plugins.open = false;
-            self.plugins.pending_native_open = None;
+        if let Some((key, Opening::Published(receipt))) = self.plugins.pending_native_open.clone() {
+            let view = &self.plugins.view;
+            if Some(key.instance.project) != self.plugins.active
+                || view.modules.get(&key) != Some(&nanobug::plugins::session::State::Ready)
+                || view
+                    .runtime_status
+                    .get(&key.namespace)
+                    .is_none_or(|runtime| runtime.generation != receipt.generation)
+            {
+                self.plugins.pending_native_open = None;
+            } else if let Some(surface) = view.surfaces.get(&key)
+                && surface.revision >= receipt.revision
+            {
+                // The supervisor can coalesce frames between the receipt and paint.
+                if surface.generation == receipt.generation
+                    && surface
+                        .frame
+                        .panel
+                        .as_ref()
+                        .is_some_and(|panel| !panel.closed && panel.id == receipt.id)
+                {
+                    self.plugins.surface.attach(key, surface, true);
+                    self.plugins.open = false;
+                }
+                self.plugins.pending_native_open = None;
+            }
         }
         if let Some(key) = self.plugins.surface.key.clone()
             && let Some(surface) = self.plugins.view.surfaces.get(&key)
@@ -350,12 +672,22 @@ impl Workspace {
             self.plugins.surface.sync_native(surface);
             if self.plugins.surface.native().is_some_and(|panel| panel.frame().closed)
                 && !self.native_overlay()
-                    .is_some_and(|panel| panel.pending_open_file())
+                    .is_some_and(|panel| panel.has_open_error())
+                && !self
+                    .plugins
+                    .view
+                    .open_files
+                    .iter()
+                    .any(|intent| intent.key == key && intent.generation == surface.generation)
             {
                 self.close_plugin_surface();
             }
         }
         self.bind_native_documents();
+        let enabled = self.keymap.vim_enabled;
+        if let Some(panel) = self.native_overlay_mut() {
+            panel.set_vim_enabled(enabled);
+        }
         if let Some(area) = self.plugin_surface_area()
             && let Some(panel) = self.native_overlay_mut()
         {
@@ -364,7 +696,9 @@ impl Workspace {
         let effects = self.native_overlay_mut()
             .map(|panel| panel.take_effects())
             .unwrap_or_default();
-        self.native_plugin_effects(effects);
+        self.dispatch_native_effects(effects, PanelOrigin::Publication, false);
+        self.sync_panel_controls();
+        self.sync_surface_controls();
         if let Some(key) = self.plugins.surface.key.clone()
             && let Some(message) = self.plugins.surface.take_publication_error()
                 .or_else(|| self.native_overlay_mut().and_then(|panel| panel.take_notice()))
@@ -377,6 +711,15 @@ impl Workspace {
 
     /// Queue built-in history operations or send plugin actions through their published revisions.
     fn native_plugin_effects(&mut self, effects: Vec<Effect>) {
+        self.dispatch_native_effects(effects, PanelOrigin::UserInput, false);
+    }
+
+    fn dispatch_native_effects(
+        &mut self,
+        effects: Vec<Effect>,
+        origin: PanelOrigin,
+        keyboard: bool,
+    ) {
         // Built-in comparisons share the same local-focus lifetime as plugin panels.
         for effect in &effects {
             if let Effect::Action { pane, action, .. } = effect
@@ -393,6 +736,7 @@ impl Workspace {
             history.pending.extend(effects);
             return;
         }
+        let defer_selection = keyboard && effects.len() == 1;
         for effect in effects {
             match effect {
                 Effect::Action {
@@ -418,23 +762,38 @@ impl Workspace {
                         self.close_plugin_surface();
                         continue;
                     }
-                    self.plugins.send(Action::PanelAction {
+                    let request = Action::PanelAction {
+                        origin,
                         key,
                         generation: surface.generation,
                         surface_revision: surface.revision,
                         panel_id: panel.id.clone(),
                         panel_revision: panel.revision,
                         menu: (pane == "@menu").then(|| panel.menu.clone()).flatten(),
+                        checkbox: self
+                            .plugins
+                            .surface
+                            .native()
+                            .filter(|native| {
+                                native.frame().revision == panel.revision
+                                    && native.selected_checkbox(&pane, &action, &argument)
+                            })
+                            .and_then(|_| surface.displayed_checkbox()),
                         pane,
                         action,
                         argument,
-                    });
+                    };
+                    if defer_selection && self.plugins.can_defer_selection(&request) {
+                        self.plugins.pending_selection = Some(Selection::new(surface, request));
+                    } else {
+                        self.plugins.send(request);
+                    }
                 }
                 Effect::Draft(text) => {
                     self.plugins.surface.draft = text;
                     self.plugins.request_draft();
                 }
-                Effect::Clipboard(_) | Effect::OpenUrl(_) => {}
+                Effect::Clipboard(_) | Effect::OpenUrl(_) | Effect::Save => {}
                 Effect::Close => self.close_plugin_surface(),
             }
         }
@@ -444,7 +803,53 @@ impl Workspace {
         if let Some(project)=self.projects.active_project_mut(){project.refresh_shared_documents();}
     }
 
-    /// Route command keys to native panes before the legacy one-line surface input.
+    /// Versions and grants can change after the last UI publication but before an IME commit.
+    fn native_input_current(&self) -> bool {
+        if self.builtin_native_open() {
+            return true;
+        }
+        let Some(panel) = self.plugins.surface.native() else {
+            return false;
+        };
+        if panel
+            .editor()
+            .is_some_and(|editor| editor.vim().is_read_only())
+        {
+            return true;
+        }
+        if panel.writable_binding().is_some() {
+            return self.native_file_target().is_some();
+        }
+        let Some(key) = self.plugins.surface.key.as_ref() else {
+            return false;
+        };
+        let Some(shown) = self.plugins.surface.accepted_surface() else {
+            return false;
+        };
+        let Some(session) = self.plugins.session.as_ref() else {
+            return false;
+        };
+        let view = session.view();
+        self.plugins.surface.focused
+            && self
+                .projects
+                .active_project()
+                .is_some_and(|p| p.plugin_scope == key.instance.project)
+            && matches!(
+                view.modules.get(key),
+                Some(nanobug::plugins::session::State::Ready)
+            )
+            && view.surfaces.get(key).is_some_and(|live| {
+                live.generation == shown.generation
+                    && live
+                        .frame
+                        .panel
+                        .as_ref()
+                        .is_some_and(|frame| frame.id == panel.frame().id && !frame.closed)
+            })
+    }
+
+    /// A printable key goes to the IME. Only raw image data and Vim grammar survive key resolution.
     pub(in crate::grid::workspace) fn native_plugin_key(
         &mut self,
         event: &KeyDownEvent,
@@ -458,10 +863,6 @@ impl Workspace {
             return false;
         }
         self.sync_native_plugin_panel();
-        if self.file_history.window.as_mut().is_some_and(|history| history.prompt_key(&event.keystroke)) {
-            self.plugin_refresh(window, cx);
-            return true;
-        }
         let scroll = self.native_cursor_scroll();
         let key = &event.keystroke;
         // Windows delivers ordinary characters after an unconsumed key-down. IME commits
@@ -471,68 +872,139 @@ impl Workspace {
             || key.key == "space"
             || key.key.chars().count() == 1 && !key.key.chars().any(char::is_control);
         if printable
-            && self.native_overlay().is_some_and(|panel| panel.accepts_text()
-                && (event.prefer_character_input
-                    || !key.modifiers.control && !key.modifiers.platform && !key.modifiers.alt
-                        && !key.modifiers.function
-                        && panel.editor().is_some_and(|editor| !editor.wants_native_mapping(key))))
+            && self.native_overlay().is_some_and(|panel| {
+                panel.accepts_text()
+                    && (event.prefer_character_input
+                        || !key.modifiers.control
+                            && !key.modifiers.platform
+                            && !key.modifiers.alt
+                            && !key.modifiers.function
+                            && panel
+                                .editor()
+                                .is_some_and(|editor| !editor.wants_language_chord(key)))
+            })
         {
             return false;
         }
-        if key.key == "f6" {
-            let composing = self.native_overlay()
-                .and_then(|panel| panel.editor())
-                .is_some_and(|editor| !editor.composition().is_empty());
-            if !event.is_held && !composing {
-                self.cycle_cursor_effect(key.modifiers.shift, window, cx);
-            }
+        if !self.native_input_current() {
             return true;
         }
-        let clipboard = (key.modifiers.control || key.modifiers.platform)
-            && key.key == "v"
-            && self.native_overlay().is_some_and(|panel| {
-                panel.accepts_text()
-                    && (key.modifiers.platform
-                        || key.modifiers.shift
-                        || panel
-                            .editor()
-                            .is_some_and(|editor| !editor.vim().mode.is_insert()))
-            });
-        if clipboard {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                let effects = self.native_overlay_mut().unwrap().paste(&text);
-                self.native_plugin_effects(effects);
-                self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
-            }
+        if self
+            .native_overlay_mut()
+            .is_some_and(|panel| panel.forward_image_key(key))
+        {
             self.plugin_refresh(window, cx);
             return true;
         }
-        let root = self.projects.active().root.clone();
-        let menu_was_open = self.native_overlay().is_some_and(|panel| panel.context_open());
-        let effects = self.with_native_overlay(|panel, spacing, _, _, now| {
-                panel.key(
-                    &event.keystroke,
-                    spacing,
-                    &root,
-                    now,
-                )
-            })
-            .unwrap_or_default();
-        if menu_was_open && self.native_overlay().is_none_or(|panel| !panel.context_open()) {
-            self.held_close_key = Some(event.keystroke.key.clone());
+        let history = self.file_history.window.is_some() && self.file_changes.conflict.is_none();
+        let grammar = self
+            .native_overlay()
+            .and_then(|panel| panel.unlocked_editor())
+            .is_some_and(|editor| {
+                let vim = editor.vim();
+                editor.wants_language_chord(key)
+                    || vim.is_plain()
+                    || vim.awaits_literal_argument()
+                    || matches!(vim.command_position(), "argument" | "confirmation")
+                    || !key.modifiers.modified()
+                        && matches!(key.key.as_bytes(), [b'1'..=b'9'])
+                        && matches!(vim.command_position(), "command" | "operator")
+                    || crate::ui::keys::stroke(key)
+                        .is_ok_and(|stroke| vim.consumes_count_key(stroke.as_str()))
+            });
+        if history || grammar {
+            let root = self.projects.active().root.clone();
+            let effects = self
+                .with_native_overlay(|panel, spacing, _, _, now| {
+                    panel.editor_input(key, spacing, &root, now)
+                })
+                .unwrap_or_default();
+            self.finish_native_input(effects, scroll, self.vim_call(), window, cx);
         }
+        true
+    }
+
+    fn finish_native_input(
+        &mut self,
+        effects: Vec<Effect>,
+        scroll: Option<NativeCursorScroll>,
+        call: Call,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Execution<()> {
         for effect in &effects {
-            if let Effect::Clipboard(text) = effect {
+            if let Effect::Clipboard(text) = effect
+                && call.permits("clipboard.write")
+            {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             }
-            if let Effect::OpenUrl(url)=effect {cx.open_url(url);}
+            if let Effect::OpenUrl(url) = effect
+                && call.permits("url.open")
+            {
+                cx.open_url(url);
+            }
         }
-        self.native_plugin_effects(effects);
+        let save = effects.iter().any(|effect| matches!(effect, Effect::Save));
+        let first = self.plugins.pending_selection.is_none();
+        self.dispatch_native_effects(
+            effects,
+            PanelOrigin::UserInput,
+            matches!(
+                call.origin(),
+                nanobug::commands::Origin::User(nanobug::commands::Source::Keyboard)
+            ),
+        );
+        if first && self.plugins.pending_selection.is_some() {
+            let owner = cx.weak_entity();
+            window.defer(cx, move |_, cx| {
+                let _ = owner.update(cx, |workspace, _| {
+                    if let Some(selection) = workspace.plugins.take_selection()
+                        && !workspace.builtin_native_open()
+                    {
+                        workspace.plugins.send(*selection);
+                    }
+                });
+            });
+        }
+        let result = if save {
+            use crate::grid::workspace::file_commands::{SAVE, SaveArgs};
+            self.invoke_command(SAVE, SaveArgs::default(), call, window, cx)
+        } else {
+            Execution::success(())
+        };
         self.follow_native_cursor_scroll(scroll, cx);
         self.cursor
             .update(cx, |cursor, cx| cursor.activity(window, cx));
         self.plugin_refresh(window, cx);
-        true
+        result
+    }
+
+    pub(in crate::grid::workspace) fn run_native_editor_command(
+        &mut self,
+        apply: impl FnOnce(
+            &mut crate::grid::windows::editor::EditorWindow,
+            crate::grid::render::Rect,
+            &crate::ui::text::TextSpacing,
+        ) -> crate::grid::windows::editor::EditResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.native_input_current() {
+            return;
+        }
+        let Some((edit, effects)) = self.with_native_overlay(|panel, spacing, _, _, _| {
+            let area = panel.editor_area(panel.focus()).unwrap_or_default();
+            let editor = panel.editor_mut().expect("validated native editor");
+            let before = editor.vim().doc.revision;
+            let edit = apply(editor, area, spacing);
+            (edit, panel.finish_editor_command(before))
+        }) else {
+            return;
+        };
+        self.apply_edit(edit, window, cx);
+        self.native_plugin_effects(effects);
+        self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
+        self.plugin_refresh(window, cx);
     }
 
     /// Commit confirmed system-IME text into the focused Vim editor and durable draft store.
@@ -544,6 +1016,9 @@ impl Workspace {
     ) -> bool {
         if self.plugins.open || self.native_overlay().is_none() {
             return false;
+        }
+        if !self.native_input_current() {
+            return true;
         }
         let effects = self.native_overlay_mut().unwrap().text(text);
         self.native_plugin_effects(effects);
@@ -559,6 +1034,27 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.dispatch_panel_press(event, false, window, cx)
+    }
+
+    /// A right click freezes the pointed row without invoking its selection or activation callback.
+    pub(in crate::grid::workspace) fn native_plugin_context_click(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.dispatch_panel_press(event, true, window, cx)
+    }
+
+    fn dispatch_panel_press(
+        &mut self,
+        event: &MouseDownEvent,
+        context: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use nanobug::commands::Source;
         if self.plugins.open || self.native_overlay().is_none() {
             return false;
         }
@@ -566,58 +1062,87 @@ impl Workspace {
             return false;
         };
         let (x, y) = self.metrics.cell(event.position);
-        if !area.contains(x, y) && !self.native_overlay().is_some_and(|panel| panel.context_open()) {
+        if !area.contains(x, y) && !self.native_overlay().is_some_and(|p| p.context_open()) {
             return false;
         }
-        if !self.builtin_native_open() && !self.plugins.surface.native_hits_current(area, self.metrics, cx) {
-            return true;
-        }
-        // Native clicks bypass the legacy field handler, so reclaim both input ownership layers here.
         if !self.builtin_native_open() {
+            if !self
+                .plugins
+                .surface
+                .native_hits_current(area, self.metrics, cx)
+            {
+                return true;
+            }
             self.plugins.surface.focused = true;
         }
         window.focus(&self.focus_handle, cx);
-        let scroll = self.native_cursor_scroll();
-        let effects = self.with_native_overlay(|panel, spacing, metrics, _, now| {
-            panel.layout(area);
-            panel.press_select(event.position, event.click_count, event.modifiers, metrics, spacing, now)
-        }).unwrap_or_default();
-        for effect in &effects {
-            if let Effect::Clipboard(text) = effect {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        let call = Call::user(Source::Pointer);
+        if !context
+            && !self.builtin_native_open()
+            && let Some(hit) = self
+                .native_overlay()
+                .and_then(|panel| panel.hunk_at(event.position, self.metrics))
+        {
+            if let Ok(hit) = hit {
+                self.plugins.panel_controls.clicked = Some(hit);
+                self.run_user_command("panel.apply_hunk", serde_json::json!({}), call, window, cx);
+                self.plugins.panel_controls.clicked = None;
             }
-            if let Effect::OpenUrl(url)=effect {cx.open_url(url);}
+            return true;
         }
-        self.native_plugin_effects(effects);
-        self.follow_native_cursor_scroll(scroll, cx);
-        self.cursor
-            .update(cx, |cursor, cx| cursor.activity(window, cx));
-        self.plugin_refresh(window, cx);
+        let press = Press {
+            position: event.position,
+            clicks: event.click_count,
+            modifiers: event.modifiers,
+            context,
+        };
+        if self.file_history.window.is_some() && self.file_changes.conflict.is_none() {
+            self.apply_panel_press(press, call, window, cx);
+        } else {
+            self.plugins.panel_controls.press = Some(press);
+            self.run_user_command("panel.activate", serde_json::json!({}), call, window, cx);
+            self.plugins.panel_controls.press = None;
+        }
         true
     }
 
-    /// A right click freezes the pointed row without invoking its selection or activation callback.
-    pub(in crate::grid::workspace) fn native_plugin_context_click(
-        &mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>,
-    ) -> bool {
-        if self.plugins.open || self.native_overlay().is_none() { return false; }
-        let Some(area) = self.plugin_surface_area() else { return false; };
-        let (x, y) = self.metrics.cell(event.position);
-        if !area.contains(x, y) && !self.native_overlay().is_some_and(|panel| panel.context_open()) {
-            return false;
-        }
-        if !self.builtin_native_open() && !self.plugins.surface.native_hits_current(area, self.metrics, cx) {
-            return true;
-        }
-        if !self.builtin_native_open() { self.plugins.surface.focused = true; }
-        window.focus(&self.focus_handle, cx);
-        let effects = self.with_native_overlay(|panel, _, metrics, _, _| {
-            panel.layout(area);
-            panel.context_request(event.position, metrics)
-        }).unwrap_or_default();
-        self.native_plugin_effects(effects);
-        self.plugin_refresh(window, cx);
-        true
+    fn has_panel_press(&self, req: &nanobug::commands::Invocation) -> bool {
+        self.plugins.panel_controls.press.is_some()
+            && matches!(
+                req.call.origin(),
+                nanobug::commands::Origin::User(nanobug::commands::Source::Pointer)
+            )
+    }
+
+    fn apply_panel_press(
+        &mut self,
+        press: Press,
+        call: Call,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Execution<()> {
+        let Some(area) = self.plugin_surface_area() else {
+            return Execution::failure(nanobug::commands::Failure::unavailable("inactive_focus"));
+        };
+        let scroll = self.native_cursor_scroll();
+        let effects = self
+            .with_native_navigation(cx, |panel, spacing, metrics, now| {
+                panel.layout(area);
+                if press.context {
+                    panel.context_request(press.position, metrics)
+                } else {
+                    panel.press_select(
+                        press.position,
+                        press.clicks,
+                        press.modifiers,
+                        metrics,
+                        spacing,
+                        now,
+                    )
+                }
+            })
+            .unwrap_or_default();
+        self.finish_native_input(effects, scroll, call, window, cx)
     }
 
     /// One cancellable timer belongs to each open native menu; movement never starts Git reads.
@@ -630,7 +1155,7 @@ impl Workspace {
         self.plugin_refresh(window, cx);
         if let Some(ticket) = ticket {
             let task = cx.spawn(async move |workspace, cx| {
-                cx.background_executor().timer(ticket.deadline.saturating_duration_since(std::time::Instant::now())).await;
+                ticket.wait(cx.background_executor()).await;
                 let _ = workspace.update(cx, |workspace, cx| {
                     if workspace.native_overlay_mut().is_some_and(|panel| panel.finish_context_hover(ticket)) {
                         workspace.prepare_native_view(cx);
@@ -643,6 +1168,35 @@ impl Workspace {
         true
     }
 
+    /// The menu and its immutable action target must belong to the present input owner.
+    pub(in crate::grid::workspace) fn accepts_native_menu_wheel(
+        &self,
+        req: &nanobug::commands::Invocation,
+        direction: &str,
+        rows: isize,
+    ) -> bool {
+        use nanobug::commands::{Origin, Source};
+        req.call.chain().eq([&Origin::User(Source::Pointer)])
+            && direction == if rows > 0 { "down" } else { "up" }
+            && self.native_overlay_focused()
+            && self.shortcut_modal().is_none()
+            && self.native_overlay().is_some_and(|panel| {
+                panel.context_open() && panel.pending_menu_wheel() == Some(rows)
+            })
+    }
+
+    pub(in crate::grid::workspace) fn scroll_native_menu(
+        &mut self,
+        rows: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.advance_native_plugin(ScrollInput::Wheel(rows), ScrollInput::Advance, cx);
+        self.cursor
+            .update(cx, |cursor, cx| cursor.activity(window, cx));
+        self.plugin_refresh(window, cx);
+    }
+
     /// Smooth scroll input belongs exclusively to the native panel while it covers the workspace.
     pub(in crate::grid::workspace) fn native_plugin_scroll(
         &mut self,
@@ -653,6 +1207,42 @@ impl Workspace {
         if self.plugins.open || self.native_overlay().is_none() {
             return false;
         }
+        let delta = event.delta.pixel_delta(gpui::px(self.metrics.lh));
+        if self.native_overlay().is_some_and(NativePanel::context_open) {
+            if !self.native_overlay_focused()
+                || self.shortcut_modal().is_some()
+                || event.modifiers.shift
+                || delta.x != gpui::px(0.)
+                || delta.y == gpui::px(0.)
+            {
+                return true;
+            }
+            if let Some(rows) = self
+                .with_native_overlay(|panel, spacing, metrics, _, _| {
+                    panel.menu_wheel_rows(
+                        event.position,
+                        metrics,
+                        spacing,
+                        -f32::from(delta.y) / metrics.lh,
+                    )
+                })
+                .flatten()
+            {
+                let history =
+                    self.file_history.window.is_some() && self.file_changes.conflict.is_none();
+                self.run_user_command(
+                    if history { "history.move" } else { "panel.menu" },
+                    serde_json::json!({"to":if rows > 0 { "down" } else { "up" }, "wheel_rows":rows}),
+                    Call::user(nanobug::commands::Source::Pointer),
+                    window,
+                    cx,
+                );
+                if let Some(panel) = self.native_overlay_mut() {
+                    panel.finish_menu_wheel();
+                }
+            }
+            return true;
+        }
         let Some(area) = self.plugin_surface_area() else {
             return false;
         };
@@ -660,7 +1250,6 @@ impl Workspace {
         if !area.contains(x, y) {
             return false;
         }
-        let delta = event.delta.pixel_delta(gpui::px(self.metrics.lh));
         let metrics = self.metrics;
         if self.native_overlay_mut().is_some_and(|panel| {
             panel.wheel_surface(event.position, metrics, [delta.x.into(), delta.y.into()])
@@ -691,16 +1280,11 @@ impl Workspace {
             )
         };
         let scroll = self.native_cursor_scroll();
-        let effects = self.with_native_overlay(|panel, spacing, metrics, _, now| {
-            panel.scroll_at(
-                event.position,
-                metrics,
-                spacing,
-                rows,
-                columns,
-                now,
-            )
-        }).unwrap_or_default();
+        let effects = self
+            .with_native_navigation(cx, |panel, spacing, metrics, now| {
+                panel.scroll_at(event.position, metrics, spacing, rows, columns, now)
+            })
+            .unwrap_or_default();
         self.native_plugin_effects(effects);
         self.follow_history_scroll(window, cx);
         self.follow_native_cursor_scroll(scroll, cx);
@@ -720,13 +1304,30 @@ impl Workspace {
         let Some(area) = self.plugin_surface_area() else {
             return false;
         };
+        let menu = self
+            .native_overlay()
+            .and_then(NativePanel::menu_navigation_target);
         let scroll = self.native_cursor_scroll();
-        let Some(()) = self.with_native_overlay(|panel, spacing, _, _, now| {
+        let Some(()) = self.with_native_navigation(cx, |panel, spacing, _, now| {
             panel.layout(area);
             panel.advance(spacing, rows, columns, now);
         }) else {
             return false;
         };
+        if menu.is_some()
+            && menu
+                != self
+                    .native_overlay()
+                    .and_then(NativePanel::menu_navigation_target)
+        {
+            if self.keymap.resolver.prefix().is_some()
+                && self.native_overlay_focused()
+                && self.shortcut_modal().is_none()
+            {
+                self.cancel_registered_prefix(cx);
+            }
+            self.sync_panel_controls();
+        }
         self.follow_native_cursor_scroll(scroll, cx);
         true
     }
@@ -754,6 +1355,7 @@ impl Workspace {
     /// Publish all dependent child layers before GPUI can reuse an ancestor's cached scene.
     /// This is shared by local navigation, fold/resize and asynchronous guest replacement.
     pub(in crate::grid::workspace) fn prepare_native_view(&mut self, cx: &mut Context<Self>) {
+        self.refresh_history_keys();
         self.with_native_overlay(|panel, spacing, metrics, mappings, _| {
             panel.layers(metrics, spacing, mappings, None, cx);
         });
@@ -767,6 +1369,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Vec<crate::grid::render::GridLayer>> {
+        self.refresh_history_keys();
         let mut clip = area.pixels(self.metrics);
         if self.show_workspace_footer() {
             clip.size.height = (self.footer_bounds().top() - clip.top()).max(gpui::px(0.));
@@ -802,34 +1405,6 @@ impl Workspace {
     ) -> Option<AnyElement> {
         self.sync_native_plugin_panel();
         self.sync_native_preview_syntax(window, cx);
-        if !self.builtin_native_open() && let Some(path) = self.native_overlay_mut()
-            .and_then(|panel| panel.take_open_file())
-        {
-            let allowed = self.plugins.surface.key.as_ref().is_some_and(|key| {
-                self.plugins.view.installed.iter().any(|record| {
-                    record.release.manifest.identity().namespace() == key.namespace
-                        && record.grants.contains(&Permission::ReadProject)
-                })
-            });
-            let path = if allowed {
-                nanobug::plugins::project_path(&self.projects.active().root, &path)
-            } else {
-                Err(anyhow::anyhow!("Plugin has no project read permission"))
-            };
-            match path {
-                Ok(path) if path.is_file() => {
-                    self.close_plugin_surface();
-                    self.open(path, window, cx);
-                    self.refresh_footer(cx);
-                    return None;
-                }
-                Ok(_) => self.native_overlay_mut()?
-                    .set_error("文件不存在，无法打开当前工作区文件".into()),
-                Err(error) => self.native_overlay_mut()?
-                    .set_error(error.to_string()),
-            }
-            self.refresh_footer(cx);
-        }
         let area = self.plugin_surface_area()?;
         let scroll = self.native_cursor_scroll();
         let publication = self.plugins.surface.begin_publication_frame();

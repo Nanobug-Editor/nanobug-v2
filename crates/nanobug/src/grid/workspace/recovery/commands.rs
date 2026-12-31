@@ -1,10 +1,15 @@
-//! Ex access to local draft checkpoints in the editor workspace.
+//! Access to local draft checkpoints in the editor workspace.
 
-use nanobug::filesystem::display_path;
 use super::{Draft, Record, Workspace, Writer};
+use crate::grid::workspace::command_bus::HostRegistry;
 use anyhow::{Context as _, ensure};
 use gpui::{Context, Window};
+use nanobug::filesystem::display_path;
 use nanobug::{
+    commands::{
+        CommandResult, Definition, Execution, Failure, History, Invocation, NoArgs, Parameter,
+        Risk, TargetKind, Type, Ui, declare_commands,
+    },
     document::Document,
     i18n,
     vim::{Action, RecoveryCommand},
@@ -14,6 +19,89 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Restore {
+    path: String,
+    force: bool,
+}
+
+declare_commands! {
+    pub(in crate::grid::workspace) fn register_commands(registry: &mut HostRegistry) {
+        const CHECKPOINT: Command<NoArgs, ()> = "recovery.checkpoint" {
+            definition: Definition::new("commands.recovery_checkpoint", TargetKind::Document)
+                .permission("recovery.checkpoint").risk(Risk::Medium).history(History::Irreversible),
+            available: current,
+            handler: |ws, ui, invocation, _| {
+                let result = ws.preserve_draft();
+                ws.report_recovery(result, invocation, ui)
+            },
+        }
+        const LIST: Command<NoArgs, Vec<String>> = "recovery.list" {
+            definition: Definition::new("commands.recovery_list", TargetKind::Document)
+                .permission("recovery.list").risk(Risk::Low)
+                .returns(Type::List(Box::new(Type::String))),
+            available: current,
+            handler: list,
+        }
+        const RESTORE: Command<Restore, ()> = "recovery.restore" {
+            definition: Definition::new("commands.recovery_restore", TargetKind::Document)
+                .permission("recovery.restore").risk(Risk::Medium)
+                .parameter(Parameter::new("path", Type::String).default_value(""))
+                .parameter(Parameter::new("force", Type::Bool).default_value(false).risk_when(true, Risk::High))
+                .history(History::Conditional("document".into())),
+            available: current,
+            handler: |ws, ui, invocation, args| {
+                let path = if invocation.is_command_line() {
+                    args.path
+                } else {
+                    args.path.replace(' ', "\\ ")
+                };
+                let result = ws.recover_buffer(&path, args.force, ui.window, ui.cx);
+                ws.report_recovery(result, invocation, ui)
+            },
+        }
+    }
+}
+
+fn current<T>(ws: &Workspace, invocation: &Invocation, _: &T) -> CommandResult<()> {
+    if !ws.current_file(&invocation.target) || ws.modal_open() {
+        return Err(Failure::unavailable("inactive_target"));
+    }
+    Ok(())
+}
+
+fn list(
+    ws: &mut Workspace,
+    ui: Ui<'_, '_, Workspace>,
+    invocation: &Invocation,
+    _: NoArgs,
+) -> Execution<Vec<String>> {
+    if invocation.is_command_line() {
+        let result = ws.draft_path();
+        let paths = result
+            .as_ref()
+            .map(|path| vec![path.clone()])
+            .map_err(|_| Failure::unavailable("no_checkpoint"));
+        ws.report_recovery(result, invocation, ui);
+        return Execution::ready(paths);
+    }
+    let Ok(writer) = ws.recovery_writer() else {
+        return Execution::failure(Failure::unavailable("recovery_disabled"));
+    };
+    let writer = writer.lock().expect("recovery writer");
+    let project = ws.projects.active();
+    let paths = project
+        .session_buffer_entries()
+        .into_iter()
+        .filter(|(number, buffer)| {
+            buffer.vim.swapfile_enabled() && writer.records.contains_key(number)
+        })
+        .map(|(number, _)| writer.store.path(number))
+        .filter(|path| path.is_file())
+        .map(|path| display_path(&path).into_owned())
+        .collect();
+    Execution::success(paths)
+}
 impl Workspace {
     /// Execute `command` using the active pane and Session for buffer and path resolution.
     pub(in crate::grid::workspace) fn ex_recovery(
@@ -22,21 +110,47 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = match command {
-            RecoveryCommand::Preserve => self.preserve_draft(),
-            RecoveryCommand::SwapName => self.draft_path(),
-            RecoveryCommand::Recover { file, force } => {
-                self.recover_buffer(&file, force, window, cx)
+        match command {
+            RecoveryCommand::Preserve => {
+                self.invoke_vim_line(CHECKPOINT, NoArgs {}, window, cx);
             }
-        };
+            RecoveryCommand::SwapName => {
+                self.invoke_vim_line(LIST, NoArgs {}, window, cx);
+            }
+            RecoveryCommand::Recover { file, force } => {
+                self.invoke_vim_line(RESTORE, Restore { path: file, force }, window, cx);
+            }
+        }
+    }
+
+    fn report_recovery(
+        &mut self,
+        result: anyhow::Result<String>,
+        invocation: &Invocation,
+        ui: Ui<'_, '_, Self>,
+    ) -> Execution<()> {
+        use crate::grid::render::MessageLevel;
+        let ex = invocation.is_command_line();
         match result {
             Ok(message) => {
-                if self.input_mappings.ex_silence().is_none() {
-                    self.set_status(String::new());
+                if ex {
+                    if self.input_mappings.ex_silence().is_none() {
+                        self.set_status(String::new());
+                    }
+                    self.ex_output_message(&message, true);
+                } else {
+                    self.show_notice(MessageLevel::Info, message, ui.window, ui.cx);
                 }
-                self.ex_output_message(&message, true);
+                Execution::success(())
             }
-            Err(error) => self.set_status(format!("{error:#}")),
+            Err(error) => {
+                if ex {
+                    self.set_status(format!("{error:#}"));
+                } else {
+                    self.show_notice(MessageLevel::Error, format!("{error:#}"), ui.window, ui.cx);
+                }
+                Execution::failure(Failure::failed("recovery_failed"))
+            }
         }
     }
 

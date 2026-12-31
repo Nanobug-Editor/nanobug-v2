@@ -164,7 +164,7 @@ impl Arguments {
 impl Workspace {
     /// Execute an argument-list `command` with the optional `count` and Ex `arguments`.
     /// Uses `window` and `cx` to reveal any newly opened buffer in its original pane.
-    pub(super) fn argument_list_command(
+    pub(super) fn apply_arguments(
         &mut self,
         command: ArgumentCommand,
         count: Option<usize>,

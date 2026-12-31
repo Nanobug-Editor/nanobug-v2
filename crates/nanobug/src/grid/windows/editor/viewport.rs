@@ -57,6 +57,43 @@ impl EditorWindow {
         buffer.bound_scroll = Some((buffer.scroll.y().target(), requested));
     }
 
+    /// Sample the same animation instant without moving the caret or consuming the wheel.
+    /// Committing held text can change both the column and the visual row mapping.
+    pub(in crate::grid) fn scroll_moves_caret(
+        &self,
+        area: Rect,
+        spacing: &TextSpacing,
+        input: ScrollInput,
+        now: f64,
+    ) -> bool {
+        let buffer = self.buffer();
+        let axis = buffer.scroll.y();
+        if !(matches!(input, ScrollInput::Wheel(_) | ScrollInput::Follow(_))
+            || matches!(input, ScrollInput::Advance) && axis.wheel_active())
+            || matches!(buffer.vim.mode, Mode::Command | Mode::Search)
+        {
+            return false;
+        }
+        let text = self.text_area(area);
+        let rows = self.visual_rows(text.w, spacing);
+        let caret = if rows.is_wrapped() {
+            buffer
+                .visual_caret(&rows, spacing, &self.composition.text)
+                .0
+        } else {
+            rows.first_row(buffer.cursor_row())
+        };
+        let (next, _) = axis.clone().track_rows_with_margin(
+            input,
+            Some(caret),
+            text.h,
+            rows.len(),
+            now,
+            buffer.vim.scrolloff(&self.register),
+        );
+        next.is_some_and(|row| row != caret)
+    }
+
     /// Track the row and column `inputs` inside `area` at animation time `now`.
     /// Return whether cells changed and the row and column displacement for the animated cursor.
     pub(in crate::grid) fn track_view(
@@ -78,7 +115,7 @@ impl EditorWindow {
         }
         if let Some(terminal) = &mut buffer.terminal {
             terminal.follow_search(&buffer.vim);
-            return terminal.track_view(text, [rows, columns], now);
+            return terminal.track_view(text, columns, now);
         }
         let markdown = self.markdown_view_mode();
         if markdown == Some(MarkdownViewMode::Preview) {

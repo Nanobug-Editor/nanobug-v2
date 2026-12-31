@@ -111,15 +111,18 @@ pub fn save_locale_to(path: &Path, locale: Locale) -> Result<()> {
 
 /// Resolve a `section.name` message `key`, falling back to English and then the key itself.
 pub fn text(key: &'static str) -> &'static str {
-    let Some((section, name)) = key.split_once('.') else {
-        return key;
-    };
+    lookup(key).unwrap_or(key)
+}
+
+/// Resolve a dynamic command name without leaking the key into static storage.
+pub fn lookup(key: &str) -> Option<&'static str> {
+    let (section, name) = key.split_once('.')?;
     let lookup = |catalog: &'static Catalog| catalog.get(section)?.get(name).map(String::as_str);
     let translated = match locale() {
         Locale::English => None,
         Locale::SimplifiedChinese => lookup(&CHINESE),
     };
-    translated.or_else(|| lookup(&ENGLISH)).unwrap_or(key)
+    translated.or_else(|| lookup(&ENGLISH))
 }
 
 /// Render the message at `key`, replacing named placeholders with their values from `args`.

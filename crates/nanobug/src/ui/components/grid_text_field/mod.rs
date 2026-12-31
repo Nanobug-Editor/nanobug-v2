@@ -4,4 +4,4 @@ mod bordered;
 mod field;
 
 pub(crate) use bordered::{BorderedField, FieldContent};
-pub(crate) use field::{FieldLayout, GridTextField};
+pub(crate) use field::{FieldEdit, FieldLayout, GridTextField};

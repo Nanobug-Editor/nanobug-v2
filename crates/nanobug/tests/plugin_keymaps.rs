@@ -44,6 +44,148 @@ fn archive(path: &Path, manifest: &str, keymaps: Option<&str>) {
 }
 
 #[test]
+fn install_validates_separate_profiles_without_allowing_foreign_default_keys() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = InstallStore::new(temp.path().join("plugins"));
+    let archive_path = temp.path().join("profile.zip");
+    let manifest = manifest(Some("keymaps.toml"));
+    let profile = r#"
+[[profiles]]
+name = "alternate"
+[[profiles.bindings]]
+keys = "F11"
+command = "buffer.pin"
+when = 'focus == "editor"'
+[[profiles.bindings]]
+keys = "F12"
+command = "other"
+"#;
+    let valid = format!("{KEYMAPS}{profile}");
+    archive(&archive_path, &manifest, Some(&valid));
+    let prepared = store.prepare(&archive_path).unwrap();
+    let installed = store.install(prepared, &Default::default()).unwrap();
+    assert_eq!(
+        installed
+            .release
+            .command_key(&installed.release.manifest.commands[0]),
+        Some("<leader>gg")
+    );
+    for malformed in [
+        valid.replace("command = \"open\"", "command = \"buffer.pin\""),
+        valid.replace("keys = \"F12\"", "keys = \"invalid key typo\""),
+        valid.replace("command = \"other\"", "command = \"missing\""),
+        valid.replace("name = \"alternate\"", "name = \"plugin.other.profile\""),
+        valid.replace("focus ==", "focus &&&"),
+        valid.replace("[[profiles]]", "[[profiles]]\nactive=true"),
+        format!("{valid}{profile}"),
+    ] {
+        archive(&archive_path, &manifest, Some(&malformed));
+        assert!(store.prepare(&archive_path).is_err(), "{malformed}");
+    }
+}
+
+#[test]
+fn only_a_negotiated_package_enables_the_private_worker_command_channel() {
+    let folder = tempfile::tempdir().unwrap();
+    let zip = folder.path().join("plugin.zip");
+    let store = InstallStore::new(folder.path().join("profile"));
+    archive(&zip, &manifest(None), None);
+    let old = store.prepare(&zip).unwrap().release;
+    assert!(old.worker_compatibility().is_none());
+    archive(
+        &zip,
+        &format!(
+            "experiments.commands='commands-1'\n{}",
+            manifest(None).replace("key='F12'", "api={access='user'}")
+        ),
+        None,
+    );
+    let new = store.prepare(&zip).unwrap().release;
+    let policy = serde_json::to_value(new.worker_compatibility()).unwrap();
+    assert_eq!(policy["commands"], true);
+}
+
+#[test]
+fn sdk_command_examples_install_as_user_actions_in_the_documented_contexts() {
+    use nanobug::plugins::package::CommandContext::{EditorNormal, EditorVisual, Explorer};
+    use nanobug_plugin_sdk::commands::Access;
+
+    let folder = tempfile::tempdir().unwrap();
+    let zip = folder.path().join("plugin.zip");
+    let guide = include_str!(concat!(
+        env!("NANOBUG_WORKSPACE_DIR"),
+        "/plugins/sdk/README.md"
+    ));
+    let mut actions = Vec::new();
+    for snippet in guide.split("```toml").skip(1) {
+        let (example, _) = snippet.split_once("```").unwrap();
+        if !example.contains("[[commands]]") {
+            continue;
+        }
+        let manifest = format!(
+            "name='Example'\nid='example'\nversion='1.0.0'\n{example}\n\
+             [engines]\nnanobug='*'\n[[modules]]\nid='main'\n"
+        );
+        archive(&zip, &manifest, None);
+        let store = InstallStore::new(folder.path().join(format!("profile-{}", actions.len())));
+        let installed = store
+            .install(store.prepare(&zip).unwrap(), &Default::default())
+            .unwrap();
+        let release = installed.release;
+        for command in &release.manifest.commands {
+            assert_eq!(release.manifest.command_access(command), Access::User);
+            actions.push(command.clone());
+        }
+    }
+    let menu = actions.iter().find(|c| c.context_menu).unwrap();
+    assert!(menu.applies(Explorer));
+    assert!(!menu.applies(EditorNormal) && !menu.applies(EditorVisual));
+    let editor = actions
+        .iter()
+        .find(|c| c.key.as_deref() == Some("F12"))
+        .unwrap();
+    assert!(editor.applies(EditorNormal) && editor.applies(EditorVisual));
+    assert!(!editor.applies(Explorer));
+}
+
+#[test]
+fn command_declarations_require_a_contract_and_unique_local_aliases() {
+    let folder = tempfile::tempdir().unwrap();
+    let zip = folder.path().join("plugin.zip");
+    let store = InstallStore::new(folder.path().join("profile"));
+    let declared = manifest(None).replace(
+        "key='F12'",
+        "key='F12'\napi={ access='user', aliases=['show'], parameters=[{name='lines',kind='integer',default=3}] }",
+    );
+    archive(&zip, &declared, None);
+    assert!(store.prepare(&zip).is_err());
+    let valid = format!("experiments.commands='commands-1'\n{declared}");
+    archive(&zip, &valid, None);
+    let installed = store
+        .install(store.prepare(&zip).unwrap(), &Default::default())
+        .unwrap();
+    assert_eq!(installed.release.manifest.commands[0].id, "open");
+    let records = store.list().unwrap();
+    assert_eq!(
+        serde_json::to_value(&records[0].release.manifest.commands[0]).unwrap()["api"]["aliases"]
+            [0],
+        "show"
+    );
+    for invalid in [
+        valid.replace("'show'", "'other'"),
+        valid.replace("'show'", "'open'"),
+        valid.replace("'show'", "'workspace.any'"),
+        valid.replace("default=3", "default='3'"),
+        valid.replace("access='user'", "access='internal'"),
+        valid.replace("name='lines'", "name='context'"),
+        valid.replace("access='user'", "origin='user'"),
+    ] {
+        archive(&zip, &invalid, None);
+        assert!(store.prepare(&zip).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn package_keymaps_are_cached_localized_and_used_for_default_precedence() {
     let folder = tempfile::tempdir().unwrap();
     let zip = folder.path().join("plugin.zip");
@@ -67,6 +209,31 @@ fn package_keymaps_are_cached_localized_and_used_for_default_precedence() {
     let records = InstallStore::new(profile).list().unwrap();
     assert_eq!(records[0].release.keymaps.bindings[0].keys, "<leader>gg");
     assert_eq!(records[0].shortcut_order, installed.shortcut_order);
+}
+
+#[test]
+fn upgrade_keeps_a_legacy_leader_slot_but_rechecks_a_changed_suffix() {
+    let folder = tempfile::tempdir().unwrap();
+    let zip = folder.path().join("plugin.zip");
+    let profile = folder.path().join("profile");
+    let store = InstallStore::new(profile.clone());
+    let install = |manifest: &str, maps: Option<&str>| {
+        archive(&zip, manifest, maps);
+        store
+            .install(store.prepare(&zip).unwrap(), &Default::default())
+            .unwrap()
+    };
+    let original = install(&manifest(None).replace("F12", "leader g g"), None);
+    let new = manifest(Some("keymaps.toml")).replace("1.0.0", "1.1.0");
+    let upgrade = install(&new, Some(KEYMAPS));
+    assert_eq!(upgrade.shortcut_order, original.shortcut_order);
+    let restored = InstallStore::new(profile).list().unwrap();
+    assert_eq!(restored[0].shortcut_order, original.shortcut_order);
+    let changed = install(
+        &new.replace("1.1.0", "1.2.0"),
+        Some(&KEYMAPS.replace("<leader>gg", "<leader>gG")),
+    );
+    assert!(changed.shortcut_order["open"] > original.shortcut_order["open"]);
 }
 
 #[test]

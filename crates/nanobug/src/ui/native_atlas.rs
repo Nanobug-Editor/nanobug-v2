@@ -17,11 +17,11 @@ use anyhow::Result;
 use futures_channel::oneshot;
 use gpui::{
     Action, ActivationPolicy, ActivityGuard, AnyWindowHandle, App, AppLifecyclePhase,
-    BackgroundExecutor, Bounds, ClipboardItem, ClipboardReadError, CursorStyle, DevicePixels,
-    ForegroundExecutor, Global, GraphicalEnvironment, Keymap, Menu, MenuItem, OwnedMenu,
-    PathPromptOptions, Pixels, Platform, PlatformAtlas, PlatformDisplay, PlatformGestures,
-    PlatformInfo, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, RenderSvgParams, SMOOTH_SVG_SCALE_FACTOR, ScreenCaptureSource, SharedString,
+    BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DevicePixels, ForegroundExecutor,
+    Global, GraphicalEnvironment, Keymap, Menu, MenuItem, OwnedMenu, PathPromptOptions, Pixels,
+    Platform, PlatformAtlas, PlatformDisplay, PlatformGestures, PlatformInfo,
+    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow,
+    RenderSvgParams, SMOOTH_SVG_SCALE_FACTOR, ScreenCaptureSource, SharedString,
     SystemNotification, SystemNotificationResponse, Task, ThermalState, Window, WindowAppearance,
     WindowButtonLayout, WindowId, WindowParams, WindowingRequest, size,
 };
@@ -48,6 +48,13 @@ impl NativeAtlases {
         let platform = NativePlatform {
             inner,
             atlases: atlases.clone(),
+            #[cfg(test)]
+            clipboard: RefCell::default(),
+            #[cfg(all(
+                test,
+                any(target_os = "linux", target_os = "freebsd", target_os = "macos")
+            ))]
+            secondary: RefCell::default(),
         };
         (Rc::new(platform), atlases)
     }
@@ -181,6 +188,15 @@ pub(crate) fn finish_frame(window: &Window, cx: &App) {
 struct NativePlatform {
     inner: Rc<dyn Platform>,
     atlases: NativeAtlases,
+    // Every native test app starts with empty, private pasteboards. All windows
+    // within the app share them, including callers going through GPUI itself.
+    #[cfg(test)]
+    clipboard: RefCell<Option<ClipboardItem>>,
+    #[cfg(all(
+        test,
+        any(target_os = "linux", target_os = "freebsd", target_os = "macos")
+    ))]
+    secondary: RefCell<Option<ClipboardItem>>,
 }
 
 // Forward defaults as well as required methods so platform-specific overrides survive.
@@ -193,6 +209,36 @@ macro_rules! forward_platform {
 }
 
 impl Platform for NativePlatform {
+    #[cfg(test)]
+    fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+        self.clipboard.borrow().clone()
+    }
+
+    #[cfg(test)]
+    fn write_to_clipboard(&self, item: ClipboardItem) {
+        self.clipboard.replace(Some(item));
+    }
+
+    #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+    fn read_from_primary(&self) -> Option<ClipboardItem> {
+        self.secondary.borrow().clone()
+    }
+
+    #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+    fn write_to_primary(&self, item: ClipboardItem) {
+        self.secondary.replace(Some(item));
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    fn read_from_find_pasteboard(&self) -> Option<ClipboardItem> {
+        self.secondary.borrow().clone()
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    fn write_to_find_pasteboard(&self, item: ClipboardItem) {
+        self.secondary.replace(Some(item));
+    }
+
     fn open_window(
         &self,
         handle: AnyWindowHandle,
@@ -275,16 +321,19 @@ impl Platform for NativePlatform {
         fn hide_cursor_until_mouse_moves();
         fn is_cursor_visible() -> bool;
         fn should_auto_hide_scrollbars() -> bool;
+        #[cfg(not(test))]
         fn read_from_clipboard() -> Option<ClipboardItem>;
+        #[cfg(not(test))]
         fn write_to_clipboard(item: ClipboardItem);
-        fn read_from_clipboard_async() -> Task<Result<Option<ClipboardItem>, ClipboardReadError>>;
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(not(test))]
+        fn read_from_clipboard_async() -> Task<Result<Option<ClipboardItem>, gpui::ClipboardReadError>>;
+        #[cfg(all(not(test), any(target_os = "linux", target_os = "freebsd")))]
         fn read_from_primary() -> Option<ClipboardItem>;
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(all(not(test), any(target_os = "linux", target_os = "freebsd")))]
         fn write_to_primary(item: ClipboardItem);
-        #[cfg(target_os = "macos")]
+        #[cfg(all(not(test), target_os = "macos"))]
         fn read_from_find_pasteboard() -> Option<ClipboardItem>;
-        #[cfg(target_os = "macos")]
+        #[cfg(all(not(test), target_os = "macos"))]
         fn write_to_find_pasteboard(item: ClipboardItem);
         fn write_credentials(url: &str, username: &str, password: &[u8]) -> Task<Result<()>>;
         #[cfg(target_os = "macos")]

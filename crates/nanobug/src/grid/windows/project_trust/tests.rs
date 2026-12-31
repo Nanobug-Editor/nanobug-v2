@@ -21,29 +21,40 @@ fn trust_layout_keeps_first_choice_local_and_scope_confirmation_separate() {
     let state = status();
     for (w, h) in [(150, 40), (96, 24), (80, 22), (65, 16), (60, 13)] {
         let viewport = Rect { x: 0, y: 0, w, h };
-        let layout = |page: Page| Layout::new(page.area(viewport), page, &state, &spacing);
+        let layout = |page: Page| {
+            Layout::new(page.area(viewport), page, &state, &spacing, |_, label| {
+                Some(GridShortcut::localized(label).legend().to_ascii_lowercase())
+            })
+        };
+        let key = |layout: &Layout, letter: &str| {
+            layout
+                .buttons
+                .iter()
+                .find(|button| button.caption.matches(letter))
+                .map(|button| button.action)
+        };
         let first = layout(Page::First);
-        assert_eq!(first.key("t"), Some(Choice::Save(Project)));
-        assert_eq!(first.key("r"), Some(Choice::Save(Restricted)));
-        assert_eq!(first.key("enter"), Some(Choice::Close));
-        assert_eq!(first.key("d"), None);
+        assert_eq!(key(&first, "t"), Some(Choice::Save(Project)));
+        assert_eq!(key(&first, "r"), Some(Choice::Save(Restricted)));
+        assert_eq!(key(&first, "d"), None);
         let manage = layout(Page::Manage);
-        assert_eq!(manage.key("i"), Some(Choice::Review(InheritDirectory)));
+        assert_eq!(key(&manage, "i"), Some(Choice::Review(InheritDirectory)));
         assert_eq!(
-            manage.key("u"),
+            key(&manage, "u"),
             Some(Choice::Review(RemoveTrustedDirectory))
         );
-        assert_eq!(manage.key("y"), None);
+        assert_eq!(key(&manage, "y"), None);
         let confirm = layout(Page::Confirm(RemoveTrustedDirectory));
-        assert_eq!(confirm.key("enter"), Some(Choice::Close));
-        assert_eq!(confirm.key("escape"), Some(Choice::Close));
-        assert_eq!(confirm.key("u"), None);
-        assert_eq!(confirm.key("Y"), Some(Choice::Save(RemoveTrustedDirectory)));
+        assert_eq!(key(&confirm, "u"), None);
+        assert_eq!(
+            key(&confirm, "Y"),
+            Some(Choice::Save(RemoveTrustedDirectory))
+        );
         for page in [first, manage, confirm] {
             let area = page.area;
             assert!(area.x.abs_diff(w - area.x - area.w) <= 1);
             assert!(area.y.abs_diff(h - area.y - area.h) <= 1);
-            page.draw(&state, std::iter::once(&state), false, &spacing);
+            page.draw(&state, std::iter::once(&state), false, "Esc", "Y", &spacing);
             for button in &page.buttons {
                 for column in button.columns.clone() {
                     assert_eq!(

@@ -14,7 +14,7 @@ impl GridShortcut<'_> {
         [
             (if self.bracketed { "[" } else { "" }, Text),
             (self.symbol, Symbol),
-            (self.prefix, Text),
+            (&self.prefix, Text),
             (&self.legend, if self.raised { Superscript } else { Key }),
             (self.suffix, Text),
             (if self.bracketed { "]" } else { "" }, Text),

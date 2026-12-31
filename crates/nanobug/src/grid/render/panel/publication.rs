@@ -158,11 +158,11 @@ impl Publication {
         self.view.displayed()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn painted_at(&self) -> Option<std::time::Instant> {
         self.view.painted_at()
     }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn presented_times(&self) -> Option<(std::time::Instant, std::time::Instant)> {
         self.view.presented_times()
     }

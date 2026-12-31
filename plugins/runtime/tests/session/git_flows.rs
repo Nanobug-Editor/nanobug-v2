@@ -78,10 +78,13 @@ fn checkout_waits_for_the_owning_projects_save_result() {
         let menu = view.surfaces[&key].frame.panel.as_ref().unwrap().context_menu.as_ref().unwrap();
         let item = menu.tree.levels["root"].items.iter().find(|item| item.id == "root:checkout").unwrap();
         let MenuKind::Action { action: command, argument } = &item.kind else { panic!("checkout command") };
-        action(&session, &key, "@menu", command, json!({
-            "menu_instance":menu.id, "menu_target":menu.target,
-            "menu_entry":item.id, "menu_payload":argument
-        }));
+        action(
+            &session,
+            &key,
+            "@menu",
+            command,
+            menu.action_argument(argument, Some(&item.id)),
+        );
         let view = wait(&session, |v| !v.repository_tools.is_empty());
         let (&id, request) = view.repository_tools.first_key_value().unwrap();
         assert_eq!(request.root, project.root.canonicalize().unwrap());
@@ -138,12 +141,46 @@ fn menu(session: &Session, key: &Key, pane: &str, argument: Value) {
     panel(session, key, |panel| panel.menu.is_some());
 }
 
-/// Refresh through the published action and wait for its helper continuation to finish.
-fn refresh(session: &Session, key: &Key, pane: &str) {
+/// Section rows can already be visible before their selection takes effect.
+fn settled_action(session: &Session, key: &Key, pane: &str, command: &str, argument: Value) {
     let revision = session.view().surfaces[key].revision;
-    action(session, key, pane, "refresh", Value::Null);
-    wait(session, |view| view.surfaces.get(key).is_some_and(|surface| surface.revision > revision)
-        && view.runtime_status.get(&key.namespace).is_some_and(|status| status.pending == 0));
+    action(session, key, pane, command, argument);
+    wait(session, |view| {
+        view.surfaces[key].revision > revision && view.runtime_status[&key.namespace].pending == 0
+    });
+}
+
+/// A write can publish its notice before the follow-up history replaces the panel.
+/// Sending another menu action against that interim revision would discard it.
+fn settled_notice(session: &Session, key: &Key, text: &str) {
+    wait(session, |view| {
+        view.runtime_status[&key.namespace].pending == 0
+            && view.surfaces[key]
+                .frame
+                .panel
+                .as_ref()
+                .is_some_and(|panel| says(panel, text))
+    });
+}
+
+/// An external commit or fetch changes the write target. Refresh the working tree
+/// explicitly, since refreshing a history query alone updates only its commit list.
+fn refresh_remote(session: &Session, key: &Key) {
+    settled_action(
+        session,
+        key,
+        "remote",
+        "section",
+        json!({"section":"commit"}),
+    );
+    settled_action(session, key, "work-files", "refresh", Value::Null);
+    settled_action(
+        session,
+        key,
+        "work-files",
+        "section",
+        json!({"section":"remote"}),
+    );
 }
 
 /// Add a genuine visual line range through the diff's published context menu.
@@ -325,8 +362,13 @@ fn remote_command(session:&Session,key:&Key,root:&Path,command:&str){
     let entry=menu.tree.levels["root"].items.iter().find(|i| i.id==format!("root:{command}")).unwrap();
     assert!(entry.selectable(),"{:?}",entry.disabled_reason);
     let MenuKind::Action {action:op,argument}=&entry.kind else {panic!("action expected")};
-    action(session,key,"@menu",op,json!({"menu_instance":menu.id,"menu_target":menu.target,
-        "menu_entry":entry.id,"menu_payload":argument}));
+    action(
+        session,
+        key,
+        "@menu",
+        op,
+        menu.action_argument(argument, Some(&entry.id)),
+    );
     acknowledge_clean(session,key,root);
 }
 
@@ -361,8 +403,8 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
     menu_choice(&session, &key, |item| {
         item.action == "remote-select" && item.argument["remote"] == "origin"
     });
-    panel(&session, &key, |panel| says(panel, "获取引用"));
-    action(
+    settled_notice(&session, &key, "获取引用");
+    settled_action(
         &session,
         &key,
         "local",
@@ -373,7 +415,7 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
         panel.panes.iter().any(|pane| pane.id == "remote" && matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "refs/remotes/origin/topic")))
     });
     remote_command(&session, &key, &project.root, "checkout");
-    panel(&session, &key, |panel| says(panel, "跟踪 origin/topic"));
+    settled_notice(&session, &key, "跟踪 origin/topic");
     assert_eq!(
         git(&project.root, &["symbolic-ref", "--short", "HEAD"]),
         "topic"
@@ -405,15 +447,20 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
     git(&peer, &["commit", "-am", "remote side"]);
     git(&peer, &["push"]);
     let incoming = git(&peer, &["rev-parse", "HEAD"]);
-    refresh(&session, &key, "remote");
+    refresh_remote(&session, &key);
     menu(&session, &key, "work-files", json!({}));
     menu_choice(&session, &key, |item| item.action == "remote-pull");
     panel(&session, &key, |panel| {
         says(panel, "fast-forward") || says(panel, "快进")
     });
+    assert_eq!(
+        git(&project.root, &["rev-parse", "refs/remotes/origin/topic"]),
+        incoming,
+        "the rejected pull must still fetch the remote tip"
+    );
     assert_eq!(git(&project.root, &["rev-parse", "HEAD"]), current);
     assert!(!project.root.join(".git/MERGE_HEAD").exists());
-    refresh(&session, &key, "remote");
+    refresh_remote(&session, &key);
     remote_command(&session, &key, &project.root, "merge");
     panel(&session, &key, |panel| {
         panel.panes.iter().any(|pane| {
@@ -490,7 +537,7 @@ fn tracked_branch_divergence_resolves_through_three_panes_and_separate_push() {
     });
     action(&session, &key, "merge-actions", "merge-finish", Value::Null);
     acknowledge_clean(&session,&key,&project.root);
-    panel(&session, &key, |panel| says(panel, "合并已完成"));
+    settled_notice(&session, &key, "合并已完成");
     let merged = git(&project.root, &["rev-parse", "HEAD"]);
     assert_eq!(
         git(&project.root, &["show", "-s", "--format=%P", "HEAD"]),

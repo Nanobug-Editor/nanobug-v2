@@ -23,6 +23,7 @@ fn sdk_canvas_matches_native_x11_window_pixels() -> Result<()> {
         "Set NANOBUG_PARITY_X11=1 inside a disposable X11 display"
     );
     let platform = gpui_platform::current_platform(false);
+    let (platform, _) = crate::ui::native_atlas::NativeAtlases::wrap(platform);
     linux_text(&*platform)?;
     let (surface, assets) = prepare_fixture()?;
     let result = Rc::new(Cell::new(None));

@@ -687,7 +687,7 @@ fn rounded_distance(at: Point<f32>, bounds: Bounds<Pixels>, corners: [f32; 4]) -
     x.max(0.).hypot(y.max(0.)) + x.max(y).min(0.) - radius
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
@@ -709,7 +709,6 @@ mod tests {
     }
 
     /// Native glyphs and images survive nested translated clips in a transparent feather strip.
-    #[cfg(windows)]
     #[test]
     #[ignore = "requires the Windows DirectWrite and DirectX renderer"]
     fn native_canvas_backdrop_preserves_text_images_and_nested_clips() -> anyhow::Result<()> {
@@ -739,6 +738,7 @@ mod tests {
             );
         let platform = Rc::new(gpui_windows::WindowsPlatform::new(false)?);
         let text = platform.text_system();
+        let (platform, _) = crate::ui::native_atlas::NativeAtlases::wrap(platform);
         let result = Rc::new(RefCell::new(None));
         let saved = result.clone();
         gpui::Application::new_inaccessible(platform).run(move |cx| {

@@ -3,21 +3,44 @@ use super::Workspace;
 use crate::grid::workspace::activity::{Action as Activity, Button};
 use crate::grid::{windows::vim_menu::PluginCommand, workspace::layout::Focus};
 use gpui::{Context, Window};
+use nanobug::commands::{Completion, Execution, Failure, Host, Invocation, Target, TargetKind};
 use nanobug::plugins::session::{Key, State};
 use nanobug_plugin_sdk::Permission;
 use serde_json::{Value, json};
 
+pub(super) struct OpeningActivity {
+    request: u64,
+    key: Key,
+    command: String,
+    followers: async_channel::Sender<Completion<Value>>,
+}
+
 impl Workspace {
     fn pending_activity_command(&self, key: &Key) -> Option<&str> {
-        self.plugins.opening_activity.as_ref()
-            .filter(|(request, owner, _)| *request == self.plugins.request_id && owner == key)
-            .map(|(_, _, command)| command.as_str())
+        self.plugins
+            .opening_activity
+            .as_ref()
+            .filter(|a| a.request == self.plugins.request_id && &a.key == key)
+            .map(|a| a.command.as_str())
+    }
+
+    pub(in crate::grid::workspace) fn plugin_activity_pending(&self, key: &Key, id: &str) -> bool {
+        self.pending_activity_command(key) == Some(id)
     }
 
     pub(in crate::grid::workspace) fn plugin_activity_selected(&self, key: &Key, id: &str) -> bool {
-        !self.plugins.open && self.plugins.surface.key.as_ref() == Some(key)
-            && self.pending_activity_command(key)
-                .or_else(|| self.plugins.surface.native()?.frame().activity_command.as_deref())
+        !self.plugins.open
+            && self.plugins.surface.key.as_ref() == Some(key)
+            && self
+                .pending_activity_command(key)
+                .or_else(|| {
+                    self.plugins
+                        .surface
+                        .native()?
+                        .frame()
+                        .activity_command
+                        .as_deref()
+                })
                 .is_none_or(|active| active == id)
     }
 
@@ -25,28 +48,71 @@ impl Workspace {
         &mut self,
         key: Key,
         id: String,
+        invocation: &Invocation,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Execution {
         let previous = self.plugins.request_id;
         let pending = self.pending_activity_command(&key);
         if pending == Some(id.as_str()) {
-            // A trip through another activity may have detached the pending panel.
-            let revision = self
+            let (task, finish) = invocation.pending();
+            let activity = self
                 .plugins
-                .view
-                .surfaces
-                .get(&key)
-                .map_or(0, |s| s.revision);
-            self.plugins.pending_native_open = Some((key, revision));
-            return;
+                .opening_activity
+                .as_ref()
+                .expect("pending activity");
+            if activity.followers.try_send(finish).is_err() {
+                return Execution::failure(Failure::unavailable("plugin_busy"));
+            }
+            // A trip through another activity may have detached the pending panel.
+            self.plugins.pending_native_open =
+                Some((key, super::native_panel::Opening::AwaitingReply));
+            return task;
         }
         if pending.is_none() && self.resume_plugin_activity(&key, &id) {
-            return;
+            return Execution::success(Value::Null);
         }
-        self.plugin_command(key.clone(), id.clone(), window, cx);
-        if self.plugins.request_id != previous {
-            self.plugins.opening_activity = Some((self.plugins.request_id, key, id));
+        let guest = self.execute_plugin_action(
+            key.clone(),
+            id.clone(),
+            invocation.call.clone(),
+            window,
+            cx,
+        );
+        let request = self.plugins.request_id;
+        if request == previous {
+            return guest;
+        }
+        // Only the first press starts the guest. A second press can observe its
+        // outcome, but has no claim on its output or its cancellation token.
+        let (task, finish) = invocation.pending();
+        let (followers, receivers) = async_channel::bounded(16);
+        self.plugins.opening_activity = Some(OpeningActivity {
+            request,
+            key,
+            command: id,
+            followers,
+        });
+        cx.spawn(async move |_, _| {
+            let result = guest.wait_guarded().await;
+            receivers.close();
+            while let Ok(follower) = receivers.try_recv() {
+                follower.finish(result.as_ref().map(|_| Value::Null).map_err(Clone::clone));
+            }
+            finish.finish_guarded(result);
+        })
+        .detach();
+        task
+    }
+
+    pub(super) fn finish_activity_request(&mut self, request: u64) {
+        if self
+            .plugins
+            .opening_activity
+            .as_ref()
+            .is_some_and(|a| a.request == request)
+        {
+            self.plugins.opening_activity = None;
         }
     }
 
@@ -60,12 +126,13 @@ impl Workspace {
             return false;
         }
         let Some(surface) = ui.view.surfaces.get(key).filter(|surface| {
-            surface
-                .frame
-                .panel
-                .as_ref()
-                .is_some_and(|panel| !panel.closed
-                    && panel.activity_command.as_deref().is_none_or(|active| active == id))
+            surface.frame.panel.as_ref().is_some_and(|panel| {
+                !panel.closed
+                    && panel
+                        .activity_command
+                        .as_deref()
+                        .is_none_or(|active| active == id)
+            })
         }) else {
             return false;
         };
@@ -183,6 +250,9 @@ impl Workspace {
         let Some(context) = self.plugin_command_context() else {
             return vec![];
         };
+        let Ok(target) = self.resolve(TargetKind::Document, &Target::default()) else {
+            return vec![];
+        };
         self.plugins
             .view
             .installed
@@ -206,9 +276,21 @@ impl Workspace {
                         (self.plugins.view.modules.get(&key) == Some(&State::Ready)).then(|| {
                             PluginCommand {
                                 argument: self.plugin_command_argument(&key),
+                                registration: self
+                                    .plugins
+                                    .registrations
+                                    .get(&nanobug::plugins::package::command_id(
+                                        &key.namespace,
+                                        &command.id,
+                                    ))
+                                    .cloned(),
+                                target: target.clone(),
                                 key,
                                 id: command.id.clone(),
-                                title: record.release.command_title(command, nanobug::i18n::locale().tag()).into(),
+                                title: record
+                                    .release
+                                    .command_title(command, nanobug::i18n::locale().tag())
+                                    .into(),
                             }
                         })
                     })

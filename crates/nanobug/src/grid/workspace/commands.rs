@@ -5,12 +5,8 @@ use crate::ui::theme::{AppearanceChange, GridFont};
 
 use super::{
     Workspace,
-    editor_close::CloseTarget,
-    editor_splits::PaneId,
-    ex_commands::ExContinuation,
     layout::{Focus, ShellWindow},
     projects::SplitDocument,
-    sleep::Source,
 };
 use anyhow::Context as _;
 use gpui::{ClipboardItem, Context, Window};
@@ -22,7 +18,13 @@ use std::path::{Path, PathBuf};
 
 impl Workspace {
     /// Open `path` in the current project or in its own standalone tab.
-    pub(super) fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_file_from_workspace(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_text_input(window, cx);
         let path = path.canonicalize().unwrap_or(path);
         if !self.allow_file_open(&path) {
             return;
@@ -90,6 +92,9 @@ impl Workspace {
 
     /// Execute modal `action` in `window` through `cx`, preserving buffers on I/O errors.
     pub(super) fn action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        if action != Action::None {
+            self.flush_pending_text(window, cx);
+        }
         let scope = self.begin_noswapfile_dispatch();
         self.apply_noswapfile_to_loaded();
         let removes_drafts = matches!(action, Action::Files(_) | Action::BufferLifecycle(_));
@@ -105,107 +110,77 @@ impl Workspace {
 
     /// Route an editor action inside the active Ex modifier context.
     fn dispatch_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        use serde_json::json;
         match action {
             Action::None => {}
-            Action::Sign(command) => self.execute_sign(command, window, cx),
+            Action::Sign(command) => self.sign_action(command, window, cx),
             Action::Recovery(command) => self.ex_recovery(command, window, cx),
-            Action::Filetype(command) => self.run_filetype_command(command),
-            Action::LanguageServer { command, target } => {
-                self.control_ex_language_server(command, target, None, window, cx)
+            Action::Filetype(command) => {
+                self.vim_destination("language.filetype", json!({"operation": command}), window, cx)
             }
-            Action::CommandWindow(prompt) => self.open_command_window(prompt, window, cx),
+            Action::LanguageServer { command, target } => {
+                let mut args=json!({"operation":command});
+                if let Some(name)=target { args["name"]=json!(name); }
+                self.vim_destination("language.server", args, window, cx)
+            }
+            Action::CommandWindow(prompt) => self.vim_destination(
+                "command_history.open", json!({"prompt": prompt}), window, cx,
+            ),
             Action::VimMenu { path } => self.popup_vim_menu(path, window, cx),
-            Action::Help(topic) => self.open_vim_help(&topic, window, cx),
+            Action::Help(topic) => self.vim_destination("vim.help",json!({"topic":topic}), window,cx),
             Action::HelpTags {
                 directory,
                 list_self,
-            } => self.index_ex_help(&directory, list_self),
-            Action::CheckHealth(components) => self.show_ex_health(&components, window, cx),
+            } => {
+                let args = if directory == "ALL" {
+                    json!({"all":true,"list_self":list_self})
+                } else {
+                    json!({"directory":directory,"list_self":list_self})
+                };
+                self.vim_destination("vim.help.index",args,window,cx);
+            }
+            Action::CheckHealth(components) => self.vim_destination("vim.health",json!({"components":components}),window,cx),
             Action::QuitWithCode(code) => {
-                self.force_ex_close(CloseTarget::QuitWithCode(code), window, cx)
+                self.exit_from_ex("app.quit", serde_json::json!({"force":true,"code":code}),window,cx)
             }
             Action::Runtime {
                 patterns,
                 all_matches,
-            } => self.source_ex_runtime(&patterns, all_matches, window, cx),
+            } => self.vim_destination("vim.runtime", json!({"patterns": patterns,"all":all_matches}), window, cx),
             Action::Restart { close, command } => self.restart_from_ex(&close, command, window, cx),
             Action::VimInfo { write, force, path } => {
-                self.transfer_vim_info(write, force, path.as_deref())
+                let mut args = json!({"force":force});
+                if let Some(path) = path {
+                    args["path"] = path.into();
+                }
+                self.vim_destination(if write { "vim.info.write" } else { "vim.info.read" }, args, window, cx);
             }
-            Action::TerminalOpen(command) => self.open_terminal(command, window, cx),
+            Action::TerminalOpen(command) => self.ex_terminal(command, window, cx),
             Action::Sleep(seconds) => self.sleep_editor(seconds, window, cx),
-            Action::AlternateBuffer(id) => self.switch_alternate_buffer(id, window, cx),
-            Action::Open(name) => {
-                let path = self
-                    .file_operand(&name)
-                    .unwrap_or_else(|| self.ex_current_dir().join(name.replace("\\ ", " ")));
-                if path.is_dir() {
-                    self.open_project(&path, window, cx);
-                } else if let Err(error) = self.jump_to_file(&path, false, |doc| Some(doc.cursor)) {
-                    self.set_status(format!("{error:#}"));
-                }
-            }
-            Action::OpenFile(name, position) => {
-                let path = self.vim_file_path(&name);
-                let result = self.jump_to_file(&path, true, |doc| {
-                    Some(position.map_or(doc.cursor, |(row, column)| {
-                        let range = doc.line_range(row.min(doc.starts.len() - 1));
-                        range.start + column.min(range.len())
-                    }))
-                });
-                if let Err(error) = result {
-                    self.set_status(format!("{error:#}"));
-                }
-            }
-            Action::OpenFileMark {
-                name,
-                path,
-                opening,
-                row,
-                column,
-                linewise,
-            } => {
-                if path
-                    .as_deref()
-                    .is_some_and(|path| !self.allow_file_open(path))
-                {
-                    return;
-                }
-                let now = self.scroll_epoch.elapsed().as_secs_f64();
-                match self.projects.active_mut().jump_file_mark(
-                    name,
-                    (opening, path.as_deref()),
-                    (row, column),
-                    linewise,
-                    now,
-                ) {
-                    Ok(()) => self.finish_file_jump(),
-                    Err(error) => self.set_status(format!("{error:#}")),
-                }
-            }
-            Action::JumpHistory { forward, count } => {
-                let now = self.scroll_epoch.elapsed().as_secs_f64();
-                if self
-                    .projects
-                    .active_mut()
-                    .visit_editor_jump(forward, count, now)
-                {
-                    self.finish_file_jump();
-                }
-            }
+            Action::AlternateBuffer(id) => self.vim_window_action("buffer.switch_alternate",id.map_or(json!({}),|id|json!({"buffer":id})),window,cx),
+            Action::Open(name) => self.vim_destination(
+                "file.open", json!({"path":name,"mode":"name"}), window, cx,
+            ),
+            Action::OpenFile(name, position) => self.jump_file_operand(name,position,window,cx),
+            Action::OpenFileMark { name, linewise, .. } => self.vim_destination(
+                "vim.jump.file_mark", json!({"name":name, "linewise":linewise}), window, cx,
+            ),
+            Action::JumpHistory { forward, count } => self.vim_destination(
+                "vim.jump.history", json!({"forward":forward, "count":count}), window, cx,
+            ),
             Action::ShowListing(list) => self.ex_output_listing(&list, window, cx),
             Action::ShowStyledListing(output) => self.ex_styled_output_listing(output, window, cx),
-            Action::RedirectFile { path, mode } => self.ex_redirect_file(&path, mode),
-            Action::RedirectClipboard { append } => {
-                let existing = if append {
-                    cx.read_from_clipboard()
-                        .and_then(|item| item.text())
-                        .unwrap_or_default()
-                } else {
-                    String::new()
+            Action::RedirectFile { path, mode } => {
+                let mode = match mode {
+                    nanobug::vim::RedirectMode::Create => "create",
+                    nanobug::vim::RedirectMode::Replace => "replace",
+                    nanobug::vim::RedirectMode::Append => "append",
                 };
-                self.input_mappings.begin_redirect_clipboard(existing);
+                self.vim_destination("vim.redirect.file", json!({"path":path,"mode":mode}), window, cx);
             }
+            Action::RedirectClipboard { append } => self.vim_destination(
+                "vim.redirect.clipboard", json!({"append":append}), window, cx,
+            ),
             Action::EditableListing(list) => self.open_editor_split_at(
                 true,
                 false,
@@ -249,19 +224,14 @@ impl Workspace {
                 self.execute_message_modified(modifier, &command, window, cx)
             }
             Action::UndoFile { path, write, force } => {
-                if let Some(path) = self.file_operand(&path) {
-                    let result = self
-                        .projects
-                        .active_mut()
-                        .editor
-                        .ex_undo_file(&path, write, force);
-                    self.report_ex_result(result);
+                if write {
+                    self.vim_destination("vim.undo_file.write", json!({"path":path,"force":force}), window, cx);
                 } else {
-                    self.set_status(i18n::text("ex.undo_file_argument").into());
+                    self.vim_destination("vim.undo_file.read", json!({"path":path}), window, cx);
                 }
             }
             Action::WindowExtras(command) => self.window_extras(command, window, cx),
-            Action::Shell(command) => self.run_shell_command(command, None, window, cx),
+            Action::Shell(command) => self.ex_shell(command, window, cx),
             Action::RegisterEx(text) => self.execute_ex_input(&text, "@", 1, false, window, cx),
             Action::ExPipeline(text) => self.execute_ex_input(&text, ":", 1, false, window, cx),
             Action::UserEx {
@@ -283,66 +253,33 @@ impl Workspace {
                 cx,
             ),
             Action::NoAutocmd(command) => self.execute_no_autocmd(&command, window, cx),
-            Action::ClipboardEx => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.execute_ex_input(&text, "@+", 1, false, window, cx);
-                } else {
-                    self.set_status(i18n::text("ex.register_empty").into());
-                }
-            }
-            Action::DeleteNumberedMarks(slots) => self.delete_numbered_marks(&slots),
+            Action::ClipboardEx => self.vim_destination("vim.execute_clipboard", json!({}), window, cx),
+            Action::DeleteNumberedMarks(slots) => self.vim_destination("vim.marks.clear",json!({"slots":slots}),window,cx),
             Action::FinishSource => self.set_status(i18n::text("ex.finish_outside_source").into()),
-            Action::ListScripts => self.list_sourced_scripts(window, cx),
+            Action::ListScripts => self.vim_destination("vim.scripts.list",json!({}),window,cx),
             Action::EditSourcedScript { address, path } => {
-                self.open_sourced_script(address, path, window, cx)
+                let mut args=json!({});
+                if let Some(address)=address { args["address"]=address.into(); }
+                if let Some(path)=path {args["path"]=path.into();}
+                self.vim_destination("vim.scripts.open",args,window,cx);
             }
-            Action::OpenExternal(target) => {
-                let result = if url::Url::parse(&target)
-                    .is_ok_and(|url| matches!(url.scheme(), "https" | "http" | "mailto"))
-                {
-                    open::that_detached(&target)
-                } else {
-                    let path = self.vim_file_path(&target);
-                    if !path.is_file() && !path.is_dir() {
-                        self.set_status(i18n::format("vim_g.missing_file", &[("path", &target)]));
-                        return;
-                    }
-                    open::that_detached(path)
-                };
-                if let Err(error) = result {
-                    self.set_status(error.to_string());
-                }
-            }
+            Action::OpenExternal(target) => self.vim_destination(
+                "system.open_external", json!({"target":target}), window, cx,
+            ),
             Action::TabNavigate(direction, count) => {
-                self.navigate_vim_tab(direction, count, window, cx)
+                let mut args=json!({"direction":match direction{1=>"next",-1=>"previous",_=>"last_used"}});
+                if let Some(n)=count {args["count"]=n.into();}
+                self.vim_window_action("tabpage.navigate",args,window,cx);
             }
-            Action::TabEndpoint(last) => {
-                let index = if last {
-                    self.projects.active().page_count() - 1
-                } else {
-                    0
-                };
-                self.select_editor_page(index, window, cx);
-            }
-            Action::ListTabs => self.list_ex_tabs(window, cx),
+            Action::TabEndpoint(last) => self.vim_window_action("tabpage.navigate",json!({"direction":if last{"last"}else{"first"}}),window,cx),
+            Action::ListTabs => self.vim_window_action("tabpage.list",json!({}),window,cx),
             Action::TabMove(address) => self.move_ex_tabpage(&address, window, cx),
-            Action::TabNew(file) => self.open_editor_page(file, window, cx),
-            Action::TabClose => {
-                if self.projects.active().page_count() > 1 {
-                    self.finish_editor_input(window, cx);
-                    self.request_close(CloseTarget::Page, window, cx);
-                } else {
-                    self.set_status(i18n::text("editor.last_tabpage").into());
-                }
-            }
-            Action::TabOnly => self.request_close(CloseTarget::OtherPages, window, cx),
-            Action::Only => {
-                self.only_editor_split(window, cx);
-            }
+            Action::TabNew(file) => self.vim_window_action("tabpage.new",file.map_or(json!({}),|path|json!({"path":path})),window,cx),
+            Action::TabClose => self.vim_window_action("tabpage.close",json!({}),window,cx),
+            Action::TabOnly => self.vim_window_action("tabpage.only",json!({}),window,cx),
+            Action::Only => self.vim_window_action("workspace.only",json!({"target":"splits"}),window,cx),
             Action::EmptyBuffer => self.open_ex_empty_buffer(),
-            Action::EmptySplit(stacked) => {
-                self.open_editor_split_at(stacked, false, SplitDocument::Empty, None, window, cx)
-            }
+            Action::EmptySplit(stacked) => self.vim_window_action(super::window_keys::split_id(stacked),json!({"source":"empty","first":false}),window,cx),
             Action::Split { stacked, file } => self.open_editor_split(stacked, file, window, cx),
             Action::Arguments {
                 command,
@@ -352,83 +289,101 @@ impl Workspace {
                 self.argument_list_command(command, count, arguments, window, cx);
             }
             Action::PreviewOpen(path) => self.open_vim_preview(path, window, cx),
-            Action::PreviewClose => self.close_vim_preview(window, cx),
+            Action::PreviewClose => self.vim_window_action("preview.close",json!({}),window,cx),
             Action::BracketBuffer {
                 forward,
                 edge,
                 count,
             } => {
-                let project = self.projects.active_mut();
-                if project.editor.navigate_buffers(forward, edge, count) {
-                    self.last_cursor_space = None;
-                    project.status.clear();
-                } else {
-                    project.status = i18n::text("vim_bracket.no_buffer").into();
+                let direction = match (forward, edge) {
+                    (true, true) => "last",
+                    (false, true) => "first",
+                    (true, false) => "next",
+                    (false, false) => "previous",
+                };
+                let mut args = json!({"list":"pane","direction":direction});
+                if let Some(count) = count {
+                    args["count"] = count.into();
                 }
+                let result = self.execute_command("buffer.navigate", args, self.vim_call(), window, cx);
+                self.follow_ex_command(result, window, cx);
             }
             Action::BracketDiagnostic {
                 forward,
                 edge,
                 count,
                 severity,
-            } => self.jump_diagnostic(forward, edge, count, severity, window, cx),
+            } => {
+                let direction=match (forward,edge) {
+                    (true,true)=>"last",
+                    (false,true)=>"first",
+                    (true,false)=>"next",
+                    (false,false)=>"previous",
+                };
+                let mut args=serde_json::json!({"direction":direction,"count":count});
+                if let Some(severity)=severity {args["severity"]=serde_json::json!(severity);}
+                self.vim_destination("diagnostics.navigate",args,window,cx);
+            }
             Action::Save(name) => {
-                let path = name.map(|name| self.ex_current_dir().join(name));
-                self.save_with_plugins(path, false, window, cx);
+                let save=self.write_ex_buffer(name.as_deref(), name.is_some(), false, false, window, cx);
+                self.follow_ex_write(save,None,window,cx);
             }
             Action::WriteFile { name, force, close } => {
-                if self.write_ex_buffer(name.as_deref(), false, force, window, cx) && close {
-                    self.close_ex_window(force, true, window, cx);
-                }
+                let save=self.write_ex_buffer(name.as_deref(), false, force, close, window, cx);
+                self.follow_ex_write(save,None,window,cx);
             }
             Action::SaveAs { path, force } => {
-                self.write_ex_buffer(Some(&path), true, force, window, cx);
+                let save=self.write_ex_buffer(Some(&path), true, force, false, window, cx);
+                self.follow_ex_write(save,None,window,cx);
             }
-            Action::ReadFile { after, path } => self.read_ex_file(after, &path, window, cx),
+            Action::ReadFile { after, path } => {
+                self.vim_destination("file.read",serde_json::json!({"after":after,"path":path}),window,cx);
+            }
             Action::WriteAll => {
-                self.write_ex_buffers(false, window, cx);
+                let save=self.write_ex_buffers(false, false, window, cx);
+                self.follow_ex_write(save,None,window,cx);
             }
             Action::WriteQuitAll => {
-                if self.write_ex_buffers(true, window, cx) {
-                    self.request_close(CloseTarget::Quit, window, cx);
-                }
+                let save=self.write_ex_buffers(true, true, window, cx);
+                self.follow_ex_write(save,None,window,cx);
             }
             Action::SaveClose => {
-                if self.write_ex_buffer(None, false, false, window, cx) {
-                    self.close_ex_window(false, true, window, cx);
-                }
+                let save=self.write_ex_buffer(None, false, false, true, window, cx);
+                self.follow_ex_write(save,None,window,cx);
             }
-            Action::SaveVimConfig => {
-                self.save_vim_config();
-            }
+            Action::SaveVimConfig => self.vim_destination("vim.config.save", json!({}), window, cx),
             Action::ListBuffers => self.list_ex_buffers(window, cx),
-            Action::SelectBuffer(selector) => self.select_ex_buffer(&selector),
+            Action::SelectBuffer(selector) => self.vim_destination("buffer.navigate",serde_json::json!({"selector":selector}),window,cx),
             Action::NavigateBuffer {
                 direction,
                 count,
                 edge,
-            } => self.navigate_ex_buffer(direction, count, edge),
+            } => self.vim_destination("buffer.navigate",serde_json::json!({"direction":match (direction<0,edge) {
+                (true,true)=>"first",(true,false)=>"previous",(false,true)=>"last",(false,false)=>"next"
+            },"count":count}),window,cx),
             Action::DeleteBuffer { selector, force } => {
                 self.delete_ex_buffer(&selector, force, window, cx)
             }
             Action::WindowCommand { keys, count } => {
                 self.ex_window_command(&keys, count, window, cx)
             }
-            Action::Source { file, lines } => self.source_ex(file.as_deref(), lines, window, cx),
+            Action::Source { file, lines } => self.source_vim_script(file, lines, window, cx),
             Action::RunBatch {
                 scope,
                 range,
                 commands,
             } => self.run_ex_batch(scope, &range, &commands, window, cx),
             Action::UndoBatch => self.undo_ex_batch(window, cx),
-            Action::Format(selection) => self.manual_format(selection, window, cx),
+            Action::Format(selection) => self.vim_destination("language.format",
+                selection.map_or_else(||json!({}), |range| json!({"start":range.start,"end":range.end})),
+                window, cx),
             Action::LanguageProfile { command, buffer_only, name } => {
-                self.set_language_profile(command, buffer_only, name, window, cx);
+                self.vim_destination("language.profile",json!({"command":command,"name":name,"buffer_only":buffer_only}),window,cx);
             }
-            Action::CancelFormat => self.cancel_format(window, cx),
+            Action::CancelFormat => self.vim_destination("language.cancel_format",json!({}),window,cx),
             Action::UndoPlugin => self.undo_plugin_edits(window, cx),
             Action::PluginComplete => {
-                self.plugin_language(nanobug::plugins::package::Provider::Complete, window, cx)
+                self.vim_destination("completion.request", json!({}), window, cx)
             }
             Action::SyntaxSelection => self.request_syntax_selection(false, window, cx),
             Action::InsertCandidates {
@@ -439,42 +394,45 @@ impl Workspace {
                 self.show_insert_candidates(start, values, reverse, cx);
             }
             Action::PluginDiagnose => {
-                self.plugin_language(nanobug::plugins::package::Provider::Diagnose, window, cx)
+                self.vim_destination("diagnostics.request", json!({}), window, cx)
             }
             Action::Quickfix { location, command } => {
-                self.quickfix_command(location, command, window, cx)
+                self.quickfix_action(location, command, window, cx)
             }
             Action::FilterList { location, filter } => {
-                self.apply_list_filter(location, filter, window, cx)
+                let (pattern,inverted)=filter.arguments();
+                self.vim_destination("results.filter",serde_json::json!({"location":location,"pattern":pattern,"inverted":inverted}),window,cx)
             }
-            Action::ExportDiagnostics(export) => self.set_diagnostic_list(
-                export.location,
-                export.open,
-                export.severity,
-                export.title,
-                window,
-                cx,
-            ),
+            Action::ExportDiagnostics(export) => {
+                let mut args=serde_json::json!({"location":export.location,"open":export.open});
+                if let Some(severity)=export.severity {args["severity"]=serde_json::json!(severity);}
+                if let Some(title)=export.title {args["title"]=title.into();}
+                self.vim_destination("diagnostics.export",args,window,cx)
+            }
             Action::PluginDefinition => {
-                self.plugin_language(nanobug::plugins::package::Provider::Definition, window, cx)
+                self.vim_destination("language.definition", json!({}), window, cx)
             }
-            Action::PluginHover => self.plugin_definition_hover(window, cx),
-            Action::PluginOutline => self.plugin_outline(window, cx),
-            Action::PluginFold => self.plugin_fold(window, cx),
-            Action::PluginCommand(id) => self.plugin_command_by_id(&id, window, cx),
-            Action::ManageProjectTrust => self.manage_project_trust(window, cx),
-            Action::Appearance(option, value) => {
-                if let Some(change) = AppearanceChange::from_command(&option, &value) {
-                    self.change_appearance(change, window, cx);
+            Action::PluginHover => self.vim_destination("language.hover", json!({}), window, cx),
+            Action::PluginOutline => self.vim_destination("language.outline",serde_json::json!({}),window,cx),
+            Action::PluginFold => self.vim_destination("language.fold",serde_json::json!({}),window,cx),
+            Action::PluginCommand(id) => {
+                let call = self.vim_call();
+                let execution = self.plugin_command_by_id(&id, call, window, cx);
+                if self.vim_dispatch.is_some() {
+                    self.follow_ex_command(execution, window, cx);
                 } else {
-                    self.set_status(i18n::text("editor.appearance_usage").into());
+                    self.track_plugin_action(execution, window, cx);
                 }
             }
+            Action::ManageProjectTrust => self.vim_destination("trust.manage", json!({}), window, cx),
+            Action::Appearance(option, value) => self.vim_destination(
+                "ui.set_appearance", json!({"option":option, "value":value}), window, cx,
+            ),
             Action::Close(force) => self.close_ex_window(force, true, window, cx),
             Action::CloseWindow(force) => self.close_ex_window(force, false, window, cx),
             Action::QuitAll(force) => self.quit_ex(force, window, cx),
             Action::Filter { range, command } => {
-                self.filter_lines(range, command, None, window, cx)
+                self.ex_filter(range, command, window, cx)
             }
         }
     }
@@ -566,45 +524,19 @@ impl Workspace {
         self.apply_edit(edit, window, cx);
     }
 
-    /// Open a page with an unnamed buffer or `file` relative to the Ex directory.
-    fn open_editor_page(
+    /// Persist one validated setting before publishing it to the current window.
+    pub(super) fn change_appearance(
         &mut self,
-        file: Option<String>,
+        option: &str,
+        value: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if !self.projects.manager_available() {
-            self.set_status(i18n::text("editor.tabpage_requires_project").into());
-            return;
-        }
-        let now = self.scroll_epoch.elapsed().as_secs_f64();
-        let path = file.as_deref().map(|file| {
-            self.file_operand(file)
-                .unwrap_or_else(|| self.ex_current_dir().join(file.replace("\\ ", " ")))
-        });
-        if path
-            .as_deref()
-            .is_some_and(|path| !self.allow_file_open(path))
-        {
-            return;
-        }
-        let project = self.projects.active_mut();
-        match project.open_page(path, now) {
-            Ok(()) => {
-                project.status.clear();
-                self.reset_tab_view(window, cx);
-            }
-            Err(error) => self.set_status(format!("{error:#}")),
-        }
-    }
-
-    /// Apply `change` in `window` through `cx`, then write the selected setting for future launches.
-    fn change_appearance(
-        &mut self,
-        change: AppearanceChange,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    ) -> nanobug::commands::CommandResult<()> {
+        use nanobug::commands::Failure;
+        let Some(change) = AppearanceChange::from_command(option, value) else {
+            self.set_status(i18n::text("editor.appearance_usage").into());
+            return Err(Failure::failed("invalid_parameter").field("value"));
+        };
         if matches!(change, AppearanceChange::Font(GridFont::MapleMono))
             && let Err(error) = GridFont::ensure_maple(self.glyphs.as_ref())
         {
@@ -612,11 +544,8 @@ impl Workspace {
                 "editor.appearance_font_error",
                 &[("error", &error)],
             ));
-            return;
+            return Err(Failure::failed("font_unavailable"));
         }
-        let mut next = self.appearance;
-        change.apply(&mut next);
-        self.apply_appearance(next, window, cx);
         let save = self
             .appearance_settings_path
             .as_deref()
@@ -627,185 +556,12 @@ impl Workspace {
                 "editor.appearance_save_failed",
                 &[("error", &format_args!("{error:#}"))],
             ));
+            return Err(Failure::failed("appearance_write_failed"));
         }
-    }
-
-    /// Run a line filter, applying the result to the same revision before resuming Ex input.
-    pub(super) fn filter_lines(
-        &mut self,
-        range: std::ops::Range<usize>,
-        command: String,
-        continuation: Option<ExContinuation>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.input_mappings.ex_verbose() >= 4 {
-            self.input_mappings
-                .trace_ex(4, &format!("Calling shell to execute: {command}"));
-        }
-        let silence = self.input_mappings.ex_silence();
-        let marks = nanobug::document::current_mark_modifiers();
-        let root = self.ex_current_dir().to_owned();
-        let project = self.projects.active_mut();
-        let scope = project.plugin_scope;
-        let pane = project.active_editor_id();
-        let buffer = project.editor.buffer();
-        let id = buffer.id;
-        let opening = buffer.vim.doc.opening;
-        let revision = buffer.vim.doc.revision;
-        let text = buffer.vim.doc.text[range.clone()].to_owned();
-        if silence.is_none() {
-            project.status = i18n::text("editor.filter_running").into();
-        }
-        let worker = cx
-            .background_executor()
-            .spawn(async move { nanobug::vim::run_filter(&root, &command, &text) });
-        cx.spawn_in(window, async move |view, cx| {
-            let result = worker.await;
-            let _ = cx.update(|window, cx| {
-                view.update(cx, |workspace, cx| {
-                    let mut changed_path = None;
-                    let mut completed = false;
-                    let mut failure = None;
-                    for project in workspace.projects.iter_mut() {
-                        let Some((pane, index)) = project.editors().find_map(|(pane, editor)| {
-                            editor.buffer_index(id).map(|index| (pane, index))
-                        }) else {
-                            continue;
-                        };
-                        let editor = project.editor_by_id_mut(pane).expect("retained editor");
-                        let status = match result {
-                            Ok(output) if editor.buffers()[index].vim.doc.revision == revision => {
-                                changed_path = editor
-                                    .edit_buffer(index, |vim, _| {
-                                        nanobug::document::with_mark_modifiers(marks, || {
-                                            vim.apply_filter(range, &output);
-                                        });
-                                        nanobug::vim::Action::None
-                                    })
-                                    .changed_path;
-                                completed = true;
-                                i18n::text("editor.filter_complete").into()
-                            }
-                            Ok(_) => i18n::text("editor.filter_changed").into(),
-                            Err(error) => i18n::format(
-                                "editor.filter_failed",
-                                &[("error", &format!("{error:#}"))],
-                            ),
-                        };
-                        if silence.is_none() || !completed && silence != Some(true) {
-                            project.status = status.clone();
-                        }
-                        if !completed {
-                            workspace.input_mappings.remember_ex_error(&status);
-                            if continuation.is_some() && silence != Some(true) {
-                                failure = Some(status);
-                            }
-                        }
-                        break;
-                    }
-                    workspace.apply_edit(
-                        EditResult {
-                            action: Action::None,
-                            changed_path,
-                        },
-                        window,
-                        cx,
-                    );
-                    if let Some(resume) = continuation
-                        && workspace.ex_shell_view_is_active(scope, pane, opening)
-                    {
-                        resume(workspace, window, cx, failure);
-                    }
-                    workspace.sync(window, cx);
-                })
-            });
-        })
-        .detach();
-    }
-
-    /// Execute Shell in the initiating Session and resume its Ex input without opening a split.
-    pub(super) fn run_shell_command(
-        &mut self,
-        command: String,
-        continuation: Option<ExContinuation>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.input_mappings.ex_verbose() >= 4 {
-            self.input_mappings
-                .trace_ex(4, &format!("Calling shell to execute: {command}"));
-        }
-        let silence = self.input_mappings.ex_silence();
-        let root = self.ex_current_dir().to_owned();
-        let project = self.projects.active_mut();
-        let scope = project.plugin_scope;
-        let pane = project.active_editor_id();
-        let opening = project.editor.vim().doc.opening;
-        if silence.is_none() {
-            project.status = i18n::text("editor.filter_running").into();
-        }
-        let worker = cx
-            .background_executor()
-            .spawn(async move { nanobug::vim::run_ex_shell(&root, &command) });
-        cx.spawn_in(window, async move |view, cx| {
-            let result = worker.await;
-            let _ = cx.update(|window, cx| {
-                view.update(cx, |workspace, cx| {
-                    let (output, completed) = match result {
-                        Ok(output) => (output, true),
-                        Err(error) => (format!("{error:#}"), false),
-                    };
-                    let failure = (!completed && continuation.is_some() && silence != Some(true))
-                        .then(|| output.trim().to_owned());
-                    if !completed {
-                        workspace.input_mappings.remember_ex_error(output.trim());
-                    }
-                    let visible = silence.is_none() || !completed && silence != Some(true);
-                    if visible
-                        && continuation.is_none()
-                        && workspace
-                            .projects
-                            .active_project()
-                            .is_some_and(|project| project.plugin_scope == scope)
-                        && output.lines().count() > 1
-                        && !workspace.modal_open()
-                    {
-                        workspace.set_status(String::new());
-                        workspace.action(Action::ShowListing(output), window, cx);
-                    } else {
-                        let output = output.trim_end_matches(['\r', '\n']);
-                        if !output.is_empty() {
-                            workspace.input_mappings.record_ex_output(output, true);
-                        }
-                        if visible
-                            && let Some(project) = workspace
-                                .projects
-                                .iter_mut()
-                                .find(|project| project.plugin_scope == scope)
-                        {
-                            project.status = output.trim().into();
-                        }
-                    }
-                    if let Some(resume) = continuation
-                        && workspace.ex_shell_view_is_active(scope, pane, opening)
-                    {
-                        resume(workspace, window, cx, failure);
-                    }
-                    workspace.sync(window, cx);
-                })
-            });
-        })
-        .detach();
-    }
-
-    /// Confirm that asynchronous Ex input still targets the initiating editor view.
-    fn ex_shell_view_is_active(&self, scope: u64, pane: PaneId, opening: u64) -> bool {
-        !self.modal_open()
-            && matches!(self.active_vim_input(), Some((Source::Editor, editor)) if editor.vim().doc.opening == opening)
-            && self.projects.active_project().is_some_and(|project| {
-                project.plugin_scope == scope && project.active_editor_id() == pane
-            })
+        let mut next = self.appearance;
+        change.apply(&mut next);
+        self.apply_appearance(next, window, cx);
+        Ok(())
     }
 
     /// Apply editor `input`, then coordinate its effects through `window` and `cx`.
@@ -827,46 +583,33 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(text) = self.input_mappings.take_redirected_clipboard() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            if self.vim_call().permits("clipboard.write") {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            } else {
+                self.set_vim_result(nanobug::commands::Execution::failure(
+                    nanobug::commands::Failure::denied("permission_denied"),
+                ));
+            }
         }
         if let Some(path) = edit.changed_path {
-            for manager in self
-                .projects
-                .iter_mut()
-                .filter_map(|project| project.manager.as_mut())
-            {
-                manager.invalidate_history(&path);
+            self.invalidate_transfer_history(&path);
+        }
+        for change in edit.spelling {
+            if !self.commit_spelling(change, window, cx) {
+                return;
             }
         }
         self.action(edit.action, window, cx);
     }
 
-    /// Close the surface that owns input in `window`, using `cx` for any confirmation and repaint.
-    pub(super) fn close_focused_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor_close.is_some() {
-            self.cancel_editor_close(window, cx);
-            return;
+    pub(super) fn invalidate_transfer_history(&mut self, path: &Path) {
+        for manager in self
+            .projects
+            .iter_mut()
+            .filter_map(|project| project.manager.as_mut())
+        {
+            manager.invalidate_history(path);
         }
-        if self.language_selection.is_some() {
-            self.finish_language_picker(None, window, cx);
-            return;
-        }
-        if self.help.is_open() {
-            self.close_grid_window(ShellWindow::ShortcutHelp, window, cx);
-        } else if let Some(session) = &self.file_picker {
-            if session.state.delete.is_some() {
-                self.confirm_picker_delete(false, window, cx);
-                return;
-            }
-            self.close_grid_window(ShellWindow::FilePicker, window, cx);
-        } else if let Some(page) = self.projects.start_mut() {
-            if page.picker.take().is_some() {
-                page.status.clear();
-            }
-        } else if !self.close_editor_split(None, window, cx) {
-            self.close_grid_window(ShellWindow::Pane(self.projects.active().focus), window, cx);
-        }
-        self.sync(window, cx);
     }
 
     /// Close `target` in `window` through `cx`, resolving dirty buffers in its closing scope.
@@ -876,7 +619,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prefix = None;
+        self.cancel_registered_prefix(cx);
         if let Some(manager) = self
             .projects
             .active_project_mut()
@@ -894,19 +637,18 @@ impl Workspace {
                     self.finish_file_picker(None, window, cx);
                 }
             }
-            ShellWindow::Pane(_)
-                if !self.projects.manager_available()
-                    || self.projects.active().hidden_pane.is_some() =>
-            {
-                self.request_close(CloseTarget::Tab, window, cx)
-            }
-            ShellWindow::Pane(Focus::Editor) => self.request_close(CloseTarget::Editor, window, cx),
-            ShellWindow::Pane(Focus::Manager) => self.hide_pane(Focus::Manager),
+            ShellWindow::Pane(pane) => self.run_user_command(
+                "workspace.close_window",
+                serde_json::json!({"target":if pane==Focus::Editor{"editor"}else{"explorer"}}),
+                nanobug::commands::Call::user(nanobug::commands::Source::Pointer),
+                window,
+                cx,
+            ),
         }
     }
 
     /// Hide `pane` after any close confirmation and focus the other pane.
-    pub(super) fn hide_pane(&mut self, pane: Focus) {
+    pub(super) fn hide_pane(&mut self, pane: Focus, window: &Window, cx: &mut Context<Self>) {
         let project = self.projects.active_mut();
         if pane == Focus::Editor {
             let editor = &mut project.editor;
@@ -915,11 +657,42 @@ impl Workspace {
         }
         project.hidden_pane = Some(pane);
         project.focus_pane(pane.other());
-        project.status = i18n::text(match pane {
-            Focus::Manager => "workspace.manager_closed",
-            Focus::Editor => "workspace.editor_closed",
-        })
-        .into();
+        let split = (project.stacked, project.editor_first);
+        let hints = self.command_hints();
+        let (label, key) = match pane {
+            Focus::Manager => (
+                "workspace.manager_closed",
+                hints
+                    .primary("explorer.toggle")
+                    .or_else(|| hints.primary("explorer.focus"))
+                    .or_else(|| {
+                        hints.primary_for(
+                            "workspace.focus",
+                            &serde_json::json!({"direction":"explorer"}),
+                        )
+                    }),
+            ),
+            Focus::Editor => {
+                let direction = match split {
+                    (true, true) => "up",
+                    (true, false) => "down",
+                    (false, true) => "left",
+                    (false, false) => "right",
+                };
+                let key = ["editor", direction].into_iter().find_map(|direction| {
+                    hints.primary_for(
+                        "workspace.focus",
+                        &serde_json::json!({"direction":direction}),
+                    )
+                });
+                ("workspace.editor_closed", key)
+            }
+        };
+        let mut message = i18n::text(label).to_owned();
+        if let Some(key) = key {
+            message.push_str(&i18n::format("workspace.reopen_hint", &[("key", &key)]));
+        }
+        self.show_notice(crate::grid::render::MessageLevel::Info, message, window, cx);
     }
 }
 

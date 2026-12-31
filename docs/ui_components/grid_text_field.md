@@ -1,20 +1,23 @@
 # GridTextField
 
-`GridTextField` 为单行输入维护光标、选区和横向显示起点。文件选择器的过滤、搜索、跳转、新建和重命名，最近项目过滤、设置单行值、插件管理器搜索和开发路径，以及插件宿主绘制的网格输入都使用它。
+`GridTextField` 维护光标、选区和横向显示起点。命令面板、快捷键表单、命令补参、定义详情搜索、文件名、最近项目筛选、设置和插件输入都使用它。窗口决定输入内容、校验规则和提交操作。
 
 ```rust
-use crate::ui::components::grid_text_field::GridTextField;
+use crate::ui::components::grid_text_field::{FieldEdit, GridTextField};
 
 let mut field = GridTextField::with_limit(usize::MAX);
 let mut value = String::from("项目.rs");
 field.select_prefix(&value, "项目".len());
 field.insert(&mut value, "笔记");
+field.apply(&mut value, FieldEdit::Left, true); // 选中“记”
 let layout = field.layout(&value, composition, columns.len(), spacing);
 frame.text_field(row, columns.clone(), &layout, spacing);
 let caret_x = columns.start as f32 + layout.caret_columns();
 ```
 
-窗口保存 `String`、`GridTextField` 和原生输入法的 `Composition`。按键交给 `edit(&mut value, keystroke)`，返回 `Some(true)` 时更新依赖文本的搜索结果或校验结果。系统上屏和粘贴通过 `insert` 替换选区。默认上限为 64 KiB，调用方可以通过 `with_limit` 指定字节上限。超限时保持草稿和选区。
+窗口保存 `String`、`GridTextField` 和原生输入法的 `Composition`。在[字段命令](../../crates/nanobug/src/grid/workspace/input_fields.rs)中声明当前上下文的绑定，确认输入焦点和来源后，把解析得到的 `FieldEdit` 和 `extend` 交给 `apply`。左右键以字素为单位移动，Home 和 End 跳到两端，按住 Shift 时扩选。Ctrl+A 或 Cmd+A 全选，Backspace 和 Delete 优先删除选区。`apply` 返回 `true` 表示文字有变化，此时再更新搜索或校验。移动和扩选只需刷新光标与选区。未匹配或已解绑的按键不再由组件处理。
+
+系统上屏和获准粘贴的正文通过 `insert` 替换选区。单行框需要丢弃控制字符时可用 `insert_filtered`，过滤后为空时保留原选区。`insert` 的空字符串则可用于删除选区。默认上限为 64 KiB，`with_limit` 可指定字节上限。超限时保留草稿和选区。剪贴板读写由所属窗口命令授权，命令参数只描述操作，不携带剪贴板正文。敏感补参只绘制遮罩，[受保护输入](../../crates/nanobug/src/grid/workspace/input_fields/protected.rs)只解析非打印按键序列。确认和取消由弹窗核对当前可用操作及本地键鼠来源。
 
 绘制和定位使用同一次测量的 `FieldLayout`。中文预编辑临时替换选中部分，窗口在提交时写入草稿。鼠标位置先换算成相对于输入区左边的列数，再通过 `layout.byte_at(x, spacing)` 得到字节边界，交给 `field.place(&value, byte, extend)`。按住 Shift 时传入 `true` 扩展选区。窗口负责焦点、输入法启停、单行校验及提交后的业务动作。
 

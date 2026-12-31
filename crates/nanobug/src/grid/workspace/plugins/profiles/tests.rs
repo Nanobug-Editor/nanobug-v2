@@ -39,6 +39,39 @@ fn native_sql_profile_commands_and_offline_format() -> Result<()> {
                     .is_some_and(|p| p.id == "generic"))
             })
             .await?;
+            let selected = step(app, window, |ws, native, cx| {
+                use nanobug::commands::{Call, Origin, Source, Status};
+                let args = serde_json::json!({"command":"sqldialect","name":"sqlite"});
+                let denied = ws.execute_command(
+                    "language.profile",
+                    args.clone(),
+                    Call::restricted(Origin::User(Source::Menu), ["edit.input"]),
+                    native,
+                    cx,
+                );
+                ensure!(
+                    denied.status() == Status::Denied,
+                    "editing text cannot change project profiles"
+                );
+                let selected = ws.execute_command(
+                    "language.profile",
+                    args,
+                    Call::user(Source::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(
+                    selected.status() == Status::Running,
+                    "project selection needs a Session receipt"
+                );
+                Ok(selected)
+            })?;
+            selected.wait().await?;
+            until(app, window, "project dialect acknowledged", |w| {
+                Ok(w.active_language_profile()
+                    .is_some_and(|p| p.id == "sqlite"))
+            })
+            .await?;
             for (line, expected) in [
                 (":sqldialect access-sql", "access-sql"),
                 (":sqldialect! sqlite", "sqlite"),

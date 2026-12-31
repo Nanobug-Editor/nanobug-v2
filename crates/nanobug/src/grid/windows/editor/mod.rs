@@ -17,6 +17,7 @@ mod native_presentation;
 mod line_annotations;
 mod line_metrics;
 mod pointer;
+pub(in crate::grid) use pointer::PointerHit;
 mod presentation;
 mod project_session;
 mod result_list;
@@ -34,7 +35,9 @@ pub(in crate::grid) use command_window::CommandWindow;
 pub(in crate::grid) use completion::CompletionMenu;
 pub(in crate::grid) use directory::DirectorySlot;
 pub(in crate::grid) use header::HeaderTarget;
-pub(in crate::grid) use hover::{DefinitionHoverContent, DefinitionHoverPopup, HoverNavigation};
+pub(in crate::grid) use hover::{
+    DefinitionHoverContent, DefinitionHoverPopup, HoverHints, HoverMotion, HoverNavigation,
+};
 pub(in crate::grid) use input::EditResult;
 pub(in crate::grid) use markdown::{MarkdownCache, MarkdownPreview, MarkdownViewMode};
 pub(in crate::grid::windows) use markdown::{MarkdownSnippet, PreviewLayout};

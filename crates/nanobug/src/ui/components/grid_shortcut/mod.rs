@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 #[derive(Clone)]
 pub(crate) struct GridShortcut<'a> {
-    prefix: &'a str,
+    prefix: Cow<'a, str>,
     legend: Cow<'a, str>,
     suffix: &'a str,
     raised: bool,
@@ -19,7 +19,7 @@ pub(crate) struct GridShortcut<'a> {
 impl<'a> GridShortcut<'a> {
     fn plain(caption: &'a str) -> Self {
         Self {
-            prefix: caption,
+            prefix: Cow::Borrowed(caption),
             legend: Cow::Borrowed(""),
             suffix: "",
             raised: false,
@@ -160,6 +160,52 @@ impl<'a> GridShortcut<'a> {
         .button()
     }
 
+    /// Display the effective assignment. A translated access letter keeps its original
+    /// typography only while it is still the active shortcut.
+    pub(crate) fn assigned(caption: &'a str, key: Option<String>) -> Self {
+        let marked = Self::localized(caption);
+        let key = key.unwrap_or_default();
+        if marked.matches(&key) {
+            return marked;
+        }
+        let mut label = if marked.legend.is_empty() {
+            caption.to_owned()
+        } else if let Some((word, tail)) = caption.split_once("(&")
+            && let Some(rest) = tail
+                .get(2..)
+                .filter(|_| tail.as_bytes().get(1) == Some(&b')'))
+        {
+            format!("{word}{rest}")
+        } else {
+            caption.replacen('&', "", 1)
+        };
+        if !key.is_empty() && !label.is_empty() {
+            label.push(' ');
+        }
+        Self {
+            prefix: Cow::Owned(label),
+            legend: Cow::Owned(key),
+            ..Self::plain("")
+        }
+    }
+
+    /// A rebindable command owns its keyboard dispatch. Keep the symbol clickable even if unbound.
+    pub(crate) fn assigned_button(symbol: &'static str, key: Option<String>) -> Self {
+        let legend = key.unwrap_or_default();
+        Self {
+            symbol,
+            prefix: Cow::Borrowed(if legend.is_empty() { "" } else { " " }),
+            legend: Cow::Owned(legend),
+            ..Self::plain("")
+        }
+        .button()
+    }
+
+    /// Replace a localized mnemonic with a live assignment, preserving the whole translated title.
+    pub(crate) fn assigned_label(caption: &'a str, key: Option<&str>) -> Self {
+        Self::assigned(caption, key.map(str::to_owned)).button()
+    }
+
     pub(crate) fn localized_button(caption: &'a str) -> Self {
         Self::localized(caption).button()
     }
@@ -174,7 +220,7 @@ impl<'a> GridShortcut<'a> {
     /// Keep just the underlined letter in a narrow button bar.
     pub(crate) fn key_only(self) -> Self {
         Self {
-            prefix: "",
+            prefix: Cow::Borrowed(""),
             suffix: "",
             raised: false,
             ..self

@@ -116,7 +116,8 @@ impl KeyIcon {
         [1., 3., 13., 10.],
         PICTOGRAM_KEY_HEIGHT,
     );
-    /// Return arrow from the WhichKey glyph used in the language footer.
+    /// Return arrow retained as a reference pictogram for the grid renderer.
+    #[cfg(test)]
     pub(crate) const ENTER: Self = Self::new(
         include_bytes!(concat!(
             env!("NANOBUG_WORKSPACE_DIR"),

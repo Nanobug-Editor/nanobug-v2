@@ -317,7 +317,6 @@ impl HistoryWindow {
             panes,
             focus: focus.map(str::to_owned),
             focus_revision: self.revision,
-            hints: i18n::text("file_history.filter_hints").into(),
             on_escape: Some("filter_cancel".into()),
             ..Default::default()
         }

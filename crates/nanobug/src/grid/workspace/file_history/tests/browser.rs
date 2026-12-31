@@ -692,6 +692,7 @@ fn check_narrow_actions() -> Result<()> {
 #[test]
 #[ignore = "requires Windows DirectWrite and DirectX"]
 fn native_file_history_batch_conflicts_are_rechecked_before_group_undo() -> Result<()> {
+    use nanobug::commands::{Call, Source};
     use nanobug_plugin_sdk::panel::CheckState;
     let tmp = tempfile::tempdir()?;
     let project = tmp.path().join("project");
@@ -834,17 +835,49 @@ fn native_file_history_batch_conflicts_are_rechecked_before_group_undo() -> Resu
                             }
                     );
                 }
+                let group =
+                    |ws: &mut Workspace, id: &str, w: &mut Window, cx: &mut Context<Workspace>| {
+                        ws.execute_command(
+                            id,
+                            serde_json::json!({}),
+                            Call::user(Source::Palette),
+                            w,
+                            cx,
+                        )
+                        .into_ready()
+                        .expect("synchronous history")
+                    };
                 std::fs::write(&paths[4], b"external\n")?;
-                press(ws, "u", w, cx)?;
+                ensure!(
+                    group(ws, "workspace.undo_group", w, cx).unwrap_err().code == "stale_group"
+                );
                 ensure!(
                     count(ws, "before\n") == 18,
                     "external disk edit should reject the entire undo"
                 );
                 std::fs::write(&paths[4], b"live\n")?;
-                press(ws, "u", w, cx)?;
+                group(ws, "workspace.undo_group", w, cx)?;
                 ensure!(
                     count(ws, "live\n") == 18 && count(ws, "before\n") == 0,
                     "group undo"
+                );
+                std::fs::write(&paths[5], b"external\n")?;
+                ensure!(
+                    group(ws, "workspace.redo_group", w, cx).unwrap_err().code == "stale_group"
+                );
+                ensure!(count(ws, "live\n") == 18, "redo must also recheck disk");
+                std::fs::write(&paths[5], b"live\n")?;
+                group(ws, "workspace.redo_group", w, cx)?;
+                ensure!(count(ws, "before\n") == 18);
+                press(ws, "u", w, cx)?;
+                ensure!(
+                    count(ws, "before\n") == 17 && count(ws, "live\n") == 1,
+                    "u is local"
+                );
+                press(ws, "ctrl-r", w, cx)?;
+                ensure!(count(ws, "before\n") == 18);
+                ensure!(
+                    group(ws, "workspace.undo_group", w, cx).unwrap_err().code == "stale_group"
                 );
                 ensure!(
                     ws.projects
@@ -879,7 +912,9 @@ fn native_file_history_batch_conflicts_are_rechecked_before_group_undo() -> Resu
                     .doc
                     .buffer_number();
                 ensure!(ws.projects.active_mut().select_session_buffer(another, 0.));
-                press(ws, "u", w, cx)?;
+                ensure!(
+                    group(ws, "workspace.undo_group", w, cx).unwrap_err().code == "stale_group"
+                );
                 ensure!(
                     count(ws, "after\n") == 19,
                     "must reject partial undo, got {} unchanged",
@@ -942,6 +977,434 @@ fn native_file_history_visual_restore_uses_only_the_displayed_hunk() -> Result<(
                 ensure!(std::fs::read(&path)? == live);
                 Ok(())
             })?
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_history_commands_wait_for_real_revisions_and_refuse_stale_restore() -> Result<()> {
+    use nanobug::commands::{Call, Source, Status, Target};
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("sample");
+    std::fs::create_dir(&root)?;
+    let file = root.join("draft.txt");
+    std::fs::write(&file, "current\n")?;
+    let store = Arc::new(HistoryStore::open(temp.path().join("history"))?);
+    store.capture(&root, &file, b"older\n", HistorySource::Checkpoint, None)?;
+    store.capture(&root, &file, b"newer\n", HistorySource::Checkpoint, None)?;
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async(
+        root,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            prepare_layout(handle, app).await?;
+            let call = Call::user(Source::Menu);
+            let open = handle.update(app, |ws, w, cx| {
+                ws.open(file.clone(), w, cx);
+                ws.file_history.store = Some(store.clone());
+                ws.execute_command("history.open", json!({}), call.clone(), w, cx)
+            })?;
+            ensure!(
+                open.status() == Status::Running,
+                "must wait for the real index, got {:?}",
+                open.status()
+            );
+            open.wait().await?;
+            let preview = handle.update(app, |ws, w, cx| -> Result<_> {
+                ensure!(rows(ws, "history")? == 2);
+                for binding in [
+                    json!({"focus":"native","keys":"j","unbind":true}),
+                    json!({"focus":"native","keys":"F8","command":"history.down","primary":true}),
+                ] {
+                    ws.execute_command(
+                        "keymap.edit",
+                        json!({"scope":"session","binding":binding}),
+                        call.clone(),
+                        w,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                }
+                press(ws, "j", w, cx)?;
+                ws.refresh_footer(cx);
+                let hints = ws.footer_panel.read(cx).row_labels(0).concat();
+                ensure!(
+                    hints.contains("F8") && !hints.contains("j/k"),
+                    "history hints: {hints}"
+                );
+                press(ws, "enter", w, cx)?;
+                ensure!(
+                    ws.file_history
+                        .window
+                        .as_ref()
+                        .unwrap()
+                        .comparison()
+                        .context("newer")?
+                        .bytes
+                        .as_slice()
+                        == b"newer\n"
+                );
+                press(ws, "escape", w, cx)?;
+                press(ws, "f8", w, cx)?;
+                ensure!(
+                    ws.execute_command(
+                        "history.compare",
+                        json!({"id":"missing-row"}),
+                        call.clone(),
+                        w,
+                        cx
+                    )
+                    .status()
+                        == Status::Unavailable
+                );
+                let stale = call.clone().with_target(Target {
+                    project: Some(u64::MAX),
+                    ..Default::default()
+                });
+                ensure!(
+                    ws.execute_command("history.compare", json!({}), stale, w, cx)
+                        .status()
+                        == Status::Unavailable
+                );
+                Ok(ws.execute_command("history.compare", json!({}), call.clone(), w, cx))
+            })??;
+            preview.wait().await?;
+            let restore=handle.update(app,|ws,w,cx|->Result<_>{
+            ensure!(ws.file_history.window.as_ref().unwrap().comparison().context("older")?.bytes.as_slice()==b"older\n");
+            for binding in [json!({"focus":"native","keys":"y","unbind":true}),json!({"focus":"native","keys":"Y","unbind":true}),json!({"focus":"native","keys":"F9","command":"history.confirm","primary":true})]{
+                ws.execute_command("keymap.edit",json!({"scope":"session","binding":binding}),call.clone(),w,cx).into_ready().unwrap()?;
+            }
+            let pending=ws.execute_command("history.restore",json!({}),call.clone(),w,cx);
+            ensure!(pending.status()==Status::Running);
+            ensure!(ws.execute_command("history.confirm",json!({}),Call::user(Source::Direct),w,cx).status()==Status::Denied);
+            press(ws,"y",w,cx)?;
+            ensure!(ws.file_history.window.as_ref().is_some_and(|history|history.confirming()),"old mnemonic accepted the restore");
+            let area=ws.plugin_surface_area().context("history area")?;
+            let layers=ws.native_panel_layers(area,w,cx).context("history layers")?;
+            let items=layers.iter().filter(|layer|ws.native_overlay().unwrap().is_menu_layer(layer)).map(|layer|layer.panel.read(cx).row_labels(1).concat()).collect::<Vec<_>>();
+            ensure!(items.iter().any(|row|row.contains("F9")),"stale button {items:?}");
+            std::fs::write(&file,"external\n")?;
+            press(ws,"f9",w,cx)?;
+            ensure!(ws.file_history.window.as_ref().is_none_or(|history|!history.confirming()));
+            Ok(pending)
+        })??;
+            ensure!(restore.wait().await.is_err());
+            ensure!(std::fs::read(&file)? == b"external\n");
+            handle.update(app, |ws, _, _| -> Result<()> {
+                ensure!(ws.projects.active().editor.vim().doc.file_bytes() != b"older\n");
+                Ok(())
+            })?
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_history_restore_cancels_old_answers_on_project_switch() -> Result<()> {
+    use nanobug::commands::{Call, Source, Status, Target};
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let roots = [temp.path().join("first"), temp.path().join("second")];
+    let store = Arc::new(HistoryStore::open(temp.path().join("store"))?);
+    for dir in &roots {
+        std::fs::create_dir(dir)?;
+        let file = dir.join("same.txt");
+        std::fs::write(&file, b"live")?;
+        store.capture(dir, &file, b"draft", HistorySource::Checkpoint, None)?;
+    }
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async(
+        roots[0].clone(),
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            prepare_layout(handle, app).await?;
+            let call = Call::user(Source::Menu);
+            let pending = handle.update(app, |ws, w, cx| -> Result<_> {
+                ws.file_history.store = Some(store);
+                ws.open(roots[0].join("same.txt"), w, cx);
+                let previous = ws.projects.active().plugin_scope;
+                let stale = call.clone().with_target(Target {
+                    project: Some(previous),
+                    ..Default::default()
+                });
+                for key in ["space", "f", "h", "enter"] {
+                    press(ws, key, w, cx)?;
+                }
+                let pending = ws.execute_command("history.restore", json!({}), call.clone(), w, cx);
+                ensure!(pending.status() == Status::Running);
+                let (tab, _) = ws.projects.add(roots[1].clone(), None);
+                ensure!(ws.select_tab(tab, w, cx));
+                ensure!(ws.file_history.window.is_none());
+                ensure!(
+                    ws.execute_command("history.confirm_save", json!({}), stale.clone(), w, cx)
+                        .status()
+                        == Status::Unavailable
+                );
+                ws.open(roots[1].join("same.txt"), w, cx);
+                press(ws, "alt-h", w, cx)?;
+                press(ws, "enter", w, cx)?;
+                let current = ws.execute_command("history.restore", json!({}), call.clone(), w, cx);
+                ensure!(current.status() == Status::Running);
+                ensure!(
+                    ws.execute_command("history.confirm_save", json!({}), stale, w, cx)
+                        .status()
+                        == Status::Unavailable
+                );
+                ensure!(ws.projects.active().editor.vim().doc.file_bytes() == b"live");
+                press(ws, "escape", w, cx)?;
+                ensure!(
+                    ws.execute_command("history.confirm_save", json!({}), call.clone(), w, cx)
+                        .status()
+                        == Status::Unavailable
+                );
+                for key in ["escape", "escape"] {
+                    press(ws, key, w, cx)?;
+                }
+                ensure!(ws.file_history.window.is_none());
+                for keys in ["<Leader> f h", "<Leader> E"] {
+                    let binding = json!({"keys":keys,"unbind":true});
+                    ws.execute_command(
+                        "keymap.edit",
+                        json!({"scope":"session","binding":binding}),
+                        call.clone(),
+                        w,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                }
+                for key in ["space", "f", "h", "space", "shift-e"] {
+                    press(ws, key, w, cx)?;
+                }
+                ensure!(ws.file_history.window.is_none() && ws.file_picker.is_none());
+                Ok([pending, current])
+            })??;
+            for job in pending {
+                ensure!(job.wait().await.is_err());
+            }
+            for dir in roots {
+                ensure!(std::fs::read(dir.join("same.txt"))? == b"live");
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_history_restore_rejects_revised_hidden_draft_even_when_bytes_match() -> Result<()> {
+    use nanobug::commands::{Call, Source, Status};
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("sample");
+    std::fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    let path = root.join("draft.txt");
+    std::fs::write(&path, b"live")?;
+    let store = Arc::new(HistoryStore::open(temp.path().join("store"))?);
+    store.capture(&root, &path, b"older", HistorySource::Checkpoint, None)?;
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async(
+        root,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            prepare_layout(handle, app).await?;
+            let job = handle.update(app, |ws, w, cx| -> Result<_> {
+                ws.file_history.store = Some(store);
+                let mut hidden = ws.projects.active_mut().comparison_document(&path)?;
+                hidden.replace(0..1, "L", true);
+                ws.sync(w, cx);
+                let opening = ws.projects.active().editor.vim().doc.opening;
+                ensure!(
+                    ws.projects
+                        .active_mut()
+                        .manager
+                        .as_mut()
+                        .unwrap()
+                        .select_path(&path)
+                );
+                for key in ["alt-h", "enter"] {
+                    press(ws, key, w, cx)?;
+                }
+                let description = ws
+                    .file_history
+                    .window
+                    .as_ref()
+                    .unwrap()
+                    .comparison()
+                    .context("hidden comparison")?;
+                ensure!(description.current == b"Live");
+                let revision = hidden.revision;
+                let call = Call::user(Source::Keyboard);
+                let job =
+                    ws.execute_command("history.restore", json!({}), call.macro_playback(), w, cx);
+                ensure!(job.status() == Status::Running);
+                ensure!(
+                    ws.execute_command(
+                        "history.confirm_save",
+                        json!({}),
+                        call.macro_playback(),
+                        w,
+                        cx
+                    )
+                    .status()
+                        == Status::Denied
+                );
+                hidden.replace(1..2, "I", true);
+                hidden.replace(1..2, "i", true);
+                ws.sync(w, cx);
+                ensure!(revision != hidden.revision && hidden.file_bytes() == b"Live");
+                ws.execute_command("history.confirm_save", json!({}), call, w, cx);
+                hidden.refresh_shared();
+                ensure!(hidden.file_bytes() == b"Live" && hidden.modified());
+                ensure!(ws.projects.active().editor.vim().doc.opening == opening);
+                Ok(job)
+            })??;
+            ensure!(job.wait().await.is_err() && std::fs::read(path)? == b"live");
+            Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "uses a native Windows window and its isolated test clipboard"]
+fn native_history_menu_and_text_commands_follow_the_live_selection_and_context() -> Result<()> {
+    use nanobug::commands::{Call, Origin, Source, Status};
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("sample");
+    std::fs::create_dir(&root)?;
+    let file = root.join("draft.txt");
+    std::fs::write(&file, "current\n")?;
+    let store = Arc::new(HistoryStore::open(temp.path().join("history"))?);
+    store.capture(&root, &file, b"original\n", HistorySource::Checkpoint, None)?;
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async(
+        root.clone(),
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            prepare_layout(handle, app).await?;
+            let call = Call::user(Source::Menu);
+            handle
+                .update(app, |ws, w, cx| {
+                    ws.open(file.clone(), w, cx);
+                    ws.file_history.store = Some(store.clone());
+                    ws.execute_command("history.open", json!({}), call.clone(), w, cx)
+                })?
+                .wait()
+                .await?;
+            handle.update(app,|ws,w,cx|->Result<()>{
+            press(ws,"m",w,cx)?;
+            for _ in 0..3 {press(ws,"down",w,cx)?;}
+            ensure!(ws.native_overlay().unwrap().selected_menu_action()==Some("label"));
+            press(ws,"enter",w,cx)?;
+            ensure!(ws.accepts_text_input(w,cx),"selected menu row should open the label field");
+            for binding in [json!({"focus":"native","text":true,"keys":"Ctrl+v","unbind":true}),json!({"focus":"native","text":true,"keys":"F8","command":"history.paste_text","primary":true})]{
+                ws.execute_command("keymap.edit",json!({"scope":"session","binding":binding}),call.clone(),w,cx).into_ready().unwrap()?;
+            }
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("校验".into()));
+            let restricted=Call::restricted(Origin::User(Source::Menu),["history.read"]);
+            ensure!(ws.execute_command("history.paste_text",json!({}),restricted,w,cx).status()==Status::Denied);
+            ensure!(ws.execute_command("history.paste_text",json!({}),Call::user(Source::Direct),w,cx)
+                .into_ready().unwrap().is_err(),"history accepted non-interactive paste");
+            press(ws,"ctrl-v",w,cx)?;
+            ensure!(ws.native_overlay().unwrap().editor().unwrap().vim().doc.text.is_empty(),"unbound history paste still inserted text");
+            press(ws,"f8",w,cx)?;
+            ensure!(ws.native_overlay().unwrap().editor().unwrap().vim().doc.text=="校验");
+            press(ws,"enter",w,cx)?;
+            ensure!(store.list_file(&root,&file)?.iter().any(|e|e.label.as_deref()==Some("校验")));
+            ensure!(ws.execute_command("history.paste_text",json!({}),call.clone(),w,cx).status()==Status::Unavailable);
+            press(ws,"/",w,cx)?;
+            for (index, value) in ["校验", "2024-01-01", "2025-01-01"].into_iter().enumerate() {
+                if index > 0 {
+                    press(ws,"tab",w,cx)?;
+                }
+                ensure!(ws.accepts_text_input(w, cx));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(value.into()));
+                press(ws,"ctrl-v",w,cx)?;
+                ensure!(ws.native_overlay().unwrap().editor().unwrap().vim().doc.text.is_empty(),
+                    "unbound paste changed a history filter");
+                press(ws,"f8",w,cx)?;
+                ensure!(ws.native_overlay().unwrap().editor().unwrap().vim().doc.text == value);
+            }
+            press(ws,"escape",w,cx)?;
+            ensure!(!ws.accepts_text_input(w,cx) && ws.projects.active().editor.vim().doc.text == "current\n");
+            Ok(())
+        })??;
+            handle
+                .update(app, |ws, w, cx| {
+                    ws.execute_command(
+                        "history.checkpoint",
+                        json!({"label":"second-version"}),
+                        call.clone(),
+                        w,
+                        cx,
+                    )
+                })?
+                .wait()
+                .await?;
+            ensure!(
+                store
+                    .list_file(&root, &file)?
+                    .iter()
+                    .any(|e| e.label.as_deref() == Some("second-version"))
+            );
+            handle
+                .update(app, |ws, w, cx| {
+                    ws.execute_command(
+                        "history.filter",
+                        json!({"text":"second-version"}),
+                        call.clone(),
+                        w,
+                        cx,
+                    )
+                })?
+                .wait()
+                .await?;
+            handle.update(app, |ws, _, _| -> Result<()> {
+                ensure!(rows(ws, "history")? == 1);
+                Ok(())
+            })??;
+            Ok(())
         },
     )
 }

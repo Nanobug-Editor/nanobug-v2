@@ -1,11 +1,26 @@
 //! A read-only caret over shaped documentation. Byte offsets survive reflow.
 use super::*;
 use crate::ui::{
-    components::grid_text_field::{FieldLayout, GridTextField},
+    components::grid_text_field::{FieldEdit, FieldLayout, GridTextField},
     ime::Composition,
 };
-use nanobug::shortcuts::editor::scroll::*;
 use std::{cell::RefCell, rc::Rc, sync::Weak};
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::grid) enum HoverMotion {
+    Left,
+    Right,
+    Up,
+    Down,
+    First,
+    Last,
+    Search,
+    CancelSearch,
+    SubmitSearch,
+    Next,
+    Previous,
+}
 
 #[derive(Default)]
 pub(in crate::grid) struct HoverNavigation {
@@ -97,18 +112,17 @@ impl HoverNavigation {
     }
 
     pub(in crate::grid) fn insert(&mut self, text: &str) {
-        if let Some(search) = &mut self.search {
-            search
-                .field
-                .insert(&mut search.draft, text.lines().next().unwrap_or(""));
+        if let Some(search) = &mut self.search
+            && let Some(line) = text.lines().next().filter(|line| !line.is_empty())
+        {
+            search.field.insert(&mut search.draft, line);
         }
     }
 
-    pub(in crate::grid) fn edit(&mut self, key: &gpui::Keystroke) -> bool {
-        let Some(search) = &mut self.search else {
-            return false;
-        };
-        search.field.edit(&mut search.draft, key).is_some()
+    pub(in crate::grid) fn edit(&mut self, action: FieldEdit, extend: bool) {
+        if let Some(search) = &mut self.search {
+            search.field.apply(&mut search.draft, action, extend);
+        }
     }
 
     pub(in crate::grid) fn link<'a>(&self, popup: &'a DefinitionHoverPopup) -> Option<&'a str> {
@@ -158,18 +172,19 @@ impl HoverNavigation {
     pub(in crate::grid) fn command(
         &mut self,
         popup: &DefinitionHoverPopup,
-        key: &str,
+        motion: HoverMotion,
         lh: f32,
     ) -> Option<usize> {
-        if key == SEARCH {
-            self.search = Some(Search::default());
+        use HoverMotion::*;
+        if motion == Search {
+            self.search = Some(self::Search::default());
             return None;
         }
-        if key == CLOSE {
+        if motion == CancelSearch {
             self.search = None;
             return None;
         }
-        if key == SUBMIT {
+        if motion == SubmitSearch {
             let search = self.search.take()?;
             if !search.draft.is_empty() {
                 self.query = search.draft;
@@ -178,21 +193,21 @@ impl HoverNavigation {
         let reading = self.reading(popup);
         let i = reading.index(self.cursor);
         let current = reading.cells.get(i)?.1;
-        let next = match key {
-            LEFT | ARROW_LEFT => i.saturating_sub(1),
-            RIGHT | ARROW_RIGHT => (i + 1).min(reading.cells.len() - 1),
-            UP | DOWN | ARROW_UP | ARROW_DOWN => {
+        let next = match motion {
+            Left => i.saturating_sub(1),
+            Right => (i + 1).min(reading.cells.len() - 1),
+            Up | Down => {
                 let x = *self.preferred_x.get_or_insert(current.left());
-                reading.vertical(i, x, matches!(key, DOWN | ARROW_DOWN))
+                reading.vertical(i, x, motion == Down)
             }
-            FIRST | HOME => 0,
-            LAST | END => reading.cells.len() - 1,
-            NEXT | PREVIOUS | SUBMIT => {
-                reading.index(reading.find(&self.query, self.cursor, key == PREVIOUS)?)
+            First => 0,
+            Last => reading.cells.len() - 1,
+            Next | Previous | SubmitSearch => {
+                reading.index(reading.find(&self.query, self.cursor, motion == Previous)?)
             }
             _ => return None,
         };
-        if !matches!(key, UP | DOWN | ARROW_UP | ARROW_DOWN) {
+        if !matches!(motion, Up | Down) {
             self.preferred_x = None;
         }
         let (byte, bounds) = reading.cells[next];
@@ -200,9 +215,9 @@ impl HoverNavigation {
         let top = (popup.target as f32).min(popup.scroll_limit);
         let start = f32::from(bounds.top()) / lh;
         let end = f32::from(bounds.bottom() - popup.body.size.height) / lh;
-        Some(match key {
-            FIRST | HOME => 0,
-            LAST | END => popup.last_first_row(),
+        Some(match motion {
+            First => 0,
+            Last => popup.last_first_row(),
             _ if start < top => start.floor() as usize,
             _ if end > top => (end.ceil() as usize).min(popup.last_first_row()),
             _ => popup.target,

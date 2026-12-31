@@ -1,13 +1,15 @@
 //! Route an editable command history back to the editor that opened it.
+mod commands;
+pub(super) use commands::{default_bindings, register_commands};
 
-use super::{Workspace, keyboard::hint_page_direction, layout::Focus, viewport::CursorSpace};
+use super::{Workspace, layout::Focus, viewport::CursorSpace};
 use crate::grid::{render::Rect, windows::editor::CommandWindow};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Modifiers, ScrollEvent, Window, px};
 use nanobug::shortcuts::editor as editor_keys;
 use nanobug::{
     animation::scroll::ScrollInput,
     i18n,
-    vim::{Action, Mode, SequenceHint},
+    vim::{Action, EditorCommand, Mode},
 };
 
 /// The history window shows up to ten editable rows, plus its border and footer.
@@ -25,28 +27,28 @@ enum Resume {
 }
 
 impl Workspace {
+    pub(super) fn command_window_hint(&self) -> String {
+        let hints = self.command_hints();
+        let label = |id| hints.primary(id).unwrap_or_else(|| "—".to_owned());
+        i18n::format(
+            "command_window.hint",
+            &[
+                ("run", &label("command_history.run")),
+                ("resume", &label("command_history.return")),
+                ("close", &label("command_history.close")),
+            ],
+        )
+    }
+
     /// Bounds of the open command window above the main footer.
     pub(super) fn command_window_area(&self) -> Option<Rect> {
         self.command_window.as_ref()?;
         Some(self.command_window_rect())
     }
 
-    /// Describe the close keys accepted by the history window after Ctrl+w.
-    pub(super) fn command_window_sequence_hint(&self) -> Option<SequenceHint> {
-        self.command_window
-            .as_ref()?
-            .window_prefix
-            .then(|| SequenceHint {
-                prefix: nanobug::shortcuts::vim::window::PREFIX.into(),
-                group: "vim_window.group",
-                continuations: vec![("c q", "vim_window.close", false)],
-            })
-    }
-
     /// Cancel only the history window's pending keys when dismissing its hint.
     pub(super) fn cancel_command_window_sequence(&mut self) {
         if let Some(history) = &mut self.command_window {
-            history.window_prefix = false;
             history.editor.cancel_pending();
         }
     }
@@ -70,21 +72,21 @@ impl Workspace {
     }
 
     /// Open `prompt` history without transferring focus across projects or persisting the buffer.
-    pub(super) fn open_command_window(
-        &mut self,
-        prompt: char,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.projects.active_project() else {
-            return;
-        };
-        let area = self.command_window_rect();
-        if self.modal_open() || project.focus != Focus::Editor || area.w < 10 || area.h < 3 {
-            return;
+    fn open_command_window(&mut self, prompt: char, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .projects
+            .active()
+            .editor
+            .vim()
+            .awaits_recording_register()
+        {
+            self.projects.active_mut().editor.cancel_key_sequences();
         }
+        let project = self.projects.active();
         self.command_window = Some(CommandWindow::new(
             prompt,
+            project.plugin_scope,
+            project.active_editor_id(),
             &project.editor,
             self.metrics,
             cx,
@@ -107,27 +109,54 @@ impl Workspace {
             return;
         };
         self.last_cursor_space = None;
+        if !self.projects.active_project().is_some_and(|project| {
+            project.focus == Focus::Editor
+                && history.belongs_to(
+                    project.plugin_scope,
+                    project.active_editor_id(),
+                    &project.editor,
+                )
+        }) {
+            self.sync(window, cx);
+            return;
+        }
         if matches!(resume, Resume::Cancel) {
             if matches!(
                 self.projects.active().editor.vim().mode,
                 Mode::Command | Mode::Search
             ) {
-                self.run_vim(|vim, register| vim.key("Escape", register), window, cx);
+                self.run_vim(
+                    |vim, register| {
+                        vim.execute_command(
+                            EditorCommand::named("vim.leave_mode").expect("leave mode"),
+                            register,
+                            &mut |_, _, _, _| None,
+                        )
+                    },
+                    window,
+                    cx,
+                );
             }
         } else {
             let (line, cursor) = history.selected();
             self.run_vim(
-                |vim, register| {
+                |vim, _| {
                     vim.restore_command_window_line(history.prompt, line, cursor);
-                    if matches!(resume, Resume::Run) {
-                        vim.key("Enter", register)
-                    } else {
-                        Action::None
-                    }
+                    Action::None
                 },
                 window,
                 cx,
             );
+            if matches!(resume, Resume::Run) {
+                let execution = self.execute_command(
+                    "vim.prompt.submit",
+                    serde_json::json!({}),
+                    self.vim_call(),
+                    window,
+                    cx,
+                );
+                self.follow_ex_command(execution, window, cx);
+            }
         }
         self.sync(window, cx);
     }
@@ -143,78 +172,14 @@ impl Workspace {
         self.cursor
             .update(cx, |cursor, cx| cursor.activity(window, cx));
         let key = &event.keystroke;
-        if let Some(direction) = hint_page_direction(key)
-            && self.command_window.as_ref().is_some_and(|history| {
-                history.editor.composition().is_empty() && !history.editor.wants_native_mapping(key)
-            })
-            && self.page_sequence_hint(direction, cx)
-        {
-            return true;
-        }
         self.hint_page = 0;
         let modifiers = key.modifiers;
         let raw = key.key.as_str();
         let area = self.command_window_rect();
         let directory = self.ex_current_dir().to_owned();
         let history = self.command_window.as_mut().expect("active command window");
-        let vim = history.editor.vim();
-        let mode = vim.mode;
         let plain = modifiers == Modifiers::default();
-        use nanobug::shortcuts::vim::{history_edit as history_key, prompt, window as window_key};
-        let chord = crate::ui::keys::chord(key);
         let preedit = !history.editor.composition().is_empty();
-        if history.window_prefix {
-            if !event.is_held {
-                history.window_prefix = false;
-                if matches!(
-                    chord.as_ref(),
-                    history_key::CLOSE_KEY | history_key::QUIT_KEY
-                ) {
-                    self.held_close_key = Some(raw.into());
-                    self.finish_command_window(Resume::Cancel, window, cx);
-                } else {
-                    cx.notify();
-                }
-            }
-            return true;
-        }
-        if chord == window_key::PREFIX && mode == Mode::Normal && !vim.awaiting_key() {
-            history.window_prefix = true;
-            return true;
-        }
-        if !preedit
-            && !vim.awaiting_key()
-            && !matches!(mode, Mode::Command | Mode::Search)
-            && matches!(
-                chord.as_ref(),
-                history_key::RUN | prompt::NEWLINE | prompt::RETURN
-            )
-        {
-            if !event.is_held {
-                self.held_close_key = Some(raw.into());
-                self.finish_command_window(Resume::Run, window, cx);
-            }
-            return true;
-        }
-        if chord == history_key::RETURN {
-            if !event.is_held {
-                self.held_close_key = Some(raw.into());
-                self.finish_command_window(Resume::Prompt, window, cx);
-            }
-            return true;
-        }
-        if vim.accepts_text()
-            && raw == "v"
-            && (modifiers.platform || modifiers.control && modifiers.shift)
-            && !modifiers.alt
-            && !modifiers.function
-        {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                history.editor.composition_mut().clear();
-                self.commit_command_window_text(&text, false, window, cx);
-            }
-            return true;
-        }
         if preedit && !(cfg!(windows) && raw == "escape" && plain) {
             return false;
         }
@@ -274,7 +239,7 @@ impl Workspace {
         }
     }
 
-    /// Commit `text` into the scratch buffer using its Vim mode. `typed` enables mappings.
+    /// Commit text to the scratch buffer with the current language and abbreviation settings.
     pub(super) fn commit_command_window_text(
         &mut self,
         text: &str,
@@ -343,12 +308,16 @@ impl Workspace {
     pub(super) fn advance_command_window(
         &mut self,
         inputs: [ScrollInput; 3],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let area = self.command_window_rect();
         let [_, rows, columns] = inputs;
         let now = self.scroll_epoch.elapsed().as_secs_f64();
-        let history = self.command_window.as_mut().expect("active command window");
+        let committed = self.flush_text_before_scroll(area, rows, now, window, cx);
+        let Some(history) = self.command_window.as_mut() else {
+            return committed;
+        };
         let (changed, dy, dx) =
             history
                 .editor
@@ -362,6 +331,6 @@ impl Workspace {
                 .buffer();
             self.follow_cursor_scroll(buffer.scroll.y(), dy, Some((buffer.scroll.x(), dx)), cx);
         }
-        changed
+        committed || changed
     }
 }

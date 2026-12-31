@@ -1,6 +1,8 @@
 //! Own plugin children, live project instances, install transitions and editor replies.
 
 mod actions;
+mod apply;
+mod commands;
 mod trust;
 mod file_changes;
 mod file_status;
@@ -118,6 +120,7 @@ struct Engine {
     startup: Option<startup::Startup>,
     view: View,
     records: BTreeMap<String, Arc<Installed>>,
+    manifest_shortcuts: BTreeMap<String, Arc<BTreeMap<String, u64>>>,
     releases: BTreeMap<String, Arc<Release>>,
     projects: BTreeMap<u64, Project>,
     /// Project preferences and overrides supplied by the editor's active buffers.
@@ -128,7 +131,7 @@ struct Engine {
     active: Option<u64>,
     rules: Rules,
     config: config::Configurations,
-    config_applies: BTreeMap<config::ConfigScope, u64>,
+    config_applies: BTreeMap<config::ConfigScope, apply::Pending>,
     draft: Drafts,
     draft_write: Instant,
     /// Plugin-owned checkpoints are scoped independently from durable input drafts.
@@ -140,8 +143,9 @@ struct Engine {
     /// Authenticated per-instance UI protocol. Its pure runtime is shared with host windows.
     ui_publications: BTreeMap<Key, ui_publication::Channel>,
     /// The last Canvas revision that received its single next-frame callback.
-    frame_callbacks: BTreeMap<Key, u64>,
+    frame_callbacks: BTreeMap<Key, (u64, u64)>,
     serial: u64,
+    message_serial: u64,
     finish: mpsc::Sender<ResultEvent>,
     events: mpsc::Receiver<ResultEvent>,
     io: Pool,
@@ -168,7 +172,7 @@ struct Engine {
 
     close_drains: BTreeMap<Option<u64>, tool_control::CloseDrain>,
     backgrounds: BTreeMap<(Key, String), tool_control::BackgroundJob>,
-    tool_review: Option<(u64, String)>,
+    tool_review: Option<tool_control::PendingReview>,
     trust: trust::Trust,
     project_flags: BTreeMap<u64, Arc<AtomicBool>>,
     analyzers: BTreeMap<Key, analyzer::Binding>,
@@ -183,7 +187,7 @@ struct Engine {
 pub(super) fn run(
     store: InstallStore,
     enabled: bool,
-    requests: mpsc::Receiver<Action>,
+    requests: super::delivery::Receiver,
     projects: SharedProjects,
     view: SharedView,
     notify: async_channel::Sender<()>,
@@ -205,7 +209,12 @@ pub(super) fn run(
         }
         for _ in 0..32 {
             match requests.try_recv() {
-                Ok(action) => engine.action(action),
+                Ok(delivery) => {
+                    if let Some(selection) = delivery.selection {
+                        engine.action(*selection);
+                    }
+                    engine.action(delivery.action);
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     engine.comparison_previews.retain(|_, _| false);
@@ -225,10 +234,14 @@ pub(super) fn run(
                 }
             }
         }
+        if requests.take_overflow() {
+            engine.report_lost_notifications();
+        }
         engine.tick();
         if engine.changed {
             engine.changed = false;
             *view.lock().unwrap() = Arc::new(engine.view.clone());
+            engine.installation.publish_receipts();
             let _ = notify.try_send(());
         }
         let working = engine.rules.working(Instant::now())
@@ -293,6 +306,7 @@ impl Engine {
             startup: None,
             view: View::default(),
             records: BTreeMap::new(),
+            manifest_shortcuts: BTreeMap::new(),
             releases: BTreeMap::new(),
             projects: BTreeMap::new(),
             profiles: profiles::Store::new(&state),
@@ -309,6 +323,7 @@ impl Engine {
             ui_publications: BTreeMap::new(),
             frame_callbacks: BTreeMap::new(),
             serial: 0,
+            message_serial: 0,
             finish,
             events,
             io: Pool::new(4, 16),
@@ -364,6 +379,7 @@ impl Engine {
     }
 
     fn message(&mut self, message: impl Into<String>) {
+        self.message_serial = self.message_serial.wrapping_add(1);
         self.view.message = message.into();
         self.changed = true;
     }
@@ -392,6 +408,7 @@ impl Engine {
         }
         match self.store.list_leased() {
             Ok(list) => {
+                self.refresh_manifest_shortcuts(&list);
                 self.records.clear();
                 self.releases.clear();
                 self.installation.ready_candidates.clear();
@@ -486,12 +503,6 @@ impl Engine {
         })
     }
 
-    pub(super) fn config_apply_waits_for(&self, owner: &Key) -> bool {
-        self.config_applies
-            .iter()
-            .any(|(&scope, &revision)| self.config_affects_write(scope, revision, owner))
-    }
-
     fn config_writes_pending(&self, scope: config::ConfigScope, revision: u64) -> bool {
         self.requests
             .file_writes
@@ -499,26 +510,6 @@ impl Engine {
             .map(|write| &write.owner)
             .chain(self.tool_writes.keys())
             .any(|owner| self.config_affects_write(scope, revision, owner))
-    }
-
-    fn advance_config_applies(&mut self) {
-        for (scope, revision) in std::mem::take(&mut self.config_applies) {
-            if self.config_writes_pending(scope, revision) {
-                self.config_applies.insert(scope, revision);
-            } else {
-                match self.config.commit(scope, revision) {
-                    Ok(()) => self.message(crate::i18n::text("plugin_feedback.config_applied")),
-                    Err(error) => {
-                        self.config.note_apply_issue(
-                            scope,
-                            Some(revision),
-                            config::ApplyIssue::Save,
-                        );
-                        self.message(crate::i18n::format("plugin_feedback.apply_failed", &[("error", &format!("{error:#}"))]));
-                    }
-                }
-            }
-        }
     }
 
     fn tick(&mut self) {
@@ -555,7 +546,7 @@ impl Engine {
             }
         }
         while let Ok(event) = self.events.try_recv() {
-            self.event(event);
+            self.with_package_feedback(|engine| engine.event(event));
         }
         let _ = self.flush_drafts(false, None);
         self.config.refresh();
@@ -585,6 +576,7 @@ impl Engine {
             }
         }
         self.sync_builtin_syntax();
+        self.advance_waiting_commands();
         self.advance_ui_publications();
         self.publish_file_subscriptions();
         self.sync_file_status();
@@ -592,10 +584,12 @@ impl Engine {
         self.sync_guest_diagnostics();
         self.sync_file_previews();
         self.advance_peer_calls();
+        self.advance_commands();
+        self.advance_notifications();
         self.advance_credential_events();
         self.advance_background_tools();
         self.advance_close_drains();
-        self.advance_install();
+        self.with_package_feedback(Self::advance_install);
         if !self.installation.direct_active() {
             self.advance_development();
         }

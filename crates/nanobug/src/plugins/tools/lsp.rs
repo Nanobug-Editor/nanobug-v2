@@ -186,7 +186,7 @@ impl Analyzer {
             .name(format!("nanobug-{}", server.name()))
             .spawn(move || {
                 let cancelled =
-                    || closed.load(Ordering::Acquire) || stopped.load(Ordering::Acquire);
+                    move || closed.load(Ordering::Acquire) || stopped.load(Ordering::Acquire);
                 if !cancelled()
                     && let Err(error) = run(
                         adapter,
@@ -194,7 +194,7 @@ impl Analyzer {
                         &root,
                         settings.as_ref(),
                         inputs,
-                        cancelled,
+                        cancelled.clone(),
                         &event,
                     )
                     && !cancelled()
@@ -462,7 +462,7 @@ fn run(
     root: &Path,
     settings: Option<&ProjectSettings>,
     inputs: WorkerInputs,
-    cancelled: impl Fn() -> bool,
+    cancelled: impl Fn() -> bool + Clone + Send + 'static,
     event: &impl Fn(Event),
 ) -> Result<()> {
     let WorkerInputs {
@@ -510,6 +510,7 @@ fn run(
     )?;
     let endpoint = start_endpoint(command, &server.spec().executable)?;
     let mut client = Client::new(server.clone(), endpoint.writer.clone(), workspace, options);
+    client.protocol.cancelled = Some(Box::new(cancelled.clone()));
     if let Some(module) = module {
         client.protocol.bind(module)
     }

@@ -1,6 +1,8 @@
 //! Pointer hit testing, selection, pane resizing and wheel input.
 
+mod commands;
 mod header;
+pub(super) use commands::register_commands;
 
 #[cfg(all(test, windows))]
 mod tests;
@@ -18,6 +20,7 @@ use gpui::{
     Point, ScrollEvent, Window, px,
 };
 use nanobug::animation::scroll::ScrollInput;
+use nanobug::commands::{Call, Host, Source, Target, TargetKind};
 use nanobug::shortcuts::editor as editor_keys;
 
 /// Divider that owns a pointer resize until the left button is released.
@@ -29,6 +32,12 @@ pub(super) enum PaneResize {
     Settings(isize),
     /// Split divider and the signed correction along its resize axis.
     Editor(DividerHit, isize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PreviewIdentity {
+    pane: PaneId,
+    document: (u64, u64),
 }
 
 /// Apply the mouse-down `correction` to `cell` along `axis`, preserving the grab position.
@@ -46,7 +55,9 @@ pub(super) struct MarkdownPointer {
     /// Geometry for the frame currently shown to the user.
     painted: Vec<PaintedMarkdownLinks>,
     /// Source identity, destination and position at the start of a click.
-    pressed: Option<(u64, String, Point<Pixels>)>,
+    pressed: Option<(PreviewIdentity, String, Point<Pixels>)>,
+    /// A hit confirmed against both the pressed document and the displayed revision.
+    pub(super) confirmed: Option<String>,
     /// Whether the most recent render assigned the pointing-hand cursor.
     hovering: bool,
 }
@@ -102,7 +113,10 @@ impl Workspace {
     }
 
     /// Resolve a painted link at `position` when its preview still owns that area.
-    pub(super) fn markdown_link_at(&self, position: Point<Pixels>) -> Option<(u64, &str)> {
+    pub(super) fn markdown_link_at(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(PreviewIdentity, &str)> {
         if self.modal_open() {
             return None;
         }
@@ -131,10 +145,15 @@ impl Workspace {
         {
             return None;
         }
-        painted
-            .preview
-            .link_at(position)
-            .map(|link| (painted.document.0, link))
+        painted.preview.link_at(position).map(|link| {
+            (
+                PreviewIdentity {
+                    pane,
+                    document: painted.document,
+                },
+                link,
+            )
+        })
     }
 
     /// No modal currently offers pointer close controls.
@@ -173,8 +192,12 @@ impl Workspace {
         {
             return;
         }
-        self.close_grid_window(target, window, cx);
-        self.sync(window, cx);
+        if target == ShellWindow::ShortcutHelp {
+            self.help_click("shortcuts.close", serde_json::json!({}), window, cx);
+        } else {
+            self.close_grid_window(target, window, cx);
+            self.sync(window, cx);
+        }
         cx.stop_propagation();
     }
 
@@ -186,8 +209,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.press_macro_stop(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         #[cfg(windows)]
         if self.system_control_at(event.position) {
+            return;
+        }
+        if self.command_prompt.is_some() {
+            self.press_command_prompt(event, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.palette.is_some() {
+            self.press_palette(event, window, cx);
+            cx.stop_propagation();
             return;
         }
         if self.press_project_trust(event, window, cx) {
@@ -205,7 +242,13 @@ impl Workspace {
             && (self.hit_restricted_badge(event.position)
                 || self.hit_restricted_notice(event.position))
         {
-            self.manage_project_trust(window, cx);
+            self.run_user_command(
+                "trust.manage",
+                serde_json::json!({}),
+                nanobug::commands::Call::user(nanobug::commands::Source::Pointer),
+                window,
+                cx,
+            );
             cx.stop_propagation();
             return;
         }
@@ -259,13 +302,23 @@ impl Workspace {
             return;
         }
         self.markdown_pointer.pressed = None;
+        if self.cancel_layout_drag() {
+            self.sync(window, cx);
+        }
+        self.layout_history.boundary();
         self.pane_resize = None;
         self.dismiss_definition_hover(cx);
         self.refresh_hover_cursor(window, cx);
         if let Some((menu, ..)) = self.completion_menu(window)
             && let Some(index) = menu.hit(event.position, self.metrics)
         {
-            self.accept_completion_at(index, window, cx);
+            self.run_user_command(
+                "completion.accept",
+                serde_json::json!({"index":index}),
+                Call::user(Source::Pointer),
+                window,
+                cx,
+            );
             cx.stop_propagation();
             return;
         }
@@ -288,8 +341,10 @@ impl Workspace {
             // GPUI forwards caption presses here before Windows starts its native move.
             return;
         }
-        self.dismiss_sequence_hint(cx);
-        self.prefix = None;
+        // The recent picker commits pending text after capturing the row under the pointer.
+        if self.projects.start().is_none() || self.shortcut_modal() != Some("recent") {
+            self.dismiss_sequence_hint(cx);
+        }
         if let Some(manager) = self
             .projects
             .active_project_mut()
@@ -306,15 +361,13 @@ impl Workspace {
         }
         if self.help.is_open() {
             let area = self.help_layout();
-            if self.help.press(
-                event.position,
-                area,
-                self.metrics,
-                self.scroll_epoch.elapsed().as_secs_f64(),
-            ) {
-                self.cursor
-                    .update(cx, |cursor, cx| cursor.activity(window, cx));
-                self.repaint_help(ScrollInput::Advance, window, cx);
+            if let Some((row, top)) = self.help.hit(event.position, area, self.metrics) {
+                self.help_click(
+                    "shortcuts.select",
+                    serde_json::json!({"row":row,"top":top}),
+                    window,
+                    cx,
+                );
             }
             cx.stop_propagation();
             return;
@@ -329,7 +382,7 @@ impl Workspace {
         }
         let (x, y) = self.metrics.cell(event.position);
         if let Some((divider, correction)) = self.editor_divider_at(event.position) {
-            self.pane_resize = Some(PaneResize::Editor(divider, correction));
+            self.start_layout_drag(PaneResize::Editor(divider, correction));
             self.set_controls_hover(None, cx);
             cx.notify();
             cx.stop_propagation();
@@ -344,7 +397,7 @@ impl Workspace {
                 SplitAxis::Columns => seam.x as isize - x as isize,
                 SplitAxis::Rows => seam.y as isize - y as isize,
             };
-            self.pane_resize = Some(PaneResize::Explorer(correction));
+            self.start_layout_drag(PaneResize::Explorer(correction));
             self.set_controls_hover(None, cx);
             cx.notify();
             cx.stop_propagation();
@@ -365,22 +418,30 @@ impl Workspace {
                     }
                 }
                 HeaderTarget::Buffer(id) | HeaderTarget::Overflow(id) => {
-                    if !self.focus_editor_pane(pane, window, cx) {
-                        self.finish_editor_input(window, cx);
-                    }
-                    let now = self.scroll_epoch.elapsed().as_secs_f64();
-                    let project = self.projects.active_mut();
-                    project.editor.select_buffer(id, now);
-                    project.focus_pane(Focus::Editor);
-                    project.status.clear();
-                    self.last_cursor_space = None;
-                    self.sync(window, cx);
+                    self.pointer_tab_command(
+                        pane,
+                        id,
+                        "buffer.select",
+                        serde_json::json!({}),
+                        window,
+                        cx,
+                    );
                 }
             }
             cx.stop_propagation();
             return;
         }
         let editor_hit = self.editor_at(x, y);
+        let tree = self.layout.tree;
+        let filter_click = event.click_count == 1
+            && y == tree.y
+            && tree.contains(x, y)
+            && crate::grid::windows::manager::ManagerWindow::filter_button(
+                tree,
+                &self.spacing,
+                self.explorer_filter_key().as_deref(),
+            )
+            .is_some_and(|(_, slot)| slot.contains(&(x - tree.x)));
         let Some(project) = self.projects.active_project_mut() else {
             self.press_start_page(event, window, cx);
             cx.stop_propagation();
@@ -391,8 +452,36 @@ impl Workspace {
             .as_mut()
             .and_then(|manager| manager.take_click());
         if project.manager.is_some() && self.layout.tree.contains(x, y) {
-            project.focus_pane(Focus::Manager);
-            let manager = project.manager.as_mut().expect("visible Explorer");
+            if project.focus != Focus::Manager
+                && self
+                    .execute_command(
+                        "workspace.focus",
+                        serde_json::json!({"direction":"explorer"}),
+                        Call::user(Source::Pointer),
+                        window,
+                        cx,
+                    )
+                    .into_ready()
+                    .is_none_or(|r| r.is_err())
+            {
+                return;
+            }
+            if filter_click {
+                self.run_user_command(
+                    "explorer.filter",
+                    serde_json::json!({}),
+                    Call::user(Source::Pointer),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            let manager = self
+                .projects
+                .active_mut()
+                .manager
+                .as_mut()
+                .expect("visible Explorer");
             if let Some(selection) = manager.press(
                 &MouseDownEvent {
                     position: physical_position,
@@ -403,28 +492,49 @@ impl Workspace {
                 first_click,
                 self.scroll_epoch.elapsed().as_secs_f64(),
             ) {
-                if let Some(path) = selection.open {
-                    self.open(path, window, cx);
+                let call = Call::user(Source::Pointer);
+                if self
+                    .execute_command(
+                        "explorer.select",
+                        serde_json::json!({"row":selection.row}),
+                        call.clone(),
+                        window,
+                        cx,
+                    )
+                    .into_ready()
+                    .is_some_and(|r| r.is_ok())
+                    && selection.activate
+                {
+                    self.run_user_command(
+                        "explorer.activate",
+                        serde_json::json!({}),
+                        call,
+                        window,
+                        cx,
+                    );
                 }
-                self.update_layout(window, cx);
-                self.repaint(
-                    [
-                        ScrollInput::Advance,
-                        ScrollInput::Reveal,
-                        ScrollInput::Reveal,
-                    ],
-                    window,
-                    cx,
-                );
                 return;
             }
         } else if let Some((pane, area)) = editor_hit {
-            self.focus_editor_pane(pane, window, cx);
+            if (project.focus != Focus::Editor || project.active_editor_id() != pane)
+                && self
+                    .execute_command(
+                        "workspace.focus",
+                        serde_json::json!({"pane":pane}),
+                        Call::user(Source::Pointer),
+                        window,
+                        cx,
+                    )
+                    .into_ready()
+                    .is_none_or(|r| r.is_err())
+            {
+                return;
+            }
             if y == area.y || y == area.y + area.h - 1 {
                 self.sync(window, cx);
                 return;
             }
-            if let Some(terminal) = self.projects.active_mut().editor.terminal_mut() {
+            if let Some(terminal) = self.projects.active().editor.terminal() {
                 let viewport = EditorWindow::terminal_viewport(area);
                 let (column, row) = viewport.metrics(self.metrics).cell(event.position);
                 if viewport.cells.contains(column, row) {
@@ -439,7 +549,22 @@ impl Workspace {
                         + terminal.scroll().fraction())
                     .floor()
                     .max(0.) as usize;
-                    terminal.click(column, row);
+                    if let Ok(target) = self.resolve(
+                        TargetKind::Document,
+                        &Target {
+                            pane: Some(pane),
+                            ..Default::default()
+                        },
+                    ) {
+                        self.run_user_command(
+                            "terminal.place_cursor",
+                            serde_json::json!({"column":column,"row":row}),
+                            Call::user(Source::Pointer).with_target(target),
+                            window,
+                            cx,
+                        );
+                    }
+                    return;
                 }
                 self.sync(window, cx);
                 return;
@@ -462,13 +587,8 @@ impl Workspace {
                         Some((document, destination.to_owned(), physical_position));
                 }
             } else {
-                self.projects.active_mut().editor.press(
-                    event.position,
-                    area,
-                    self.metrics,
-                    &self.spacing,
-                );
-                if event.click_count == 2 && self.activate_result_row(window, cx) {
+                self.press_source(event.position, area, window, cx);
+                if event.click_count == 2 && self.open_result_at_pointer(window, cx) {
                     return;
                 }
             }
@@ -507,7 +627,11 @@ impl Workspace {
             ..event.clone()
         };
         let event = &mapped;
-        if self.settings.is_some() || self.vim_menu.is_some() {
+        if self.command_prompt.is_some()
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.vim_menu.is_some()
+        {
             cx.stop_propagation();
             return;
         }
@@ -522,7 +646,18 @@ impl Workspace {
                 .pixels(self.metrics)
                 .contains(&event.position)
         {
-            self.run_vim(|vim, register| vim.key("MiddleMouse", register), window, cx);
+            let id = if self.projects.active().editor.vim().command_position() == "[" {
+                "vim.bracket.previous_put"
+            } else {
+                "vim.bracket.next_put"
+            };
+            self.execute_command(
+                id,
+                serde_json::json!({}),
+                Call::user(Source::Pointer),
+                window,
+                cx,
+            );
             self.sync(window, cx);
             cx.stop_propagation();
             return;
@@ -557,14 +692,14 @@ impl Workspace {
         if let Some(area) = self.project_trust_area() {
             let hit = popup_title(area);
             if hit {
-                self.cancel_project_trust(window, cx);
+                self.cancel_project_trust(Source::Pointer, window, cx);
             }
             return hit;
         }
         if let Some(area) = self.editor_close_area() {
             let hit = popup_title(area);
             if hit {
-                self.cancel_editor_close(window, cx);
+                self.cancel_editor_close(Source::Pointer, window, cx);
             }
             return hit;
         }
@@ -578,14 +713,14 @@ impl Workspace {
         if let Some(area) = self.language_picker_area() {
             let hit = popup_title(area);
             if hit {
-                self.finish_language_picker(None, window, cx);
+                self.request_locale(None, nanobug::commands::Source::Pointer, window, cx);
             }
             return hit;
         }
         if let Some(area) = self.file_picker_prompt_area() {
             let hit = popup_title(area);
             if hit {
-                self.finish_picker_prompt(true, window, cx);
+                self.picker_response(false, Source::Pointer, window, cx);
             }
             return hit;
         }
@@ -596,7 +731,13 @@ impl Workspace {
                 self.metrics,
             );
             if hit {
-                self.close_focused_grid(window, cx);
+                self.run_user_command(
+                    "picker.close",
+                    serde_json::json!({}),
+                    Call::user(Source::Pointer),
+                    window,
+                    cx,
+                );
             }
             return hit;
         }
@@ -624,8 +765,18 @@ impl Workspace {
                 .read(cx)
                 .title_at(area, position, self.metrics);
             if hit {
-                self.close_plugin_surface();
-                self.sync(window, cx);
+                let command = if self.native_overlay().is_some() {
+                    "panel.close"
+                } else {
+                    "surface.close"
+                };
+                self.run_user_command(
+                    command,
+                    serde_json::json!({}),
+                    Call::user(Source::Pointer),
+                    window,
+                    cx,
+                );
             }
             return hit;
         }
@@ -732,7 +883,9 @@ impl Workspace {
                 cx.stop_propagation();
                 return;
             }
-            self.pane_resize = None;
+            if self.cancel_layout_drag() {
+                self.sync(window, cx);
+            }
             cx.notify();
         }
         self.update_markdown_pointer(Some(event.position), cx);
@@ -768,40 +921,32 @@ impl Workspace {
         } else {
             self.pane_pointer_position(event.position)
         };
+        if !event.dragging() && self.cancel_layout_drag() {
+            self.sync(window, cx);
+        }
+        if let Some(PaneResize::Explorer(correction)) = self.pane_resize {
+            let (x, y) = self.metrics.cell(event.position);
+            let position = if self.projects.active().stacked { y } else { x };
+            self.set_explorer_divider(position.saturating_add_signed(correction));
+            self.sync(window, cx);
+            return;
+        }
         let Some(project) = self.projects.active_project_mut() else {
             return;
         };
         if !event.dragging() {
-            if self.pane_resize.take().is_some() {
-                cx.notify();
-            }
             project.editor.stop_drag();
         }
-        if let Some(PaneResize::Explorer(correction)) = self.pane_resize {
-            let (x, y) = self.metrics.cell(event.position);
-            if project.stacked {
-                let first_rows = y.saturating_add_signed(correction).saturating_sub(1);
-                let rows = self.layout.tree.h + self.layout.editor.h;
-                project.manager_height = Some(if project.editor_first {
-                    rows.saturating_sub(first_rows)
-                } else {
-                    first_rows
-                });
-            } else {
-                let x = x.saturating_add_signed(correction);
-                project.sidebar = if project.editor_first {
-                    self.layout.cols.saturating_sub(x + 1)
-                } else {
-                    x
-                };
-            }
-        } else if project.editor.is_dragging() {
-            if !project
-                .editor
-                .drag(content_position, active_area, self.metrics, &self.spacing)
-            {
+        if project.editor.is_dragging() {
+            let Some((anchor, cursor)) = project.editor.drag_offsets(
+                content_position,
+                active_area,
+                self.metrics,
+                &self.spacing,
+            ) else {
                 return;
-            }
+            };
+            self.extend_source(anchor, cursor, window, cx);
         } else {
             self.plugin_canvas_move(event);
             self.set_controls_hover(self.corner_controls_at(event.position), cx);
@@ -864,13 +1009,8 @@ impl Workspace {
             .is_some_and(|panel| panel.stop_drag())
             || self.end_plugin_field_drag()
             || resize.is_some();
-        if let Some(PaneResize::Editor(divider, correction)) = resize {
-            let (x, y) = resize_cell(divider.axis, self.metrics.cell(event.position), correction);
-            if self.move_editor_divider(divider, x, y) {
-                self.sync(window, cx);
-            } else {
-                cx.notify();
-            }
+        if let Some(resize) = resize {
+            self.finish_layout_drag(resize, self.metrics.cell(event.position), window, cx);
             cx.stop_propagation();
         }
         if let Some(editor) = self
@@ -892,7 +1032,15 @@ impl Workspace {
                 < 4.
             && self.markdown_link_at(event.position) == Some((document, destination.as_str()))
         {
-            self.open_markdown_link(&destination, window, cx);
+            self.markdown_pointer.confirmed = Some(destination);
+            self.run_user_command(
+                "markdown.open_link",
+                serde_json::json!({}),
+                Call::user(Source::Pointer),
+                window,
+                cx,
+            );
+            self.markdown_pointer.confirmed = None;
             cx.stop_propagation();
         } else if !native_drag {
             self.plugin_canvas_up(event, window, cx);
@@ -915,6 +1063,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.palette.is_some() {
+            self.wheel_palette(event, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if let Some((filter, area)) = self.tree_filter().zip(self.manager_dialog_area()) {
+            if filter
+                .body(area)
+                .pixels(self.metrics)
+                .contains(&event.position)
+                && !self.has_active_composition()
+            {
+                let rows = self.take_wheel_rows(event).saturating_neg();
+                if rows != 0 {
+                    self.run_user_command(
+                        "explorer.filter_scroll",
+                        serde_json::json!({"rows":rows}),
+                        Call::user(Source::Pointer),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.settings.is_some() {
             if !self.activity_wheel(event, window, cx) {
                 self.wheel_settings(event, window, cx);
@@ -939,7 +1113,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        self.dismiss_completion(cx);
+        self.wheel_outside_completion(event, window, cx);
         if self.small_modal_open() {
             cx.stop_propagation();
             return;
@@ -979,11 +1153,16 @@ impl Workspace {
         if self.file_picker.is_none()
             && !self.help.is_open()
             && let Some((pane, area)) = self.editor_at(x, y)
-            && pane != self.projects.active().active_editor_id()
         {
-            self.wheel_inactive_editor(pane, area, event, horizontal, window, cx);
-            cx.stop_propagation();
-            return;
+            if !horizontal && self.wheel_terminal(pane, event, window, cx) {
+                cx.stop_propagation();
+                return;
+            }
+            if pane != self.projects.active().active_editor_id() {
+                self.wheel_inactive_editor(pane, area, event, horizontal, window, cx);
+                cx.stop_propagation();
+                return;
+            }
         }
         let horizontal_area = if self.file_picker.is_some() {
             EditorWindow::body(self.file_picker_layout().preview_editor_area())
@@ -1026,7 +1205,12 @@ impl Workspace {
         }
         let wheel = ScrollInput::Wheel(rows.saturating_neg());
         if self.help.is_open() {
-            self.repaint_help(wheel, window, cx);
+            self.help_click(
+                "shortcuts.scroll",
+                serde_json::json!({"rows":rows.saturating_neg()}),
+                window,
+                cx,
+            );
             cx.stop_propagation();
             return;
         }
@@ -1041,7 +1225,14 @@ impl Workspace {
             return;
         }
         let inputs = if self.layout.tree.contains(x, y) {
-            [wheel, ScrollInput::Advance, ScrollInput::Advance]
+            self.run_user_command(
+                "explorer.scroll",
+                serde_json::json!({"rows":rows.saturating_neg()}),
+                Call::user(Source::Pointer),
+                window,
+                cx,
+            );
+            return;
         } else if self.active_editor_area().contains(x, y)
             && self.projects.active().editor.composition().is_empty()
         {

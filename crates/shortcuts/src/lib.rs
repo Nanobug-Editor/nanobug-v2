@@ -49,3 +49,6 @@ pub mod global;
 pub mod manager;
 pub mod picker;
 pub mod vim;
+
+/// Runtime bindings, contexts and key sequences, independent of the host UI.
+pub mod bindings;

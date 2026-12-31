@@ -8,6 +8,7 @@ use super::{
 use crate::grid::workspace::{layout::Focus, native_test};
 use anyhow::{Context, Result, ensure};
 use gpui::{AsyncApp, Context as GpuiContext, KeyDownEvent, Keystroke, Window, WindowHandle};
+use nanobug::commands::{Call, Source, Status};
 use nanobug::plugins::{
     package::InstallStore,
     session::{Action, ConfigEdit, ConfigScope, Session, State},
@@ -148,6 +149,36 @@ fn native_rust_hover_on_std_write() -> Result<()> {
     )
 }
 
+/// Select through the list's pointer command, then activate the same item from the keyboard.
+fn choose_document_row(
+    workspace: &mut Workspace,
+    index: usize,
+    window: &mut Window,
+    cx: &mut GpuiContext<Workspace>,
+) -> Result<()> {
+    for (id, args, source) in [
+        (
+            "plugins.select",
+            serde_json::json!({"pane":"list","index":index}),
+            Source::Pointer,
+        ),
+        ("plugins.activate", serde_json::json!({}), Source::Keyboard),
+    ] {
+        workspace
+            .execute_command(id, args, Call::user(source), window, cx)
+            .into_ready()
+            .context("document row must settle synchronously")?
+            .with_context(|| {
+                format!(
+                    "{id} row {index} in {:?} ({})",
+                    workspace.shortcut_modal(),
+                    workspace.plugin_manager_mode()
+                )
+            })?;
+    }
+    Ok(())
+}
+
 /// Submit `command` through the workspace's ordinary Vim edit and command dispatch.
 fn command(
     workspace: &mut Workspace,
@@ -194,7 +225,7 @@ fn native_rust_plugin_installs_and_edits_current_rust_buffer() -> Result<()> {
     let source = source.canonicalize()?;
     let session = rust_session(&project, &profile)?;
 
-    native_test::run_async(
+    native_test::run_async_visible(
         project.clone(),
         options(&project, &profile)?,
         move |workspace| use_session(workspace, session),
@@ -270,6 +301,44 @@ fn native_rust_plugin_installs_and_edits_current_rust_buffer() -> Result<()> {
             .await?;
             step(app, window, |workspace, native, cx| {
                 workspace.refresh_document_presentation();
+                ensure!(workspace.shortcut_modal() == Some("trust"));
+                let caret = workspace.projects.active().editor.vim().doc.cursor;
+                let blocked = workspace.execute_command(
+                    "language.outline",
+                    serde_json::json!({}),
+                    Call::user(Source::Direct),
+                    native,
+                    cx,
+                );
+                ensure!(blocked.status() == Status::Unavailable);
+                command(workspace, ":outline", native, cx);
+                ensure!(
+                    !workspace.plugins.open
+                        && workspace.projects.active().editor.vim().doc.cursor == caret,
+                    "A blocked outline opened behind project authorization"
+                );
+                let grant = workspace.execute_command(
+                    "trust.respond",
+                    serde_json::json!({"choice":"project"}),
+                    Call::user(Source::Keyboard),
+                    native,
+                    cx,
+                );
+                ensure!(matches!(grant.status(), Status::Running | Status::Success));
+                Ok(())
+            })?;
+            until(
+                app,
+                window,
+                "Rust project authorization before document operations",
+                |workspace| {
+                    let scope = workspace.projects.active().plugin_scope;
+                    Ok(workspace.shortcut_modal().is_none()
+                        && workspace.plugins.view.project_execution.get(&scope) == Some(&true))
+                },
+            )
+            .await?;
+            step(app, window, |workspace, native, cx| {
                 command(workspace, ":fold", native, cx);
                 let editor = &workspace.projects.active().editor;
                 ensure!(editor.vim().doc.folded_at(0));
@@ -302,25 +371,67 @@ fn native_rust_plugin_installs_and_edits_current_rust_buffer() -> Result<()> {
                     .iter()
                     .position(|row| row.label == "second")
                     .context("Outline item")?;
-                workspace.plugins.manager.selection = selection;
-                workspace.plugin_activate(native, cx);
+                choose_document_row(workspace, selection, native, cx)?;
                 let doc = &workspace.projects.active().editor.vim().doc;
                 ensure_eq(doc.cursor, doc.text.find("second").unwrap())?;
                 Ok(())
             })?;
-            allow_rust_project_tools(app, window).await?;
-            step(app, window, |workspace, native, cx| {
+            let panes = step(app, window, |workspace, native, cx| {
+                ensure!(workspace.projects.active().focus == Focus::Editor);
+                let panes = workspace.editor_rects();
                 command(workspace, ":plugin rust-project", native, cx);
-                Ok(())
+                Ok(panes)
             })?;
+            const CARGO_INFO: &str = "Crate demo (crates/demo/Cargo.toml) · Workspace Cargo.toml · Toolchain stable (rust-toolchain.toml)";
             until(app, window, "Cargo project information", |workspace| {
-                let status = &workspace.projects.active().status;
-                Ok(status.contains("Crate demo")
-                    && status.contains("Workspace Cargo.toml")
-                    && status.contains("Toolchain stable"))
+                Ok(workspace.notifications.latest().is_some_and(|toast| {
+                    toast.matches_message(crate::grid::render::MessageLevel::Info, CARGO_INFO)
+                }))
             })
             .await?;
+            let layer = step(app, window, |workspace, _, cx| {
+                let layer = workspace
+                    .notification_layer(cx)
+                    .context("Cargo project toast")?;
+                let area = workspace
+                    .layout
+                    .visible_region(workspace.layout.pane_area());
+                let bounds = area.pixels(workspace.metrics);
+                ensure!(
+                    (f32::from(bounds.right() - layer.bounds.right()) - 3. * workspace.metrics.cw)
+                        .abs()
+                        < 0.1
+                );
+                ensure!(
+                    (f32::from(layer.bounds.top() - bounds.top()) - workspace.metrics.lh).abs()
+                        < 0.1
+                );
+                Ok(layer)
+            })?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !app.update(|cx| layer.panel.read(cx).presented_at().is_some()) {
+                ensure!(
+                    std::time::Instant::now() < deadline,
+                    "Cargo project toast was never painted"
+                );
+                app.background_executor()
+                    .timer(std::time::Duration::from_millis(5))
+                    .await;
+            }
             step(app, window, |workspace, native, cx| {
+                let panel = layer.panel.read(cx);
+                let rows =
+                    (f32::from(layer.bounds.size.height) / workspace.metrics.lh).round() as usize;
+                let text = (1..rows.saturating_sub(1))
+                    .flat_map(|row| panel.row_labels(row))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                ensure!(
+                    text == CARGO_INFO,
+                    "Incomplete Cargo project toast {text:?}"
+                );
+                ensure!(workspace.projects.active().focus == Focus::Editor);
+                ensure!(workspace.editor_rects() == panes && !workspace.plugins.open);
                 let editor = &mut workspace.projects.active_mut().editor;
                 let vim = &mut editor.buffer_mut().vim;
                 vim.set_cursor(vim.doc.text.rfind("tes").unwrap() + 2);
@@ -342,8 +453,7 @@ fn native_rust_plugin_installs_and_edits_current_rust_buffer() -> Result<()> {
                     .iter()
                     .position(|row| row.label.starts_with("#[test]"))
                     .unwrap();
-                workspace.plugins.manager.selection = index;
-                workspace.plugin_activate(native, cx);
+                choose_document_row(workspace, index, native, cx)?;
                 let doc = &workspace.projects.active().editor.vim().doc;
                 ensure!(
                     doc.text
@@ -402,8 +512,7 @@ fn native_rust_plugin_installs_and_edits_current_rust_buffer() -> Result<()> {
                         }
                     })
                     .context("Syntax diagnostic")?;
-                workspace.plugins.manager.selection = index;
-                workspace.plugin_activate(native, cx);
+                choose_document_row(workspace, index, native, cx)?;
                 let doc = &workspace.projects.active().editor.vim().doc;
                 let expected_row = doc.location(expected).0;
                 ensure_eq(doc.location(doc.cursor).0, expected_row)?;
@@ -415,12 +524,17 @@ fn native_rust_plugin_installs_and_edits_current_rust_buffer() -> Result<()> {
     )
 }
 
-/// Exercise the plugin-aware editor save action. Ex :write has separate copy semantics.
+/// The physical binding is owned by the host, including when Vim is disabled.
 fn save(workspace: &mut Workspace, window: &mut Window, cx: &mut GpuiContext<Workspace>) {
-    let edit = workspace.projects.active_mut().editor.edit(|vim, register| {
-        vim.key("Ctrl+s", register)
-    });
-    workspace.apply_edit(edit, window, cx);
+    workspace.key_down(
+        &KeyDownEvent {
+            keystroke: Keystroke::parse("ctrl-s").expect("save shortcut"),
+            is_held: false,
+            prefer_character_input: false,
+        },
+        window,
+        cx,
+    );
     workspace.sync(window, cx);
 }
 
@@ -536,7 +650,13 @@ fn native_rust_plugin_formats_unsaved_buffer_and_project_saves() -> Result<()> {
 
             // Save As uses the destination's config, and the buffer retains its original LF policy.
             step(app, window, |workspace, native, cx| {
-                workspace.save_with_plugins(Some(destination.clone()), false, native, cx);
+                workspace.execute_command(
+                    "file.save",
+                    serde_json::json!({"mode":"as","path":destination}),
+                    nanobug::commands::Call::user(nanobug::commands::Source::Keyboard),
+                    native,
+                    cx,
+                );
                 Ok(())
             })?;
             until(

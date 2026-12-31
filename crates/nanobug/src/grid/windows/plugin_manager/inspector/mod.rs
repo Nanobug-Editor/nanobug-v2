@@ -36,34 +36,48 @@ pub(in crate::grid) struct Inspector {
     pub(in crate::grid) preview: Option<(Arc<Vec<CatalogEntry>>, usize, Readmes)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::grid) enum BrowserAction {
-    Zip,
-    Commands,
-    Settings,
-    Enable,
-    Disable,
-    Retry,
-    Uninstall,
-    Install,
-    Update,
+// Registration, default mnemonics and labels share one declaration per action.
+macro_rules! browser_actions {
+    ($($action:ident => $id:literal, $title:literal;)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(in crate::grid) enum BrowserAction { $($action),+ }
+
+        impl BrowserAction {
+            pub(in crate::grid) const ALL: [Self; [$($id),+].len()] = [$(Self::$action),+];
+
+            pub(in crate::grid) fn id(self) -> &'static str {
+                match self { $(Self::$action => $id),+ }
+            }
+
+            pub(in crate::grid) fn title(self) -> &'static str {
+                match self { $(Self::$action => $title),+ }
+            }
+        }
+    };
 }
 
-impl BrowserAction {
-    pub(super) fn shortcut(self) -> GridShortcut<'static> {
-        use BrowserAction::*;
-        let key = match self {
-            Zip => "plugin_manager.local_zip",
-            Commands => "plugin_manager.action_commands",
-            Settings => "plugin_manager.action_settings",
-            Enable => "plugin_manager.action_enable",
-            Disable => "plugin_manager.action_disable",
-            Retry => "plugin_manager.action_retry",
-            Uninstall => "plugin_manager.action_uninstall",
-            Install => "plugin_manager.action_install",
-            Update => "plugin_manager.action_update",
-        };
-        GridShortcut::localized(i18n::text(key)).button()
+browser_actions! {
+    Zip => "plugins.choose_zip", "plugin_manager.local_zip";
+    Commands => "plugins.commands", "plugin_manager.action_commands";
+    Settings => "plugins.settings", "plugin_manager.action_settings";
+    Enable => "plugins.enable", "plugin_manager.action_enable";
+    Disable => "plugins.disable", "plugin_manager.action_disable";
+    Retry => "plugins.retry", "plugin_manager.action_retry";
+    Uninstall => "plugins.uninstall", "plugin_manager.action_uninstall";
+    Install => "plugins.install", "plugin_manager.action_install";
+    Update => "plugins.update", "plugin_manager.action_update";
+}
+
+impl ManagerView<'_> {
+    fn action_shortcut(&self, action: BrowserAction) -> GridShortcut<'static> {
+        let key = self
+            .presentation
+            .keys
+            .actions
+            .iter()
+            .flatten()
+            .find_map(|(bound, key)| (*bound == action).then_some(key.as_str()));
+        GridShortcut::assigned_label(i18n::text(action.title()), key)
     }
 }
 
@@ -135,8 +149,7 @@ impl ManagerWindow {
             && self.detail.is_some()
             && self.detail.as_ref() != owner.as_ref().map(|(namespace, _, _)| namespace)
         {
-            self.focus_source();
-            self.detail_page = Detail::Overview;
+            self.focus_source_overview();
         }
         let selected = self.source_selection().min(source_count.saturating_sub(1));
         if self.detail.is_some() {
@@ -351,7 +364,7 @@ impl ManagerView<'_> {
         package.docs.select(i18n::locale().tag())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn readme_filename(&self) -> Option<String> {
         self.document(self.package()?)
             .map(|doc| doc.filename.clone())
@@ -409,34 +422,22 @@ impl ManagerView<'_> {
         }
     }
 
-    pub(in crate::grid) fn browser_key(&self, key: &str) -> Option<BrowserHit> {
-        use BrowserAction::*;
-        if !self.reading_review()
-            && let Some(action) = [Commands, Zip]
-                .into_iter()
-                .find(|a| a.shortcut().matches(key))
-        {
-            return Some(BrowserHit::Action(action));
-        }
-        let p = self.package()?;
-        if self.reading_review() {
-            return None;
-        }
-        if let Some(i) = Detail::BROWSER
-            .iter()
-            .enumerate()
-            .position(|(i, _)| GridShortcut::numbered("", i + 3).matches(key))
-        {
-            return Some(if i == 0 || (!p.market && !p.actions.is_empty()) {
-                BrowserHit::Detail(Detail::BROWSER[i])
-            } else {
-                BrowserHit::Blocked
-            });
-        }
-        p.actions
-            .iter()
-            .copied()
-            .find(|a| a.shortcut().matches(key))
-            .map(BrowserHit::Action)
+    pub(in crate::grid) fn allows_browser_action(&self, action: BrowserAction) -> bool {
+        self.uses_plugin_list_layout()
+            && !self.reading_review()
+            && (matches!(action, BrowserAction::Commands | BrowserAction::Zip)
+                || self
+                    .package()
+                    .is_some_and(|package| package.actions.contains(&action)))
+    }
+
+    pub(in crate::grid) fn allows_detail(&self, index: usize) -> bool {
+        !self.reading_review()
+            && self.package().is_some_and(|package| {
+                index == 0
+                    || index < Detail::BROWSER.len()
+                        && !package.market
+                        && !package.actions.is_empty()
+            })
     }
 }

@@ -18,6 +18,9 @@ pub(super) struct ToolCall {
 /// State retained by the requests workflow across supervisor ticks.
 #[derive(Default)]
 pub(super) struct Requests {
+    pub(super) waiting_commands: VecDeque<super::commands::Waiting>,
+    pub(super) commands: BTreeMap<u64, super::commands::Pending>,
+    pub(super) notifications: super::commands::PendingNotices,
     /// Every in-flight token is reserved, including background reads, so a later user call
     /// cannot lend its authority to an earlier reply. The flag preserves user/read provenance.
     pub(super) continuations: BTreeMap<ServiceToken, Option<ServiceAuthority>>,
@@ -33,15 +36,9 @@ pub(super) struct Requests {
 
 impl Engine {
     pub(super) fn can_use_credential(&self, namespace: &str, slot: &str) -> bool {
-        self.records.get(namespace).is_some_and(|record| {
-            record.grants.contains(&Permission::Credentials)
-                && record
-                    .release
-                    .manifest
-                    .settings
-                    .get(slot)
-                    .is_some_and(|setting| setting.secret)
-        })
+        self.records
+            .get(namespace)
+            .is_some_and(|record| record.allows_credential(slot))
     }
 
     pub(super) fn service(
@@ -62,6 +59,23 @@ impl Engine {
             }
             Service::PreviewComparison { request } => {
                 self.run_comparison_tool(key, generation, token, user_event, request, true);
+                return;
+            }
+            Service::Command { request } => {
+                let result = self.change_registration(&key, generation, request);
+                *self
+                    .requests
+                    .service_pending
+                    .entry(key.namespace.clone())
+                    .or_default() += 1;
+                let _ = self.finish.send(ResultEvent::Service(
+                    key,
+                    generation,
+                    ServiceResult {
+                        token,
+                        value: Ok(Self::command_response(result)),
+                    },
+                ));
                 return;
             }
             Service::Workspace{request}=>{self.prepare_workspace_request(key,generation,token,user_event,request);return;}
@@ -206,6 +220,7 @@ impl Engine {
             Service::ParseDocument { .. }
             | Service::PreviewComparison { .. }
             | Service::CaptureComparison { .. }
+            | Service::Command { .. }
             | Service::Workspace { .. }
             | Service::BindProjectDocument { .. }
             | Service::SetDocumentAnnotations { .. }

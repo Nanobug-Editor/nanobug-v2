@@ -1,25 +1,111 @@
 //! Native Vim, tree, button and menu input with semantic guest callbacks.
 use super::*;
+enum EditorInput<'a> {
+    Grammar(&'a Keystroke),
+    Command(nanobug::vim::EditorCommand),
+}
+
 impl NativePanel {
+    /// `focus` is the live input owner. The guest's requested focus may lag and
+    /// prepare_action already cleared local_focus (the pending navigation intent).
+    pub(in crate::grid) fn selected_checkbox(
+        &self,
+        pane: &str,
+        action: &str,
+        argument: &Value,
+    ) -> bool {
+        self.selected_row(pane, argument)
+            && self.frame.panes.iter().any(|entry| {
+                entry.id == pane
+                    && entry
+                        .bindings
+                        .iter()
+                        .any(|binding| binding.key == "Checkbox" && binding.action == action)
+            })
+    }
+
+    /// Identify a standalone list cursor report, never an activation or a focus change.
+    pub(in crate::grid) fn checkbox_cursor_report(
+        &self,
+        pane: &str,
+        action: &str,
+        argument: &Value,
+    ) -> bool {
+        if self.frame.closed || !self.selected_row(pane, argument) {
+            return false;
+        }
+        let Some(entry) = self.frame.panes.iter().find(|entry| entry.id == pane) else {
+            return false;
+        };
+        let Content::List { rows, .. } = &entry.content else {
+            return false;
+        };
+        // Do not rescan every row on the input thread. Use the existing navigation index.
+        nanobug::plugins::session::checkbox_cursor_callback(entry, action)
+            && self.frame.list_snapshots.get(pane).is_some_and(|snapshot| {
+                argument["rows_revision"].as_u64() == Some(snapshot.revision)
+            })
+            && self.panes.get(pane).is_some_and(|state| {
+                let rows = state.visible_rows(rows);
+                state
+                    .selected_index(rows)
+                    .and_then(|index| rows.get(index))
+                    .is_some_and(|row| !row.disabled && argument["id"].as_str() == Some(&row.id))
+            })
+    }
+
+    fn selected_row(&self, pane: &str, argument: &Value) -> bool {
+        self.focus == pane
+            && !self.menu_open()
+            && !self.locked_panes.contains(pane)
+            && self
+                .areas
+                .get(pane)
+                .is_some_and(|area| area.w > 0 && area.h > 0)
+            && !self.frame.selection_groups.contains_key(pane)
+            && self
+                .panes
+                .get(pane)
+                .and_then(|state| state.selected.as_deref())
+                .is_some_and(|id| argument.get("id").and_then(Value::as_str) == Some(id))
+    }
+
     /// Tab cycles in reading order. Directional keys stop at the edge of the layout.
+    pub(in crate::grid) fn step_focus(
+        &mut self,
+        direction: &str,
+        spacing: &TextSpacing,
+    ) -> Vec<Effect> {
+        let Some(destination) = self.focus_target(direction) else {
+            return vec![];
+        };
+        if matches!(direction, "left" | "right") {
+            self.transfer_comparison_caret(&destination, spacing);
+        }
+        self.focus_pane(destination)
+    }
+
     fn focus_target(&self, token: &str) -> Option<String> {
         let visible = self.areas.iter()
             .filter(|(_, area)| area.w > 0 && area.h > 0)
             // A toolbar painted in a frame title is not a separate focus stop.
             .filter(|(id, _)| !self.frames.iter().any(|frame| frame.toolbar.as_ref() == Some(*id)));
         let (dx, dy) = match token {
-            "Ctrl+h" => (-1, 0),
-            "Ctrl+l" => (1, 0),
-            "Ctrl+j" => (0, 1),
-            "Ctrl+k" => (0, -1),
-            "Tab" | "Shift+Tab" => {
+            "left" => (-1, 0),
+            "right" => (1, 0),
+            "down" => (0, 1),
+            "up" => (0, -1),
+            "next" | "previous" => {
                 let mut panes = visible.collect::<Vec<_>>();
                 if panes.is_empty() {
                     return None;
                 }
                 panes.sort_by_key(|(_, area)| (area.x, area.y));
-                let index = panes.iter().position(|(id, _)| *id == &self.focus).unwrap_or(0);
-                let next = if token == "Shift+Tab" {
+                let index = panes
+                    .iter()
+                    .position(|(id, _)| *id == &self.focus)
+                    .unwrap_or(0);
+                let next = if token == "previous" {
                     (index + panes.len() - 1) % panes.len()
                 } else {
                     (index + 1) % panes.len()
@@ -47,7 +133,7 @@ impl NativePanel {
     }
 
     /// Local focus moves independently from the guest's selected accordion section.
-    fn focus_pane(&mut self, id: String) -> Vec<Effect> {
+    pub(super) fn focus_pane(&mut self, id: String) -> Vec<Effect> {
         if self.focus == id {
             return Vec::new();
         }
@@ -72,11 +158,103 @@ impl NativePanel {
             .unwrap_or_default()
     }
 
+    /// A host-owned panel can route its own shortcuts and retain only the editor's input grammar.
+    pub(in crate::grid) fn editor_input(
+        &mut self,
+        key: &Keystroke,
+        spacing: &TextSpacing,
+        directory: &Path,
+        now: f64,
+    ) -> Vec<Effect> {
+        self.apply_editor_input(EditorInput::Grammar(key), spacing, directory, now)
+    }
+
+    pub(in crate::grid) fn editor_command(
+        &mut self,
+        command: nanobug::vim::EditorCommand,
+        spacing: &TextSpacing,
+        directory: &Path,
+        now: f64,
+    ) -> Vec<Effect> {
+        self.apply_editor_input(EditorInput::Command(command), spacing, directory, now)
+    }
+
+    fn apply_editor_input(
+        &mut self,
+        input: EditorInput<'_>,
+        spacing: &TextSpacing,
+        directory: &Path,
+        now: f64,
+    ) -> Vec<Effect> {
+        self.list_press = None;
+        if self.menu_open() || self.locked_panes.contains(&self.focus) {
+            return vec![];
+        }
+        let area = self.editor_area(&self.focus).unwrap_or_default();
+        if let Some(editor) = self
+            .panes
+            .get_mut(&self.focus)
+            .and_then(|state| state.editor.as_mut())
+        {
+            let revision = editor.vim().doc.revision;
+            let yank = editor.register().yank_revision();
+            let result = match input {
+                EditorInput::Grammar(key) => editor.key(key, area, spacing, directory, false),
+                EditorInput::Command(command) => {
+                    Some(editor.execute_vim_command(command, area, spacing, directory))
+                }
+            };
+            let save = result.as_ref().is_some_and(|result| {
+                matches!(
+                    result.edit.action,
+                    nanobug::vim::Action::Save(None)
+                        | nanobug::vim::Action::WriteFile {
+                            name: None,
+                            force: false,
+                            close: false
+                        }
+                )
+            });
+            let rows = result
+                .as_ref()
+                .and_then(|result| result.view_top)
+                .map_or(ScrollInput::Reveal, ScrollInput::Position);
+            let columns = result
+                .as_ref()
+                .and_then(|result| result.view_left)
+                .map_or(ScrollInput::Reveal, ScrollInput::Position);
+            let clipboard =
+                (editor.register().yank_revision() != yank).then(|| editor.register().text.clone());
+            let mut effects = self.changed_effects(revision);
+            if save && self.writable_binding().is_some() {
+                effects.push(Effect::Save);
+            }
+            if let Some(text) = clipboard {
+                effects.push(Effect::Clipboard(text));
+            }
+            self.synchronize_comparison_folds();
+            self.advance(spacing, rows, columns, now);
+            return effects;
+        }
+        vec![]
+    }
+
+    pub(super) fn context_action(&self, action: &str) -> bool {
+        self.frame
+            .panes
+            .iter()
+            .find(|pane| pane.id == self.focus)
+            .is_some_and(|pane| {
+                pane.bindings
+                    .iter()
+                    .any(|binding| binding.key == "ContextMenu" && binding.action == action)
+            })
+    }
+
     /// Build callback context without confusing cursor selection and persistent checks.
     pub(super) fn argument(&self, action: &str, supplied: Value) -> Value {
         let mut argument=self.callback_argument(supplied, !self.frame.metadata_actions.iter().any(|id| id == action));
-        if self.frame.panes.iter().find(|pane|pane.id==self.focus).is_some_and(|pane|
-            pane.bindings.iter().any(|binding|binding.key=="ContextMenu" && binding.action==action)) {
+        if self.context_action(action) {
             self.attach_selection(&mut argument);
         }
         argument
@@ -129,363 +307,25 @@ impl NativePanel {
         Value::Object(argument)
     }
 
-    /// Handle native pane keys; editor modal commands run before pane commands where applicable.
-    pub(super) fn key_inner(
-        &mut self,
-        key: &Keystroke,
-        spacing: &TextSpacing,
-        directory: &Path,
-        now: f64,
-    ) -> Vec<Effect> {
-        self.list_press = None;
-        let token = key_token(key);
-        if token=="Ctrl+s" && self.panes.get(&self.focus).is_some_and(|state|state.bound_handle.is_some())
-            && self.frame.panes.iter().any(|pane|pane.id==self.focus && matches!(&pane.content,Content::Text{document} if !document.read_only)) {
-            if self.locked_panes.contains(&self.focus) { return Vec::new(); }
-            let result=self.editor_mut().map(|editor|editor.save(0,None,false));
-            if let Some(Err(error))=result {self.error=Some(format!("保存失败：{error:#}"));}
-            return Vec::new();
-        }
-        if self.context_open() { return self.context_key(&token, spacing, now); }
-        if self.menu_open() {
-            let menu = self.frame.menu.as_ref().unwrap();
-            if let Some(item) = menu.items.iter().find(|item| {
-                !item.disabled && GridShortcut::localized_button(&item.label).matches(&token)
-            }) {
-                let effect = Effect::Action {
-                    pane: "@menu".into(),
-                    action: item.action.clone(),
-                    argument: self.argument(&item.action, item.argument.clone()),
-                };
-                self.menu_dismissed = true;
-                return vec![effect];
-            }
-            match token.as_str() {
-                "j" | "Down" => {
-                    self.menu_selected =
-                        (self.menu_selected + 1).min(menu.items.len().saturating_sub(1))
-                }
-                "k" | "Up" => self.menu_selected = self.menu_selected.saturating_sub(1),
-                "Home" => self.menu_selected = 0,
-                "End" => self.menu_selected = menu.items.len().saturating_sub(1),
-                "Escape" => {
-                    self.menu_dismissed = true;
-                    return menu
-                        .on_close
-                        .as_ref()
-                        .map(|action| {
-                            vec![Effect::Action {
-                                pane: "@menu".into(),
-                                action: action.clone(),
-                                argument: Value::Null,
-                            }]
-                        })
-                        .unwrap_or_default();
-                }
-                "Enter" => {
-                    if let Some(item) = menu
-                        .items
-                        .get(self.menu_selected)
-                        .filter(|item| !item.disabled)
-                    {
-                        self.menu_dismissed = true;
-                        return vec![Effect::Action {
-                            pane: "@menu".into(),
-                            action: item.action.clone(),
-                            argument: self.argument(&item.action, item.argument.clone()),
-                        }];
-                    }
-                }
-                _ => {}
-            }
-            let area = self.menu_area();
-            GridList::follow(
-                &mut self.menu_scroll,
-                self.frame.menu.as_ref().map_or(0, |menu| menu.items.len()),
-                area.h.saturating_sub(2),
-                self.menu_selected,
-                now,
-            );
-            return Vec::new();
-        }
-        let locked = self.locked_panes.contains(&self.focus);
-        if !locked && self.comparison_fold_key(&token, spacing, now) { return Vec::new(); }
-        let normal = locked
-            || self.editor().is_none_or(|editor| {
-                matches!(
-                    editor.vim().mode,
-                    Mode::Normal | Mode::Visual | Mode::VisualLine
-                )
-            });
-        // A pane can opt out of default navigation without a guest round trip.
-        if normal && self.frame.panes.iter().find(|pane| pane.id == self.focus)
-            .is_some_and(|pane| pane.bindings.iter().any(|binding|
-                binding.action == "@ignore" && binding.key == token))
+    /// Image snapshots receive raw SDK data only after host commands have resolved.
+    pub(in crate::grid) fn forward_image_key(&mut self, key: &Keystroke) -> bool {
+        if self.menu_open()
+            || self.locked_panes.contains(&self.focus)
+            || key.modifiers.control
+            || key.modifiers.alt
+            || key.modifiers.platform
         {
-            return Vec::new();
+            return false;
         }
-        // Match ordinary editor resizing only in browsing/Normal mode, before Vim consumes arrows.
-        if self.editor().is_none_or(|editor| editor.vim().mode == Mode::Normal)
-            && key.modifiers.control && !key.modifiers.shift && !key.modifiers.alt
-            && !key.modifiers.platform && !key.modifiers.function
-            && matches!(key.key.as_str(), "left" | "right")
-        {
-            self.difference_prefix = None;
-            if self.resize_columns(if key.key == "right" { 2 } else { -2 }) {
-                self.advance(spacing, ScrollInput::Advance, ScrollInput::Reveal, now);
-            }
-            return Vec::new();
-        }
-        if normal
-            && matches!(
-                token.as_str(),
-                "Tab" | "Shift+Tab" | "Ctrl+h" | "Ctrl+l" | "Ctrl+j" | "Ctrl+k"
-            )
-        {
-            let Some(destination) = self.focus_target(&token) else {
-                return Vec::new();
-            };
-            if matches!(token.as_str(), "Ctrl+h" | "Ctrl+l") {
-                self.transfer_comparison_caret(&destination, spacing);
-            }
-            return self.focus_pane(destination);
-        }
-        let Some(pane) = self.frame.panes.iter().find(|pane| pane.id == self.focus) else {
-            return Vec::new();
-        };
-        if normal && self.panes.get(&pane.id).is_some_and(|state| state.editor.is_some())
-            && let Content::Text { document } = &pane.content
-            && !document.presentation.marks.is_empty()
-        {
-            if let Some(prefix) = self.difference_prefix.take() {
-                if token == "c" {
-                    let editor = self
-                        .panes
-                        .get_mut(&pane.id)
-                        .and_then(|state| state.editor.as_mut())
-                        .unwrap();
-                    let row = editor.vim().doc.location(editor.vim().doc.cursor).0;
-                    let starts = difference_starts(&document.presentation.marks);
-                    let destination = if prefix == ']' {
-                        starts.into_iter().find(|line| *line > row)
-                    } else {
-                        starts.into_iter().rev().find(|line| *line < row)
-                    };
-                    if let Some(line) = destination
-                        && let Some(offset) = editor.vim().doc.starts.get(line).copied()
-                    {
-                        editor.jump_to(offset);
-                    }
-                    self.advance(spacing, ScrollInput::Reveal, ScrollInput::Reveal, now);
-                    return Vec::new();
-                }
-                if let Ok(previous) = Keystroke::parse(if prefix == '[' { "[" } else { "]" }) {
-                    let area = self.editor_area(&pane.id).unwrap_or_default();
-                    if let Some(editor) = self
-                        .panes
-                        .get_mut(&pane.id)
-                        .and_then(|state| state.editor.as_mut())
-                    {
-                        editor.key(&previous, area, spacing, directory, false);
-                    }
-                }
-            } else if matches!(token.as_str(), "[" | "]") {
-                self.difference_prefix = token.chars().next();
-                return Vec::new();
-            }
-        }
-        if normal
-            && let Content::Buttons { items } = &pane.content
-            && let Some(index) = buttons(items)
-                .key(&token)
-                .filter(|index| !items[*index].disabled)
-        {
-            return vec![Effect::Action {
-                pane: pane.id.clone(),
-                action: items[index].action.clone(),
-                argument: self.argument(&items[index].action, items[index].argument.clone()),
-            }];
-        }
-        if normal {
-            let mut binding = pane.bindings.iter().find(|binding| binding.key == token);
-            // Only the source's declared bindings participate. Do not capture Vim counts
-            // or case-fold unrelated commands such as s/S.
-            if token.len() == 1
-                && let Some(candidate) = binding.or_else(|| {
-                    pane.bindings.iter().find(|b| b.key.eq_ignore_ascii_case(&token))
-                })
-                && let Some(target) = self.frame.panes.iter().find(|target| {
-                    title_shortcut(target).is_some_and(|(key, declared)| {
-                        key.matches(&token) && declared == candidate
-                    })
-                })
-            {
-                if self.areas.get(&target.id).is_some_and(|area| area.w > 0 && area.h > 0) {
-                    return self.focus_pane(target.id.clone());
-                }
-                // A retained pane in another layout must first be shown by the guest.
-                self.local_focus = None;
-                binding = Some(candidate);
-            }
-            if let Some(binding) = binding {
-                if binding.action=="@comparison-append" {self.apply_nearest_hunk(true);return Vec::new();}
-                return vec![Effect::Action {
-                    pane: pane.id.clone(),
-                    action: binding.action.clone(),
-                    argument: self.argument(&binding.action, binding.argument.clone()),
-                }];
-            }
-        }
-        let area = self.editor_area(&self.focus).unwrap_or_default();
-        let body = self.body_area(&self.focus).unwrap_or_default();
-        if locked && token != "Escape" {
-            return Vec::new();
-        }
-        if token != "Escape" && !key.modifiers.control && !key.modifiers.alt && !key.modifiers.platform
-            && let Some(surface) = self.panes.get_mut(&self.focus).and_then(|state| state.surface.as_mut())
-        {
-            surface.key(normal_character(key).as_deref().unwrap_or(&key.key));
-            return Vec::new();
-        }
-        if let Some(editor) = self
+        let Some(surface) = self
             .panes
             .get_mut(&self.focus)
-            .and_then(|state| state.editor.as_mut())
-        {
-            if token != "Escape" || editor.vim().mode != Mode::Normal || editor.vim().awaiting_key()
-            {
-                let revision = editor.vim().doc.revision;
-                let yank = editor.register().yank_revision();
-                let result = editor.key(key, area, spacing, directory, false);
-                if self.frame.panes.iter().any(|pane| {
-                    pane.id == self.focus
-                        && matches!(&pane.content, Content::Text { document }
-                            if document.binding.is_some() && !document.read_only)
-                }) && result.as_ref().is_some_and(|result| {
-                    matches!(result.edit.action, nanobug::vim::Action::Save(None))
-                }) && let Err(error) = editor.save(0, None, false)
-                {
-                    self.error = Some(format!("保存失败：{error:#}"));
-                }
-                let rows = result
-                    .as_ref()
-                    .and_then(|result| result.view_top)
-                    .map_or(ScrollInput::Reveal, ScrollInput::Position);
-                let columns = result
-                    .as_ref()
-                    .and_then(|result| result.view_left)
-                    .map_or(ScrollInput::Reveal, ScrollInput::Position);
-                let clipboard = (editor.register().yank_revision() != yank)
-                    .then(|| editor.register().text.clone());
-                let mut effects = self.changed_effects(revision);
-                if let Some(text) = clipboard {
-                    effects.push(Effect::Clipboard(text));
-                }
-                self.synchronize_comparison_folds();
-                self.advance(spacing, rows, columns, now);
-                return effects;
-            }
-        } else if let Content::List {
-            rows,
-            on_select,
-            on_activate,
-            ..
-        } = &pane.content
-        {
-            let state = self.panes.get_mut(&pane.id).unwrap();
-            let rows = state.visible_rows(rows);
-            let selected = state.selected_index(rows).unwrap_or(0);
-            if matches!(token.as_str(), "h" | "Left" | "Right")
-                && let Some(tree) = &state.tree
-            {
-                // Explorer arrows expand the current directory or fold its nearest open ancestor.
-                // Keep domain expansion in the guest, using the same activation callback as Enter.
-                let target = match (token.as_str(), rows.get(selected).and_then(|row| row.expanded)) {
-                    ("Right", Some(false)) | ("h" | "Left", Some(true)) => Some(selected),
-                    ("Right", _) => None,
-                    _ => tree.parent(selected),
-                };
-                let Some(target) = target.filter(|index| rows.get(*index)
-                    .is_some_and(|row| row.expanded.is_some() && !row.disabled)) else { return Vec::new(); };
-                state.selected = rows.get(target).map(|row| row.id.clone());
-                GridList::follow(&mut state.scroll, rows.len(), body.h, target, now);
-                return on_select.iter().filter(|_| target != selected).chain(on_activate.iter())
-                    .map(|action| Effect::Action { pane:pane.id.clone(), action:action.clone(),
-                        argument:self.argument(action, Value::Null) }).collect();
-            }
-            let delta = match token.as_str() {
-                "j" | "Down" => Some(1),
-                "k" | "Up" => Some(-1),
-                "Home" | "g" => Some(-(selected as isize)),
-                "End" | "G" => Some(rows.len() as isize),
-                "Ctrl+d" | "PageDown" => Some(body.h.max(1) as isize),
-                "Ctrl+u" | "PageUp" => Some(-(body.h.max(1) as isize)),
-                _ => None,
-            };
-            if let Some(delta) = delta {
-                let next = if rows.is_empty() {
-                    None
-                } else if let Some(tree) = &state.tree {
-                    tree.offset(selected, delta)
-                        .map(|index| index.min(rows.len() - 1))
-                } else {
-                    (!rows.is_empty())
-                        .then(|| selected.saturating_add_signed(delta).min(rows.len() - 1))
-                };
-                let Some(next) = next else {
-                    return Vec::new();
-                };
-                state.selected = rows.get(next).map(|row| row.id.clone());
-                GridList::follow(&mut state.scroll, rows.len(), body.h, next, now);
-                let pane_id = pane.id.clone();
-                let mut effects = on_select
-                    .as_ref()
-                    .map(|action| {
-                        vec![Effect::Action {
-                            pane: pane.id.clone(),
-                            action: action.clone(),
-                            argument: self.argument(action, Value::Null),
-                        }]
-                    })
-                    .unwrap_or_default();
-                if delta > 0
-                    && let Some(effect) = self.reach_end(&pane_id, now)
-                {
-                    effects.push(effect);
-                }
-                return effects;
-            }
-            if matches!(token.as_str(), "Enter" | "l")
-                && rows.get(selected).is_some_and(|row| !row.disabled)
-            {
-                return on_activate
-                    .as_ref()
-                    .map(|action| {
-                        vec![Effect::Action {
-                            pane: pane.id.clone(),
-                            action: action.clone(),
-                            argument: self.argument(action, Value::Null),
-                        }]
-                    })
-                    .unwrap_or_default();
-            }
-        }
-        if token == "Escape" {
-            let include_text = !matches!(&pane.content, Content::Text { document } if document.read_only);
-            return self
-                .frame
-                .on_escape
-                .as_ref()
-                .map(|action| {
-                    vec![Effect::Action {
-                        pane: "@panel".into(),
-                        action: action.clone(),
-                        argument: self.callback_argument(Value::Null, include_text && !self.frame.metadata_actions.contains(action)),
-                    }]
-                })
-                .unwrap_or_else(|| vec![Effect::Close]);
-        }
-        Vec::new()
+            .and_then(|state| state.surface.as_mut())
+        else {
+            return false;
+        };
+        surface.key(normal_character(key).as_deref().unwrap_or(&key.key));
+        true
     }
 
     /// Send confirmed text through native Vim and expose only actual document changes.
@@ -523,6 +363,11 @@ impl NativePanel {
     }
 
     /// Preserve the draft in the existing Session store before notifying the guest.
+    pub(in crate::grid) fn finish_editor_command(&mut self, previous: u64) -> Vec<Effect> {
+        self.synchronize_comparison_folds();
+        self.changed_effects(previous)
+    }
+
     fn changed_effects(&mut self, previous: u64) -> Vec<Effect> {
         if self
             .editor()
@@ -596,7 +441,6 @@ impl NativePanel {
             }
             return Vec::new();
         }
-        if self.hunk_press(position, metrics) { return Vec::new(); }
         let Some(id) = self.pane_at(x, y) else {
             return Vec::new();
         };
@@ -611,8 +455,11 @@ impl NativePanel {
         let body = self.body_area(&id).unwrap_or_default();
         let pane = self.frame.panes.iter().find(|pane| pane.id == id).unwrap();
         if let Content::Buttons { items } = &pane.content {
-            if !body.contains(x, y) { return effects; }
-            let slots = buttons(items).trailing(0..body.w, 0..body.h, 1, spacing);
+            if !body.contains(x, y) {
+                return effects;
+            }
+            let slots =
+                buttons(items, &self.assigned_keys).trailing(0..body.w, 0..body.h, 1, spacing);
             if let Some(index) = BorrowedButtonRow::hit_at(&slots, x - body.x, y - body.y)
                 .filter(|index| !items[*index].disabled)
             {
@@ -742,31 +589,4 @@ pub(super) fn difference_starts(marks: &[nanobug_plugin_sdk::panel::LineMark]) -
         end = Some(end.unwrap_or(0).max(next));
     }
     starts
-}
-
-/// Shared command notation for plugin bindings and native Vim keys.
-pub(super) fn key_token(key: &Keystroke) -> String {
-    if key.modifiers.alt {
-        return format!("{}Alt+{}{}", if key.modifiers.control { "Ctrl+" } else { "" },
-            if key.modifiers.shift { "Shift+" } else { "" }, key.key);
-    }
-    if key.modifiers.control {
-        return format!("Ctrl+{}", key.key);
-    }
-    match key.key.as_str() {
-        "escape" => "Escape".into(),
-        "enter" => "Enter".into(),
-        "space" => "Space".into(),
-        "tab" if key.modifiers.shift => "Shift+Tab".into(),
-        "tab" => "Tab".into(),
-        "up" => "Up".into(),
-        "down" => "Down".into(),
-        "left" => "Left".into(),
-        "right" => "Right".into(),
-        "home" => "Home".into(),
-        "end" => "End".into(),
-        "pageup" => "PageUp".into(),
-        "pagedown" => "PageDown".into(),
-        _ => normal_character(key).unwrap_or_else(|| key.key.clone()),
-    }
 }

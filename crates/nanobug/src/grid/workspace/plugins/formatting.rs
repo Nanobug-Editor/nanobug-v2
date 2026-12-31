@@ -1,16 +1,22 @@
 //! Version-bound format requests and the shared save/manual deadline.
 
+mod commands;
+use super::super::file_commands::PendingSave as Save;
+use super::language::Response;
 use super::{
     Workspace,
     rows::{Row, Target, row},
 };
+use crate::grid::render::MessageLevel;
+pub(super) use commands::register_commands;
 use gpui::{Context, Window};
+use nanobug::commands::Failure;
 use nanobug::{
     i18n,
     plugins::{
         edits,
         package::Provider,
-        session::{Action, CallResult, ConfigScope, Formatting, Key, State},
+        session::{Action, CallResult, ConfigScope, Formatting, Key},
     },
 };
 use nanobug_plugin_sdk::{Instance, Permission, PluginEvent};
@@ -38,16 +44,16 @@ pub(super) struct Tasks {
 pub(super) struct Choices {
     version: (u64, u64),
     scope: u64,
-    extension: String,
     selection: Option<Range<usize>>,
-    providers: Vec<(Key, String)>,
+    providers: Vec<(Key, String, u64)>,
+    response: Option<Response>,
 }
 
 impl Choices {
     pub(super) fn rows(&self) -> Vec<Row> {
         self.providers
             .iter()
-            .map(|(key, name)| {
+            .map(|(key, name, _)| {
                 row(
                     name,
                     nanobug::i18n::text("plugin_feedback.formatter_session"),
@@ -61,6 +67,7 @@ impl Choices {
 struct Pending {
     token: u64,
     project: u64,
+    buffer_number: u64,
     revision: u64,
     /// The buffer can move to another path without changing its revision.
     document_path: Option<PathBuf>,
@@ -69,12 +76,30 @@ struct Pending {
     generation: u64,
     selection: Option<Range<usize>>,
     save: Option<Save>,
+    response: Option<Response>,
 }
 
 impl Pending {
+    /// A plain save can finish while a manual formatter is still running.
+    /// It publishes no new text. Keep explicit generation constraints and
+    /// every check on the original document revision, route and path.
+    fn check_manual(&self, ws: &Workspace) -> nanobug::commands::CommandResult<()> {
+        let Some(response) = &self.response else {
+            return Ok(());
+        };
+        let mut request = response.invocation()?.clone();
+        if request.call.interactive()
+            && !request.call.has_explicit_target()
+            && let Some(buffer) = ws.file_buffer(&request.target)
+            && buffer.vim.doc.path == self.document_path
+        {
+            request.target.save_generation = Some(buffer.vim.doc.save_generation());
+        }
+        request.revalidate(ws)
+    }
+
     /// A save can join the same job and only shorten its existing deadline.
-    fn attach_save(&mut self, save: Save, requested: Instant) {
-        self.save = Some(save);
+    fn constrain_save_deadline(&mut self, requested: Instant) {
         self.deadline = self.deadline.min(requested + SAVE_WAIT);
     }
 
@@ -107,13 +132,6 @@ impl Pending {
     }
 }
 
-struct Save {
-    path: Option<PathBuf>,
-    quit: bool,
-    /// A write-and-close in a split applies to that editor even after the focus moves.
-    pane: Option<usize>,
-}
-
 impl Workspace {
     /// Resolve the active file's project overrides before falling back to global values.
     fn formatting_preferences(&self, project: u64, extension: &str) -> Formatting {
@@ -136,7 +154,7 @@ impl Workspace {
         path: Option<&Path>,
         filetype: Option<&str>,
         options: &Formatting,
-    ) -> Vec<(Key, String)> {
+    ) -> Vec<(Key, String, u64)> {
         let mut providers = Vec::new();
         for installed in self.plugins.view.installed.iter() {
             let manifest = &installed.release.manifest;
@@ -164,7 +182,7 @@ impl Workspace {
                         module: module.id.clone(),
                     },
                 };
-                if self.plugins.view.modules.get(&key) == Some(&State::Ready) {
+                if let Some(generation) = self.language_generation(&key, Provider::Format) {
                     providers.push((
                         key,
                         format!(
@@ -173,6 +191,7 @@ impl Workspace {
                             manifest.id,
                             module.id
                         ),
+                        generation,
                     ));
                 }
             }
@@ -201,41 +220,41 @@ impl Workspace {
                 .is_some_and(|(a, b)| nanobug::plugins::profiles::same_provider(a, b))
     }
 
-    pub(in crate::grid::workspace) fn manual_format(
+    pub(in crate::grid::workspace) fn format_before_save(
         &mut self,
-        selection: Option<Range<usize>>,
+        save: Save,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_format(selection, None, None, window, cx);
+        self.start_format(None, Some(save), None, None, window, cx);
     }
 
-    /// Honor the opt-in policy. The existing save path handles every fallback.
-    pub(in crate::grid::workspace) fn save_with_plugins(
-        &mut self,
-        path: Option<PathBuf>,
-        quit: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let project = self.projects.active();
-        let pane = (quit && project.split_count() > 1).then(|| project.active_editor_id());
-        self.start_format(None, Some(Save { path, quit, pane }), None, window, cx);
-    }
-
-    pub(in crate::grid::workspace) fn cancel_format(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn cancel_format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.projects.active_project() else {
             return;
         };
         let opening = project.editor.vim().doc.opening;
-        if let Some(job) = self.plugins.formatting.pending.get(&opening) {
+        if let Some(job) = self.plugins.formatting.pending.get_mut(&opening) {
+            if let Some(mut response) = job.response.take() {
+                response.finish(Err(Failure::cancelled()));
+            }
+            if job.save.is_none() {
+                let owner = (job.project, job.buffer_number);
+                self.take_format(opening, window, cx);
+                self.editor_notice(
+                    owner,
+                    MessageLevel::Info,
+                    i18n::text("plugin_feedback.format_cancelled").into(),
+                    window,
+                    cx,
+                );
+                self.sync(window, cx);
+                return;
+            }
+            let token = job.token;
             self.finish_format(
                 opening,
-                job.token,
+                token,
                 Err(nanobug::i18n::text("plugin_feedback.format_cancelled").into()),
                 window,
                 cx,
@@ -243,20 +262,54 @@ impl Workspace {
         }
     }
 
+    fn take_format(
+        &mut self,
+        opening: u64,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Pending> {
+        let job = self.plugins.formatting.pending.remove(&opening)?;
+        self.editor_progress((job.project, job.buffer_number), "", window, cx);
+        Some(job)
+    }
+
+    fn reject_manual_format(
+        &mut self,
+        response: &mut Response,
+        error: Failure,
+        message: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(request) = response.invocation() {
+            self.editor_failure(request, &error, message.into(), window, cx);
+        }
+        response.finish(Err(error));
+    }
+
     fn start_format(
         &mut self,
         selection: Option<Range<usize>>,
         save: Option<Save>,
         selected: Option<Key>,
+        mut response: Option<Response>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let requested = Instant::now();
-        let Some(project) = self.projects.active_project() else {
+        let (scope, vim) = if let Some(save) = &save {
+            let Some(buffer) = self.file_buffer(&save.target) else {
+                return;
+            };
+            (save.target.project.unwrap(), &buffer.vim)
+        } else if let Some(project) = self.projects.active_project() {
+            (project.plugin_scope, project.editor.vim())
+        } else {
             return;
         };
-        let doc = &project.editor.vim().doc;
-        let (scope, opening, revision) = (project.plugin_scope, doc.opening, doc.revision);
+        let doc = &vim.doc;
+        let (opening, revision) = (doc.opening, doc.revision);
+        let buffer_number = doc.buffer_number();
         let document_path = doc.path.clone();
         let path = save
             .as_ref()
@@ -267,13 +320,13 @@ impl Workspace {
         if options.on_save != Some(true)
             && let Some(save) = save
         {
-            self.finish_save(scope, opening, save, None, window, cx);
+            self.finish_save(save, Ok(None), window, cx);
             return;
         }
-        let filetype = self.projects.active().editor.vim().filetype_override();
+        let filetype = vim.filetype_override();
         let mut providers = self.formatters(scope, path, filetype.as_deref(), &options);
         if let Some(selected) = &selected {
-            providers.retain(|(key, _)| self.same_formatter(selected, key));
+            providers.retain(|(key, _, _)| key == selected);
         } else if let Some(previous) = self
             .plugins
             .formatting
@@ -284,17 +337,17 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|identity| identity.namespace() == previous.namespace)
         {
-            providers.retain(|(key, _)| self.same_formatter(previous, key));
+            providers.retain(|(key, _, _)| self.same_formatter(previous, key));
         }
-        let provider = match providers.as_slice() {
-            [(key, _)] => key.clone(),
+        let (provider, generation) = match providers.as_slice() {
+            [(key, _, generation)] => (key.clone(), *generation),
             [_, _, ..] if save.is_none() => {
                 self.plugins.formatting.choices = Some(Choices {
                     version: (opening, revision),
                     scope,
-                    extension,
                     selection,
                     providers,
+                    response,
                 });
                 self.plugins.open = true;
                 self.plugins.manager.selection = 0;
@@ -309,10 +362,16 @@ impl Workspace {
                     nanobug::i18n::text("plugin_feedback.formatter_default")
                 };
                 if let Some(save) = save {
-                    self.plugins.formatting.pending.remove(&opening);
-                    self.finish_save(scope, opening, save, Some(error), window, cx);
-                } else {
-                    self.set_status(error.into());
+                    self.take_format(opening, window, cx);
+                    self.finish_save(save, Err(error.into()), window, cx);
+                } else if let Some(done) = response.as_mut() {
+                    self.reject_manual_format(
+                        done,
+                        Failure::unavailable("formatter_unavailable"),
+                        error,
+                        window,
+                        cx,
+                    );
                 }
                 return;
             }
@@ -320,10 +379,16 @@ impl Workspace {
         if doc.text.len() > nanobug_plugin_sdk::MAX_DOCUMENT_BYTES {
             let error = nanobug::i18n::text("plugin_feedback.snapshot_limit");
             if let Some(save) = save {
-                self.plugins.formatting.pending.remove(&opening);
-                self.finish_save(scope, opening, save, Some(error), window, cx);
-            } else {
-                self.set_status(error.into());
+                self.take_format(opening, window, cx);
+                self.finish_save(save, Err(error.into()), window, cx);
+            } else if let Some(done) = response.as_mut() {
+                self.reject_manual_format(
+                    done,
+                    Failure::unavailable("document_too_large"),
+                    error,
+                    window,
+                    cx,
+                );
             }
             return;
         }
@@ -333,22 +398,7 @@ impl Workspace {
             MANUAL_WAIT
         };
         let deadline = requested + wait;
-        let generation = self
-            .plugins
-            .view
-            .runtime_status
-            .get(&provider.namespace)
-            .map(|status| status.generation);
-        let Some(generation) = generation else {
-            let error = nanobug::i18n::text("plugin_feedback.formatter_unavailable");
-            if let Some(save) = save {
-                self.plugins.formatting.pending.remove(&opening);
-                self.finish_save(scope, opening, save, Some(error), window, cx);
-            } else {
-                self.set_status(error.into());
-            }
-            return;
-        };
+        let snapshot = std::sync::Arc::new(super::snapshot_from(doc));
         if let Some(prior) = self.plugins.formatting.pending.get_mut(&opening) {
             if prior.project == scope
                 && prior.revision == revision
@@ -360,18 +410,29 @@ impl Workspace {
                     == save.as_ref().and_then(|save| save.path.as_ref())
             {
                 if let Some(save) = save {
-                    prior.attach_save(save, requested);
+                    prior.save = Some(save);
+                    prior.constrain_save_deadline(requested);
                     let (token, deadline) = (prior.token, prior.deadline);
                     self.watch_format_deadline(opening, token, deadline, window, cx);
+                } else if let Some(done) = response.as_mut() {
+                    done.finish(Err(Failure::unavailable("format_in_progress")));
                 }
                 return;
             }
             if save.is_none() && prior.save.is_some() {
-                self.set_status(nanobug::i18n::text("plugin_feedback.formatter_save_wait").into());
+                if let Some(done) = response.as_mut() {
+                    self.reject_manual_format(
+                        done,
+                        Failure::unavailable("format_save_pending"),
+                        i18n::text("plugin_feedback.formatter_save_wait"),
+                        window,
+                        cx,
+                    );
+                }
                 return;
             }
         }
-        self.plugins.formatting.pending.remove(&opening);
+        self.take_format(opening, window, cx);
         self.sync_plugin_projects();
         let (reply, receive) = async_channel::bounded(1);
         let event = PluginEvent::Format {
@@ -380,30 +441,35 @@ impl Workspace {
         };
         let queued = self.plugins.session.as_ref().is_some_and(|session| {
             session
-                .send(Action::Invoke {
+                .send(Action::FormatDocument {
                     key: provider.clone(),
                     event,
-                    reply: Some(reply),
+                    snapshot,
+                    reply,
                     timeout: deadline.saturating_duration_since(Instant::now()),
                 })
                 .is_ok()
         });
         if !queued {
+            let error = i18n::text("plugin_feedback.formatter_unavailable");
             if let Some(save) = save {
-                self.finish_save(
-                    scope,
-                    opening,
-                    save,
-                    Some(nanobug::i18n::text("plugin_feedback.formatter_unavailable")),
+                self.finish_save(save, Err(error.into()), window, cx);
+            } else if let Some(done) = response.as_mut() {
+                self.reject_manual_format(
+                    done,
+                    Failure::failed("formatter_queue_unavailable"),
+                    error,
                     window,
                     cx,
                 );
-            } else {
-                self.set_status(
-                    nanobug::i18n::text("plugin_feedback.formatter_unavailable").into(),
-                );
             }
             return;
+        }
+        if let Some(selected) = selected {
+            self.plugins
+                .formatting
+                .selected
+                .insert((scope, extension), selected);
         }
         self.plugins.formatting.next += 1;
         let token = self.plugins.formatting.next;
@@ -412,6 +478,7 @@ impl Workspace {
             Pending {
                 token,
                 project: scope,
+                buffer_number,
                 revision,
                 document_path,
                 deadline,
@@ -419,9 +486,15 @@ impl Workspace {
                 generation,
                 selection,
                 save,
+                response,
             },
         );
-        self.set_status(nanobug::i18n::text("plugin_feedback.formatting").into());
+        self.editor_progress(
+            (scope, buffer_number),
+            i18n::text("plugin_feedback.formatting"),
+            window,
+            cx,
+        );
         self.watch_format_deadline(opening, token, deadline, window, cx);
         cx.spawn_in(window, async move |workspace, cx| {
             let result = receive.recv().await.unwrap_or_else(|_| {
@@ -442,22 +515,59 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(choices) = self.plugins.formatting.choices.take() else {
+        let Some(mut choices) = self.plugins.formatting.choices.take() else {
             return;
         };
         self.plugins.open = false;
+        if let Some(response) = choices.response.as_mut()
+            && let Err(error) = response.check(self)
+        {
+            self.reject_manual_format(
+                response,
+                error,
+                i18n::text("plugin_feedback.formatter_changed"),
+                window,
+                cx,
+            );
+            return;
+        }
+        if !choices.providers.iter().any(|(offered, _, generation)| {
+            offered == &key && self.language_generation(&key, Provider::Format) == Some(*generation)
+        }) {
+            if let Some(done) = choices.response.as_mut() {
+                self.reject_manual_format(
+                    done,
+                    Failure::unavailable("formatter_unavailable"),
+                    i18n::text("plugin_feedback.formatter_unavailable"),
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
         if self.projects.active_project().is_none_or(|project| {
             let doc = &project.editor.vim().doc;
             project.plugin_scope != choices.scope || (doc.opening, doc.revision) != choices.version
         }) {
-            self.set_status(nanobug::i18n::text("plugin_feedback.formatter_changed").into());
+            if let Some(done) = choices.response.as_mut() {
+                self.reject_manual_format(
+                    done,
+                    Failure::unavailable("stale_formatter"),
+                    i18n::text("plugin_feedback.formatter_changed"),
+                    window,
+                    cx,
+                );
+            }
             return;
         }
-        self.plugins
-            .formatting
-            .selected
-            .insert((choices.scope, choices.extension), key.clone());
-        self.start_format(choices.selection, None, Some(key), window, cx);
+        self.start_format(
+            choices.selection,
+            None,
+            Some(key),
+            choices.response,
+            window,
+            cx,
+        );
     }
 
     fn watch_format_deadline(
@@ -468,9 +578,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let timer = cx
-            .background_executor()
-            .timer(deadline.saturating_duration_since(Instant::now()));
+        let timer = super::deadline::timeout(cx.background_executor(), deadline);
         cx.spawn_in(window, async move |workspace, cx| {
             timer.await;
             let _ = cx.update(|window, cx| {
@@ -505,22 +613,45 @@ impl Workspace {
         {
             return;
         }
-        let job = self
-            .plugins
-            .formatting
-            .pending
-            .remove(&opening)
+        let mut job = self
+            .take_format(opening, window, cx)
             .expect("current format task");
+        let owner = (job.project, job.buffer_number);
+        // Save and manual callers have separate authority. A cancelled or
+        // stale manual request cannot prevent an independently valid save.
+        if let Err(error) = job.check_manual(self)
+            && let Some(done) = job.response.as_mut()
+        {
+            if job.save.is_none() {
+                if error.status == nanobug::commands::Status::Cancelled {
+                    self.editor_notice(
+                        owner,
+                        MessageLevel::Info,
+                        i18n::text("plugin_feedback.format_cancelled").into(),
+                        window,
+                        cx,
+                    );
+                } else if let Ok(request) = done.invocation() {
+                    self.editor_failure(
+                        request,
+                        &error,
+                        i18n::text("plugin_feedback.format_stale").into(),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            done.finish(Err(error));
+            job.response = None;
+            if job.save.is_none() {
+                self.sync(window, cx);
+                return;
+            }
+        }
         let mut changed_path = None;
-        let outcome = (|| -> anyhow::Result<()> {
+        let outcome = (|| -> anyhow::Result<Option<String>> {
             let result = result.map_err(anyhow::Error::msg)?;
-            let generation = self
-                .plugins
-                .view
-                .runtime_status
-                .get(&job.provider.namespace)
-                .filter(|_| self.plugins.view.modules.get(&job.provider) == Some(&State::Ready))
-                .map(|status| status.generation);
+            let generation = self.language_generation(&job.provider, Provider::Format);
             job.check_reply(opening, generation, &result, Instant::now())?;
             if let Some(error) = result.output.format_error {
                 let summary: String = error
@@ -529,6 +660,15 @@ impl Workspace {
                     .take(300)
                     .collect();
                 anyhow::bail!("{summary}");
+            }
+            if let Some(save) = &job.save {
+                let buffer = self
+                    .file_buffer(&save.target)
+                    .ok_or_else(|| anyhow::anyhow!("Document was closed"))?;
+                let updated =
+                    edits::prepare(&buffer.vim.doc, result.version, result.output.edits, None)?;
+                job.check_deadline(Instant::now())?;
+                return Ok(Some(updated));
             }
             let project = self
                 .projects
@@ -559,7 +699,7 @@ impl Workspace {
                     nanobug::vim::Action::None
                 });
             }
-            Ok(())
+            Ok(None)
         })();
         if let Some(path) = changed_path {
             for manager in self
@@ -570,78 +710,52 @@ impl Workspace {
                 manager.invalidate_history(&path);
             }
         }
-        let error = outcome.err().map(|error| format!("{error:#}"));
-        if let Some(save) = job.save {
-            self.finish_save(job.project, opening, save, error.as_deref(), window, cx);
-        } else {
-            if let Some(project) = self
-                .projects
-                .iter_mut()
-                .find(|project| project.plugin_scope == job.project)
+        if let Some(save) = &job.save
+            && let Some(done) = job.response.as_mut()
+            && let Err(error) = save.validate(self)
+        {
+            done.finish(Err(error));
+            job.response = None;
+        }
+        let command_result = outcome.as_ref().map(|_| ()).map_err(|error| {
+            let failure = Failure::failed("format_failed");
+            if let Some(done) = &job.response
+                && let Ok(request) = done.invocation()
             {
-                project.status = error
-                    .unwrap_or_else(|| nanobug::i18n::text("plugin_feedback.formatted").into());
+                if job.save.is_some() {
+                    // A joined provider failure is explained by the write result below.
+                    self.notifications.mark_reported(request, &failure);
+                } else {
+                    self.editor_failure(request, &failure, format!("{error:#}"), window, cx);
+                }
+            }
+            failure
+        });
+        if let Some(save) = job.save {
+            self.finish_save(
+                save,
+                outcome.map_err(|error| format!("{error:#}")),
+                window,
+                cx,
+            );
+        } else {
+            if command_result.is_ok() {
+                self.editor_notice(
+                    owner,
+                    MessageLevel::Info,
+                    i18n::text("plugin_feedback.formatted").into(),
+                    window,
+                    cx,
+                );
             }
             self.sync(window, cx);
         }
-    }
-
-    fn finish_save(
-        &mut self,
-        scope: u64,
-        opening: u64,
-        save: Save,
-        format_error: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = self.projects.indexed().find_map(|(index, project)| {
-            if project.plugin_scope != scope {
-                return None;
+        if let Some(mut done) = job.response {
+            if command_result.is_ok() {
+                done.record_edit(self);
             }
-            project
-                .document_owner(opening)
-                .map(|(pane, buffer)| (index, pane, buffer))
-        });
-        let Some((tab, pane, buffer)) = target else {
-            return;
-        };
-        match self
-            .projects
-            .save_editor_buffer(tab, pane, buffer, save.path)
-        {
-            Ok(()) => {
-                self.prune_resolved_drafts();
-                let project = self.projects.project_mut(tab);
-                project.status = format_error.map_or_else(
-                    || i18n::text("workspace.saved").into(),
-                    |error| {
-                        nanobug::i18n::format(
-                            "plugin_feedback.format_saved",
-                            &[("error", &(error))],
-                        )
-                    },
-                );
-                if let Some(manager) = &mut project.manager {
-                    let _ = manager.refresh();
-                }
-                if save.quit {
-                    use super::super::editor_close::CloseTarget;
-                    if let Some(pane) = save.pane {
-                        if tab == self.projects.selected
-                            && self.projects.active().split_count() > 1
-                            && self.projects.active().splits().ids().contains(&pane)
-                        {
-                            self.request_close(CloseTarget::Split(pane), window, cx);
-                        }
-                    } else {
-                        self.request_close(CloseTarget::Quit, window, cx);
-                    }
-                }
-            }
-            Err(error) => self.projects.project_mut(tab).status = format!("{error:#}"),
+            done.finish(command_result);
         }
-        self.sync(window, cx);
     }
 }
 
@@ -658,6 +772,7 @@ mod tests {
         Pending {
             token: 1,
             project: 2,
+            buffer_number: 8,
             revision: 3,
             document_path: None,
             deadline: requested + MANUAL_WAIT,
@@ -671,25 +786,21 @@ mod tests {
             generation: 4,
             selection: None,
             save: None,
+            response: None,
         }
     }
 
     #[test]
     fn save_join_only_shortens_the_original_format_deadline() {
         let requested = Instant::now();
-        let save = || Save {
-            path: None,
-            quit: false,
-            pane: None,
-        };
         let mut job = manual(requested);
-        job.attach_save(save(), requested + Duration::from_secs(3));
+        job.constrain_save_deadline(requested + Duration::from_secs(3));
         assert_eq!(job.deadline, requested + Duration::from_secs(4));
-        job.attach_save(save(), requested + Duration::from_millis(3_500));
+        job.constrain_save_deadline(requested + Duration::from_millis(3_500));
         assert_eq!(job.deadline, requested + Duration::from_secs(4));
 
         let mut almost_finished = manual(requested);
-        almost_finished.attach_save(save(), requested + Duration::from_millis(9_500));
+        almost_finished.constrain_save_deadline(requested + Duration::from_millis(9_500));
         assert_eq!(almost_finished.deadline, requested + MANUAL_WAIT);
         assert!(
             job.check_deadline(requested + Duration::from_millis(3_999))
@@ -706,6 +817,7 @@ mod tests {
         let now = Instant::now();
         let job = manual(now);
         let mut result = CallResult {
+            panel: None,
             generation: 4,
             version: Some((5, 3)),
             output: Output::default(),

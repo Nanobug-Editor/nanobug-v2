@@ -88,13 +88,8 @@ impl HistoryWindow {
             },
             on_focus: None,
             bindings: {
-                let mut keys = bindings();
+                let mut keys = Vec::new();
                 if !expanded {
-                    keys.push(KeyBinding {
-                        key: "/".into(),
-                        action: "filter".into(),
-                        argument: Value::Null,
-                    });
                     keys.push(KeyBinding {
                         key: "DoubleClick".into(),
                         action: "compare".into(),
@@ -124,7 +119,7 @@ impl HistoryWindow {
                 )
             };
             let source_pane = |id: &str, title: String, content: String| {
-                let mut pane = ComparisonPane::new(
+                ComparisonPane::new(
                     id,
                     title,
                     TextDocument {
@@ -136,9 +131,7 @@ impl HistoryWindow {
                         path: Some(detail.path.to_string_lossy().into()),
                         ..Default::default()
                     },
-                );
-                pane.bindings = bindings();
-                pane
+                )
             };
             let current_title = if !detail.live {
                 if detail.entry.before == nanobug::file_history::Before::Absent {
@@ -223,7 +216,7 @@ impl HistoryWindow {
                 title: String::new(),
                 content: Content::Buttons { items },
                 on_focus: None,
-                bindings: bindings(),
+                bindings: vec![],
             });
             Layout::Frame {
                 title: if self.changes.is_some() {
@@ -287,7 +280,7 @@ impl HistoryWindow {
                     .into(),
                 },
                 on_focus: None,
-                bindings: bindings(),
+                bindings: vec![],
             });
             Layout::Split {
                 axis: Axis::Vertical,
@@ -488,14 +481,6 @@ impl HistoryWindow {
             panes,
             focus: focus.map(str::to_owned),
             focus_revision: if focus.is_some() { self.revision } else { 0 },
-            hints: i18n::text(if self.changes.is_some() {
-                "file_history.changes_hints"
-            } else if expanded {
-                "file_history.compare_hints"
-            } else {
-                "file_history.list_hints"
-            })
-            .into(),
             on_escape: Some("back".into()),
             menu,
             ..Default::default()
@@ -559,7 +544,6 @@ impl HistoryWindow {
             ],
             focus: focus.map(str::to_owned),
             focus_revision: self.revision,
-            hints: i18n::text("file_history.label_hints").into(),
             on_escape: Some("cancel".into()),
             ..Default::default()
         }
@@ -644,24 +628,6 @@ pub(super) fn item(key: &'static str, action: &str) -> MenuItem {
         argument: Value::Null,
         disabled: false,
     }
-}
-
-/// Keep list and comparison commands consistent with the Git panel's native routing.
-fn bindings() -> Vec<KeyBinding> {
-    [
-        ("m", "menu"),
-        ("r", "restore"),
-        ("b", "restore_before"),
-        ("o", "open"),
-        ("t", "toggle_compare"),
-    ]
-    .into_iter()
-    .map(|(key, action)| KeyBinding {
-        key: key.into(),
-        action: action.into(),
-        argument: Value::Null,
-    })
-    .collect()
 }
 
 #[cfg(test)]

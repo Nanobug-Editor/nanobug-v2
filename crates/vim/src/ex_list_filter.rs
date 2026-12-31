@@ -22,6 +22,20 @@ impl PartialEq for ListFilter {
 impl Eq for ListFilter {}
 
 impl ListFilter {
+    /// Compile a resolved Vim pattern without interpreting an Ex command line.
+    pub fn compile(source: &str, inverted: bool) -> Result<Self, String> {
+        Ok(Self {
+            source: source.into(),
+            inverted,
+            regex: pattern::compile(source, None)?,
+        })
+    }
+
+    /// Literal operation parameters after expanding an omitted search pattern.
+    pub fn arguments(&self) -> (&str, bool) {
+        (&self.source, self.inverted)
+    }
+
     /// Format the command and effective pattern shown in the list history.
     pub fn title(&self, location: bool) -> String {
         let command = if location { "Lfilter" } else { "Cfilter" };
@@ -69,14 +83,10 @@ impl Vim {
         if source.is_empty() {
             return Some(Action::None);
         }
-        Some(match pattern::compile(source, None) {
-            Ok(regex) => Action::FilterList {
+        Some(match ListFilter::compile(source, verb != name) {
+            Ok(filter) => Action::FilterList {
                 location: *command == "Lfilter",
-                filter: ListFilter {
-                    source: source.into(),
-                    inverted: verb != name,
-                    regex,
-                },
+                filter,
             },
             Err(error) => {
                 self.pattern_error(&error);

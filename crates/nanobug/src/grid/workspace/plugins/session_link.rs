@@ -156,12 +156,23 @@ impl Workspace {
                                     let previous_view = Arc::clone(&workspace.plugins.view);
                                     let previous_native_panel = workspace.plugins.surface.native().is_some();
                                     let previous_profile = workspace.active_language_profile().cloned();
+                                    let packages = workspace.plugins.ready_packages();
                                     workspace.plugins.update_view(&workspace.input_mappings);
+                                    // A portable profile may have just imported its legacy state.
+                                    if previous_view.operation_root.is_none()
+                                        && let Some(root) = &workspace.plugins.view.operation_root
+                                    {
+                                        workspace.migrate_plugin_shortcuts(&root.join("config/global.json"), window, cx);
+                                    }
+                                    workspace.refresh_plugin_commands(&previous_view, cx);
+                                    workspace.sync_plugin_bindings(window, cx);
+                                    workspace.finish_package_requests(packages, window, cx);
+                                    workspace.process_plugin_commands(&previous_view, window, cx);
                                     if previous_view.project_trust != workspace.plugins.view.project_trust {
                                         workspace.project_trust_changed(cx);
                                     }
                                     workspace.maybe_prompt_project_trust(window, cx);
-                                    workspace.prepare_repository_tools(&previous_view);
+                                    workspace.prepare_repository_tools(&previous_view, window, cx);
                                     workspace.process_plugin_workspace_requests(&previous_view,window,cx);
                                     workspace.publish_plugin_ui(window, cx);
                                     let restored_surface = workspace.reattach_project_surface();
@@ -454,6 +465,9 @@ impl Workspace {
             {
                 self.plugins.surface.clear_attachment();
                 self.plugins.composition.clear();
+            }
+            if self.plugins.active != active {
+                self.replace_plugin_commands(active);
             }
             self.plugins.active = active;
             self.plugins.projects = projects;

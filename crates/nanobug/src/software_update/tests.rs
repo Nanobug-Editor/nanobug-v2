@@ -189,3 +189,29 @@ fn check_public_release_feed() -> Result<()> {
     }
     Ok(())
 }
+
+/// Feed local release metadata through the same selector as the distribution client.
+/// The test binary cannot pass the installation check, so download stops before transport.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn unpackaged_offer() -> Result<Offer> {
+    let current = std::env::current_exe()?;
+    ensure!(
+        !current
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(EDITOR)
+    );
+    let Check::Available(offer) = choose(release("v1.10.0"), Portable)? else {
+        anyhow::bail!("expected a newer release")
+    };
+    Ok(offer)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn staged_offer() -> Result<Prepared> {
+    let root = tempfile::tempdir()?;
+    let editor = root.path().join(EDITOR);
+    fs::write(&editor, b"test-only editor")?;
+    unpackaged_offer()?.stage(&mut &b"zip"[..], &editor, tempfile::tempdir()?)
+}

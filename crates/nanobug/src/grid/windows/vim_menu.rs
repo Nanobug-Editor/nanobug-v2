@@ -15,14 +15,20 @@ use nanobug_ui_model::menu::{
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+pub(in crate::grid) struct UpdateCaption {
+    pub(in crate::grid) label: String,
+    pub(in crate::grid) action: Option<(&'static str, String)>,
+}
+
 /// Caption choices retain the project identity or path captured on opening.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::grid) enum CaptionAction {
     Current(u64),
     All,
-    Update,
+    Update(&'static str, String),
     Quit,
     Open(PathBuf),
+    Command(&'static str),
 }
 
 /// A declared plugin command bound to the project/file context captured when its menu opened.
@@ -30,6 +36,8 @@ pub(in crate::grid) enum CaptionAction {
 pub(in crate::grid) struct PluginCommand {
     pub key: nanobug::plugins::session::Key,
     pub id: String,
+    pub registration: Option<nanobug::plugins::session::RegisteredCommand>,
+    pub target: nanobug::commands::Target,
     pub title: String,
     pub argument: serde_json::Value,
 }
@@ -54,6 +62,41 @@ struct CaptionMenu {
 }
 
 impl VimMenu {
+    pub(in crate::grid) fn shows_navigation_hint(&self) -> bool {
+        self.caption.is_none()
+            && self.trust_scope.is_none()
+            && self.manager.is_none()
+            && self.tabs.is_none()
+    }
+
+    pub(in crate::grid) fn has_vim_entries(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    pub(in crate::grid) fn update_shortcuts(
+        &mut self,
+        command: impl Fn(&str) -> Option<String>,
+        tab: impl Fn(tabs::TabAction) -> Option<String>,
+    ) {
+        if let Some(caption) = &self.caption {
+            self.menu
+                .update_shortcuts(|id| match caption.actions.get(id) {
+                    Some(
+                        CaptionAction::Command(command_id) | CaptionAction::Update(command_id, _),
+                    ) => command(command_id),
+                    Some(CaptionAction::Current(_)) => command("project.close_tab"),
+                    Some(CaptionAction::All) => command("project.close_all"),
+                    Some(CaptionAction::Quit) => command("app.quit"),
+                    _ => None,
+                });
+        } else if self.trust_scope.is_some() {
+            self.menu.update_shortcuts(|_| command("trust.manage"));
+        } else if let Some(tabs) = &self.tabs {
+            self.menu
+                .update_shortcuts(|id| tabs.action(id).and_then(&tab));
+        }
+    }
+
     pub(in crate::grid) fn caption_recent(&self) -> Option<bool> {
         self.caption.as_ref().map(|menu| menu.recent)
     }
@@ -63,7 +106,8 @@ impl VimMenu {
         current: Option<u64>,
         has_projects: bool,
         recent: Option<&[PathBuf]>,
-        update: Option<(String, bool)>,
+        update: Option<UpdateCaption>,
+        commands: &[(&'static str, &'static str)],
     ) -> Result<Self, String> {
         let mut caption = BTreeMap::new();
         let mut items = Vec::new();
@@ -97,9 +141,24 @@ impl VimMenu {
                 let (label, mnemonic) = crate::ui::components::grid_shortcut::GridShortcut::menu_parts(i18n::text(key));
                 add(label, mnemonic, action, None);
             }
-            if let Some((text, enabled)) = update {
-                let (label, mnemonic) = crate::ui::components::grid_shortcut::GridShortcut::menu_parts(&text);
-                add(label, mnemonic, enabled.then_some(CaptionAction::Update), None);
+            for (key, id) in commands {
+                let (label, mnemonic) =
+                    crate::ui::components::grid_shortcut::GridShortcut::menu_parts(i18n::text(key));
+                add(label, mnemonic, Some(CaptionAction::Command(id)), None);
+            }
+            if let Some(UpdateCaption {
+                label: text,
+                action,
+            }) = update
+            {
+                let (label, mnemonic) =
+                    crate::ui::components::grid_shortcut::GridShortcut::menu_parts(&text);
+                add(
+                    label,
+                    mnemonic,
+                    action.map(|(id, version)| CaptionAction::Update(id, version)),
+                    None,
+                );
             }
             let (label, mnemonic) = crate::ui::components::grid_shortcut::GridShortcut::menu_parts(i18n::text("caption.quit"));
             add(label, mnemonic, Some(CaptionAction::Quit), None);
@@ -143,7 +202,7 @@ impl VimMenu {
                 action: "trust".into(),
                 argument: serde_json::Value::Null,
             },
-            shortcut: Some(":trust".into()),
+            shortcut: None,
             disabled_reason: None,
             icon: None,
             tooltip: None,
@@ -164,7 +223,6 @@ impl VimMenu {
             manager: None,
             tabs: None,
             caption: None,
-            // The only row already shows its mnemonic and the equivalent Ex command.
             menu: GridMenu::new(tree, anchor, String::new())?,
             hover_task: None,
             entries: BTreeMap::new(),
@@ -248,7 +306,7 @@ impl VimMenu {
             caption: None,
             trust_scope: None,
             hover_task: None,
-            menu: GridMenu::new(tree, anchor, i18n::text("vim_menu.hint").into())?,
+            menu: GridMenu::new(tree, anchor, String::new())?,
             entries,
             commands,
         })

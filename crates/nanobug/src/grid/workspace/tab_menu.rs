@@ -1,5 +1,9 @@
 //! File-tab context menus are scoped to a project, a pane and a retained buffer identity.
 mod actions;
+mod commands;
+mod operations;
+pub(super) use commands::register_commands;
+pub(super) use operations::{default_bindings, register_operations};
 mod history;
 #[cfg(test)]
 mod tests;
@@ -17,7 +21,10 @@ use crate::grid::windows::{
 };
 use gpui::{Context, Pixels, Point, Window};
 pub(super) use history::ClosedTab;
-use nanobug::i18n;
+use nanobug::{
+    commands::{Call, Source},
+    i18n,
+};
 
 fn caption(buffer: &Buffer) -> String {
     if buffer.terminal().is_some() {
@@ -78,6 +85,7 @@ impl Project {
                 .map(|(id, other)| (id, caption(other.buffer())))
                 .collect(),
             pinned: buffer.pinned(),
+            pin_disabled: false,
             left: available(BufferRange::Left),
             right: available(BufferRange::Right),
             saved: available(BufferRange::Saved),
@@ -88,6 +96,27 @@ impl Project {
 }
 
 impl Workspace {
+    pub(super) fn tab_shortcut(
+        &self,
+        hints: &super::keymap::Hints<'_>,
+        action: TabAction,
+    ) -> Option<String> {
+        if let Some((id, args)) = super::file_operations::tab_path_command(action) {
+            return hints.primary_for(id, &args);
+        }
+        match action {
+            TabAction::Pin(pinned) => {
+                hints.primary_for(commands::PIN.id, &serde_json::json!({"pinned":pinned}))
+            }
+            TabAction::Save if self.command_registry().definition("file.save").is_some() => {
+                hints.primary("file.save")
+            }
+            TabAction::Save if self.keymap.vim_enabled => Some(":w".into()),
+            _ => operations::tab_operation(action)
+                .and_then(|(id, args)| hints.primary_for(id, &args)),
+        }
+    }
+
     pub(super) fn open_active_tab_menu(
         &mut self,
         window: &mut Window,
@@ -125,16 +154,22 @@ impl Workspace {
         else {
             return false;
         };
-        self.show_tab_menu(pane, buffer, window, cx)
+        self.menu_request(
+            serde_json::json!({"kind":"tab","pane":pane,"buffer":buffer}),
+            Source::Pointer,
+            window,
+            cx,
+        )
     }
 
-    fn show_tab_menu(
+    pub(super) fn show_tab_menu(
         &mut self,
         pane: usize,
         buffer: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.finish_text_input(window, cx);
         let Some(project) = self.projects.active_project() else {
             return false;
         };
@@ -143,7 +178,7 @@ impl Workspace {
             pane,
             buffer,
         };
-        let Some(options) = project.tab_options(target, self.visible_editor_region()) else {
+        let Some(mut options) = project.tab_options(target, self.visible_editor_region()) else {
             return false;
         };
         let Some((_, area)) = self.editor_rects().into_iter().find(|(id, _)| *id == pane) else {
@@ -156,18 +191,30 @@ impl Workspace {
             .header(area, &self.spacing, self.layout.visible_cols)
             .tab_anchor(buffer)
             .unwrap_or((area.x + 1, area.y + 1));
-        let menu = match VimMenu::editor_tabs(target, anchor, options) {
+        let request = Call::user(Source::Menu).with_target(target.into());
+        let captured = self.command_registry().capture(
+            commands::PIN.id,
+            &serde_json::json!({"pinned": !options.pinned}),
+            &request,
+            self,
+        );
+        options.pin_disabled = captured.is_err();
+
+        let mut menu = match VimMenu::editor_tabs(target, anchor, options) {
             Ok(menu) => menu,
             Err(error) => {
                 self.warn_file_change(error, window, cx);
                 return true;
             }
         };
-        self.prefix = None;
+        if let (Some(tabs), Ok(captured)) = (&mut menu.tabs, captured) {
+            tabs.command_target = captured.target().clone();
+        }
         self.projects.active_mut().editor.stop_drag();
         self.dismiss_completion(cx);
         self.dismiss_definition_hover(cx);
         self.dismiss_sequence_hint(cx);
+        self.apply_menu_shortcuts(&mut menu);
         self.vim_menu = Some(menu);
         self.sync(window, cx);
         true

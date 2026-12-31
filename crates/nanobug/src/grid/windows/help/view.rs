@@ -54,15 +54,20 @@ impl HelpList {
         let bounds = body.pixels(HelpWindow::content_metrics(metrics));
         let color = rgb(style(cx).foreground(TEXT)).opacity(0.12);
         let offsets = self.separators(body.h).collect::<Vec<_>>();
-        move || gpui::ParentElement::children(div().absolute().top_0().left_0().size_full(), offsets.iter().map(|&offset| {
-            div()
-                .absolute()
-                .left(bounds.origin.x + px(metrics.cw))
-                .top(bounds.origin.y + px((offset * metrics.lh).floor()))
-                .w(px(((body.w as f32 - 2.) * metrics.cw).max(0.)))
-                .h(px(1.))
-                .bg(color)
-        }))
+        move || {
+            gpui::ParentElement::children(
+                div().absolute().top_0().left_0().size_full(),
+                offsets.iter().map(|&offset| {
+                    div()
+                        .absolute()
+                        .left(bounds.origin.x + px(metrics.cw))
+                        .top(bounds.origin.y + px((offset * metrics.lh).floor()))
+                        .w(px(((body.w as f32 - 2.) * metrics.cw).max(0.)))
+                        .h(px(1.))
+                        .bg(color)
+                }),
+            )
+        }
     }
 
     /// Fit the localized titles and separator into `slot` using their measured `spacing`.
@@ -183,31 +188,48 @@ impl HelpWindow {
         let bar = Self::search_bounds(area, metrics);
         let focused = self.is_filtering();
         let color = style(cx).foreground(if focused { ACCENT } else { MUTED });
-        move || div()
-            .absolute()
-            .left(bar.origin.x - px(metrics.cw * 0.75))
-            .top(bar.origin.y - px(metrics.lh * 0.22))
-            .w(bar.size.width + px(metrics.cw * 1.5))
-            .h(bar.size.height + px(metrics.lh * 0.44))
-            .border_1()
-            .rounded(px(5.))
-            .border_color(rgb(color).opacity(if focused { 0.9 } else { 0.55 }))
+        move || {
+            div()
+                .absolute()
+                .left(bar.origin.x - px(metrics.cw * 0.75))
+                .top(bar.origin.y - px(metrics.lh * 0.22))
+                .w(bar.size.width + px(metrics.cw * 1.5))
+                .h(bar.size.height + px(metrics.lh * 0.44))
+                .border_1()
+                .rounded(px(5.))
+                .border_color(rgb(color).opacity(if focused { 0.9 } else { 0.55 }))
+        }
     }
 
     /// Return the Apply and Cancel hit boxes in `area`, using `metrics` and measured `spacing`.
     pub(in crate::grid) fn search_buttons(
+        &self,
         area: Rect,
         metrics: Metrics,
         spacing: &TextSpacing,
     ) -> [Bounds<Pixels>; 2] {
         let bounds = Self::search_bounds(area, metrics);
-        let slots = PromptRow::new(SEARCH_TEXT_COLUMN, Self::search_area(area).w, spacing);
+        let slots = self.prompt_row(Self::search_area(area).w, spacing);
         slots.button_columns().map(|slot| {
             Bounds::new(
                 bounds.origin + point(px(slot.start as f32 * metrics.cw), px(0.)),
                 size(px(slot.len() as f32 * metrics.cw), bounds.size.height),
             )
         })
+    }
+
+    fn prompt_row(&self, width: usize, spacing: &TextSpacing) -> PromptRow {
+        use crate::ui::components::{grid_button_row::GridButtonRow, grid_shortcut::GridShortcut};
+        let [apply, cancel] = self.buttons.clone();
+        PromptRow::with_buttons(
+            SEARCH_TEXT_COLUMN,
+            width,
+            spacing,
+            GridButtonRow::new([
+                (true, GridShortcut::assigned("✓", apply).button()),
+                (false, GridShortcut::assigned("✕", cancel).button()),
+            ]),
+        )
     }
 
     /// Draw the shortcut list and fixed controls.
@@ -250,16 +272,14 @@ impl HelpWindow {
         );
         if area.h >= 4 {
             let hint = if list.is_filtering() {
-                "help.filter_hint"
-            } else if area.w < 72 {
-                "help.short_hint"
+                2
             } else {
-                "help.hint"
+                usize::from(area.w < 72)
             };
             footer.styled_label(
                 0,
                 2..area.w.saturating_sub(2),
-                i18n::text(hint),
+                &self.hints[hint],
                 TEXT,
                 spacing,
                 LabelStyle::Dimmed,
@@ -276,7 +296,7 @@ impl HelpWindow {
     /// Build the search row inside `area` for `list` using measured `spacing`.
     fn search_frame(&self, area: Rect, list: &HelpList, spacing: &TextSpacing) -> Frame {
         let bar = Self::search_area(area);
-        let slots = PromptRow::new(SEARCH_TEXT_COLUMN, bar.w, spacing);
+        let slots = self.prompt_row(bar.w, spacing);
         let mut frame = Frame::new(bar.w, 1);
         let query = self.filter_text(list, slots.input.len(), spacing);
         frame.icon(0, 0, SEARCH_ICON);
@@ -306,7 +326,7 @@ impl HelpWindow {
     ) -> Option<(f32, f32)> {
         let list = self.list.as_ref().filter(|list| list.is_filtering())?;
         let bar = Self::search_area(area);
-        let query = PromptRow::new(SEARCH_TEXT_COLUMN, bar.w, spacing).input;
+        let query = self.prompt_row(bar.w, spacing).input;
         let text = self.filter_text(list, query.len(), spacing);
         let units = spacing.cells(&text).last().map_or(0, |cell| cell.end);
         let column = query.start as f32 + units as f32 / UNITS_PER_COLUMN as f32;

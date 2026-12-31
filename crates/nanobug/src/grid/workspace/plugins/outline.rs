@@ -5,7 +5,10 @@ use super::{
     rows::{Row, Target, row},
 };
 use gpui::{Context, Window};
-use nanobug::i18n;
+use nanobug::{
+    commands::{CommandResult, Failure},
+    i18n,
+};
 use nanobug_plugin_sdk::language::Symbol;
 use std::collections::BTreeMap;
 
@@ -72,14 +75,14 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> CommandResult<()> {
         let Some(project) = self.projects.active_project() else {
-            return;
+            return Err(Failure::unavailable("project_unavailable"));
         };
         let buffer = project.editor.buffer();
         if buffer.symbols().is_empty() {
             self.set_status(i18n::text("editor.no_outline").into());
-            return;
+            return Err(Failure::unavailable("no_outline"));
         }
         self.plugins.outline = Some(Outline {
             scope: project.plugin_scope,
@@ -89,6 +92,7 @@ impl Workspace {
         self.plugins.language = None;
         self.open_document_list();
         self.plugin_refresh(window, cx);
+        Ok(())
     }
 
     /// Reveal the selected byte `offset` through `window` and `cx` while the outline matches.
@@ -130,15 +134,83 @@ impl Workspace {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> CommandResult<()> {
         let Some(project) = self.projects.active_project_mut() else {
-            return;
+            return Err(Failure::unavailable("project_unavailable"));
         };
         if project.editor.toggle_fold() {
             self.last_cursor_space = None;
             self.sync(window, cx);
+            Ok(())
         } else {
             self.set_status(i18n::text("editor.no_fold").into());
+            Err(Failure::unavailable("no_fold"))
         }
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires the Windows native renderer"]
+fn native_outline_navigation_uses_the_shared_manager_keymap() -> anyhow::Result<()> {
+    use super::cursor_tests::{press, result_hints, run_workspace};
+    use nanobug::commands::{Call, Source};
+    run_workspace(async |handle, app| {
+        crate::grid::workspace::native_test::prepare_project_layout(handle, app).await?;
+        handle.update(app, |ws, window, cx| -> anyhow::Result<()> {
+            let project = ws.projects.active();
+            let doc = &project.editor.buffer().vim.doc;
+            ws.plugins.outline = Some(Outline {
+                scope: project.plugin_scope,
+                version: (doc.opening, doc.revision),
+                symbols: (0..3)
+                    .map(|offset| Symbol {
+                        name: format!("item{offset}"),
+                        kind: "function".into(),
+                        offset,
+                    })
+                    .collect(),
+            });
+            ws.open_document_list();
+            ws.plugin_refresh(window, cx);
+            super::cursor_tests::check_list_wheel(ws, "results", window, cx)?;
+            ws.execute_command(
+                "keymap.edit",
+                serde_json::json!({"scope":"session","bindings":[
+                    {"keys":"j","unbind":true,"modal":"plugins"},
+                    {"keys":"Enter","unbind":true,"modal":"plugins","mode":"results"},
+                    {"keys":"F8","command":"plugins.activate","modal":"plugins","mode":"results"},
+                    {"keys":"F9","command":"plugins.move","args":{"to":"next"},"modal":"plugins"}
+                ]}),
+                Call::user(Source::Menu),
+                window,
+                cx,
+            )
+            .into_ready()
+            .unwrap()?;
+            let labels = result_hints(ws, cx)?;
+            anyhow::ensure!(
+                labels.contains("F8")
+                    && labels.contains("F9")
+                    && !labels.contains("Enter")
+                    && !labels.contains("j/k"),
+                "stale outline shortcuts: {labels}"
+            );
+            press(ws, "enter", window, cx)?;
+            anyhow::ensure!(ws.plugins.open, "unbound Enter closed the outline");
+            press(ws, "j", window, cx)?;
+            anyhow::ensure!(
+                ws.plugins.manager.selection == 0,
+                "unbound j must not navigate the document list"
+            );
+            press(ws, "f9", window, cx)?;
+            anyhow::ensure!(
+                ws.plugins.manager.selection == 1,
+                "reassigned key must navigate results"
+            );
+            press(ws, "escape", window, cx)?;
+            anyhow::ensure!(!ws.plugins.open);
+            Ok(())
+        })?
+    })
 }

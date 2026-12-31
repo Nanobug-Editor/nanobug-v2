@@ -1,34 +1,36 @@
 //! Parse Ctrl+w sequences and apply them to the current tab's retained panes.
 
-use super::{
-    Workspace,
-    editor_close::CloseTarget,
-    keyboard::PendingPrefix,
-    layout::{Focus, ShellWindow},
-    projects::{Project, SplitDocument},
-};
-use crate::ui::keys::normal_character;
-use gpui::{Context, KeyDownEvent, Keystroke, Modifiers, Window};
-use nanobug::{
-    i18n,
-    vim::{Continuation, SequenceHint},
-};
+mod commands;
+mod dividers;
+mod keys;
+pub(super) use commands::{accepts_count, register_commands, split_id};
+pub(super) use keys::default_bindings;
+
+#[cfg(all(test, windows))]
+use super::projects::SplitDocument;
+use super::{Workspace, layout::Focus, projects::Project};
+#[cfg(all(test, windows))]
+use gpui::KeyDownEvent;
+#[cfg(test)]
+use gpui::Keystroke;
+use gpui::{Context, Window};
+use nanobug::i18n;
 use std::path::Path;
 
-/// Keys entered after Ctrl+w, with counts on either side of the prefix.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Window commands accept counts on either side of a shortcut prefix.
+#[derive(Default)]
 pub(super) struct WindowSequence {
     /// Numeric prefix captured from the pane.
-    before: Option<usize>,
+    pub(super) before: Option<usize>,
     /// Numeric continuation collected before a subcommand.
     after: Option<usize>,
-    /// Whether the next key belongs to the Ctrl+w g subgroup.
-    tab: bool,
+    /// Count inherited on entry to each nested group that edited it.
+    parents: Vec<(usize, Option<usize>)>,
 }
 
 impl WindowSequence {
     /// Multiply counts on both sides of the prefix, or return the one given.
-    fn count(self) -> Option<usize> {
+    pub(super) fn count(&self) -> Option<usize> {
         match (self.before, self.after) {
             (Some(before), Some(after)) => Some(before.saturating_mul(after)),
             (before, after) => before.or(after),
@@ -36,23 +38,35 @@ impl WindowSequence {
     }
 
     /// Update a post-prefix count from `key` when it is a digit or Delete.
-    fn edit_count(&mut self, key: &str) -> bool {
-        if self.tab {
-            return false;
-        }
+    pub(super) fn edit_count(&mut self, key: &str, depth: usize) -> bool {
+        let previous = self.after;
         if let [digit @ b'0'..=b'9'] = key.as_bytes()
             && (*digit != b'0' || self.after.is_some())
         {
             self.after =
                 Some((self.after.unwrap_or(0) * 10 + usize::from(*digit - b'0')).min(9999));
-        } else if key == "delete"
+        } else if key.eq_ignore_ascii_case("delete")
             && let Some(count) = self.after
         {
             self.after = (count >= 10).then_some(count / 10);
         } else {
             return false;
         }
+        // Multiple digits or Delete at the same depth share one undo point.
+        // Leaving the first level ends the entire sequence.
+        if depth > 1 && self.parents.last().is_none_or(|(level, _)| *level < depth) {
+            self.parents.push((depth, previous));
+        }
         true
+    }
+
+    pub(super) fn back_to(&mut self, depth: usize) {
+        while let Some(&(level, previous)) = self.parents.last()
+            && level > depth
+        {
+            self.after = previous;
+            self.parents.pop();
+        }
     }
 }
 
@@ -105,8 +119,6 @@ enum WindowCommand {
     Diagnostic,
     /// Wait for a second subcommand key.
     TabPrefix,
-    /// End the pending sequence without an action.
-    Cancel,
 }
 
 /// Size adjustment relative to the focused pane.
@@ -122,10 +134,8 @@ enum Resize {
 
 /// One displayed row of equivalent commands, a translation, and a shared handler.
 struct Binding {
-    /// Keys normalized by `window_key`.
+    /// Native defaults and literal Ex aliases.
     keys: &'static [&'static str],
-    /// Complete label rendered in the hint.
-    label: &'static str,
     /// Translation key for the command's description.
     caption: &'static str,
     /// Effect used by the dispatcher.
@@ -136,163 +146,136 @@ struct Binding {
 const WINDOW_BINDINGS: &[Binding] = &[
     Binding {
         keys: &["s", "S"],
-        label: "s/S",
         caption: "vim_window.split_stacked",
         action: WindowCommand::Split { stacked: true },
     },
     Binding {
         keys: &["v"],
-        label: "v",
         caption: "vim_window.split_side_by_side",
         action: WindowCommand::Split { stacked: false },
     },
     Binding {
         keys: &["n"],
-        label: "n",
         caption: "vim_window.split_empty",
         action: WindowCommand::SplitEmpty,
     },
     Binding {
         keys: &["f"],
-        label: "f",
         caption: "vim_window.split_file",
         action: WindowCommand::SplitFile { line: false },
     },
     Binding {
         keys: &["F"],
-        label: "F",
         caption: "vim_window.split_file_line",
         action: WindowCommand::SplitFile { line: true },
     },
     Binding {
         keys: &["^"],
-        label: "^",
         caption: "vim_window.split_alternate",
         action: WindowCommand::SplitAlternate,
     },
     Binding {
         keys: &["i", "tab"],
-        label: "i",
         caption: "vim_window.split_include",
         action: WindowCommand::SplitInclude { defines: false },
     },
     Binding {
         keys: &["ctrl-d"],
-        label: "Ctrl+d",
         caption: "vim_window.split_define",
         action: WindowCommand::SplitInclude { defines: true },
     },
     Binding {
         keys: &["P"],
-        label: "P",
         caption: "vim_window.preview_focus",
         action: WindowCommand::PreviewFocus,
     },
     Binding {
         keys: &["z"],
-        label: "z",
         caption: "vim_window.preview_close",
         action: WindowCommand::PreviewClose,
     },
     Binding {
         keys: &["T"],
-        label: "T",
         caption: "vim_window.move_to_tab",
         action: WindowCommand::MoveToTab,
     },
     Binding {
         keys: &["h", "left", "backspace"],
-        label: "h ←",
         caption: "vim_window.left",
         action: WindowCommand::Direction("h"),
     },
     Binding {
         keys: &["j", "down"],
-        label: "j ↓",
         caption: "vim_window.down",
         action: WindowCommand::Direction("j"),
     },
     Binding {
         keys: &["k", "up"],
-        label: "k ↑",
         caption: "vim_window.up",
         action: WindowCommand::Direction("k"),
     },
     Binding {
         keys: &["l", "right"],
-        label: "l →",
         caption: "vim_window.right",
         action: WindowCommand::Direction("l"),
     },
     Binding {
         keys: &["w"],
-        label: "w",
         caption: "vim_window.cycle",
         action: WindowCommand::Cycle { reverse: false },
     },
     Binding {
         keys: &["W"],
-        label: "W",
         caption: "vim_window.cycle_reverse",
         action: WindowCommand::Cycle { reverse: true },
     },
     Binding {
         keys: &["t"],
-        label: "t",
         caption: "vim_window.first",
         action: WindowCommand::Edge(true),
     },
     Binding {
         keys: &["b"],
-        label: "b",
         caption: "vim_window.last",
         action: WindowCommand::Edge(false),
     },
     Binding {
         keys: &["p"],
-        label: "p",
         caption: "vim_window.previous",
         action: WindowCommand::Previous,
     },
     Binding {
         keys: &["c"],
-        label: "c",
         caption: "vim_window.close",
         action: WindowCommand::Close { quit: false },
     },
     Binding {
         keys: &["q"],
-        label: "q",
         caption: "vim_window.quit",
         action: WindowCommand::Close { quit: true },
     },
     Binding {
         keys: &["o"],
-        label: "o",
         caption: "vim_window.only",
         action: WindowCommand::Only,
     },
     Binding {
         keys: &["r"],
-        label: "r",
         caption: "vim_window.rotate",
         action: WindowCommand::Rotate { reverse: false },
     },
     Binding {
         keys: &["R"],
-        label: "R",
         caption: "vim_window.rotate_reverse",
         action: WindowCommand::Rotate { reverse: true },
     },
     Binding {
         keys: &["x"],
-        label: "x",
         caption: "vim_window.exchange",
         action: WindowCommand::Exchange,
     },
     Binding {
         keys: &["H"],
-        label: "H",
         caption: "vim_window.move_left",
         action: WindowCommand::Move {
             stacked: false,
@@ -301,7 +284,6 @@ const WINDOW_BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &["J"],
-        label: "J",
         caption: "vim_window.move_down",
         action: WindowCommand::Move {
             stacked: true,
@@ -310,7 +292,6 @@ const WINDOW_BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &["K"],
-        label: "K",
         caption: "vim_window.move_up",
         action: WindowCommand::Move {
             stacked: true,
@@ -319,7 +300,6 @@ const WINDOW_BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &["L"],
-        label: "L",
         caption: "vim_window.move_right",
         action: WindowCommand::Move {
             stacked: false,
@@ -328,13 +308,11 @@ const WINDOW_BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &["="],
-        label: "=",
         caption: "vim_window.equalize",
         action: WindowCommand::Equalize,
     },
     Binding {
         keys: &["+"],
-        label: "+",
         caption: "vim_window.grow_height",
         action: WindowCommand::Resize {
             stacked: true,
@@ -343,7 +321,6 @@ const WINDOW_BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &["-"],
-        label: "-",
         caption: "vim_window.shrink_height",
         action: WindowCommand::Resize {
             stacked: true,
@@ -352,7 +329,6 @@ const WINDOW_BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &["_"],
-        label: "_",
         caption: "vim_window.set_height",
         action: WindowCommand::Resize {
             stacked: true,
@@ -361,7 +337,6 @@ const WINDOW_BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &[">"],
-        label: ">",
         caption: "vim_window.grow_width",
         action: WindowCommand::Resize {
             stacked: false,
@@ -370,7 +345,6 @@ const WINDOW_BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &["<"],
-        label: "<",
         caption: "vim_window.shrink_width",
         action: WindowCommand::Resize {
             stacked: false,
@@ -379,7 +353,6 @@ const WINDOW_BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &["|"],
-        label: "|",
         caption: "vim_window.set_width",
         action: WindowCommand::Resize {
             stacked: false,
@@ -388,13 +361,11 @@ const WINDOW_BINDINGS: &[Binding] = &[
     },
     Binding {
         keys: &["g"],
-        label: "g",
         caption: "vim_window.tabs",
         action: WindowCommand::TabPrefix,
     },
     Binding {
         keys: &["d"],
-        label: "d",
         caption: "vim_window.diagnostic",
         action: WindowCommand::Diagnostic,
     },
@@ -404,97 +375,36 @@ const WINDOW_BINDINGS: &[Binding] = &[
 const TAB_BINDINGS: &[Binding] = &[
     Binding {
         keys: &["t"],
-        label: "t",
         caption: "vim_window.next_tab",
         action: WindowCommand::Tab(1),
     },
     Binding {
         keys: &["T"],
-        label: "T",
         caption: "vim_window.previous_tab",
         action: WindowCommand::Tab(-1),
     },
     Binding {
         keys: &["tab"],
-        label: "Tab",
         caption: "vim_window.last_tab",
         action: WindowCommand::Tab(0),
     },
     Binding {
         keys: &["f"],
-        label: "f",
         caption: "vim_window.file_tab",
         action: WindowCommand::OpenFile { line: false },
     },
     Binding {
         keys: &["F"],
-        label: "F",
         caption: "vim_window.file_tab_line",
         action: WindowCommand::OpenFile { line: true },
     },
 ];
-
-/// Effective Ctrl+w leaves shared with the shortcut browser.
-pub(super) fn help_bindings()
--> impl Iterator<Item = (&'static str, &'static [&'static str], &'static str)> {
-    use nanobug::shortcuts::vim::window::{PREFIX, TAB_PREFIX};
-    [(PREFIX, WINDOW_BINDINGS), (TAB_PREFIX, TAB_BINDINGS)]
-        .into_iter()
-        .flat_map(|(prefix, bindings)| {
-            bindings
-                .iter()
-                .filter(|b| b.action != WindowCommand::TabPrefix)
-                .map(move |b| (prefix, b.keys, b.caption))
-        })
-}
-
-/// Select the table that follows `sequence`.
-fn bindings(sequence: WindowSequence) -> &'static [Binding] {
-    if sequence.tab {
-        TAB_BINDINGS
-    } else {
-        WINDOW_BINDINGS
-    }
-}
 
 /// Alternate control chords accepted after Ctrl+w, shared by dispatch and help.
 pub(super) const CONTROL_ALIASES: &[&str] = &[
     "b", "f", "g", "h", "i", "j", "k", "l", "n", "o", "p", "q", "r", "s", "t", "v", "w", "x", "z",
     "tab",
 ];
-
-/// Translate native `key` into a literal, directional key, or Vim Ctrl alias.
-fn window_key(key: &Keystroke) -> Option<String> {
-    if let Some(character) = normal_character(key) {
-        return Some(character);
-    }
-    if key.modifiers == Modifiers::default() {
-        return Some(key.key.clone());
-    }
-    if key.modifiers.control
-        && !key.modifiers.alt
-        && !key.modifiers.platform
-        && !key.modifiers.function
-    {
-        if !key.modifiers.shift {
-            return match key.key.as_str() {
-                "c" | "[" => Some("escape".into()),
-                "d" => Some("ctrl-d".into()),
-                raw if CONTROL_ALIASES.contains(&raw) => Some(key.key.clone()),
-                "6" | "^" => Some("^".into()),
-                "_" => Some("_".into()),
-                _ => None,
-            };
-        }
-        if key.key == "-" {
-            return Some("_".into());
-        }
-        if matches!(key.key.as_str(), "6" | "^") {
-            return Some("^".into());
-        }
-    }
-    None
-}
 
 /// Determine the neighboring pane for `direction` in the project's two-pane `split`
 /// (stacked and editor first), assuming both panes are available.
@@ -529,11 +439,30 @@ impl Workspace {
         } else {
             (WINDOW_BINDINGS, keys)
         };
-        if let Some(binding) = table.iter().find(|binding| binding.keys.contains(&key))
-            && window_binding_available(self.projects.active(), binding.action)
-        {
-            self.apply_window_command(binding.action, count, window, cx);
+        let Some(binding) = table.iter().find(|binding| {
+            binding.keys.contains(&key) && binding.action != WindowCommand::TabPrefix
+        }) else {
+            self.set_vim_result(nanobug::commands::Execution::failure(
+                nanobug::commands::Failure::unavailable("invalid_window_command"),
+            ));
+            return;
+        };
+        // The same command checks authority and availability for Ex and physical keys.
+        let (id, mut args) = commands::route(binding.action);
+        if let Some(n) = count.filter(|_| accepts_count(id)) {
+            args["count"] = n.into();
         }
+        self.vim_window_action(id, args, window, cx);
+    }
+
+    pub(super) fn vim_window_action(
+        &mut self,
+        id: &str,
+        args: serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.vim_destination(id, args, window, cx);
     }
 
     /// Whether closing the focused window can leave another workspace window or tab open.
@@ -545,163 +474,6 @@ impl Workspace {
         })
     }
 
-    /// Close the focused window through the guarded Ctrl+w c path.
-    pub(super) fn close_leader_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_close_leader_window() {
-            self.apply_window_command(WindowCommand::Close { quit: false }, None, window, cx);
-        }
-    }
-
-    /// Move the focus in a `direction` from h/j/k/l, reusing native window navigation.
-    pub(super) fn leader_window_focus(
-        &mut self,
-        direction: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.apply_window_command(WindowCommand::Direction(direction), None, window, cx);
-    }
-
-    /// Reset window sizes using the Ctrl+w = implementation.
-    pub(super) fn equalize_leader_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_window_command(WindowCommand::Equalize, None, window, cx);
-    }
-
-    /// Apply LazyVim's two-cell size change through the Ctrl+w resize command.
-    pub(super) fn resize_window_by_key(
-        &mut self,
-        stacked: bool,
-        grow: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let amount = if grow { Resize::Grow } else { Resize::Shrink };
-        self.apply_window_command(
-            WindowCommand::Resize { stacked, amount },
-            Some(2),
-            window,
-            cx,
-        );
-    }
-
-    /// Describe the supported next keys in `sequence` for the active pane.
-    pub(super) fn window_sequence_hint(&self, sequence: WindowSequence) -> Option<SequenceHint> {
-        let project = self.projects.active_project()?;
-        let mut continuations = bindings(sequence)
-            .iter()
-            .filter(|binding| window_binding_available(project, binding.action))
-            .map(|binding| {
-                (
-                    binding.label,
-                    binding.caption,
-                    binding.action == WindowCommand::TabPrefix,
-                )
-            })
-            .collect::<Vec<Continuation>>();
-        if !sequence.tab {
-            let digits = if sequence.after.is_some() {
-                "0–9"
-            } else {
-                "1–9"
-            };
-            continuations.insert(0, (digits, "vim_window.count", false));
-        }
-        let prefix = match (sequence.after, sequence.tab) {
-            (Some(count), true) => format!("{} {count} g", nanobug::shortcuts::vim::window::PREFIX),
-            (Some(count), false) => format!("{} {count}", nanobug::shortcuts::vim::window::PREFIX),
-            (None, true) => nanobug::shortcuts::vim::window::TAB_PREFIX.into(),
-            (None, false) => nanobug::shortcuts::vim::window::PREFIX.into(),
-        };
-        Some(SequenceHint {
-            prefix,
-            group: if sequence.tab {
-                "vim_window.tabs"
-            } else {
-                "vim_window.group"
-            },
-            continuations,
-        })
-    }
-
-    /// Open or advance a Ctrl+w sequence from a native `event`.
-    /// `window` and `cx` apply the resulting action or refresh its hint.
-    pub(super) fn dispatch_window_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let mut sequence = match self.prefix {
-            Some(PendingPrefix::Window(sequence)) => sequence,
-            Some(PendingPrefix::Leader(_)) => return false,
-            _ => {
-                let key = &event.keystroke;
-                if crate::ui::keys::chord(key) != nanobug::shortcuts::vim::window::PREFIX {
-                    return false;
-                }
-                let project = self.projects.active_mut();
-                if event.is_held {
-                    return !project.editor.vim().accepts_text() || project.focus == Focus::Manager;
-                }
-                let before = match project.focus {
-                    Focus::Editor => match if let Some(terminal) = project.editor.terminal_mut() {
-                        terminal.take_window_count()
-                    } else {
-                        project.editor.take_window_count()
-                    } {
-                        Some(count) => count,
-                        None => return false,
-                    },
-                    Focus::Manager => project
-                        .manager
-                        .as_mut()
-                        .and_then(|manager| manager.take_window_count()),
-                };
-                self.show_window_sequence(
-                    WindowSequence {
-                        before,
-                        ..WindowSequence::default()
-                    },
-                    cx,
-                );
-                return true;
-            }
-        };
-        if event.is_held {
-            return true;
-        }
-        let key = window_key(&event.keystroke);
-        if key.as_deref().is_some_and(|key| sequence.edit_count(key)) {
-            self.show_window_sequence(sequence, cx);
-            return true;
-        }
-        let command = key
-            .as_deref()
-            .and_then(|key| {
-                bindings(sequence)
-                    .iter()
-                    .find(|binding| binding.keys.contains(&key))
-            })
-            .filter(|binding| window_binding_available(self.projects.active(), binding.action))
-            .map_or(WindowCommand::Cancel, |binding| binding.action);
-        if command == WindowCommand::TabPrefix {
-            sequence.tab = true;
-            self.show_window_sequence(sequence, cx);
-            return true;
-        }
-        self.prefix = None;
-        self.apply_window_command(command, sequence.count(), window, cx);
-        cx.notify();
-        true
-    }
-
-    /// Retain `sequence` and draw its continuation hint through `cx`.
-    fn show_window_sequence(&mut self, sequence: WindowSequence, cx: &mut Context<Self>) {
-        self.prefix = Some(PendingPrefix::Window(sequence));
-        self.refresh_sequence_hint(cx);
-        cx.notify();
-    }
-
     /// Dispatch a resolved `command` with optional `count` to the active window through `cx`.
     fn apply_window_command(
         &mut self,
@@ -711,41 +483,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match command {
-            WindowCommand::Split { stacked } => {
-                self.open_editor_split_at(stacked, true, SplitDocument::Current, count, window, cx);
-                return;
-            }
-            WindowCommand::SplitEmpty => {
-                self.open_editor_split_at(true, true, SplitDocument::Empty, count, window, cx);
-                return;
-            }
-            WindowCommand::SplitFile { line } => {
-                self.open_window_file_split(line, count, window, cx);
-                return;
-            }
-            WindowCommand::SplitAlternate => {
-                self.open_editor_split_at(
-                    true,
-                    true,
-                    SplitDocument::Alternate(count),
-                    None,
-                    window,
-                    cx,
-                );
-                return;
-            }
             WindowCommand::MoveToTab => {
                 self.move_editor_split_to_page(count, window, cx);
-                return;
-            }
-            WindowCommand::SplitInclude { defines } => {
-                let vim = self.projects.active().editor.vim();
-                if let Some((path, row, column)) = vim.split_include_target(count, defines) {
-                    let source = SplitDocument::Include(path, row, column);
-                    self.open_editor_split_at(true, true, source, None, window, cx);
-                } else {
-                    self.set_status(i18n::text("vim_window.no_include").into());
-                }
                 return;
             }
             WindowCommand::PreviewFocus => {
@@ -753,10 +492,6 @@ impl Workspace {
                     self.focus_editor_pane(id, window, cx);
                     self.sync(window, cx);
                 }
-                return;
-            }
-            WindowCommand::PreviewClose => {
-                self.close_vim_preview(window, cx);
                 return;
             }
             _ => {}
@@ -799,22 +534,6 @@ impl Workspace {
             }
             WindowCommand::Edge(start) => target = Some(numbered(if start { 1 } else { 2 })),
             WindowCommand::Previous => target = project.previous_focus.filter(|_| both),
-            WindowCommand::Close { quit } => {
-                let pane = count.map_or(focus, numbered);
-                self.projects.active_mut().editor.end_window_selection();
-                if both || self.projects.len() > 1 {
-                    self.close_grid_window(ShellWindow::Pane(pane), window, cx);
-                } else if quit {
-                    self.request_close(CloseTarget::Quit, window, cx);
-                } else {
-                    self.set_status(i18n::text("vim_window.last_close").into());
-                }
-            }
-            WindowCommand::Only if both => {
-                let pane = count.map_or(focus, numbered).other();
-                self.projects.active_mut().editor.end_window_selection();
-                self.close_grid_window(ShellWindow::Pane(pane), window, cx);
-            }
             WindowCommand::Rotate { .. } if both && !count.unwrap_or(1).is_multiple_of(2) => {
                 let project = self.projects.active_mut();
                 project.editor.end_window_selection();
@@ -849,7 +568,6 @@ impl Workspace {
                 self.show_line_diagnostics(window, cx);
                 return;
             }
-            WindowCommand::Cancel => return,
             _ => {}
         }
         if let Some(pane) = target.filter(|&pane| pane != focus) {
@@ -862,20 +580,17 @@ impl Workspace {
         self.sync(window, cx);
     }
 
-    /// Open the `count`th existing file referred to at the caret in a horizontal split.
-    /// Honor its one-based destination when `with_line` is set, in `window` through `cx`.
-    fn open_window_file_split(
+    /// Resolve a counted path under the cursor without changing the current layout.
+    fn window_file_at_cursor(
         &mut self,
         with_line: bool,
         count: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    ) -> Option<(std::path::PathBuf, usize)> {
         let project = self.projects.active();
         let vim = project.editor.vim();
         let Some((file, line)) = vim.path_reference_under_cursor(with_line) else {
             self.set_status(i18n::text("vim_window.no_file").into());
-            return;
+            return None;
         };
         let local = vim
             .doc
@@ -910,19 +625,11 @@ impl Workspace {
         }
         let Some(path) = candidates.into_iter().nth(occurrence - 1) else {
             self.set_status(i18n::format("vim_g.missing_file", &[("path", &file)]));
-            return;
+            return None;
         };
         // A file jump without an address starts at line one, even if another pane
         // already owns a modified view with a different cursor.
-        let destination = line.unwrap_or(1);
-        self.open_editor_split_at(
-            true,
-            true,
-            SplitDocument::File(path, Some(destination)),
-            None,
-            window,
-            cx,
-        );
+        Some((path, line.unwrap_or(1)))
     }
 
     /// Give `command` and `count` to the editor splits before the outer panes handle them.
@@ -951,8 +658,6 @@ impl Workspace {
                 self.focus_editor_split(horizontal, vertical, count.unwrap_or(1), window, cx)
             }
             WindowCommand::Previous => self.focus_previous_editor_split(window, cx),
-            WindowCommand::Close { .. } => self.close_editor_split(count, window, cx),
-            WindowCommand::Only => self.only_editor_split(window, cx),
             WindowCommand::Rotate { reverse } if self.projects.active().split_count() > 1 => {
                 let area = self.layout.editor;
                 self.projects
@@ -1146,7 +851,12 @@ mod tests {
     /// Ctrl aliases, arrows, and shifted commands resolve to the same shared binding table.
     #[test]
     fn window_command_aliases_preserve_shift_and_cancel() {
-        let sequence = WindowSequence::default();
+        use nanobug::shortcuts::bindings::{Context as Owner, Keymap};
+        let mut defaults = Vec::new();
+        default_bindings(&mut defaults);
+        let map = Keymap::new(defaults);
+        let mut owner = Owner::default();
+        owner.variables.set_host("window_keys", true).unwrap();
         for (key, action) in [
             ("ctrl-h", WindowCommand::Direction("h")),
             ("backspace", WindowCommand::Direction("h")),
@@ -1173,21 +883,29 @@ mod tests {
                 },
             ),
             ("ctrl-q", WindowCommand::Close { quit: true }),
-            ("ctrl-g", WindowCommand::TabPrefix),
-            ("ctrl-c", WindowCommand::Cancel),
-            ("alt-w", WindowCommand::Cancel),
         ] {
-            let key = window_key(&Keystroke::parse(key).unwrap());
-            let action_for_key = key
-                .as_deref()
-                .and_then(|key| {
-                    bindings(sequence)
-                        .iter()
-                        .find(|binding| binding.keys.contains(&key))
-                })
-                .map_or(WindowCommand::Cancel, |binding| binding.action);
-            assert_eq!(action_for_key, action);
+            let stroke = crate::ui::keys::stroke(&Keystroke::parse(key).unwrap()).unwrap();
+            let keys = format!("Ctrl+w {stroke}").parse().unwrap();
+            let binding = map
+                .resolve(&keys, &owner)
+                .unwrap_or_else(|| panic!("Missing {keys}"));
+            let (id, args) = commands::route(action);
+            assert_eq!(binding.command.as_deref(), Some(id), "{key}");
+            assert_eq!(binding.args, args, "{key}");
         }
+        for key in ["Ctrl+c", "Alt+w"] {
+            assert!(
+                map.resolve(&format!("Ctrl+w {key}").parse().unwrap(), &owner)
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            map.resolve(&"Ctrl+w Ctrl+g t".parse().unwrap(), &owner)
+                .unwrap()
+                .command
+                .as_deref(),
+            Some("tabpage.navigate")
+        );
     }
 
     /// Exercise argument-list counts and the retained preview split from native keys.
@@ -1456,13 +1174,13 @@ mod tests {
             before: Some(2),
             ..WindowSequence::default()
         };
-        assert!(!sequence.edit_count("0"));
-        assert!(sequence.edit_count("1"));
-        assert!(sequence.edit_count("2"));
+        assert!(!sequence.edit_count("0", 1));
+        assert!(sequence.edit_count("1", 1));
+        assert!(sequence.edit_count("2", 1));
         assert_eq!(sequence.count(), Some(24));
-        assert!(sequence.edit_count("delete"));
+        assert!(sequence.edit_count("delete", 1));
         assert_eq!(sequence.count(), Some(2));
-        assert!(sequence.edit_count("delete"));
+        assert!(sequence.edit_count("delete", 1));
         assert_eq!(sequence.after, None);
         assert_eq!(sequence.count(), Some(2));
     }
@@ -1592,7 +1310,7 @@ mod tests {
                         ensure!(workspace.layout.tree == explorer);
                         ensure!(workspace.projects.active().splits() == &split_sizes);
                         workspace.projects.active_mut().toggle_editor_zoom();
-                        workspace.hide_pane(Focus::Manager);
+                        workspace.hide_pane(Focus::Manager, window, cx);
                         workspace.sync(window, cx);
                         let hidden_height = workspace.projects.active().manager_height;
                         send(workspace, window, cx)?;
@@ -1791,38 +1509,41 @@ mod tests {
 
                         let original = workspace.active_editor_area();
                         let right_id = workspace.projects.active().active_editor_id();
-                        workspace.open_leader_editor_split(false, window, cx);
+                        send(workspace, &["space", "|"], window, cx)?;
                         let new_right = workspace.active_editor_area();
                         ensure!(new_right.x > original.x && new_right.y == original.y);
                         let split_rects = workspace.editor_rects();
-                        workspace.toggle_leader_window_zoom(window, cx);
+                        send(workspace, &["space", "w", "m"], window, cx)?;
                         ensure!(workspace.editor_rects().len() == 1);
                         ensure!(workspace.active_editor_area() == original);
                         ensure!(workspace.editor_dividers().is_empty());
-                        workspace.toggle_leader_window_zoom(window, cx);
+                        send(workspace, &["space", "w", "m"], window, cx)?;
                         ensure!(workspace.editor_rects() == split_rects);
-                        workspace.open_leader_editor_split(true, window, cx);
+                        send(workspace, &["space", "-"], window, cx)?;
                         let below = workspace.active_editor_area();
                         ensure!(below.y > new_right.y && below.x == new_right.x);
-                        workspace.close_leader_window(window, cx);
-                        workspace.close_leader_window(window, cx);
+                        send(workspace, &["space", "w", "d"], window, cx)?;
+                        send(workspace, &["space", "w", "d"], window, cx)?;
                         ensure!(workspace.projects.active().active_editor_id() == right_id);
                         ensure!(workspace.active_editor_area() == original);
 
+                        send(workspace, &["ctrl-w"], window, cx)?;
                         let hint = workspace
-                            .window_sequence_hint(WindowSequence::default())
+                            .registered_hint()
                             .ok_or_else(|| anyhow::anyhow!("Missing window command hint"))?;
-                        ensure!(hint.continuations.contains(&(
-                            "s/S",
-                            "vim_window.split_stacked",
-                            false
-                        )));
-                        ensure!(hint.continuations.contains(&(
-                            "v",
-                            "vim_window.split_side_by_side",
-                            false
-                        )));
-                        send(workspace, &["ctrl-w", "v"], window, cx)?;
+                        for (label, key) in [
+                            ("s", "vim_window.split_stacked"),
+                            ("S", "vim_window.split_stacked"),
+                            ("v", "vim_window.split_side_by_side"),
+                        ] {
+                            ensure!(
+                                hint.rows
+                                    .iter()
+                                    .any(|row| row.label == label && row.name == i18n::text(key)),
+                                "missing {label}"
+                            );
+                        }
+                        send(workspace, &["v"], window, cx)?;
                         let left = workspace.active_editor_area();
                         let left_id = workspace.projects.active().active_editor_id();
                         ensure!(left_id != right_id);
@@ -1853,9 +1574,20 @@ mod tests {
                         send(workspace, &["escape", "ctrl-w", "c"], window, cx)?;
                         ensure!(workspace.editor_close.is_none());
                         ensure!(workspace.projects.active().split_count() == 2);
-                        ensure!(workspace.projects.active().editor.vim().doc.text.contains('中'));
+                        ensure!(
+                            workspace
+                                .projects
+                                .active()
+                                .editor
+                                .vim()
+                                .doc
+                                .text
+                                .contains('中')
+                        );
                         send(workspace, &["u", "ctrl-w", "s"], window, cx)?;
-                        ensure!(workspace.projects.active().editor.vim().doc.text == "second.txt:2");
+                        ensure!(
+                            workspace.projects.active().editor.vim().doc.text == "second.txt:2"
+                        );
 
                         // Closing the only view of a different dirty document must prompt.
                         let path = workspace.projects.active().root.join("upper.txt");
@@ -1944,10 +1676,24 @@ mod tests {
                     handle.update(app, |workspace, window, cx| {
                         workspace.sync(window, cx);
                         let lower_id = workspace.projects.active().active_editor_id();
-                        workspace.open_editor_split(false, None, window, cx);
+                        workspace.open_editor_split_at(
+                            false,
+                            true,
+                            SplitDocument::Current,
+                            None,
+                            window,
+                            cx,
+                        );
                         let left_id = workspace.projects.active().active_editor_id();
                         ensure!(workspace.focus_editor_pane(lower_id, window, cx));
-                        workspace.open_editor_split(true, None, window, cx);
+                        workspace.open_editor_split_at(
+                            true,
+                            true,
+                            SplitDocument::Current,
+                            None,
+                            window,
+                            cx,
+                        );
                         let upper_id = workspace.projects.active().active_editor_id();
                         ensure!(workspace.focus_editor_pane(left_id, window, cx));
                         workspace.sync(window, cx);
@@ -2078,6 +1824,38 @@ mod tests {
                             cx,
                         );
                         ensure!(workspace.editor_rects() == released);
+                        let history =
+                            |ws: &mut Workspace,
+                             id: &str,
+                             window: &mut Window,
+                             cx: &mut Context<Workspace>| {
+                                ws.execute_command(
+                                    id,
+                                    serde_json::json!({}),
+                                    nanobug::commands::Call::user(
+                                        nanobug::commands::Source::Palette,
+                                    ),
+                                    window,
+                                    cx,
+                                )
+                                .into_ready()
+                                .unwrap()
+                            };
+                        history(workspace, "workspace.undo_layout", window, cx)?;
+                        ensure!(
+                            area(workspace, upper_id)? == narrow_upper
+                                && area(workspace, left_id)? == wide_left
+                        );
+                        history(workspace, "workspace.undo_layout", window, cx)?;
+                        ensure!(
+                            area(workspace, left_id)? == left
+                                && area(workspace, upper_id)? == upper
+                        );
+                        ensure!(history(workspace, "workspace.undo_layout", window, cx).is_err());
+                        history(workspace, "workspace.redo_layout", window, cx)?;
+                        history(workspace, "workspace.redo_layout", window, cx)?;
+                        ensure!(workspace.editor_rects() == released);
+                        ensure!(workspace.projects.active().editor.composition().text == "中国");
                         Ok(())
                     })
                 })?

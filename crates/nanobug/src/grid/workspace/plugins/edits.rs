@@ -6,18 +6,18 @@ use super::{
     rows::{Row, Target, row},
 };
 use crate::grid::windows::editor::{EditReceipt, EditorWindow, TextChange, TextTarget};
-use crate::grid::workspace::editor_splits::PaneId;
+use crate::grid::workspace::{edit_history::Kind, editor_splits::PaneId};
 use gpui::{Context, Window};
+use nanobug::commands::{CommandResult, Execution, Failure, Invocation};
 use nanobug::document::Document;
 use nanobug::plugins::{
     edits,
-    session::{Action, CallResult, Key, State, View},
+    session::{CallResult, Key, State, View},
 };
-use nanobug_plugin_sdk::{DocumentEdits, PluginEvent, ProjectFileEdits};
+use nanobug_plugin_sdk::{DocumentEdits, ProjectFileEdits};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    time::Duration,
 };
 
 /// The installed version and live worker that offered an edit or file plan.
@@ -55,21 +55,6 @@ struct Change {
     after: String,
 }
 
-/// Project and pane identities with the editor-owned receipt for the complete edit group.
-pub(super) struct Undo {
-    scope: u64,
-    /// Editor that applied the changes and owns the undo history.
-    pane: PaneId,
-    receipt: EditReceipt,
-}
-
-impl Undo {
-    /// If any participant has changed, retain the entire group for review.
-    fn apply(&self, editor: &mut EditorWindow) -> bool {
-        editor.undo_text_changes(&self.receipt)
-    }
-}
-
 impl PlanOwner {
     pub(super) fn current(&self, view: &View) -> bool {
         view.modules.get(&self.key) == Some(&State::Ready)
@@ -91,7 +76,7 @@ impl Plan {
         self,
         editor: &mut EditorWindow,
         mut files: BTreeMap<PathBuf, Document>,
-    ) -> anyhow::Result<(Undo, Vec<PathBuf>)> {
+    ) -> anyhow::Result<(EditReceipt, Vec<PathBuf>)> {
         let changes = self
             .documents
             .into_iter()
@@ -110,15 +95,7 @@ impl Plan {
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
-        let (receipt, paths) = editor.apply_text_changes(changes)?;
-        Ok((
-            Undo {
-                scope: self.owner.key.instance.project,
-                pane: self.pane,
-                receipt,
-            },
-            paths,
-        ))
+        editor.apply_text_changes(changes)
     }
 
     /// Resolve and prepare disk-only edits away from native input and drawing.
@@ -213,178 +190,57 @@ impl Plan {
 }
 
 impl Workspace {
-    /// Run the single active command with `id`, as requested from the editor command line.
-    pub(in crate::grid::workspace) fn plugin_command_by_id(
+    /// A plugin may propose an edit or a file plan. Only the owning UI action may preview it.
+    pub(super) fn present_plugin_response(
         &mut self,
-        id: &str,
+        owner: PlanOwner,
+        pane: PaneId,
+        request: u64,
+        mut result: CallResult,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.projects.active_project() else {
-            return;
-        };
-        let scope = project.plugin_scope;
-        let context = self.plugin_command_context();
-        let mut candidates = self
-            .plugins
-            .view
-            .installed
-            .iter()
-            .filter(|record| record.enabled)
-            .filter_map(|record| {
-                let manifest = &record.release.manifest;
-                let command = manifest.commands.iter().find(|command| {
-                    command.id == id && context.is_some_and(|context| command.applies(context))
-                })?;
-                let key = Key {
-                    namespace: manifest.identity().namespace(),
-                    instance: nanobug_plugin_sdk::Instance {
-                        project: scope,
-                        module: command.module.clone(),
-                    },
-                };
-                (self.plugins.view.modules.get(&key)
-                    == Some(&nanobug::plugins::session::State::Ready))
-                .then_some(key)
-            });
-        match (candidates.next(), candidates.next()) {
-            (Some(key), None) => self.plugin_command(key, id.into(), window, cx),
-            (Some(_), Some(_)) => self.set_status(nanobug::i18n::format("plugin_feedback.command_multiple", &[("id", &id)])),
-            _ => self.set_status(nanobug::i18n::format("plugin_feedback.command_missing", &[("id", &id)])),
+    ) -> nanobug::commands::CommandResult<()> {
+        if !owner.current(&self.plugins.view)
+            || self.plugins.active != Some(owner.key.instance.project)
+        {
+            return Err(Failure::unavailable("stale_plugin_command"));
         }
-    }
-
-    pub(in crate::grid::workspace) fn plugin_command(
-        &mut self,
-        key: Key,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let argument=self.plugin_command_argument(&key);
-        self.plugin_command_with_argument(key,id,argument,window,cx);
-    }
-
-    /// Dispatch an already captured context after the caller validates its original project.
-    pub(in crate::grid::workspace) fn plugin_command_with_argument(
-        &mut self,key:Key,id:String,argument:serde_json::Value,window:&mut Window,cx:&mut Context<Self>,
-    ) {
-        let Some(pane) = self
-            .projects
-            .active_project()
-            .filter(|project| project.plugin_scope == key.instance.project)
-            .map(|project| project.active_editor_id())
-        else {
-            return;
-        };
-        let available = self
-            .plugin_command_context()
-            .zip(super::shortcuts::declaration(
-                &self.plugins.view,
-                &key.namespace,
-                &id,
-            ))
-            .is_some_and(|(context, command)| command.applies(context));
-        if !available {
-            self.plugins.manager.feedback =
-                Some(nanobug::i18n::text("plugin_feedback.command_unavailable").into());
-            self.plugin_refresh(window, cx);
-            return;
+        let published = result.panel.take().map(|panel| {
+            (
+                owner.key.clone(),
+                super::native_panel::Opening::Published(panel),
+            )
+        });
+        if !result.output.message.is_empty() {
+            self.show_notice(
+                crate::grid::render::MessageLevel::Info,
+                result.output.message.chars().take(300).collect(),
+                window,
+                cx,
+            );
         }
-        if self.defer_plugin_command_for_trust(&key, &id, &argument, window, cx) { return; }
-        self.sync_plugin_projects();
-        let Some(digest) = self
-            .plugins
-            .view
-            .installed
-            .iter()
-            .find(|record| record.release.manifest.identity().namespace() == key.namespace)
-            .map(|record| record.release.digest.clone())
-        else {
-            return;
-        };
-        let (reply, receive) = async_channel::bounded(1);
-        self.plugins.pending_native_open = Some((key.clone(), self.plugins.view.surfaces.get(&key).map_or(0, |surface| surface.revision)));
-        if !self.plugins.send(Action::Invoke {
-            key: key.clone(),
-            event: PluginEvent::Command {
-                id,
-                argument,
-            },
-            reply: Some(reply),
-            timeout: Duration::from_secs(10),
-        }) {
-            return;
+        if !result.output.file_operations.is_empty() {
+            if !result.output.edits.is_empty()
+                || !result.output.document_edits.is_empty()
+                || !result.output.project_file_edits.is_empty()
+            {
+                return Err(Failure::failed("mixed_plugin_plans"));
+            }
+            self.preview_file_operations(owner, request, result.output.file_operations, window, cx);
+        } else {
+            let files = std::mem::take(&mut result.output.project_file_edits);
+            if let Some(plan) = self
+                .edit_plan(owner, pane, result, files.len())
+                .map_err(|_| Failure::failed("plugin_edit_rejected"))?
+            {
+                self.preview_plugin_edits(plan, files, request, window, cx);
+            }
         }
-        self.plugins.request_id += 1;
-        let request = self.plugins.request_id;
-        cx.spawn_in(window, async move |workspace, cx| {
-            let result = receive
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err(nanobug::i18n::text("plugin_feedback.command_stopped").into()));
-            let _ = cx.update(|window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    if workspace.plugins.opening_activity.as_ref().is_some_and(|(id, ..)| *id == request) {
-                        workspace.plugins.opening_activity = None;
-                    }
-                    if workspace.plugins.request_id != request {
-                        return;
-                    }
-                    let result = result.and_then(|mut result| {
-                        let owner = PlanOwner {
-                            key,
-                            digest,
-                            generation: result.generation,
-                        };
-                        if !owner.current(&workspace.plugins.view) {
-                            return Err(nanobug::i18n::text("plugin_feedback.command_changed").into());
-                        }
-                        if workspace.plugins.active == Some(owner.key.instance.project)
-                            && !result.output.message.is_empty()
-                        {
-                            workspace.set_status(result.output.message.chars().take(300).collect());
-                        }
-                        if !result.output.file_operations.is_empty() {
-                            if !result.output.edits.is_empty()
-                                || !result.output.document_edits.is_empty()
-                                || !result.output.project_file_edits.is_empty()
-                            {
-                                return Err(
-                                    nanobug::i18n::text("plugin_feedback.separate_plans")
-                                        .into(),
-                                );
-                            }
-                            workspace.preview_file_operations(
-                                owner,
-                                request,
-                                result.output.file_operations,
-                                window,
-                                cx,
-                            );
-                            return Ok(None);
-                        }
-                        let files = std::mem::take(&mut result.output.project_file_edits);
-                        workspace
-                            .edit_plan(owner, pane, result, files.len())
-                            .map(|plan| plan.map(|plan| (plan, files)))
-                            .map_err(|error| error.to_string())
-                    });
-                    match result {
-                        Ok(Some((plan, files))) => {
-                            workspace.preview_plugin_edits(plan, files, request, window, cx)
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            workspace.plugins.manager.feedback = Some(error.clone());
-                            workspace.set_status(error);
-                        }
-                    }
-                    workspace.plugin_refresh(window, cx);
-                })
-            });
-        })
-        .detach();
+        if published.is_some() {
+            self.plugins.pending_native_open = published;
+        }
+        self.plugin_refresh(window, cx);
+        Ok(())
     }
 
     /// Prepare versioned replacements from `result` in `owner`'s originating `pane`.
@@ -512,21 +368,32 @@ impl Workspace {
         }
     }
 
-    pub(super) fn apply_plugin_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_plugin_edits(
+        &mut self,
+        req: &Invocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Execution<()> {
         let Some(plan) = self.plugins.edit_plan.take() else {
-            return;
+            return Execution::failure(Failure::unavailable("no_edit_plan"));
         };
         if plan
             .documents
             .iter()
             .all(|change| matches!(change.source, Source::Open { .. }))
         {
-            self.publish_plugin_edits(plan, BTreeMap::new(), window, cx);
-            return;
+            return Execution::ready(self.publish_plugin_edits(
+                req,
+                plan,
+                BTreeMap::new(),
+                window,
+                cx,
+            ));
         }
         self.plugins.request_id += 1;
         let id = self.plugins.request_id;
         self.plugins.edit_check = Some(id);
+        let (task, done) = req.pending();
         let job = cx.background_executor().spawn(async move {
             let checked = plan.verify_files();
             (plan, checked)
@@ -536,34 +403,53 @@ impl Workspace {
             let _ = cx.update(|window, cx| {
                 workspace.update(cx, |workspace, cx| {
                     if workspace.plugins.edit_check != Some(id) {
+                        done.finish(Err(Failure::cancelled()));
                         return;
                     }
                     workspace.plugins.edit_check = None;
                     match checked {
-                        Ok(files) => workspace.publish_plugin_edits(plan, files, window, cx),
+                        Ok(files) => done.commit(workspace, |ws, req| {
+                            ws.publish_plugin_edits(req, plan, files, window, cx)
+                        }),
                         Err(error) => {
-                            workspace.plugins.manager.feedback =
-                                Some(nanobug::i18n::format("plugin_feedback.edits_not_applied", &[("error", &error)]));
-                            workspace.plugin_refresh(window, cx);
+                            let failure = workspace.plugin_manager_failure(
+                                done.invocation(),
+                                Failure::unavailable("stale_plugin_plan"),
+                                nanobug::i18n::format(
+                                    "plugin_feedback.edits_not_applied",
+                                    &[("error", &error)],
+                                ),
+                                window,
+                                cx,
+                            );
+                            done.finish(Err(failure));
                         }
                     }
+                    workspace.plugin_refresh(window, cx);
                 })
             });
         })
         .detach();
+        task
     }
 
     fn publish_plugin_edits(
         &mut self,
+        req: &Invocation,
         plan: Plan,
         mut files: BTreeMap<PathBuf, Document>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> CommandResult<()> {
         let scope = plan.owner.key.instance.project;
-        let result = (|| -> anyhow::Result<Undo> {
+        let result = (|| -> anyhow::Result<EditReceipt> {
             anyhow::ensure!(
-                plan.owner.current(&self.plugins.view),
+                self.plugins.active == Some(scope)
+                    && self
+                        .plugins
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| plan.owner.current(&s.view())),
                 "Plugin changed after it prepared the preview"
             );
             let overlap = self
@@ -609,17 +495,28 @@ impl Workspace {
             }
             Ok(undo)
         })();
-        match result {
+        let status = match result {
             Ok(undo) => {
-                self.plugins.undo_edits = Some(undo);
+                self.edit_groups
+                    .entry(scope)
+                    .or_default()
+                    .push(Kind::Plugin, undo);
                 self.plugins.open = false;
                 self.set_status(
                     nanobug::i18n::text("plugin_feedback.edits_applied").into(),
                 );
+                Ok(())
             }
-            Err(error) => self.plugins.manager.feedback = Some(error.to_string()),
-        }
+            Err(error) => Err(self.plugin_manager_failure(
+                req,
+                Failure::unavailable("stale_plugin_plan"),
+                error.to_string(),
+                window,
+                cx,
+            )),
+        };
         self.sync(window, cx);
+        status
     }
 
     pub(in crate::grid::workspace) fn undo_plugin_edits(
@@ -627,27 +524,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(undo) = &self.plugins.undo_edits else {
-            self.set_status(nanobug::i18n::text("plugin_feedback.no_undo").into());
-            return;
+        let message = match self.undo_group_from_ex(Kind::Plugin, window, cx) {
+            Ok(()) => "plugin_feedback.undone",
+            Err(error) if error.code == "empty_group_history" => "plugin_feedback.no_undo",
+            Err(_) => "plugin_feedback.undo_kept",
         };
-        let undone = self
-            .projects
-            .iter_mut()
-            .find(|project| project.plugin_scope == undo.scope)
-            .and_then(|project| project.editor_by_id_mut(undo.pane))
-            .is_some_and(|editor| undo.apply(editor));
-        if undone {
-            self.plugins.undo_edits = None;
-        }
-        self.set_status(
-            if undone {
-                nanobug::i18n::text("plugin_feedback.undone")
-            } else {
-                nanobug::i18n::text("plugin_feedback.undo_kept")
-            }
-            .into(),
-        );
+        self.set_status(nanobug::i18n::text(message).into());
         self.sync(window, cx);
     }
 }
@@ -771,7 +653,7 @@ mod tests {
         assert!(save.is_err());
         assert_eq!(editor.buffers()[1].vim.doc.text, "closed formatted");
         assert_eq!(std::fs::read_to_string(&closed_path)?, "closed");
-        assert!(undo.apply(&mut editor));
+        assert!(undo.reverse(std::iter::once(&mut editor), false).is_some());
         assert_eq!(editor.buffers()[0].vim.doc.text, "user open unsaved");
         assert_eq!(editor.buffers()[1].vim.doc.text, "closed");
 
@@ -783,22 +665,21 @@ mod tests {
                     opening: buffer.vim.doc.opening,
                     revision: buffer.vim.doc.revision,
                 },
-                text: buffer.vim.doc.text.clone(),
+                text: format!("{} again", buffer.vim.doc.text),
             })
             .collect();
         let (receipt, _) = editor.apply_text_changes(changes)?;
-        let undo = Undo {
-            scope: 1,
-            pane: 0,
-            receipt,
-        };
         editor.test_buffers_mut()[1]
             .vim
             .doc
             .replace(0..0, "changed ", true);
-        assert!(!undo.apply(&mut editor));
-        assert_eq!(editor.buffers()[0].vim.doc.text, "user open unsaved");
-        assert_eq!(editor.buffers()[1].vim.doc.text, "changed closed");
+        assert!(
+            receipt
+                .reverse(std::iter::once(&mut editor), false)
+                .is_none()
+        );
+        assert_eq!(editor.buffers()[0].vim.doc.text, "user open unsaved again");
+        assert_eq!(editor.buffers()[1].vim.doc.text, "changed closed again");
         Ok(())
     }
 }

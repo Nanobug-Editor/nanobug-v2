@@ -2,6 +2,10 @@
 
 use crate::filesystem::display_path;
 use super::pipe::{Worker, check_scripts};
+mod commands;
+pub(crate) use commands::command_type;
+pub use commands::{command_id, command_namespace};
+pub use nanobug_plugin_sdk::commands::Context as CommandContext;
 mod keymaps;
 mod localization;
 mod pack;
@@ -11,7 +15,10 @@ mod readme;
 pub use readme::{Readme, Readmes};
 mod rule_paths;
 use anyhow::{Context, Result, bail, ensure};
-pub use keymaps::{KeymapBinding, KeymapGroup, Keymaps, parse_leader_keys};
+pub use keymaps::{
+    KeymapBinding, KeymapGroup, KeymapProfile, Keymaps, ProfileBinding, legacy_leader_keys,
+    parse_leader_keys,
+};
 use nanobug_plugin_sdk::{API, Permission};
 use nanobug_plugin_wire::{Reply, Request};
 pub use rule_paths::ApprovedRulePaths;
@@ -30,7 +37,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::TempDir;
 use zip::ZipArchive;
 
 const MANIFEST: &str = "nanobug-plugin.toml";
@@ -177,7 +184,7 @@ pub enum Provider {
 }
 
 /// Static command metadata can be displayed without starting a plugin.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommandDecl {
     pub id: String,
@@ -193,15 +200,8 @@ pub struct CommandDecl {
     /// Empty means all non-text workspace contexts.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub contexts: BTreeSet<CommandContext>,
-}
-
-/// Workspace input contexts where a declared command may run.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CommandContext {
-    EditorNormal,
-    EditorVisual,
-    Explorer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<nanobug_plugin_sdk::commands::Declaration>,
 }
 
 impl CommandDecl {
@@ -595,6 +595,22 @@ impl Manifest {
             }
         }
         let mut commands = BTreeSet::new();
+        ensure!(
+            !self.permissions.contains(&Permission::ExecuteCommands) || self.command_contract(),
+            "execute_commands requires commands-1"
+        );
+        ensure!(
+            !self.permissions.contains(&Permission::ObserveCommands) || self.command_contract(),
+            "observe_commands requires commands-1"
+        );
+        ensure!(
+            !self.permissions.contains(&Permission::BeforeSave) || self.command_contract(),
+            "before_save requires commands-1"
+        );
+        ensure!(
+            !self.command_contract() || self.commands.len() <= 256,
+            "Too many commands"
+        );
         for command in &self.commands {
             ensure!(
                 valid_id(&command.id)
@@ -603,6 +619,10 @@ impl Manifest {
                 "Invalid command or missing command module: {}",
                 command.id
             );
+            self.validate_command(command)?;
+            for alias in command.aliases() {
+                ensure!(commands.insert(alias), "Duplicate command or alias");
+            }
         }
         for (name, module) in &self.public_services {
             ensure!(
@@ -752,6 +772,10 @@ impl HostCompatibility {
                 );
                 contracts.insert("ui_update".into(), nanobug_plugin_sdk::ui::CONTRACT.into());
                 contracts.insert(
+                    "commands".into(),
+                    nanobug_plugin_sdk::commands::CONTRACT.into(),
+                );
+                contracts.insert(
                     "file_changes".into(),
                     nanobug_plugin_sdk::files::CONTRACT.into(),
                 );
@@ -881,6 +905,19 @@ pub struct Installed {
     pub shortcut_order: BTreeMap<String, u64>,
 }
 
+impl Installed {
+    pub fn allows_credential(&self, slot: &str) -> bool {
+        self.enabled
+            && self.grants.contains(&Permission::Credentials)
+            && self
+                .release
+                .manifest
+                .settings
+                .get(slot)
+                .is_some_and(|setting| setting.secret)
+    }
+}
+
 /// Temporary verified bytes and a reviewable manifest. Dropping it aborts installation.
 pub struct Prepared {
     pub release: Release,
@@ -950,6 +987,15 @@ impl InstallStore {
     /// Read a small index. This does not scan packages or start workers.
     pub fn list(&self) -> Result<Vec<Installed>> {
         Ok(self.read_index()?.into_values().collect())
+    }
+
+    /// Recheck the on-disk owner just before committing a reviewed manager action.
+    /// Another process can replace the package between publication and confirmation.
+    pub(in crate::plugins) fn reviewed(&self, namespace: &str, digest: &str) -> Option<Installed> {
+        self.read_index()
+            .ok()?
+            .remove(namespace)
+            .filter(|record| record.release.digest == digest)
     }
 
     /// Copy already approved releases from `previous` into this fresh installation once.
@@ -1039,6 +1085,32 @@ impl InstallStore {
         Ok(read_json(&self.state_root.join("retained.json"), MAX_INDEX)?.unwrap_or_default())
     }
 
+    /// Keep a simultaneous reinstall from changing the owner during destructive cleanup.
+    pub(super) fn with_retained<T>(
+        &self,
+        namespace: &str,
+        digest: &str,
+        clean: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let index = self.open_index_lock()?;
+        index.try_lock().context("Plugin index is busy")?;
+        let retained = (self.state_root() != self.root())
+            .then(|| Self::open_registry_lock(self.state_root()))
+            .transpose()?;
+        if let Some(lock) = &retained {
+            lock.try_lock().context("Retained plugin index is busy")?;
+        }
+        ensure!(
+            !self.read_index()?.contains_key(namespace)
+                && self
+                    .retained()?
+                    .get(namespace)
+                    .is_some_and(|r| r.digest == digest),
+            "Plugin installation changed. Review the current release."
+        );
+        clean()
+    }
+
     /// Change activation without mutating the installed package.
     pub(super) fn set_enabled(&self, key: &str, enabled: bool) -> Result<()> {
         self.change_enabled(key, None, enabled)
@@ -1065,10 +1137,14 @@ impl InstallStore {
     }
 
     /// Remove an installation from the index after its supervisor drains active calls.
-    pub(super) fn uninstall(&self, key: &str) -> Result<()> {
+    pub(super) fn uninstall(&self, key: &str, expected: Option<&str>) -> Result<()> {
         let _lock = self.lock_index()?;
         let mut index = self.read_index()?;
         let removed = index.remove(key).context("Plugin is not installed")?;
+        ensure!(
+            expected.is_none_or(|digest| removed.release.digest == digest),
+            "Plugin installation changed. Review the current release."
+        );
         // Retained metadata shares the state directory with the settings it describes.
         let _retained = self.lock_retained()?;
         let mut retained = self.retained()?;
@@ -1423,13 +1499,10 @@ impl InstallStore {
                 .filter(|record| {
                     record.release.manifest.commands.iter().any(|old| {
                         old.id == command.id
-                            && record.release.command_key(old).is_some_and(|prior| {
-                                if parse_leader_keys(key).is_some() {
-                                    prior == key
-                                } else {
-                                    prior.eq_ignore_ascii_case(key)
-                                }
-                            })
+                            && record
+                                .release
+                                .command_key(old)
+                                .is_some_and(|prior| keymaps::same_shortcut(prior, key))
                             && old.contexts == command.contexts
                     })
                 })
@@ -1785,10 +1858,7 @@ pub(super) fn read_json<T: DeserializeOwned>(path: &Path, limit: u64) -> Result<
 pub(super) fn write_bytes(path: &Path, data: &[u8]) -> Result<()> {
     let parent = path.parent().context("state file has no parent")?;
     fs::create_dir_all(parent)?;
-    let mut file = NamedTempFile::new_in(parent)?;
-    file.write_all(data)?;
-    file.as_file().sync_all()?;
-    file.persist(path)?;
+    crate::app_data::StagedFile::new(path, data)?.replace()?;
     Ok(())
 }
 

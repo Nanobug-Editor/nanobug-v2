@@ -7,7 +7,7 @@ use crate::grid::{
 };
 use gpui::{Context, Window};
 use nanobug::file_history::{HistoryUsage, PolicyPreview};
-use nanobug::i18n;
+use nanobug::{commands::Failure, i18n};
 use std::collections::VecDeque;
 
 /// A button action owns the pending pages until the native or background owner acknowledges them.
@@ -77,6 +77,11 @@ impl Workspace {
                 Action::DismissCleanup => {
                     self.close_after_settings = false;
                     form.show_cleanup(None);
+                    let reply = self.settings_requests.pop();
+                    self.finish_settings_request(Err(Failure::cancelled()));
+                    if let Some(reply) = reply {
+                        reply.finish(Ok(()));
+                    }
                     self.repaint_settings(window, cx);
                 }
                 Action::AcceptCleanup => {
@@ -136,6 +141,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         while let Some((page, changes)) = tx.pending.pop_front() {
+            if tx.failures.is_empty()
+                && self
+                    .settings_requests
+                    .iter()
+                    .any(|done| done.is_cancelled())
+            {
+                tx.pending = tx.undo.drain(..).rev().collect();
+                tx.failures.push(String::new());
+                continue;
+            }
             let result = if page.id == history::PAGE {
                 if let Some(preview) = tx.history.take()
                     && let Some(store) = self.file_history.store.clone()
@@ -256,6 +271,11 @@ impl Workspace {
         }
         self.settings_writing = false;
         let quit = std::mem::take(&mut self.close_after_settings);
+        let result = if tx.failures.is_empty() {
+            Ok(())
+        } else {
+            Err(Failure::failed("settings_write_failed"))
+        };
         if tx.failures.is_empty() && tx.action != Action::Apply {
             self.settings_tree_width = self.settings.take().and_then(|s| s.preferred_tree_width());
             self.pane_resize = None;
@@ -284,6 +304,7 @@ impl Workspace {
                 .set_error(tx.failures.join(" · "));
         }
         self.sync(window, cx);
+        self.finish_settings_request(result);
     }
 
     /// Refresh translated paths, choices and captions without taking a second opening snapshot.

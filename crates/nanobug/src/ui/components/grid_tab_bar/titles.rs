@@ -11,7 +11,7 @@ pub(crate) struct TitleTabs<const N: usize> {
     slots: [Range<usize>; N],
     /// Width of the centered pipe's noninteractive slot between visible captions.
     separator_columns: usize,
-    first_key: Option<usize>,
+    shortcuts: Option<[Option<GridShortcut<'static>>; N]>,
 }
 
 impl<const N: usize> TitleTabs<N> {
@@ -26,22 +26,30 @@ impl<const N: usize> TitleTabs<N> {
         Self::measure(columns, captions, compact, spacing, None)
     }
 
-    /// Reserve a superscript digit per visible title without renumbering hidden titles.
-    pub(crate) fn numbered(
+    /// Measure the same assignment that will be painted. Hidden slots retain their indices.
+    pub(crate) fn assigned(
         columns: Range<usize>,
         captions: [&'static str; N],
         compact: bool,
         spacing: &TextSpacing,
-        first: usize,
+        keys: &[Option<String>; N],
     ) -> Self {
-        Self::measure(columns, captions, compact, spacing, Some(first))
+        let shortcuts = std::array::from_fn(|index| {
+            let caption = captions[index];
+            (!caption.is_empty()).then(|| {
+                let key = keys[index].as_deref();
+                if let Some([digit @ b'0'..=b'9']) = key.map(str::as_bytes) {
+                    GridShortcut::numbered(caption, usize::from(*digit - b'0'))
+                } else {
+                    GridShortcut::assigned(caption, keys[index].clone())
+                }
+            })
+        });
+        Self::measure(columns, captions, compact, spacing, Some(shortcuts))
     }
 
     pub(crate) fn shortcut(&self, index: usize) -> Option<GridShortcut<'static>> {
-        Some(GridShortcut::numbered(
-            self.captions[index],
-            self.first_key? + index,
-        ))
+        self.shortcuts.as_ref()?[index].clone()
     }
 
     fn measure(
@@ -49,19 +57,23 @@ impl<const N: usize> TitleTabs<N> {
         captions: [&'static str; N],
         compact: bool,
         spacing: &TextSpacing,
-        first_key: Option<usize>,
+        shortcuts: Option<[Option<GridShortcut<'static>>; N]>,
     ) -> Self {
         let separator_columns = if compact { 1 } else { 2 };
         let mut start = columns.start;
-        let slots = captions.map(|caption| {
-            let key =
-                usize::from(first_key.is_some() && !caption.is_empty() && start < columns.end);
-            let available = columns.end.saturating_sub(start + key) * UNITS_PER_COLUMN;
-            let width = spacing
-                .fitting_cells(caption, available)
-                .last()
-                .map_or(0, |cell| cell.end.div_ceil(UNITS_PER_COLUMN));
-            let slot = start..start + width + key;
+        let slots = std::array::from_fn(|index| {
+            let available = columns.end.saturating_sub(start);
+            let width = if let Some(shortcut) =
+                shortcuts.as_ref().and_then(|items| items[index].as_ref())
+            {
+                shortcut.columns(spacing).min(available)
+            } else {
+                spacing
+                    .fitting_cells(captions[index], available * UNITS_PER_COLUMN)
+                    .last()
+                    .map_or(0, |cell| cell.end.div_ceil(UNITS_PER_COLUMN))
+            };
+            let slot = start..start + width;
             if !slot.is_empty() {
                 start = (slot.end + separator_columns).min(columns.end);
             }
@@ -71,7 +83,7 @@ impl<const N: usize> TitleTabs<N> {
             captions,
             slots,
             separator_columns,
-            first_key,
+            shortcuts,
         }
     }
 

@@ -32,15 +32,32 @@ enum Mark {
 }
 
 /// A resolved file mark with a path fallback if its original opener is gone.
-pub(super) struct FileMark {
+pub struct FileMark {
     /// Current file backing the target buffer.
-    pub(super) path: Option<PathBuf>,
+    pub path: Option<PathBuf>,
     /// Retained buffer identity, or zero for a restored mark.
-    pub(super) opening: u64,
+    pub opening: u64,
     /// Stable buffer number and byte offset for an open buffer.
     live: Option<(u64, usize)>,
     /// Logical row and UTF-8 byte column.
-    pub(super) location: (usize, usize),
+    pub location: (usize, usize),
+}
+
+impl super::Register {
+    /// Resolve a file mark from this editor's actual register set. A host
+    /// command carries just its name, never a caller-supplied path or opening.
+    pub fn file_mark(&self, name: char) -> Option<FileMark> {
+        if let Some(index) = name.to_digit(10) {
+            let mark = self.numbered_marks.get(index as usize)?;
+            return (!mark.path.as_os_str().is_empty()).then(|| FileMark {
+                path: Some(mark.path.clone()),
+                opening: 0,
+                location: (mark.row, mark.column),
+                live: None,
+            });
+        }
+        self.file_marks.get(name)
+    }
 }
 
 impl Mark {

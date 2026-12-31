@@ -153,6 +153,20 @@ impl Worker {
         cache: Option<&Path>,
         supervisor: Option<Thread>,
     ) -> Result<Self> {
+        Self::start_observed(role, cache, supervisor, None)
+    }
+
+    /// The owning job may be cancelled while a newly spawned worker is handshaking.
+    pub(super) fn start_observed(
+        role: &str,
+        cache: Option<&Path>,
+        supervisor: Option<Thread>,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<Self> {
+        ensure!(
+            !cancelled.is_some_and(|check| check()),
+            "Plugin worker cancelled"
+        );
         let mut command = Command::new(runtime_path()?);
         command.arg(role);
         if let Some(cache) = cache {
@@ -227,7 +241,7 @@ impl Worker {
         };
         ensure!(
             matches!(
-                worker.wait(Duration::from_secs(3))?,
+                worker.wait_observed(Duration::from_secs(3), cancelled)?,
                 Reply::Hello { wire: WIRE }
             ),
             "incompatible bundled worker protocol"
@@ -299,6 +313,33 @@ impl Worker {
     /// Wait up to a deadline in an installation or other background job.
     pub(super) fn wait(&self, timeout: Duration) -> Result<Reply> {
         Ok(self.replies.recv_timeout(timeout)?.take())
+    }
+
+    /// Keep a single deadline. An unpark alone cannot interrupt recv_timeout.
+    pub(super) fn wait_observed(
+        &self,
+        timeout: Duration,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<Reply> {
+        let Some(cancelled) = cancelled else {
+            return self.wait(timeout);
+        };
+        let deadline = Instant::now() + timeout;
+        loop {
+            ensure!(!cancelled(), "Plugin worker cancelled");
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self
+                .replies
+                .recv_timeout(remaining.min(Duration::from_millis(25)))
+            {
+                Ok(reply) => {
+                    ensure!(!cancelled(), "Plugin worker cancelled");
+                    return Ok(reply.take());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
     }
 
     /// Stop the runtime after it acknowledged the release of its last project.

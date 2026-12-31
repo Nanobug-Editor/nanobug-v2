@@ -83,6 +83,23 @@ impl Cursor {
         self.motion.destination()
     }
 
+    /// Advance the real spring and any trail on the cursor's own clock before comparing pixels.
+    #[cfg(all(test, windows))]
+    pub(in crate::grid) fn settle_for_capture(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.timer = None;
+        let now = self.epoch.elapsed().as_secs_f64();
+        for frame in 1..=120 {
+            self.motion.advance(now + f64::from(frame) / 60.);
+        }
+        self.epoch -= Duration::from_secs(2);
+        assert_eq!(
+            self.motion.head(),
+            self.motion.destination(),
+            "unsettled capture cursor"
+        );
+        self.refresh(window, cx);
+    }
+
     #[cfg(all(test, windows))]
     pub(in crate::grid) fn bound_to(&self, panel: &Entity<Panel>) -> bool {
         self.body.as_ref() == Some(panel)
@@ -123,13 +140,28 @@ impl Cursor {
             cell_width,
             block,
         );
+        self.update_visibility(visible, changed, window, cx);
+    }
+
+    /// Hide without moving the spring when the focused surface has no caret target.
+    pub(in crate::grid) fn hide(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.update_visibility(false, false, window, cx);
+    }
+
+    fn update_visibility(
+        &mut self,
+        visible: bool,
+        retargeted: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let visibility_changed = self.visible != visible;
         self.visible = visible;
         if visibility_changed {
             self.motion
                 .set_visible(visible, self.epoch.elapsed().as_secs_f64());
         }
-        if changed || visibility_changed {
+        if retargeted || visibility_changed {
             self.refresh(window, cx);
         } else {
             self.schedule(window, cx);

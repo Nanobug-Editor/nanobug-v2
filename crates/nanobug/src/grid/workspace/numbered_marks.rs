@@ -2,7 +2,10 @@
 
 use super::Workspace;
 use nanobug::app_data::numbered_marks::{self, Mark};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// Read saved marks from `path`, leaving a damaged or absent history out of active input.
 pub(super) fn load(path: Option<&Path>) -> Arc<[Mark]> {
@@ -18,11 +21,14 @@ pub(super) fn load(path: Option<&Path>) -> Arc<[Mark]> {
 
 impl Workspace {
     /// Apply :delmarks to the specified portable numbered positions.
-    pub(super) fn delete_numbered_marks(&mut self, slots: &[usize]) {
+    pub(super) fn delete_numbered_marks(&mut self, slots: &[usize]) -> bool {
         if let Some(path) = &self.numbered_marks_path {
             match numbered_marks::delete(path, slots) {
                 Ok(marks) => self.numbered_marks = marks.into(),
-                Err(error) => self.set_status(format!("{error:#}")),
+                Err(error) => {
+                    self.set_status(format!("{error:#}"));
+                    return false;
+                }
             }
         } else {
             let mut marks = self.numbered_marks.to_vec();
@@ -34,17 +40,20 @@ impl Workspace {
                 .editor
                 .set_numbered_marks(self.numbered_marks.clone());
         }
+        true
     }
 
     /// Implement :wviminfo/:rviminfo for Nanobug's JSON numbered-position history.
-    pub(super) fn transfer_vim_info(&mut self, write: bool, force: bool, path: Option<&str>) {
-        let destination = match path {
-            Some(path) => self.file_operand(path),
-            None => self.numbered_marks_path.clone(),
-        };
+    pub(super) fn transfer_vim_info(
+        &mut self,
+        write: bool,
+        force: bool,
+        path: Option<PathBuf>,
+    ) -> bool {
+        let destination = path.as_deref().or(self.numbered_marks_path.as_deref());
         let Some(destination) = destination else {
             self.set_status(nanobug::i18n::text("ex.viminfo_path").into());
-            return;
+            return false;
         };
         let result = if write {
             let mut marks = self.numbered_marks.to_vec();
@@ -53,13 +62,18 @@ impl Workspace {
                 marks.insert(0, mark);
                 marks.truncate(10);
             }
-            numbered_marks::export(&destination, &marks, force).map(|marks| {
+            numbered_marks::export(destination, &marks, force).map(|marks| {
                 if path.is_none() {
                     self.numbered_marks = marks.into();
                 }
             })
         } else {
-            numbered_marks::load(&destination).map(|mut marks| {
+            let loaded = if path.is_some() {
+                numbered_marks::load_existing(destination)
+            } else {
+                numbered_marks::load(destination)
+            };
+            loaded.map(|mut marks| {
                 if !force {
                     let incoming = std::mem::replace(&mut marks, self.numbered_marks.to_vec());
                     numbered_marks::merge(&mut marks, incoming);
@@ -67,7 +81,7 @@ impl Workspace {
                 self.numbered_marks = marks.into();
             })
         };
-        self.report_ex_result(result);
+        self.report_ex_result(result)
     }
 
     /// Put the active file's caret at mark 0 on disk after a confirmed close or explicit save.

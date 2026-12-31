@@ -1,6 +1,6 @@
 //! Full-file preview, read-only input, and shortcut captions for the picker.
 
-use super::{Operation, PickerSession, Workspace};
+use super::{PickerSession, Workspace};
 use crate::{
     grid::{
         FilePreviewProvider, PluginPreview, PreviewHighlighter, PreviewShortcut,
@@ -10,11 +10,10 @@ use crate::{
             editor::EditorWindow,
             file_picker::{PickerLayout, Preview, SyntaxColors},
         },
-        workspace::viewport::CursorSpace,
+        workspace::{keymap::Hints, viewport::CursorSpace},
     },
     ui::{
         components::grid_key_hints::GridKeyHints,
-        keys::normal_character,
         text::{TextSpacing, UNITS_PER_COLUMN},
         theme::{MUTED, TEXT, ThemeComponent},
     },
@@ -190,91 +189,221 @@ impl FocusedFile {
     }
 }
 
+fn hint_key(key: &str) -> &str {
+    if key == "Escape" { "Esc" } else { key }
+}
+
+fn external_hint(path: &Path) -> &'static str {
+    if cfg!(windows)
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        "picker.hint_run"
+    } else {
+        "picker.hint_external"
+    }
+}
+
 /// Return the area in `width` columns reserved for preview command input.
-fn command_slot(width: usize, spacing: &TextSpacing) -> (Range<usize>, GridKeyHints) {
+fn command_slot(
+    width: usize,
+    spacing: &TextSpacing,
+    keys: &Hints<'_>,
+    plain: bool,
+) -> (Range<usize>, GridKeyHints) {
     let end = width.saturating_sub(1);
-    let hints = GridKeyHints::fit(
-        end.saturating_sub(3),
-        [
-            (i18n::text("picker.hint_apply"), "Enter"),
-            (i18n::text("picker.hint_cancel"), "Esc"),
-        ],
-        spacing,
-    );
+    let mut hints = GridKeyHints::new(end.saturating_sub(4));
+    if plain {
+        for (label, id) in [
+            ("commands.find_next", "search.next"),
+            ("picker.hint_cancel", "search.close"),
+            ("commands.find_previous", "search.previous"),
+        ] {
+            let bindings = keys.keys(id, &serde_json::json!({}));
+            let labels = bindings.iter().map(|key| hint_key(key)).collect::<Vec<_>>();
+            if let Some(first) = labels.first()
+                && !hints.push(i18n::text(label), &labels.join("/"), spacing)
+                && labels.len() > 1
+            {
+                hints.push(i18n::text(label), first, spacing);
+            }
+        }
+    } else {
+        for (label, key) in [
+            ("picker.hint_apply", "Enter"),
+            ("picker.hint_cancel", "Escape"),
+        ] {
+            if keys.legacy(key).is_some() {
+                hints.push(i18n::text(label), hint_key(key), spacing);
+            }
+        }
+    }
     (1..end.saturating_sub(hints.width + 2).max(1), hints)
 }
 
+fn plain_preview_hints(hints: &mut GridKeyHints, keys: &Hints<'_>, spacing: &TextSpacing) {
+    let motion = |id, directions: &[&str]| {
+        directions
+            .iter()
+            .filter_map(|to| keys.primary_for(id, &serde_json::json!({"to":to})))
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let directions = &["left", "down", "up", "right"];
+    for (label, key) in [
+        ("picker.hint_move", motion("edit.move", directions)),
+        (
+            "picker.hint_find",
+            keys.primary("search.open").unwrap_or_default(),
+        ),
+        (
+            "picker.hint_copy_text",
+            keys.primary("edit.copy").unwrap_or_default(),
+        ),
+        ("picker.hint_select", motion("edit.select", directions)),
+        (
+            "commands.select_all",
+            keys.primary("edit.select_all").unwrap_or_default(),
+        ),
+        (
+            "picker.hint_page",
+            motion("edit.move", &["page_down", "page_up"]),
+        ),
+    ] {
+        if !key.is_empty() {
+            hints.push(i18n::text(label), &key, spacing);
+        }
+    }
+}
+
+/// The read-only Vim preview handles grammar keys only after the picker keymap.
+fn vim_preview_hints(hints: &mut GridKeyHints, keys: &Hints<'_>, spacing: &TextSpacing) {
+    use nanobug::shortcuts::{picker::preview, vim::normal};
+    let groups: &[(&str, &[&str], &str)] = &[
+        (
+            "picker.hint_move",
+            &[normal::LEFT, normal::DOWN, normal::UP, normal::RIGHT],
+            "/",
+        ),
+        (
+            "picker.hint_find",
+            &[
+                preview::SEARCH,
+                preview::REVERSE,
+                preview::NEXT,
+                preview::PREVIOUS,
+            ],
+            " ",
+        ),
+        (
+            "picker.hint_select",
+            &[preview::CHAR, preview::LINE, preview::BLOCK],
+            "/",
+        ),
+        ("picker.hint_copy", &[preview::YANK], "/"),
+        (
+            "picker.hint_page",
+            &[normal::HALF_DOWN, normal::HALF_UP],
+            "/",
+        ),
+    ];
+    for &(name, labels, separator) in groups {
+        let key = labels
+            .iter()
+            .filter_map(|label| keys.legacy(label))
+            .collect::<Vec<_>>()
+            .join(separator);
+        if !key.is_empty() && !hints.push(i18n::text(name), &key, spacing) {
+            break;
+        }
+    }
+}
+
 impl PickerSession {
+    pub(super) fn unavailable_preview_path(&self) -> Option<PathBuf> {
+        let file = self.focused.as_ref()?;
+        matches!(file.content, FileContent::Unavailable(_)).then(|| file.path.clone())
+    }
+
     /// Generate a footer of complete shortcuts for the current picker input mode.
-    pub(super) fn footer_frame(&self, width: usize, spacing: &TextSpacing) -> Frame {
+    pub(super) fn footer_frame(
+        &self,
+        width: usize,
+        spacing: &TextSpacing,
+        keys: &Hints<'_>,
+    ) -> (Frame, Range<usize>) {
         let mut frame = Frame::new(width, 1);
         frame.set_theme_component(ThemeComponent::Footer);
         let mut hints = GridKeyHints::new(width.saturating_sub(2));
-        let mut push = |action: &str, key: &str| hints.push(action, key, spacing);
-        let shortcuts: &[(&str, &str)] = if let Some(file) = &self.focused {
+        let mut assigned = |action: &'static str, ids: &[&str]| {
+            let key = ids
+                .iter()
+                .filter_map(|id| keys.primary(id))
+                .map(|key| hint_key(&key).to_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            if !key.is_empty() {
+                hints.push(i18n::text(action), &key, spacing);
+            }
+        };
+        if let Some(file) = &self.focused {
             match &file.content {
                 FileContent::Text { editor, .. }
                     if matches!(editor.vim().mode, Mode::Command | Mode::Search) =>
                 {
-                    let (slot, hints) = command_slot(width, spacing);
+                    let (slot, hints) = command_slot(width, spacing, keys, editor.vim().is_plain());
                     let hints_start = slot.end + 2;
                     let command = spacing
                         .ellipsize(&editor.command_text(), slot.len())
                         .into_owned();
-                    frame.label(0, slot, &command, TEXT, spacing);
+                    frame.label(0, slot.clone(), &command, TEXT, spacing);
                     frame.key_hints(0, hints_start, &hints, (MUTED, MUTED), spacing);
-                    return frame;
+                    return (frame, slot);
+                }
+                FileContent::Text { editor, .. } if editor.vim().mode == Mode::Plain => {
+                    assigned("picker.hint_back", &["picker.back"]);
+                    assigned("picker.hint_help", &["shortcuts.open"]);
+                    plain_preview_hints(&mut hints, keys, spacing);
                 }
                 FileContent::Text { editor, .. } => {
-                    let pending = editor.vim().mode.is_visual() || editor.vim().awaiting_key();
-                    let escape = if pending {
-                        "picker.hint_normal"
+                    if editor.vim().mode.is_visual() || editor.vim().awaiting_key() {
+                        if keys.legacy("Escape").is_some() {
+                            hints.push(i18n::text("picker.hint_normal"), "Esc", spacing);
+                        }
                     } else {
-                        "picker.hint_back"
-                    };
-                    push(i18n::text(escape), "Esc");
-                    if !pending {
-                        push(i18n::text("picker.hint_help"), "Space ?");
+                        assigned("picker.hint_back", &["picker.back"]);
+                        assigned("picker.hint_help", &["shortcuts.open"]);
                     }
-                    &[
-                        ("picker.hint_move", "h/j/k/l"),
-                        ("picker.hint_find", "/ ? n/N"),
-                        ("picker.hint_select", "v/V/Ctrl+v"),
-                        ("picker.hint_copy", "y"),
-                        ("picker.hint_page", "Ctrl+d/u"),
-                    ]
+                    vim_preview_hints(&mut hints, keys, spacing);
                 }
                 FileContent::Plugin(preview) => {
-                    push(i18n::text("picker.hint_back"), "Esc");
+                    assigned("picker.hint_back", &["picker.back"]);
                     let actions: &[PreviewShortcut] = preview.shortcuts();
                     for action in actions {
-                        if !push(&action.action, &action.key) {
+                        if !hints.push(&action.action, &action.key, spacing) {
                             break;
                         }
                     }
-                    frame.key_hints(0, 1, &hints, (TEXT, MUTED), spacing);
-                    return frame;
                 }
-                FileContent::Unavailable(_) => {
-                    &[("picker.hint_back", "Esc"), ("picker.hint_external", "O")]
+                FileContent::Unavailable(_) | FileContent::Loading => {
+                    assigned("picker.hint_back", &["picker.back"]);
+                    if matches!(file.content, FileContent::Unavailable(_)) {
+                        assigned(external_hint(&file.path), &["picker.external"]);
+                    }
                 }
-                FileContent::Loading => &[("picker.hint_back", "Esc")],
             }
         } else if self.state.prompt.is_some() || self.state.delete.is_some() {
-            &[
-                ("picker.hint_apply", "Enter"),
-                ("picker.hint_cancel", "Esc"),
-            ]
-        } else if self.state.goto {
-            &[
-                ("picker.hint_jump", "gg/gh/gd/g Space"),
-                ("picker.hint_exit", "Esc"),
-            ]
-        } else if self.state.busy {
-            if self.operation.is_none() {
-                &[("picker.hint_exit", "Esc")]
+            if matches!(self.input_mode(), Some("filename" | "confirm")) {
+                assigned("picker.hint_apply", &["files.confirm"]);
+                assigned("picker.hint_cancel", &["files.cancel"]);
             } else {
-                &[]
+                assigned("picker.hint_apply", &["picker.confirm"]);
+                assigned("picker.hint_cancel", &["picker.cancel"]);
+            }
+        } else if self.state.busy {
+            if !self.operation {
+                assigned("picker.hint_exit", &["picker.close"]);
             }
         } else {
             let escape = if !self.state.search.is_empty() {
@@ -284,39 +413,42 @@ impl PickerSession {
             } else {
                 "picker.hint_exit"
             };
-            push(i18n::text(escape), "Esc");
-            if !self.state.search.is_empty() {
-                push(i18n::text("picker.hint_jump"), "n/N");
+            assigned(escape, &["picker.close"]);
+            if matches!(self.state.preview, Preview::Unavailable)
+                && let Some(entry) = self.state.entry().filter(|entry| !entry.directory)
+            {
+                assigned(external_hint(&entry.path), &["picker.external"]);
             }
-            let [first, second] = if self.choosing_file() {
+            if !self.state.search.is_empty() {
+                assigned("picker.hint_jump", &["picker.next", "picker.previous"]);
+            }
+            assigned("picker.hint_move", &["picker.down", "picker.up"]);
+            if self.choosing_file() {
+                let directory = self.state.entry().is_some_and(|entry| entry.directory);
                 let activate = if matches!(self.mode, super::PickerMode::ChooseDirectory { .. }) {
-                    if self.state.entry().is_some_and(|entry|entry.directory) { "picker.hint_select_directory" } else { "picker.hint_select_current_directory" }
-                } else if self.state.entry().is_some_and(|entry| entry.directory) {
+                    if directory {
+                        "picker.hint_select_directory"
+                    } else {
+                        "picker.hint_select_current_directory"
+                    }
+                } else if directory {
                     "picker.hint_enter"
                 } else {
                     "picker.hint_select"
                 };
-                [(activate, "Enter"), ("picker.hint_browse", "h/l")]
+                assigned(activate, &["picker.accept"]);
+                assigned("picker.hint_browse", &["picker.parent", "picker.enter"]);
             } else {
-                [("picker.hint_enter", "l"), ("picker.hint_open", "Enter")]
-            };
-            &[
-                ("picker.hint_move", "j/k"),
-                first,
-                second,
-                ("picker.hint_help", "Space ?"),
-                ("picker.hint_find", "/"),
-                ("picker.hint_filter", "f"),
-                ("picker.hint_mark", "s"),
-            ]
-        };
-        for &(name, keys) in shortcuts {
-            if !push(i18n::text(name), keys) {
-                break;
+                assigned("picker.hint_enter", &["picker.enter"]);
+                assigned("picker.hint_open", &["picker.accept"]);
             }
+            assigned("picker.hint_find", &["picker.search"]);
+            assigned("picker.hint_filter", &["picker.filter"]);
+            assigned("picker.hint_mark", &["picker.mark"]);
+            assigned("picker.hint_help", &["shortcuts.open"]);
         }
         frame.key_hints(0, 1, &hints, (TEXT, MUTED), spacing);
-        frame
+        (frame, 0..0)
     }
 }
 
@@ -379,7 +511,24 @@ impl Workspace {
                         LoadedFile::Unavailable(reason) => { warning = reason; FileContent::Unavailable(None) },
                     }; }
                     file.load = None;
-                    if let Some(error) = warning { workspace.show_picker_message(MessageLevel::Warning, error, window, cx); }
+                    let session = workspace.file_picker.as_mut().unwrap();
+                    if session
+                        .pending
+                        .as_ref()
+                        .is_some_and(super::Completion::is_cancelled)
+                    {
+                        session.focused = None;
+                        session.end_request(Err(super::Failure::cancelled()));
+                    } else {
+                        session.end_request(if warning.is_some() {
+                            Err(super::Failure::failed("preview_failed"))
+                        } else {
+                            Ok(super::Value::Null)
+                        });
+                    }
+                    if let Some(error) = warning {
+                        workspace.show_picker_message(MessageLevel::Warning, error, window, cx);
+                    }
                     workspace.sync(window, cx);
                 });
             });
@@ -399,7 +548,12 @@ impl Workspace {
     }
 
     /// Restore directory browsing after an unmodified Escape or Vim close request.
-    fn leave_file_preview(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_file_preview(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.file_picker.as_mut().expect("active picker").focused = None;
         self.held_close_key = Some(key.into());
         self.last_cursor_space = None;
@@ -414,7 +568,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
-        if self.prefix.is_some() || key.key == "escape" && key.modifiers == Modifiers::default() {
+        if key.key == "escape" && key.modifiers == Modifiers::default() {
             return false;
         }
         let Some(FocusedFile {
@@ -443,43 +597,14 @@ impl Workspace {
     ) -> bool {
         let area = self.file_picker_layout().preview_editor_area();
         let session = self.file_picker.as_mut().expect("active picker");
-        if session.operation.is_some() {
+        if session.operation {
             return true;
         }
         let file = session.focused.as_mut().expect("active preview");
         let key = &event.keystroke;
-        let normal = file
-            .editor()
-            .is_none_or(|editor| editor.vim().mode == Mode::Normal && !editor.vim().awaiting_key());
-        if normal && key.key == "escape" && key.modifiers == Modifiers::default() {
-            if !event.is_held {
-                self.leave_file_preview("escape", window, cx);
-            }
-            return true;
-        }
         let FileContent::Text { editor, .. } = &mut file.content else {
-            match &mut file.content {
-                FileContent::Unavailable(_)
-                    if normal_character(key).as_deref() == Some("O") && !event.is_held =>
-                {
-                    let path = file.path.clone();
-                    self.run_picker_operation(Operation::External(path), window, cx);
-                }
-                _ => {}
-            }
             return true;
         };
-        if editor.vim().accepts_text()
-            && (key.modifiers.control || key.modifiers.platform)
-            && !key.modifiers.alt
-            && !key.modifiers.function
-            && key.key == "v"
-        {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.file_picker_commit(&text, false, window, cx);
-            }
-            return true;
-        }
         if !editor.composition().is_empty()
             && !(cfg!(windows)
                 && editor.vim().awaits_literal_argument()
@@ -710,7 +835,11 @@ impl Workspace {
         editor: &EditorWindow,
     ) -> (f32, f32, f32, bool, bool) {
         if matches!(editor.vim().mode, Mode::Command | Mode::Search) {
-            let (slot, _) = command_slot(self.layout.footer_cols, &self.spacing);
+            let slot = &self
+                .file_picker
+                .as_ref()
+                .expect("active preview")
+                .command_slot;
             let units = self
                 .spacing
                 .fitting_cells(&editor.command_caret_text(), slot.len() * UNITS_PER_COLUMN)

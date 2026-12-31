@@ -102,7 +102,12 @@ impl Workspace {
             .min(f32::from(self.layout.viewport_size.width) / 5.))
     }
 
-    fn show_caption_menu(&mut self, recent: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::grid::workspace) fn show_caption_menu(
+        &mut self,
+        recent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(menu) = self.vim_menu.take()
             && menu.caption_recent().is_none_or(|open| open == recent)
         {
@@ -119,17 +124,23 @@ impl Workspace {
             self.recent_projects.refresh();
         }
         let anchor = (0, self.layout.pane_area().y);
+        let commands = [
+            ("caption.palette", super::super::palette::OPEN.id),
+            ("caption.shortcuts", super::super::palette::SETTINGS.id),
+            ("caption.diagnose", super::super::palette::DIAGNOSE.id),
+        ];
         let menu = VimMenu::caption(
             anchor,
             self.projects.active_project().map(|p| p.plugin_scope),
             self.projects.indexed().next().is_some(),
             recent.then_some(self.recent_projects.roots.as_slice()),
             self.software_update.caption(),
+            &commands,
         );
         match menu {
-            Ok(menu) => {
+            Ok(mut menu) => {
+                self.apply_menu_shortcuts(&mut menu);
                 self.cancel_pending_pane_input();
-                self.prefix = None;
                 self.dismiss_completion(cx);
                 self.dismiss_sequence_hint(cx);
                 self.dismiss_definition_hover(cx);
@@ -207,7 +218,12 @@ impl Workspace {
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |ws, _, window, cx| {
-                        ws.show_caption_menu(recent, window, cx);
+                        ws.menu_request(
+                            serde_json::json!({"kind":if recent {"recent"} else {"caption"}}),
+                            nanobug::commands::Source::Pointer,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }));
             }
@@ -225,21 +241,19 @@ impl Workspace {
                 button
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |ws, _, window, cx| {
-                        match kind {
-                            Button::Minimize => window.minimize_window(),
-                            Button::Close => {
-                                ws.vim_menu = None;
-                                ws.request_close(
-                                    crate::grid::workspace::CloseTarget::Quit,
-                                    window,
-                                    cx,
-                                );
-                                if !ws.main_window_removing {
-                                    ws.sync(window, cx);
-                                }
-                            }
-                            _ => window.zoom_window(),
-                        }
+                        let id = match kind {
+                            Button::Minimize => "window.minimize",
+                            Button::Close => "app.quit",
+                            _ => "window.zoom",
+                        };
+                        ws.vim_menu = None;
+                        ws.run_user_command(
+                            id,
+                            serde_json::json!({}),
+                            nanobug::commands::Call::user(nanobug::commands::Source::Pointer),
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }))
             }

@@ -146,6 +146,8 @@ impl History {
             bytes,
             rewound: false,
             join: false,
+            group: None,
+            previous: None,
         })
     }
 }

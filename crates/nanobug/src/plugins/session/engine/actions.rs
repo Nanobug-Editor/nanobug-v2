@@ -5,6 +5,10 @@ use super::*;
 impl Engine {
     pub(super) fn action(&mut self, action: Action) {
         match action {
+            Action::CommandCompleted(notice) => self.command_completed(*notice),
+            Action::BeforeSave(request) => self.before_save(*request),
+            Action::InvokeCommand(command) => self.invoke_command(command),
+            Action::CommandResult(id, result) => self.command_result(id, result),
             Action::OpenFileHandled { key, generation, token } => {
                 self.view.open_files.retain(|request| request.key != key || request.generation != generation || request.token != token);
                 self.changed = true;
@@ -57,28 +61,15 @@ impl Engine {
                     let _ = on_busy.try_send(Err("Syntax worker is busy".into()));
                 }
             }
+            Action::ManagePackage(request) => {
+                self.with_package_feedback(|engine| engine.manage_package(*request));
+            }
             Action::InspectZip(path) => self.inspect(path, None, false),
             Action::InstallZips { paths, reply } => self.install_zips(paths, reply),
             Action::InspectChosenZip(path) => self.inspect_chosen_zip(path),
             Action::InspectDevelopment(path) => self.inspect(path, None, true),
-            Action::SetDeveloperSettings(namespace, settings)
-                if self.view.development
-                    && self
-                        .releases
-                        .get(&namespace)
-                        .is_some_and(|release| release.development) =>
-            {
-                let mut next = self.view.developer_settings.clone();
-                next.insert(namespace.clone(), settings);
-                match write_json(&self.store.state_root().join("developer.json"), &next) {
-                    Ok(()) => {
-                        self.view.developer_settings = next;
-                        self.development.developer_stamps.remove(&namespace);
-                        self.cancel_development(&namespace);
-                        self.message(crate::i18n::text("plugin_feedback.development_saved"));
-                    }
-                    Err(error) => self.message(format!("{error:#}")),
-                }
+            Action::SetDeveloperSettings(namespace, settings) => {
+                let _ = self.save_developer_settings(namespace, settings);
             }
             Action::BuildDevelopment(namespace)
                 if self.view.development
@@ -125,6 +116,7 @@ impl Engine {
                                     live.opened
                                         && live.failure.is_none()
                                         && live.settings_error.is_none()
+                                        && self.settings_adopted(&owner, live)
                                 })
                         });
                 if !valid {
@@ -142,7 +134,7 @@ impl Engine {
             Action::Approve(token) if !self.installation.direct_active() => {
                 if self.installation.approve(token) {
                     self.view.review = None;
-                    self.view.installing = true;
+                    self.begin_installation();
                     self.message(crate::i18n::text("plugin_feedback.waiting_operations"));
                 }
             }
@@ -162,7 +154,7 @@ impl Engine {
                     && self.installation.inspecting.is_none() =>
             {
                 self.installation.pending_change = Some(Change::Remove(namespace));
-                self.view.installing = true;
+                self.begin_installation();
                 self.message(crate::i18n::text("plugin_feedback.waiting_operations"));
             }
             Action::SetEnabled(namespace, enabled)
@@ -200,6 +192,7 @@ impl Engine {
                         module.failure = None;
                         module.last = None;
                         module.refresh = None;
+                        module.cancel_settings_retry();
                     }
                 }
                 // Re-resolve newly installed language-server dependencies on an explicit retry.
@@ -233,8 +226,12 @@ impl Engine {
             }
             Action::RepositorySaved(id,result) => self.repository_saved(id,result),
             Action::WorkspaceResult(id,result)=>self.workspace_result(id,result),
-            Action::RetryBackgroundTool(key, tool) => self.retry_background_tool(key, tool),
-            Action::ReviewToolOperations(namespace) => self.review_tool_operations(namespace),
+            Action::RetryBackgroundTool(key, tool) => {
+                self.retry_background_tool(key, tool);
+            }
+            Action::ReviewToolOperations(namespace) => {
+                self.request_operation_review(namespace, None)
+            }
             Action::SetProjectProfile {
                 owner,
                 project,
@@ -354,25 +351,19 @@ impl Engine {
                 local,
                 credentials,
             } => {
-                if self.records.contains_key(&namespace)
-                    || !self.view.retained.contains_key(&namespace)
-                {
+                let Some(release) = self.view.retained.get(&namespace) else {
                     self.message(crate::i18n::text("plugin_feedback.cleanup_uninstalled"));
                     return;
-                }
-                if local {
-                    if let Err(error) = self.clean_local(&namespace) {
-                        self.message(crate::i18n::format("plugin_feedback.clean_data", &[("error", &format!("{error:#}"))]));
-                        return;
-                    }
-                    self.message(crate::i18n::text("plugin_feedback.cleanup_done"));
-                }
-                if credentials {
-                    self.action(Action::DeleteCredential {
+                };
+                self.clean_retained(
+                    crate::plugins::session::CleanupTarget {
                         namespace,
-                        slot: None,
-                    });
-                }
+                        digest: release.digest.clone(),
+                        local,
+                        credentials,
+                    },
+                    None,
+                );
             }
             Action::Resize(key, viewport) => {
                 if self
@@ -380,23 +371,20 @@ impl Engine {
                     .wanted
                     .get(&key)
                     .is_some_and(|module| module.interactive)
-                    && viewport.width.is_finite()
-                    && viewport.height.is_finite()
-                    && viewport.scale.is_finite()
-                    && viewport.width > 0.
-                    && viewport.height > 0.
-                    && viewport.scale > 0.
+                    && super::super::delivery::valid_layout(&viewport)
                 {
                     self.resize_canvas(key, viewport);
                 }
             }
             Action::PanelAction {
+                origin,
                 key,
                 generation,
                 surface_revision,
                 panel_id,
                 panel_revision,
                 menu,
+                checkbox,
                 pane,
                 action,
                 mut argument,
@@ -409,17 +397,37 @@ impl Engine {
                 let available = latest.filter(|surface| surface.generation == generation).is_some_and(|surface| {
                     let Some(panel) = &surface.frame.panel else { return false; };
                     if panel.id != panel_id { return false; }
+                    // A hidden checkpoint can retain its menu and Escape declarations.
+                    if panel.closed && matches!(pane.as_str(), "@menu" | "@panel") {
+                        return false;
+                    }
+                    let known_revision = surface_revision <= surface.revision
+                        && panel_revision <= panel.revision;
                     if pane == "@menu" && let Some(menu) = &panel.context_menu {
-                        return surface_revision <= surface.revision && panel_revision <= panel.revision
-                            && menu.validates_action(&action, &argument);
+                        return known_revision && menu.validates_host_action(&action, &argument);
                     }
                     if surface.revision == surface_revision && panel.revision == panel_revision
-                        && panel.validated_action(&pane, &action) { return true; }
-                    // Preview completion may repaint an open legacy menu. Only the exact
-                    // host-displayed menu retains authority; changed targets/options do not.
-                    let same_menu = pane == "@menu" && menu.is_some() && menu == panel.menu
-                        && surface_revision <= surface.revision && panel_revision <= panel.revision
-                        && panel.validated_action(&pane, &action);
+                        && panel.validated_action(&pane, &action) {
+                        return checkbox.as_ref().is_none_or(|checked| {
+                            Arc::ptr_eq(&checked.frame,&surface.frame) && surface.publication.as_ref()
+                                .is_some_and(|lease|Arc::ptr_eq(lease,&checked.publication))
+                        });
+                    }
+                    // An old menu must never borrow a pane's close binding. A legacy menu
+                    // can survive a repaint only while its entire declaration is unchanged.
+                    if pane == "@menu" {
+                        return known_revision && menu.is_some() && menu == panel.menu
+                            && panel.validated_action(&pane, &action);
+                    }
+                    // Only a return to the same focus may cross a panel repaint.
+                    if pane == "@panel" {
+                        return known_revision && panel.validated_return(&pane, &action, &argument);
+                    }
+                    if let Some(checked) = &checkbox {
+                        return surface_revision == panel_revision
+                            && checked.publication.snapshot().epoch == surface_revision
+                            && self.displayed_checkbox(&key, surface, checked, &pane, &action, &argument);
+                    }
                     // Full-text edit reports may outlive a paint revision, but never their document or worker.
                     let same_document_edit = panel.panes.iter().find(|candidate| candidate.id == pane).is_some_and(|pane| {
                         matches!(&pane.content, nanobug_plugin_sdk::panel::Content::Text { document }
@@ -428,22 +436,28 @@ impl Engine {
                     });
                     // A scroll callback may race a selection repaint, but must still name the exact loaded tail.
                     let same_pagination = panel.validated_pagination(&pane, &action, &argument);
-                    let same_navigation = surface_revision <= surface.revision && panel_revision <= panel.revision
+                    let same_navigation = known_revision
                         && (panel.validated_navigation(&pane, &action, &argument)
-                            || panel.validated_return(&pane, &action, &argument)
                             || panel.validated_row_activation(&pane, &action, &argument)
                             || panel.validated_row_menu(&pane, &action, &argument)
                             // Dismissal belongs to the panel, not a transient form pane. Escape
                             // may remove that pane before an already queued q is dispatched.
                             || (action=="close" && panel.metadata_actions.contains(&action)
                                 && panel.panes.iter().any(|candidate| panel.validated_action(&candidate.id,&action))));
-                    same_menu || same_document_edit || same_pagination || same_navigation
+                    same_document_edit || same_pagination || same_navigation
                 });
                 if available {
+                    let cursor =
+                        self.checkbox_cursor(&key, surface_revision, &pane, &action, &argument);
                     // These identities come from the displayed host pane, not guest-controlled arguments.
                     if let Some(fields) = argument.as_object_mut() {
-                        // Keep the current return focus when the dismissed form has already gone.
-                        if action == "close" && let Some(panel) = latest.and_then(|surface| surface.frame.panel.as_ref())
+                        // Restore a dismissed form's focus. Escape reports actual local focus,
+                        // and a context menu owns its frozen payload. Keep legacy menus intact.
+                        if action == "close"
+                            && pane != "@panel"
+                            && let Some(panel) =
+                                latest.and_then(|surface| surface.frame.panel.as_ref())
+                            && !(pane == "@menu" && panel.context_menu.is_some())
                             && !panel.panes.iter().any(|candidate| candidate.id == pane)
                             && let Some(focus) = &panel.focus
                         {
@@ -452,34 +466,46 @@ impl Engine {
                         fields.insert("pane".into(), serde_json::Value::String(pane));
                         fields.insert("panel_revision".into(), panel_revision.into());
                     }
-                    self.invoke(
-                        key,
+                    if self.invoke_with_kind(
+                        key.clone(),
                         PluginEvent::Ui { action, argument },
                         None,
                         Duration::from_secs(2),
-                    );
+                        match origin {
+                            crate::plugins::session::PanelOrigin::UserInput => CallKind::User,
+                            crate::plugins::session::PanelOrigin::Publication => {
+                                CallKind::UiControl
+                            }
+                        },
+                        None,
+                    ) && let Some(cursor) = cursor
+                    {
+                        self.sent_checkbox_cursor(&key, cursor);
+                    }
                 }
             }
             Action::SurfaceAction {
                 key,
+                generation,
                 revision,
                 action,
                 argument,
             } => {
-                let available =
-                    self.current_surface_revision(&key, revision)
-                        .is_some_and(|surface| {
-                            action == "submit"
-                                && (surface.frame.input.is_some()
-                                    || surface
-                                        .frame
-                                        .canvas
-                                        .as_ref()
-                                        .is_some_and(|canvas| canvas.has_input()))
-                                || surface.frame.canvas.as_ref().is_some_and(|canvas| {
-                                    canvas.hits.iter().any(|hit| hit.action == action)
-                                })
-                        });
+                let available = self
+                    .current_surface_revision(&key, revision)
+                    .filter(|surface| surface.generation == generation)
+                    .is_some_and(|surface| {
+                        action == "submit"
+                            && (surface.frame.input.is_some()
+                                || surface
+                                    .frame
+                                    .canvas
+                                    .as_ref()
+                                    .is_some_and(|canvas| canvas.has_input()))
+                            || surface.frame.canvas.as_ref().is_some_and(|canvas| {
+                                canvas.hits.iter().any(|hit| hit.action == action)
+                            })
+                    });
                 if available {
                     self.invoke(
                         key,
@@ -491,6 +517,7 @@ impl Engine {
             }
             Action::CanvasAction {
                 key,
+                generation,
                 revision,
                 viewport,
                 kind,
@@ -503,6 +530,7 @@ impl Engine {
                     .is_some_and(|layout| layout.id == viewport)
                     && self
                         .current_surface_revision(&key, revision)
+                        .filter(|surface| surface.generation == generation)
                         .is_some_and(|surface| {
                             surface
                                 .frame
@@ -517,7 +545,7 @@ impl Engine {
                                         == argument.get("underlines").is_some())
                         })
                     && (kind != EventKind::NextFrame
-                        || self.frame_callbacks.get(&key) != Some(&revision))
+                        || self.frame_callbacks.get(&key) != Some(&(generation, revision)))
                 {
                     let call = if kind.is_passive() {
                         CallKind::CanvasPassive(kind)
@@ -533,7 +561,7 @@ impl Engine {
                         None,
                     ) && kind == EventKind::NextFrame
                     {
-                        self.frame_callbacks.insert(key, revision);
+                        self.frame_callbacks.insert(key, (generation, revision));
                     }
                 }
             }
@@ -541,31 +569,42 @@ impl Engine {
                 Ok(()) => self.message(crate::i18n::text("plugin_feedback.draft_saved")),
                 Err(error) => self.message(format!("{error:#}")),
             },
-            Action::EditConfig(scope, edit) => match self.config.edit(scope, edit) {
-                Ok(()) => self.message(crate::i18n::text("plugin_feedback.draft_saved")),
-                Err(error) => self.message(format!("{error:#}")),
-            },
+            Action::EditConfig(scope, edit) => {
+                let _ = self.edit_package_config(scope, edit);
+            }
             Action::ResolveConfig(scope, revision, external) => {
-                match self.config.resolve(scope, revision, external) {
-                    Ok(()) if external => {
-                        self.message(crate::i18n::text("plugin_feedback.external_draft"))
-                    }
-                    Ok(()) => self.message(crate::i18n::text("plugin_feedback.draft_kept")),
-                    Err(error) => self.message(format!("{error:#}")),
-                }
+                let _ = self.resolve_package_config(scope, revision, external);
             }
             Action::SetCredential {
-                namespace,
-                slot,
+                target,
                 value,
                 reply,
             } => {
+                let store = self.store.clone();
                 let credential = self.credentials.clone();
                 let answer = reply.clone();
                 let finish = self.finish.clone();
-                if !self.can_use_credential(&namespace, &slot) {
-                    let _ = reply.try_send(Err("Credential access is not granted".into()));
+                if !self
+                    .records
+                    .get(&target.namespace)
+                    .is_some_and(|record| target.allows(record))
+                {
+                    let _ = reply
+                        .try_send(Err(
+                            crate::i18n::text("command_prompt.credential_denied").into()
+                        ));
                 } else if !self.credential_io.submit(move || {
+                    if !store
+                        .reviewed(&target.namespace, &target.digest)
+                        .is_some_and(|record| target.allows(&record))
+                    {
+                        let _ = answer
+                            .try_send(Err(
+                                crate::i18n::text("command_prompt.credential_denied").into()
+                            ));
+                        return;
+                    }
+                    let (namespace, slot) = (target.namespace, target.slot);
                     let result = credential.set(&namespace, &slot, &value);
                     if result.is_ok() {
                         let _ = finish.send(ResultEvent::CredentialChanged(namespace, slot));
@@ -579,39 +618,29 @@ impl Engine {
                 }
             }
             Action::DeleteCredential { namespace, slot } => {
-                if slot
-                    .as_ref()
-                    .is_some_and(|slot| !self.can_use_credential(&namespace, slot))
-                {
-                    return;
-                }
-                let credential = self.credentials.clone();
-                let finish = self.finish.clone();
-                if !self.credential_io.submit(move || {
-                    let result = credential.delete(&namespace, slot.as_deref());
-                    let _ = finish.send(ResultEvent::Credential(namespace, slot, result));
-                }) {
-                    self.message(crate::i18n::text("plugin_feedback.credentials_busy"));
+                self.delete_credential(namespace, slot, None)
+            }
+            Action::ApplyConfig(scope) => self.start_config_apply(scope, None),
+            Action::FormatDocument {
+                key,
+                event,
+                snapshot,
+                reply,
+                timeout,
+            } => {
+                if matches!(event, PluginEvent::Format { .. }) {
+                    self.invoke_scoped(
+                        key,
+                        event,
+                        Some(reply),
+                        timeout,
+                        CallKind::Format,
+                        Some(InvocationScope::Format(snapshot)),
+                    );
+                } else {
+                    let _ = reply.try_send(Err("Invalid formatter event".into()));
                 }
             }
-            Action::ApplyConfig(scope) => match self.config.prepare(scope, &self.records) {
-                Ok((revision, scripts)) => {
-                    let finish = self.finish.clone();
-                    if self.install.submit(move || {
-                        let result = check_scripts(scripts);
-                        let _ = finish.send(ResultEvent::Config(scope, revision, result));
-                    }) {
-                        self.message(crate::i18n::text("plugin_feedback.checking_config"));
-                    } else {
-                        self.message(crate::i18n::text("plugin_feedback.manager_busy"));
-                    }
-                }
-                Err(error) => {
-                    self.config
-                        .note_apply_issue(scope, None, config::ApplyIssue::Validation);
-                    self.message(format!("{error:#}"));
-                }
-            },
             Action::Invoke {
                 key,
                 event,

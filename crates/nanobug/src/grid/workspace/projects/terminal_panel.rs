@@ -9,7 +9,7 @@ const DEFAULT_MIN_TEXT_ROWS: usize = 4;
 const DEFAULT_MAX_TEXT_ROWS: usize = 12;
 
 /// A tabpage's bottom terminal pane and the surface that invoked it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct TerminalPanel {
     /// Editor pane that owns the panel's view on this tabpage.
     pub(super) pane: PaneId,

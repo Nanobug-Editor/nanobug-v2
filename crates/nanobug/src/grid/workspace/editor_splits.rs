@@ -99,7 +99,7 @@ impl SplitAxis {
 }
 
 /// A captured divider in a page's split tree, identified by its two sibling branches.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct DividerHit {
     /// Axis along which the divider moves.
     pub(super) axis: SplitAxis,
@@ -481,6 +481,10 @@ impl Default for EditorSplits {
 }
 
 impl EditorSplits {
+    pub(super) fn same_geometry(&self, other: &Self) -> bool {
+        self.root == other.root
+    }
+
     /// Verify the saved focus and split weights before restoring pane geometry.
     pub(super) fn validate_session(&self) -> bool {
         self.root.contains(self.active)

@@ -37,6 +37,16 @@ fn display_key(key: &str) -> String {
     }
 }
 
+/// Match compact Vim guide notation (e.g. [B and g↓) against physical keys.
+pub(super) fn compact_key(keys: &nanobug::shortcuts::bindings::Sequence) -> Option<String> {
+    let [first, second] = keys.strokes() else {
+        return None;
+    };
+    let first = display_key(first.as_str());
+    let second = display_key(second.as_str());
+    (first.chars().count() == 1 && second.chars().count() == 1).then(|| first + &second)
+}
+
 fn localized(groups: &[Group]) -> Rows {
     groups
         .iter()

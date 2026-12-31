@@ -5,6 +5,7 @@ use crate::grid::windows::{
     file_history::{Request, Scope},
     native_panel::Effect,
 };
+#[cfg(all(test, windows))]
 use crate::grid::workspace::layout::Focus;
 use gpui::{ClipboardItem, Context, Window};
 use nanobug::{document::Document, file_history::HistorySource, i18n};
@@ -12,6 +13,7 @@ use std::{io::Read, path::Path};
 
 impl Workspace {
     /// Open history for the focused manager target or current file, falling back to the project.
+    #[cfg(all(test, windows))]
     pub(in crate::grid::workspace) fn open_file_history(
         &mut self,
         window: &mut Window,
@@ -21,11 +23,16 @@ impl Workspace {
             .projects
             .active_project()
             .is_some_and(|p| p.focus == Focus::Manager);
-        self.open_history_for(from_manager, window, cx);
+        self.run_user_command(
+            "history.open",
+            serde_json::json!({"source":if from_manager{"explorer"}else{"editor"}}),
+            nanobug::commands::Call::user(nanobug::commands::Source::Menu),
+            window,
+            cx,
+        );
     }
 
-    /// The activity bar follows Explorer even when a README or another editor has focus.
-    pub(in crate::grid::workspace) fn open_history_for(
+    pub(super) fn open_live_history(
         &mut self,
         from_manager: bool,
         window: &mut Window,
@@ -87,7 +94,7 @@ impl Workspace {
                 self.plugins.open = false;
                 self.command_window = None;
                 self.vim_menu = None;
-                self.prefix = None;
+                self.cancel_registered_prefix(cx);
                 self.file_history.close();
                 self.request_history_index(&mut history, loading::Index::Open, window, cx);
                 self.file_history.window = Some(history);
@@ -157,7 +164,7 @@ impl Workspace {
             let result = match effect {
                 Effect::Action {
                     action, argument, ..
-                } => self.file_history_action(&action, argument, window, cx),
+                } => self.history_input_action(&action, argument, window, cx),
                 Effect::Clipboard(text) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                     Ok(())
@@ -167,10 +174,9 @@ impl Workspace {
                     Ok(())
                 }
                 Effect::Close => {
-                    self.file_history.close();
-                    Ok(())
+                    self.history_input_action("close", serde_json::Value::Null, window, cx)
                 }
-                Effect::Draft(_) => Ok(()),
+                Effect::Draft(_) | Effect::Save => Ok(()),
             };
             if let Err(error) = result {
                 self.warn_file_history(format!("{error:#}"), window, cx);
@@ -180,7 +186,7 @@ impl Workspace {
     }
 
     /// Apply one semantic `action` using its native `argument` and checked current document.
-    fn file_history_action(
+    pub(super) fn file_history_action(
         &mut self,
         action: &str,
         argument: serde_json::Value,
@@ -199,6 +205,11 @@ impl Workspace {
             if action == "cancel" {
                 self.file_history.restore = None;
             }
+            let pane = argument["pane"]
+                .as_str()
+                .unwrap_or(history.panel.focus())
+                .to_owned();
+            history.panel.prepare_action(&pane, action);
             match history.handle_action(action, &argument)? {
                 Request::None => {}
                 Request::Close => return Ok(false),
@@ -220,7 +231,7 @@ impl Workspace {
                         Scope::Directory
                     };
                     if directory && activate {
-                        manager.key("enter", None);
+                        manager.activate();
                     }
                     let enter_list = if argument["wheel"] == true {
                         history.panel.focus() == "history"
@@ -253,34 +264,9 @@ impl Workspace {
                     history.review_restore(plan.review());
                     self.file_history.restore = Some(plan);
                 }
-                Request::ApplyPlan { skip, save } => {
-                    let mut plan = self
-                        .file_history
-                        .restore
-                        .take()
-                        .ok_or_else(|| anyhow::anyhow!(i18n::text("file_history.stale")))?;
-                    if self.apply_history_plan(&store, &history, &mut plan, skip, save)? {
-                        return Ok(false);
-                    }
-                    history.review_restore(plan.review());
-                    self.file_history.restore = Some(plan);
-                }
-                Request::Restore { save, options } => {
-                    let detail = history
-                        .comparison()
-                        .ok_or_else(|| anyhow::anyhow!(i18n::text("file_history.empty")))?;
-                    let mut plan = self.prepare_history_plan(
-                        &store,
-                        &history,
-                        vec![detail.entry.clone()],
-                        detail.restore_before,
-                    )?;
-                    plan.single(detail.restore_bytes());
-                    self.update_restore_options(&mut plan, options);
-                    if !self.apply_history_plan(&store, &history, &mut plan, false, save)? {
-                        anyhow::bail!("{}", plan.failure());
-                    }
-                    return Ok(false);
+                // Only a consumed, version-checked history.restore approval may commit.
+                Request::ApplyPlan { .. } | Request::Restore { .. } => {
+                    anyhow::bail!(i18n::text("file_history.stale"));
                 }
                 Request::OpenSnapshot => {
                     let detail = history

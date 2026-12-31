@@ -90,14 +90,18 @@ pub enum WindowCommand {
     /// Close the current Tabpage's Help window.
     HelpClose,
     /// Evaluate one setting line from the options window in its source pane.
-    ApplyOption { pane: usize, command: String },
+    ApplyOption,
 }
 
 /// Content requested by an Ex command that opens a reference view.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ViewInformation {
     /// List supported Ex command names.
-    ExUsage(String),
+    ExUsage,
+    /// List or clear message history, retaining the requested tail.
+    Messages { count: Option<usize>, clear: bool },
+    /// Display distinct paths from portable numbered marks.
+    OldFiles,
     /// Show the interactive keyboard guide.
     ViUsage,
     /// Show the editor's brief opening text.
@@ -105,9 +109,9 @@ pub enum ViewInformation {
     /// Show the application version and target.
     Version,
     /// Open the supported options with their current values.
-    Options(String),
+    Options,
     /// Describe the supported option selected in the options window.
-    OptionHelp(String),
+    OptionHelp,
 }
 
 impl Vim {
@@ -242,15 +246,7 @@ impl Vim {
                 return None;
             }
             let info = if name_is(name, "exusage", 3) {
-                let (_, commands) = self.command_candidates("", register).unwrap_or_default();
-                ViewInformation::ExUsage(format!(
-                    "Nanobug Ex commands\n\n{}\n",
-                    commands
-                        .into_iter()
-                        .map(|command| format!(":{command}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ))
+                ViewInformation::ExUsage
             } else if name_is(name, "viusage", 3) {
                 ViewInformation::ViUsage
             } else if name == "intro" {
@@ -258,7 +254,7 @@ impl Vim {
             } else if name_is(name, "version", 2) {
                 ViewInformation::Version
             } else if name_is(name, "options", 3) {
-                ViewInformation::Options(self.options_document(register))
+                ViewInformation::Options
             } else if name_is(name, "helpclose", 5) {
                 return Some(Action::WindowExtras(WindowCommand::HelpClose));
             } else {
@@ -276,6 +272,9 @@ impl Vim {
         line_end: bool,
         register: &mut Register,
     ) -> Action {
+        if self.is_plain() {
+            return Action::None;
+        }
         if kind == ExModeChange::StopInsert {
             return if self.mode.is_insert() {
                 self.key("Escape", register)
@@ -413,8 +412,21 @@ impl Vim {
         }
     }
 
+    /// Generate the reference from the active script and Ex completion catalog.
+    pub fn ex_usage(&self, register: &Register) -> String {
+        let (_, commands) = self.command_candidates("", register).unwrap_or_default();
+        format!(
+            "Nanobug Ex commands\n\n{}\n",
+            commands
+                .into_iter()
+                .map(|command| format!(":{command}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    }
+
     /// Create the scratch Ex options window with editable setting lines.
-    fn options_document(&mut self, register: &mut Register) -> String {
+    pub fn options_document(&mut self, register: &mut Register) -> String {
         let previous = std::mem::take(&mut self.message);
         self.configure_options("set all", register);
         let values = std::mem::replace(&mut self.message, previous);
@@ -436,22 +448,38 @@ impl Vim {
 
     /// Route Enter in the options scratch window to help or its source pane.
     pub(super) fn ex_options_enter(&self) -> Option<Action> {
+        if self.selected_option().is_some() {
+            return Some(Action::WindowExtras(WindowCommand::ApplyOption));
+        }
+        self.selected_option_help()
+            .map(|_| Action::WindowExtras(WindowCommand::Information(ViewInformation::OptionHelp)))
+    }
+
+    /// A setting can target only the original pane of this generated view.
+    pub fn selected_option(&self) -> Option<(usize, &str)> {
         let pane = self.options_editor?;
         let row = self.doc.location(self.doc.cursor).0;
         let line = self.doc.line(row).trim();
-        if line.starts_with("set ") {
-            return Some(Action::WindowExtras(WindowCommand::ApplyOption {
-                pane,
-                command: line.to_owned(),
-            }));
-        }
+        line.starts_with("set ").then_some((pane, line))
+    }
+
+    /// Interpret one setting using only the option grammar. An edited sheet
+    /// cannot invoke a second command on the source editor.
+    pub fn apply_sheet_setting(&mut self, line: &str, register: &mut Register) -> bool {
+        self.ex_failed = false;
+        line.starts_with("set ") && self.configure_options(line, register) && !self.ex_failed
+    }
+
+    /// Render the explanation of a supported option in the current sheet.
+    pub fn selected_option_help(&self) -> Option<String> {
+        self.options_editor?;
+        let row = self.doc.location(self.doc.cursor).0;
+        let line = self.doc.line(row).trim();
         let (name, _) = line.split_once('\t')?;
         let help = option_help(name)?;
-        Some(Action::WindowExtras(WindowCommand::Information(
-            ViewInformation::OptionHelp(format!(
-                "{name}\n\n{help}\n\n:set {name}? shows its current value.\n"
-            )),
-        )))
+        Some(format!(
+            "{name}\n\n{help}\n\n:set {name}? shows its current value.\n"
+        ))
     }
 
     /// Route this scratch options window to the editor with stable `pane` identity.
@@ -472,6 +500,19 @@ impl Vim {
         self.message =
             nanobug_i18n::format("editor.invalid_ex_argument", &[("argument", &argument)]);
         Action::None
+    }
+}
+
+/// A +command is passed to the preview as a guarded continuation.
+pub(super) fn preview_continuation(text: &str) -> Option<&str> {
+    let text = text
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start();
+    let (name, _, tail) = ex_parts(text);
+    if name_is(name, "pbuffer", 2) {
+        tail.strip_prefix('+')
+    } else {
+        None
     }
 }
 

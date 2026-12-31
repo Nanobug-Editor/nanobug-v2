@@ -12,6 +12,7 @@ impl<A: Copy> GridConfirm<A> {
     pub(crate) fn new(choices: impl IntoIterator<Item = (A, GridShortcut<'static>)>) -> Self {
         Self(GridButtonRow::new(choices))
     }
+    #[cfg(test)]
     pub(crate) fn key(&self, key: &str) -> Option<A> {
         self.0.key(key)
     }

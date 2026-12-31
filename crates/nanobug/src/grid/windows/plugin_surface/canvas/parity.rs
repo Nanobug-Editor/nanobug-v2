@@ -73,6 +73,7 @@ fn sdk_canvas_matches_native_directx_pixels() -> Result<()> {
     let result = Rc::new(std::cell::RefCell::new(None));
     let saved = Rc::clone(&result);
     let platform = Rc::new(gpui_windows::WindowsPlatform::new(false)?);
+    let (platform, _) = crate::ui::native_atlas::NativeAtlases::wrap(platform);
     gpui::Application::new_inaccessible(platform).run(move |cx| {
         let underlines = Rc::new(RefCell::new(None));
         let reports = Rc::clone(&underlines);

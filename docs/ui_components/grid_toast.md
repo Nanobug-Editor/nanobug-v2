@@ -12,6 +12,12 @@
 
 工作区内的普通反馈通过 `show_notice` 发送，涉及具体文件或插件的提示沿用各自的通知入口。调用方无需维护面板或计时器。
 
+命令补参和风险审阅用 `warn_command_prompt` 在内容区右上角显示输入错误，换页或关闭当前问题时清除。小窗口中，弹窗文字、边框和输入光标按本次警告的轮廓裁剪。警告单独消失时，弹窗内容原位恢复。两者一起关闭时，[弹窗](grid_dialog.md#放置和绘制)按最后一帧的可见范围淡出，被警告遮住的内容不会重新闪现。其他通知仍在弹窗下方独立计时。
+
+凭据输入和草稿审阅用 `warn_plugin_input` 在插件对话框右上角提示，切换输入与审阅时清除。两类弹窗都保留原有输入焦点和按钮位置。
+
+[文件树筛选](../architecture/workspace.md#文件树与文件选择器)打开时，`warn_shortcut` 将按键警告交给当前筛选弹窗。警告显示在工作区可见内容区的右上角。窄窗口中，标题、输入框和结果列表按警告轮廓裁剪，警告消失后原位恢复。弹窗关闭时只清除本次筛选的警告。
+
 ```rust
 self.show_notice(MessageLevel::Warning, message, window, cx);
 ```
@@ -43,5 +49,7 @@ let (area, frame) = Frame::toast(toast, viewport, available_columns, spacing);
 插件执行失败、运行额度耗尽等无法由插件自行发布的异常，由编辑器从 Session 的 `State::Failed` 收集，经过同一通知入口显示在所属窗口右上角。按实例、运行代次和错误内容去重，恢复后发生的新错误会再次提示；不会因重绘延长计时。运行时将根因放在受限诊断文本开头，避免长调用栈截掉实际原因。
 
 插件关闭流程使用 `warn_plugin_close(message, window, cx)` 报告服务停止或等待超时。消息位于关闭对话框右上角，沿用两秒自动消失；退出该对话框后不再显示。等待失败时保留输入和重试/取消选项，不把错误正文插入操作列表。
+
+插件管理器通过 `plugin_manager_notice(level, message, window, cx)` 提示操作结果或输入错误。通知跟随当前项目、这次打开的管理窗口和所选插件，使用管理窗口或其输入对话框的可见区域定位。切换插件、关闭管理窗口或切换项目时清理旧提示。草稿导出路径错误归关闭对话框。列表和标题不预留消息行，模块状态、配置冲突、待审操作等需要继续处理的内容留在对应页面。
 
 [组件入口](../../crates/nanobug/src/ui/components/grid_toast/mod.rs) · [文件选择器反馈](../../crates/nanobug/src/grid/workspace/file_picker.rs) · [工作区反馈](../../crates/nanobug/src/grid/workspace/notifications.rs) · [网格帧绘制](../../crates/nanobug/src/grid/render/components.rs)

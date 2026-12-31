@@ -125,7 +125,7 @@ impl PreviewLayout {
     }
 
     /// Inspect the actual shaped run containing `needle` in native rendering acceptance tests.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid::windows) fn foreground_of(&self, needle: &str) -> Option<Hsla> {
         self.text.iter().find_map(|line| text_foreground(&line.line.text, &line.styles, needle))
             .or_else(|| self.deferred.iter().find_map(|line| line.foreground_of(needle)))
@@ -462,7 +462,7 @@ impl PreviewLayout {
 }
 
 /// Find the paint color at `needle` in shaped `text` and its consecutive native `runs`.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 fn text_foreground(text: &str, runs: &[TextRun], needle: &str) -> Option<Hsla> {
     let offset = text.find(needle)?;
     let mut end = 0;

@@ -33,6 +33,12 @@ impl Engine {
         self.view.open_files.push(super::super::OpenFileIntent {
             key: key.clone(),
             generation,
+            surface_revision: self
+                .view
+                .surfaces
+                .get(key)
+                .filter(|surface| surface.generation == generation)
+                .map(|surface| surface.revision),
             token,
             path,
         });

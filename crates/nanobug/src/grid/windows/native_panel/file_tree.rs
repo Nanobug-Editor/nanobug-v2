@@ -449,10 +449,10 @@ mod tests {
         let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
         for expanded in [false, true] {
             let mut manager = ManagerWindow::new(project.path().into());
-            manager.key("j", None);
+            manager.move_row(false, 1);
             if expanded {
-                manager.key("enter", None);
-                manager.key("j", None);
+                manager.activate();
+                manager.move_row(false, 1);
             }
             let mut rows = rows(expanded);
             for row in &mut rows {
@@ -487,6 +487,7 @@ mod tests {
                                 spacing: &spacing,
                             },
                             width,
+                            None,
                             None,
                             |_| None,
                         )

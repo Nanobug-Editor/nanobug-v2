@@ -155,6 +155,23 @@ const DIGRAPHS: &[([char; 2], char)] = &[
 ];
 
 impl Vim {
+    /// A host command may start a literal only in a writable, idle Insert or Replace session.
+    pub fn can_start_literal_input(&self) -> bool {
+        !self.is_plain() && self.mode.is_insert() && !self.is_read_only() && !self.awaiting_key()
+    }
+
+    /// Begin a literal argument directly. The dot record keeps Vim's canonical operation,
+    /// independent of the physical alias recorded by the workspace for a macro.
+    pub fn start_literal_input(&mut self) -> bool {
+        if !self.can_start_literal_input() {
+            return false;
+        }
+        let literal = nanobug_shortcuts::vim::insert::LITERAL;
+        self.record_change_stroke(|| super::replay::Stroke::Key(literal.into()));
+        self.begin_literal_input(literal);
+        true
+    }
+
     /// Start a literal or digraph argument after `key`.
     pub(super) fn begin_literal_input(&mut self, key: &str) {
         self.begin_character_argument(key, Target::Text);
@@ -418,6 +435,60 @@ mod tests {
     use super::*;
     use nanobug_document::Document;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn literal_command_and_native_keys_repeat_the_same_special_key() {
+        let mut vim = Vim::new(Document::new("ab"));
+        let mut register = Register::default();
+        vim.key("i", &mut register);
+        assert!(vim.start_literal_input());
+        vim.key("Tab", &mut register);
+        vim.key("Escape", &mut register);
+        vim.key("l", &mut register);
+        vim.key(".", &mut register);
+        assert_eq!(vim.doc.text, "\t\tab");
+        vim.key("u", &mut register);
+        assert_eq!(vim.doc.text, "\tab");
+        vim.key("R", &mut register);
+        assert!(vim.start_literal_input());
+        vim.key("F8", &mut register);
+        vim.key("Escape", &mut register);
+        assert_eq!(vim.doc.text, "\t<F8>");
+    }
+
+    #[test]
+    fn literal_command_accepts_codes_once_and_rejects_invalid_unicode() {
+        let mut vim = Vim::new(Document::new(""));
+        let mut register = Register::default();
+        assert!(!vim.start_literal_input());
+        vim.key("i", &mut register);
+        for (keys, expected) in [
+            ("065", "A"),
+            ("o102", "AB"),
+            ("x43", "ABC"),
+            ("u4F60", "ABC你"),
+            ("U0001F680", "ABC你🚀"),
+            ("uD800", "ABC你🚀"),
+            ("U00110000", "ABC你🚀"),
+            ("UFFFFFFFF", "ABC你🚀"),
+            ("u44!", "ABC你🚀D!"),
+        ] {
+            assert!(vim.start_literal_input());
+            assert!(!vim.start_literal_input());
+            for digit in keys.chars() {
+                vim.commit_text(&digit.to_string(), &mut register);
+            }
+            assert_eq!(vim.doc.text, expected, "{keys}");
+            assert!(!vim.awaits_literal_argument());
+        }
+        assert!(vim.start_literal_input());
+        vim.commit_text("u", &mut register);
+        vim.key("Escape", &mut register);
+        assert!(!vim.awaiting_key());
+        assert_eq!(vim.mode, crate::Mode::Normal);
+        vim.key("u", &mut register);
+        assert_eq!(vim.doc.text, "");
+    }
 
     /// Check that each maintained key pair refers to a single Unicode character.
     #[test]

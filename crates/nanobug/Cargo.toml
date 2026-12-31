@@ -53,6 +53,7 @@ nanobug-plugin-sdk = { path = "../../plugins/sdk" }
 nanobug-plugin-wire = { path = "../../plugins/wire" }
 nanobug-animation = { path = "../animation" }
 nanobug-app-data = { path = "../app_data" }
+nanobug-commands = { path = "../commands" }
 nanobug-comparison = { path = "../comparison" }
 nanobug-document = { path = "../document" }
 nanobug-file-history = { path = "../file_history" }

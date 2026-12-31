@@ -63,7 +63,7 @@ fn tree_pane(
             on_reach_end: None,
         },
         on_focus: None,
-        bindings: [("Click", click), ("DoubleClick", activate), ("m", "menu")]
+        bindings: [("Click", click), ("DoubleClick", activate)]
             .into_iter()
             .map(|(key, action)| KeyBinding {
                 key: key.into(),
@@ -434,29 +434,13 @@ impl Changes {
             self.files.len(),
             self.total
         );
-        for (key, action) in [
-            ("Checkbox", "mark_change"),
-            ("Space", "mark_change"),
-            ("r", "restore"),
-            ("b", "restore_before"),
-            ("x", "restore_all"),
-            ("e", "restore_before_all"),
-        ] {
-            pane.bindings.push(KeyBinding {
-                key: key.into(),
-                action: action.into(),
-                argument: Value::Null,
-            });
-        }
+        pane.bindings.push(KeyBinding {
+            key: "Checkbox".into(),
+            action: "mark_change".into(),
+            argument: Value::Null,
+        });
         if self.marked() > 0 {
             pane.title.push_str(&format!(" ☑ {}", self.marked()));
-        }
-        if self.switchable() {
-            pane.bindings.push(KeyBinding {
-                key: "a".into(),
-                action: "change_scope".into(),
-                argument: Value::Null,
-            });
         }
         pane
     }

@@ -1,9 +1,12 @@
 //! Coordinate durable revisions and the built-in history window with live editor buffers.
 
 mod actions;
+mod commands;
+pub(super) use commands::{default_bindings, register_commands};
 mod loading;
 mod recording;
 mod restore;
+pub(super) use restore::RestoreGuard;
 #[cfg(all(test, windows))]
 mod tests;
 
@@ -22,7 +25,10 @@ pub(super) struct State {
     error: Option<String>,
     reads: loading::Reads,
     restore: Option<restore::Plan>,
-    undo: Option<restore::Undo>,
+    review: Option<commands::Review>,
+    answer: Option<String>,
+    /// An approved exact-byte write is only valid for this request and this disk image.
+    writing: Option<(nanobug::commands::Cancellation, RestoreGuard)>,
     /// Startup failures are shown once even when no store could be opened.
     unavailable_reported: bool,
 }
@@ -30,7 +36,11 @@ pub(super) struct State {
 impl State {
     /// Dropping the receiver invalidates completions even when a new window opens on the same path.
     pub(super) fn close(&mut self) {
+        if let Some((cancellation, _)) = self.writing.take() {
+            cancellation.cancel();
+        }
         self.reads.cancel();
+        self.cancel_review();
         self.restore = None;
         self.window = None;
     }
@@ -51,7 +61,9 @@ impl State {
             store,
             error,
             restore: None,
-            undo: None,
+            review: None,
+            answer: None,
+            writing: None,
             unavailable_reported: false,
         }
     }

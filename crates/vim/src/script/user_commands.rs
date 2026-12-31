@@ -135,25 +135,7 @@ impl Vim {
                 Err("Unexpected argument to :comclear".into())
             }
         } else {
-            let (range, name_source) = self.ex_range(line)?;
-            let (name, args) = split_word(name_source);
-            let word = name.trim_end_matches('!');
-            if !word.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
-                return None;
-            }
-            let shared = register.input_maps.shared_scripts();
-            let shared = shared.read().unwrap();
-            let definition = match shared.user_commands.find(number, word) {
-                Ok(Some(definition)) => definition,
-                Ok(None) => return None,
-                Err(error) => {
-                    self.script_error(&error);
-                    return Some(Action::None);
-                }
-            };
-            let bang = name != word;
-            let address_prefix = &line[..line.len() - name_source.len()];
-            self.expand_ex_command(definition, register, address_prefix, args, bang, range)
+            self.user_ex_invocation(line, register)?
         };
         Some(match result {
             Ok(action) => action,
@@ -162,6 +144,35 @@ impl Vim {
                 Action::None
             }
         })
+    }
+
+    /// Resolve a user command without dispatching it or changing editor state.
+    pub(crate) fn user_ex_invocation(
+        &self,
+        line: &str,
+        register: &Register,
+    ) -> Option<Result<Action, String>> {
+        let (range, name_source) = self.ex_range(line)?;
+        let (name, args) = split_word(name_source);
+        let word = name.trim_end_matches('!');
+        if !word.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
+            return None;
+        }
+        let shared = register.input_maps.shared_scripts();
+        let shared = shared.read().unwrap();
+        let definition = match shared.user_commands.find(self.doc.buffer_number(), word) {
+            Ok(definition) => definition?,
+            Err(error) => return Some(Err(error)),
+        };
+        let address_prefix = &line[..line.len() - name_source.len()];
+        Some(self.expand_ex_command(
+            definition,
+            register,
+            address_prefix,
+            args,
+            name != word,
+            range,
+        ))
     }
 
     /// Define a command or display the requested prefix from the visible command registry.
@@ -282,7 +293,7 @@ impl Vim {
 
     /// Expand invocation arguments after validating the attributes of the definition.
     fn expand_ex_command(
-        &mut self,
+        &self,
         definition: &Definition,
         register: &Register,
         address_prefix: &str,

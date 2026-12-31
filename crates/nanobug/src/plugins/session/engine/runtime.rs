@@ -32,6 +32,12 @@ impl Backoff {
 }
 
 pub(super) type Answer = async_channel::Sender<Result<CallResult, String>>;
+pub(super) enum InvocationScope {
+    BeforeSave(Option<Arc<DocumentSnapshot>>, Instant),
+    Format(Arc<DocumentSnapshot>),
+    Credential(CredentialChange),
+    Command(Box<super::commands::Scope>),
+}
 pub(super) type Version = Option<(u64, u64)>;
 pub(super) type Signature = (
     Version,
@@ -42,6 +48,9 @@ pub(super) type Signature = (
 );
 
 pub(super) struct Call {
+    /// A module reopened in the same child process has a different publication session.
+    pub(super) ui_session: Option<u64>,
+    pub(super) command: Option<Box<super::commands::Scope>>,
     pub(super) instance: Instance,
     pub(super) version: Version,
     /// Profile route at dispatch, even when its text version remains unchanged.
@@ -49,6 +58,7 @@ pub(super) struct Call {
     pub(super) documents: Vec<(u64, u64)>,
     /// Save destination for a format event, captured before entering the guest.
     pub(super) format_path: Option<PathBuf>,
+    pub(super) format_document: Option<Arc<DocumentSnapshot>>,
     pub(super) deadline: Instant,
     pub(super) started: Instant,
     pub(super) kind: CallKind,
@@ -63,6 +73,10 @@ pub(super) enum CallKind {
     Open,
     Refresh,
     Explicit,
+    /// Terminal notification. No service, UI or edit authority.
+    CommandCompleted,
+    /// Only the decision for the given subscription serial can be returned.
+    BeforeSave(u64),
     /// Publication acknowledgements and bounded cleanup carry no business-write authority.
     UiControl,
     /// Read-only automatic Diagnose invocation and its single awaited-service callback.
@@ -140,6 +154,13 @@ pub(super) struct Refresh {
     pub(super) settings: bool,
 }
 
+pub(super) struct SettingsRetry {
+    pub(super) outcome: Option<crate::commands::CommandResult<()>>,
+    pub(super) cancellation: crate::commands::Cancellation,
+    pub(super) reply: crate::plugins::session::PackageReply,
+    pub(super) deadline: Instant,
+}
+
 pub(super) struct Live {
     /// Replaced only by a successfully decoded, authorized response from this instance.
     pub(super) file_watches: Vec<nanobug_plugin_sdk::files::Watch>,
@@ -157,8 +178,34 @@ pub(super) struct Live {
     pub(super) settings_error: Option<String>,
     pub(super) credential_seen: BTreeMap<String, u64>,
     pub(super) startup_frame: Option<GridSurface>,
+    /// Panels may republish the same request. The identity belongs to this worker instance.
+    pub(super) opened_panel_file: Option<(String, u64)>,
     pub(super) retry_settings: bool,
+    pub(super) settings_retry: Option<SettingsRetry>,
     pub(super) open_job: bool,
+}
+
+impl Live {
+    pub(super) fn cancel_settings_retry(&mut self) {
+        self.retry_settings = false;
+        if let Some(retry) = self.settings_retry.take() {
+            let _ = retry
+                .reply
+                .try_send(Err(crate::commands::Failure::cancelled()).into());
+        }
+    }
+
+    pub(super) fn adopted_settings(&self) -> Option<&Signature> {
+        if self.retry_settings
+            || self
+                .refresh
+                .as_ref()
+                .is_some_and(|refresh| refresh.settings)
+        {
+            return None;
+        }
+        self.last.as_ref()
+    }
 }
 
 #[derive(Default)]
@@ -199,6 +246,22 @@ pub(super) struct Runtimes {
 }
 
 impl Engine {
+    /// Committing a page and acknowledging its effective values are separate events.
+    /// Revisions avoid comparing every manifest setting on idle supervisor ticks.
+    pub(super) fn settings_adopted(&self, key: &Key, live: &Live) -> bool {
+        live.adopted_settings().is_some_and(|last| {
+            last.4 == self.config.settings_revision(key.instance.project)
+                || self.records.get(&key.namespace).is_some_and(|record| {
+                    !self.config.settings_changed(
+                        key.instance.project,
+                        &key.namespace,
+                        &record.release.manifest,
+                        &last.2,
+                    )
+                })
+        })
+    }
+
     /// Reconcile permission and rule results without starting modules for manager visibility.
     pub(super) fn reconcile(&mut self) {
         let mut rules = BTreeSet::new();
@@ -356,9 +419,11 @@ impl Engine {
             {
                 live.force_document_refresh = true;
                 live.refresh = None;
+                live.cancel_settings_retry();
             }
         }
         self.lifecycle.wanted = wanted;
+        self.retire_command_instances();
         self.layouts
             .retain(|key, _| self.projects.contains_key(&key.instance.project));
         self.frames
@@ -396,7 +461,9 @@ impl Engine {
                         .then(|| "Module previously rejected these saved settings".into()),
                     credential_seen: BTreeMap::new(),
                     startup_frame: None,
+                    opened_panel_file: None,
                     retry_settings: false,
+                    settings_retry: None,
                     open_job: false,
                 });
         }
@@ -461,6 +528,7 @@ impl Engine {
                     settings_errors.insert(key.clone(), error.clone());
                     State::Failed(error.clone())
                 } else if live.opened
+                    && self.settings_adopted(key, live)
                     && !self.installation.ready_candidates.contains(&key.namespace)
                     && runtime
                         .is_some_and(|runtime| !runtime.closing.contains(&key.instance.project))
@@ -547,6 +615,7 @@ impl Engine {
                             .filter(|live| live.opened && live.settings_error.is_none())
                             .count(),
                         pending: runtime.calls.len()
+                            + self.waiting_command_count(name)
                             + self
                                 .requests
                                 .service_pending
@@ -578,6 +647,18 @@ impl Engine {
 
     pub(super) fn advance_runtime(&mut self, namespace: &str, runtime: &mut Runtime) {
         let now = Instant::now();
+        for live in runtime.instances.values_mut() {
+            if live.settings_retry.as_ref().is_some_and(|pending| {
+                now >= pending.deadline || pending.cancellation.is_cancelled()
+            }) {
+                live.cancel_settings_retry();
+            } else if let Some(retry) = live.settings_retry.take_if(|r| r.outcome.is_some()) {
+                // Reconcile has now projected the worker's last reply into settings_errors.
+                self.installation
+                    .queue_receipt(retry.reply, retry.outcome.unwrap());
+                self.changed = true;
+            }
+        }
         if self.sample_memory(namespace, runtime, now) {
             return;
         }
@@ -663,6 +744,8 @@ impl Engine {
                 runtime.calls.insert(
                     id,
                     Call {
+                        command: None,
+                        ui_session: None,
                         instance: Instance {
                             project,
                             module: String::new(),
@@ -671,6 +754,7 @@ impl Engine {
                         profile_generation: None,
                         documents: Vec::new(),
                         format_path: None,
+                        format_document: None,
                         deadline: now + PREPARE_TIMEOUT,
                         started: now,
                         kind: CallKind::Close,
@@ -755,7 +839,9 @@ impl Engine {
             {
                 continue;
             }
-            if self.ui_control_pending(&key) { continue; }
+            if self.ui_control_pending(&key) || self.waiting_command(&key) {
+                continue;
+            }
             let Some(event) = self.refresh_event(&key, live) else {
                 continue;
             };
@@ -789,6 +875,7 @@ impl Engine {
                 None
             };
             let id = self.next();
+            let ui_session = input.ui.as_ref().map(|grant| grant.session);
             let input = Box::new(input);
             let request = if refreshed_document {
                 Request::RefreshDocument {
@@ -826,11 +913,14 @@ impl Engine {
                 runtime.calls.insert(
                     id,
                     Call {
+                        command: None,
+                        ui_session,
                         instance: key.instance,
                         version,
                         profile_generation,
                         documents: Vec::new(),
                         format_path: None,
+                        format_document: None,
                         deadline: now + PREPARE_TIMEOUT,
                         started: now,
                         kind: CallKind::Refresh,
@@ -1054,6 +1144,7 @@ impl Engine {
             instance.open_job = false;
             instance.last = None;
             instance.refresh = None;
+            instance.cancel_settings_retry();
             instance.document_base = None;
             instance.pending_document = None;
             instance.startup_frame = None;

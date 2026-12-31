@@ -204,14 +204,29 @@ mod tests {
         run(&mut vim, &mut register, "redir END");
         run(&mut vim, &mut register, "echo g:output");
         assert_eq!(vim.message, "\nfirst\n保留");
-        let Action::ShowStyledListing(listing) = run(&mut vim, &mut register, "messages") else {
-            panic!("expected a styled history listing");
+        let messages = |vim: &mut Vim, register: &mut Register, line: &str| {
+            let Action::WindowExtras(crate::WindowCommand::Information(
+                crate::ViewInformation::Messages { count, clear },
+            )) = run(vim, register, line)
+            else {
+                panic!("expected a history request");
+            };
+            register.input_maps.ex_messages(count, clear)
         };
+        let listing = messages(&mut vim, &mut register, "messages");
         let filtered = listing.retain_lines(|line| line == "保留");
         assert_eq!(filtered.text, "保留");
         assert_eq!(filtered.spans[0].range, 0..6);
         assert_eq!(filtered.spans[0].style.foreground, Some(0x123456));
-        assert_eq!(run(&mut vim, &mut register, "messages clear"), Action::None);
-        assert_eq!(run(&mut vim, &mut register, "messages"), Action::None);
+        assert!(
+            messages(&mut vim, &mut register, "messages clear")
+                .text
+                .is_empty()
+        );
+        assert!(
+            messages(&mut vim, &mut register, "messages")
+                .text
+                .is_empty()
+        );
     }
 }

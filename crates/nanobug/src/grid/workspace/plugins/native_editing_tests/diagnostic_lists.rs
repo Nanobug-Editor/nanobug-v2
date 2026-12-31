@@ -74,6 +74,38 @@ fn native_diagnostic_lists_scope_jump_and_reopen() -> Result<()> {
                 .await?;
             }
             step(app, handle, |workspace, native, cx| {
+                use nanobug::commands::{Call, Source};
+                let marked = workspace.plugins.diagnostic_marks;
+                press(workspace, &["space", "u", "d"], native, cx)?;
+                ensure!(workspace.plugins.diagnostic_marks != marked);
+                workspace
+                    .execute_command(
+                        "keymap.edit",
+                        json!({"scope":"session","bindings":[
+                            {"keys":"<Leader> u d","unbind":true},
+                            {"keys":"F6","command":"diagnostics.toggle_display"},
+                            {"keys":"<Leader> c d","unbind":true},
+                            {"keys":"F7","command":"workspace.line_diagnostics"}
+                        ]}),
+                        Call::user(Source::Menu),
+                        native,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                press(workspace, &["space", "u", "d"], native, cx)?;
+                ensure!(workspace.plugins.diagnostic_marks != marked);
+                press(workspace, &["f6", "space", "c", "d"], native, cx)?;
+                ensure!(workspace.plugins.diagnostic_marks == marked);
+                ensure!(workspace.definition_hover_text().is_none());
+                press(workspace, &["f7"], native, cx)?;
+                ensure!(
+                    workspace
+                        .definition_hover_text()
+                        .is_some_and(|text| text.contains("style warning"))
+                );
+                press(workspace, &["escape"], native, cx)?;
+                ensure!(workspace.definition_hover_text().is_none());
                 let ex = |ws: &mut Workspace,
                           line: &str,
                           win: &mut Window,
@@ -174,6 +206,11 @@ fn native_diagnostic_lists_scope_jump_and_reopen() -> Result<()> {
                 ensure!(
                     workspace.projects.active().editor.vim().doc.cursor == 9,
                     "next error"
+                );
+                ensure!(
+                    workspace
+                        .definition_hover_text()
+                        .is_some_and(|text| text.contains("type error"))
                 );
                 // A named export is a separate list. Updating the default diagnostics while
                 // editing must leave the named list selected, with its own jump position.

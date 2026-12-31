@@ -25,8 +25,13 @@ pub(in crate::grid) struct PromptRow {
 }
 
 impl PromptRow {
-    pub(in crate::grid) fn new(left: usize, right: usize, spacing: &TextSpacing) -> Self {
-        let buttons = GridButtonRow::enter_escape().trailing(left..right, 0..1, 1, spacing);
+    pub(in crate::grid) fn with_buttons(
+        left: usize,
+        right: usize,
+        spacing: &TextSpacing,
+        row: GridButtonRow<bool>,
+    ) -> Self {
+        let buttons = row.trailing(left..right, 0..1, 1, spacing);
         let end = buttons[0].columns.start.saturating_sub(2).max(left);
         Self {
             input: left..end,

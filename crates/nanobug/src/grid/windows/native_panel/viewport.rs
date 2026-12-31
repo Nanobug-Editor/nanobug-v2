@@ -26,6 +26,18 @@ impl NativePanel {
         horizontal: ScrollInput,
         now: f64,
     ) {
+        self.advance_from(None, spacing, input, horizontal, now);
+    }
+
+    /// Pointer input may scroll a sibling without taking ownership of a shared selection.
+    fn advance_from(
+        &mut self,
+        hovered: Option<&str>,
+        spacing: &TextSpacing,
+        input: ScrollInput,
+        horizontal: ScrollInput,
+        now: f64,
+    ) {
         self.collect_comparisons();
         if self.context_open() {
             let viewport = self.context_viewport();
@@ -48,18 +60,27 @@ impl NativePanel {
             return;
         }
         let mut paired_focus = false;
-        for (index, pane) in self.frame.panes.iter().enumerate() {
+        for index in 0..self.frame.panes.len() {
+            let source = hovered.unwrap_or(&self.focus);
+            let pane = &self.frame.panes[index];
             if let Some([(first, a), (second, b)]) = self.comparison_pair(&pane.content) {
                 if index == first {
                     let first = pane.id.as_str();
                     let second = self.frame.panes[second].id.as_str();
-                    paired_focus |= self.focus == first || self.focus == second;
-                    let pair = if self.focus == second {
+                    paired_focus |= source == first || source == second;
+                    let pair = if source == second {
                         [(second, b), (first, a)]
                     } else {
                         [(first, a), (second, b)]
                     };
-                    advance_pair(&mut self.panes, pair, &self.focus, spacing, [input, horizontal], now);
+                    advance_pair(
+                        &mut self.panes,
+                        pair,
+                        source,
+                        spacing,
+                        [input, horizontal],
+                        now,
+                    );
                 }
                 continue;
             }
@@ -70,7 +91,7 @@ impl NativePanel {
             let Some(state) = self.panes.get_mut(&pane.id) else {
                 continue;
             };
-            let active = pane.id == self.focus;
+            let active = pane.id == source;
             let inputs = state.scroll_inputs(active, [input, horizontal]);
             if let Some(editor) = &mut state.editor {
                 editor.track_view(area, active, spacing, inputs, now);
@@ -84,14 +105,16 @@ impl NativePanel {
                         .track_rows(inputs[0], selected, body.h, rows.len(), now);
                 if next != selected {
                     state.wheel_selected = true;
-                    state.selected = next
-                        .and_then(|index| rows.get(index))
-                        .map(|row| row.id.clone());
+                    let row = next.and_then(|index| rows.get(index));
+                    state.selected = row.map(|row| row.id.clone());
+                    if row.is_some_and(|row| !row.disabled) {
+                        self.follow_list_caret(index);
+                    }
                 }
             }
         }
         if !paired_focus {
-            self.synchronize_scroll(spacing, now);
+            self.synchronize_scroll(hovered, spacing, now);
         }
     }
 
@@ -142,12 +165,13 @@ impl NativePanel {
     }
 
     /// Remaining groups share only the vertical animation.
-    fn synchronize_scroll(&mut self, spacing: &TextSpacing, now: f64) {
+    fn synchronize_scroll(&mut self, hovered: Option<&str>, spacing: &TextSpacing, now: f64) {
+        let source = hovered.unwrap_or(&self.focus);
         let group = self
             .frame
             .panes
             .iter()
-            .find(|pane| pane.id == self.focus)
+            .find(|pane| pane.id == source)
             .and_then(|pane| match &pane.content {
                 Content::Text { document } => document.presentation.scroll_group.as_deref(),
                 _ => None,
@@ -157,14 +181,14 @@ impl NativePanel {
         };
         let Some(scroll) = self
             .panes
-            .get(&self.focus)
+            .get(source)
             .and_then(|state| state.editor.as_ref())
             .map(|editor| editor.buffer().scroll.y().clone())
         else {
             return;
         };
         for pane in &self.frame.panes {
-            if pane.id == self.focus
+            if pane.id == source
                 || !matches!(&pane.content, Content::Text { document } if document.presentation.scroll_group.as_deref() == Some(group))
             {
                 continue;
@@ -200,6 +224,36 @@ impl NativePanel {
         true
     }
 
+    /// Accumulate fractions on the pointed menu level before dispatching navigation.
+    pub(in crate::grid) fn menu_wheel_rows(
+        &mut self,
+        position: Point<Pixels>,
+        metrics: Metrics,
+        spacing: &TextSpacing,
+        rows: f32,
+    ) -> Option<isize> {
+        self.list_press = None;
+        let viewport = self.context_viewport();
+        self.context_menu
+            .as_mut()?
+            .wheel_rows(position, rows, viewport, spacing, metrics)
+    }
+
+    pub(in crate::grid) fn pending_menu_wheel(&self) -> Option<isize> {
+        self.context_menu.as_ref()?.pending_wheel()
+    }
+
+    pub(in crate::grid) fn finish_menu_wheel(&mut self) {
+        if let Some(menu) = self.context_menu.as_mut() {
+            menu.finish_wheel();
+        }
+    }
+
+    pub(in crate::grid) fn menu_navigation_target(&self) -> Option<(usize, Option<usize>)> {
+        self.context_open()
+            .then(|| self.context_menu.as_ref().unwrap().navigation_target())
+    }
+
     /// Wheel input addresses the hovered component without changing its keyboard focus.
     pub(in crate::grid) fn scroll_at(
         &mut self,
@@ -211,32 +265,14 @@ impl NativePanel {
         now: f64,
     ) -> Vec<Effect> {
         self.list_press = None;
-        if self.context_open() {
-            let viewport = self.context_viewport();
-            if let ScrollInput::Wheel(delta) = rows
-                && self
-                    .context_menu
-                    .as_mut()
-                    .unwrap()
-                    .wheel_rows(position, delta as f32, viewport, spacing, metrics)
-                    .is_none()
-            {
-                return Vec::new();
-            }
-            self.advance(spacing, rows, ScrollInput::Advance, now);
-            return Vec::new();
-        }
         if self.menu_open() {
-            self.advance(spacing, rows, ScrollInput::Advance, now);
             return Vec::new();
         }
         let (x, y) = metrics.cell(position);
         let Some(id) = self.pane_at(x, y) else {
             return Vec::new();
         };
-        let focus = std::mem::replace(&mut self.focus, id.clone());
-        self.advance(spacing, rows, columns, now);
-        self.focus = focus;
+        self.advance_from(Some(&id), spacing, rows, columns, now);
         if matches!(rows, ScrollInput::Wheel(delta) if delta > 0) {
             self.reach_end(&id, now).into_iter().collect()
         } else {

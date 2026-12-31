@@ -23,8 +23,8 @@ for button in &slots {
 }
 ```
 
-`slots` 接收帧内的列范围、对齐方式和按钮间隔，返回绘制顺序及裁剪后的可点击范围。`ButtonAlign::Start` 适合底部内嵌行。键盘用 `choices.key(&keystroke.key)`，鼠标先判断按钮行，再把帧内列传给 `GridConfirm::hit(&slots, column)`。两者返回同一个业务动作，点击间隔返回 `None`。
+`slots` 接收帧内的列范围、对齐方式和按钮间隔，返回绘制顺序及裁剪后的可点击范围。`ButtonAlign::Start` 适合底部内嵌行。工作区解析当前弹窗的键盘绑定。鼠标先判断按钮行，再把帧内列传给 `GridConfirm::hit(&slots, column)`。命中的动作和键盘使用同一个命令，点击间隔返回 `None`。可改键的按钮见[补参与风险确认](../../crates/nanobug/src/grid/workspace/command_bus/prompt/controls.rs)。
 
-按钮的测量、绘制槽位和命中由 [GridButtonRow](grid_button_row.md) 提供。插件提示使用 `GridConfirm::enter_escape()`，`Enter` 接受、`Esc` 取消。调用方负责过滤长按、修饰键和重复点击，决定取消或点击外部的行为，并执行保存、移除或卸载。
+按钮的测量、绘制槽位和命中由 [GridButtonRow](grid_button_row.md) 提供。插件提示默认用 `GridConfirm::enter_escape()`，改绑或解绑后用 `GridConfirm::new` 传入两项实际的 `GridShortcut`。调用方负责过滤长按、修饰键和重复点击，决定取消或点击外部的行为，并执行保存、移除或卸载。
 
 [组件入口](../../crates/nanobug/src/ui/components/grid_confirm/mod.rs) · [关闭编辑区](../../crates/nanobug/src/grid/workspace/editor_close.rs) · [最近项目](../../crates/nanobug/src/grid/windows/start/remove_project.rs) · [文件删除](../../crates/nanobug/src/grid/windows/file_picker/view.rs) · [插件确认](../../crates/nanobug/src/grid/workspace/plugins/manager_input.rs)

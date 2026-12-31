@@ -1,4 +1,8 @@
 //! Exercise real native input, menu geometry and isolated filesystem operations.
+mod filter;
+mod hover;
+mod prefix;
+
 use super::{ManagerWindow, Workspace};
 use crate::grid::workspace::{layout::Focus, native_test, viewport::CursorSpace};
 use anyhow::{Context as _, Result, ensure};
@@ -8,6 +12,42 @@ use gpui::{
 };
 use nanobug::plugins::session::Options;
 use std::{fs, time::Duration};
+
+fn bind(
+    ws: &mut Workspace,
+    binding: serde_json::Value,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    use nanobug::commands::{Call, Source};
+    use serde_json::json;
+
+    ws.execute_command(
+        "keymap.edit",
+        json!({"scope":"session","binding":binding}),
+        Call::user(Source::Menu),
+        w,
+        cx,
+    )
+    .into_ready()
+    .context("session edit")??;
+    Ok(())
+}
+
+fn project() -> Result<(tempfile::TempDir, std::path::PathBuf, Options)> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("project");
+    fs::create_dir(&root)?;
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    Ok((temp, root.canonicalize()?, options))
+}
 
 fn press(
     ws: &mut Workspace,
@@ -37,6 +77,57 @@ async fn settled(handle: WindowHandle<Workspace>, app: &mut AsyncApp) -> Result<
         }
     }
     anyhow::bail!("file action did not finish")
+}
+
+/// The first draw starts both transitions. Sample only after the outgoing menu or
+/// dialog has actually left the native window, including when motion is reduced.
+async fn draw_manager_state(
+    handle: WindowHandle<Workspace>,
+    app: &mut AsyncApp,
+    locale: &str,
+    rename: bool,
+) -> Result<()> {
+    app.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+    let Some(dir) = std::env::var_os("NANOBUG_MANAGER_MENU_CAPTURE") else {
+        return Ok(());
+    };
+    let (name, expected) = if rename {
+        ("rename", (0., 1.))
+    } else {
+        ("menu", (1., 0.))
+    };
+    let started = std::time::Instant::now();
+    loop {
+        let alpha = app.update(|cx| -> Result<_> {
+            let ws = handle.read(cx)?;
+            ensure!(ws.manager_dialog.is_some() == rename && ws.vim_menu.is_none() == rename);
+            Ok((
+                ws.motion.menu.pose().opacity,
+                ws.motion.dialog.pose().opacity,
+            ))
+        })?;
+        if alpha == expected {
+            break;
+        }
+        ensure!(
+            started.elapsed() < Duration::from_secs(4),
+            "{name} transition stalled with menu and dialog opacities {alpha:?}"
+        );
+        app.background_executor()
+            .timer(Duration::from_millis(12))
+            .await;
+    }
+    handle.update(app, |ws, w, cx| {
+        ws.cursor
+            .update(cx, |cursor, cx| cursor.settle_for_capture(w, cx));
+    })?;
+    fs::create_dir_all(&dir)?;
+    app.update_window(handle.into(), |_, w, cx| -> Result<()> {
+        w.draw(cx).clear(cx);
+        w.render_to_image()?
+            .save(std::path::Path::new(&dir).join(format!("{name}-{locale}.png")))?;
+        Ok(())
+    })?
 }
 
 #[test]
@@ -94,21 +185,7 @@ fn native_manager_menu_localized_rows_and_clicks() -> Result<()> {
                     );
                     Ok(())
                 })??;
-                if std::env::var_os("NANOBUG_MANAGER_MENU_CAPTURE").is_some() {
-                    app.background_executor()
-                        .timer(Duration::from_millis(320))
-                        .await;
-                }
-                app.update_window(handle.into(), |_, w, cx| -> Result<()> {
-                    w.draw(cx).clear(cx);
-                    if let Some(dir) = std::env::var_os("NANOBUG_MANAGER_MENU_CAPTURE") {
-                        fs::create_dir_all(&dir)?;
-                        w.render_to_image()?.save(
-                            std::path::Path::new(&dir).join(format!("menu-{}.png", locale.tag())),
-                        )?;
-                    }
-                    Ok(())
-                })??;
+                draw_manager_state(handle, app, locale.tag(), false).await?;
                 handle.update(app, |ws, w, cx| -> Result<()> {
                     let menu = ws.cursor_menu().context("special copy submenu")?;
                     let levels = menu.layers(ws.vim_menu_viewport(), &ws.spacing, ws.vim_menu_metrics(), w, cx);
@@ -157,21 +234,14 @@ fn native_manager_menu_localized_rows_and_clicks() -> Result<()> {
                     ensure!(ws.last_cursor_space == Some(CursorSpace::FilePickerInput));
                     Ok(())
                 })??;
-                app.update_window(handle.into(), |_, w, cx| -> Result<()> {
-                    w.draw(cx).clear(cx);
-                    if let Some(dir) = std::env::var_os("NANOBUG_MANAGER_MENU_CAPTURE") {
-                        w.render_to_image()?.save(
-                            std::path::Path::new(&dir).join(format!("rename-{}.png", locale.tag())),
-                        )?;
-                    }
-                    Ok(())
-                })??;
-                handle.update(app, |ws, w, cx| -> Result<()> {
+                draw_manager_state(handle, app, locale.tag(), true).await?;
+                let hover_started = handle.update(app, |ws, w, cx| -> Result<_> {
                     press(ws, "escape", w, cx)?;
                     ensure!(!ws.accepts_text_input(w, cx));
                     press(ws, "m", w, cx)?;
                     let area = ws.vim_menu_area().context("file menu")?;
                     let position = ws.metrics.at(area.x as f32 + 2.5, area.y as f32 + 9.5);
+                    let started = std::time::Instant::now();
                     ws.mouse_move(
                         &gpui::MouseMoveEvent {
                             position,
@@ -180,15 +250,24 @@ fn native_manager_menu_localized_rows_and_clicks() -> Result<()> {
                         w,
                         cx,
                     );
-                    native_test::check_menu_cursor(ws, cx, 8)?;
-                    Ok(())
+                    let body = native_test::check_menu_cursor(ws, cx, 8)?;
+                    ensure!(body.contains(&position));
+                    ensure!(ws.projects.active().focus == Focus::Manager);
+                    ensure!(ws.cursor_menu().context("hovered parent")?.root_active());
+                    Ok(started)
                 })??;
-                // The delayed hover must move the cursor without another pointer event.
-                app.background_executor()
-                    .timer(Duration::from_millis(350))
-                    .await;
+                // Observe the scheduled hover. No second pointer event or forced paint.
+                hover::observe_hover(handle, app, hover_started, |_| true).await?;
                 handle.update(app, |ws, w, cx| -> Result<()> {
-                    ensure!(!ws.cursor_menu().context("hovered child")?.root_active());
+                    let menu = ws.cursor_menu().context("hovered child")?;
+                    let elapsed = hover_started.elapsed();
+                    let row = menu.row_position(ws.vim_menu_viewport(), &ws.spacing).map(|(_, row, _)| row);
+                    eprintln!(
+                        "hover: {} after {elapsed:?}, focus {:?}, row {row:?}, scale {}, viewport {:?}",
+                        locale.tag(), ws.projects.active().focus, w.scale_factor(), w.viewport_size()
+                    );
+                    ensure!(!menu.root_active());
+                    ensure!(ws.projects.active().focus == Focus::Manager);
                     native_test::check_menu_cursor(ws, cx, 0)?;
                     press(ws, "left", w, cx)?;
                     let parent = native_test::check_menu_cursor(ws, cx, 8)?;
@@ -453,6 +532,405 @@ fn native_manager_menu_mouse_keyboard_and_file_actions() -> Result<()> {
                 press(ws, "t", w, cx)?;
                 ensure!(ws.projects.active().editor.terminal().is_some());
                 ensure!(ws.projects.active().focus == Focus::Editor);
+                Ok(())
+            })?
+        },
+    )
+}
+
+#[test]
+#[ignore = "uses an isolated native Windows workspace"]
+fn native_explorer_bindings_consume_counts_and_mask_old_routes() -> Result<()> {
+    use nanobug::commands::{Call, Source, Status};
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("project");
+    fs::create_dir(&root)?;
+    for name in ["a", "b", "c"] {
+        fs::write(root.join(name), name)?;
+    }
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async(
+        root,
+        options,
+        |ws| ws.projects.active_mut().focus_pane(Focus::Manager),
+        async move |handle, app| {
+            native_test::prepare_project_layout(handle, app).await?;
+            handle.update(app, |ws,w,cx| -> Result<()> {
+                let row = |ws: &Workspace| ws.projects.active().manager.as_ref().unwrap().tree().selected;
+                let call = Call::user(Source::Palette);
+                ws.execute_command("explorer.move", json!({"to":"down"}), call.clone(),w,cx).into_ready().unwrap()?;
+                ensure!(row(ws) == 1);
+                for binding in [
+                    json!({"keys":"j","unbind":true,"focus":"explorer"}),
+                    json!({"keys":"F8","command":"explorer.down","focus":"explorer","primary":true}),
+                    json!({"keys":"s","unbind":true,"focus":"explorer"}),
+                    json!({"keys":"F9","command":"explorer.mark","focus":"explorer"}),
+                ] {
+                    ws.execute_command("keymap.edit",json!({"scope":"session","binding":binding}),call.clone(),w,cx).into_ready().unwrap()?;
+                }
+                ensure!(ws.command_hints().primary_for("explorer.move",&json!({"to":"down"})).as_deref() == Some("F8"));
+                for key in ["j","s"] {press(ws,key,w,cx)?;}
+                ensure!(row(ws)==1 && ws.projects.active().manager.as_ref().unwrap().tree().marked.is_empty());
+                for key in ["2","f8","f9"] {press(ws,key,w,cx)?;}
+                let tree = ws.projects.active().manager.as_ref().unwrap().tree();
+                ensure!(tree.selected==3 && tree.marked.contains(&tree.entries[3].path));
+                for key in ["g","g","right","j"] {press(ws,key,w,cx)?;}
+                ensure!(row(ws)==0);
+                ws.projects.active_mut().focus_pane(Focus::Editor);
+                ensure!(ws.execute_command("explorer.down", json!({}),call,w,cx).status()==Status::Unavailable);
+                ensure!(row(ws)==0);
+                Ok(())
+            })?
+        },
+    )
+}
+
+#[test]
+#[ignore = "uses an isolated native Windows workspace"]
+fn native_explorer_commands_transfer_paths_without_history_fallback_or_partial_conflicts()
+-> Result<()> {
+    use nanobug::commands::{Call, Source, Status, Target};
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("project");
+    fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    let (a, b, dst) = (root.join("a"), root.join("b"), root.join("dst"));
+    fs::write(&a, "A")?;
+    fs::write(&b, "B")?;
+    fs::create_dir(&dst)?;
+    fs::write(dst.join("b"), "occupied")?;
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async(
+        root,
+        options,
+        |ws| ws.projects.active_mut().focus_pane(Focus::Manager),
+        async move |handle, app| {
+            native_test::prepare_project_layout(handle, app).await?;
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                let call = Call::user(Source::Direct);
+                for path in [&a, &b] {
+                    ws.execute_command(
+                        "explorer.select",
+                        json!({"path":path}),
+                        call.clone(),
+                        w,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                    press(ws, "s", w, cx)?;
+                }
+                ws.execute_command(
+                    "file.copy_path",
+                    json!({"format":"relative"}),
+                    call.clone(),
+                    w,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
+                ensure!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref() == Some("a\nb"));
+                ensure!(
+                    ws.execute_command(
+                        "files.cut",
+                        json!({}),
+                        Call::background(["files.cut"]),
+                        w,
+                        cx
+                    )
+                    .status()
+                        == Status::Denied
+                );
+                ws.execute_command("files.copy", json!({}), call.clone(), w, cx)
+                    .into_ready()
+                    .unwrap()?;
+                press(ws, "escape", w, cx)?;
+                ws.execute_command("explorer.select", json!({"path":dst}), call.clone(), w, cx)
+                    .into_ready()
+                    .unwrap()?;
+                ensure!(
+                    ws.execute_command("files.paste", json!({}), call.clone(), w, cx)
+                        .status()
+                        == Status::Failed
+                );
+                ensure!(
+                    !dst.join("a").exists() && fs::read_to_string(dst.join("b"))? == "occupied"
+                );
+                fs::remove_file(dst.join("b"))?;
+                let stale = call.clone().with_target(Target {
+                    project: Some(u64::MAX),
+                    ..Default::default()
+                });
+                ensure!(
+                    ws.execute_command("files.paste", json!({}), stale, w, cx)
+                        .status()
+                        == Status::Unavailable
+                );
+                ensure!(!dst.join("a").exists());
+                press(ws, "v", w, cx)?;
+                ensure!(
+                    fs::read_to_string(dst.join("a"))? == "A"
+                        && fs::read_to_string(dst.join("b"))? == "B"
+                );
+                ws.execute_command("files.undo_transfer", json!({}), call.clone(), w, cx)
+                    .into_ready()
+                    .unwrap()?;
+                ensure!(!dst.join("a").exists() && !dst.join("b").exists());
+                ws.execute_command("files.redo_transfer", json!({}), call.clone(), w, cx)
+                    .into_ready()
+                    .unwrap()?;
+                ensure!(
+                    fs::read_to_string(&a)? == "A" && fs::read_to_string(dst.join("a"))? == "A"
+                );
+                ws.projects.active_mut().focus_pane(Focus::Editor);
+                ensure!(
+                    ws.execute_command("files.undo_transfer", json!({}), call, w, cx)
+                        .status()
+                        == Status::Unavailable
+                );
+                ensure!(dst.join("b").exists());
+                Ok(())
+            })?
+        },
+    )
+}
+
+#[test]
+#[ignore = "uses an isolated native Windows workspace"]
+fn native_file_commands_bind_real_dialog_targets_until_completion() -> Result<()> {
+    use nanobug::commands::{Call, Source, Status};
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("project");
+    fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async(
+        root.clone(),
+        options,
+        |ws| ws.projects.active_mut().focus_pane(Focus::Manager),
+        async move |handle, app| {
+            native_test::prepare_project_layout(handle, app).await?;
+            let pending = handle.update(app, |ws, w, cx| {
+                ws.execute_command(
+                    "files.create",
+                    json!({"name":"初稿.txt"}),
+                    Call::user(Source::Direct),
+                    w,
+                    cx,
+                )
+            })?;
+            ensure!(
+                pending.status() == Status::Running,
+                "create must wait for disk, got {:?}",
+                pending.status()
+            );
+            pending.wait().await?;
+            let original = root.join("初稿.txt");
+            ensure!(original.is_file());
+            fs::write(&original, "keep")?;
+            let pending = handle.update(app, |ws, w, cx| -> Result<_> {
+                for binding in [
+                    json!({"keys":"Enter","modal":"explorer_dialog","unbind":true}),
+                    json!({"keys":"F9","modal":"explorer_dialog","command":"files.confirm"}),
+                ] {
+                    ws.execute_command(
+                        "keymap.edit",
+                        json!({"scope":"session","binding":binding}),
+                        Call::user(Source::Menu),
+                        w,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                }
+                let pending = ws.execute_command(
+                    "files.rename",
+                    json!({}),
+                    Call::user(Source::Palette),
+                    w,
+                    cx,
+                );
+                ensure!(pending.status() == Status::Running && ws.accepts_text_input(w, cx));
+                ws.replace_text_in_range(None, "新名", w, cx);
+                let buttons = ws.popup_panel.read(cx).row_labels(3).concat();
+                ensure!(
+                    buttons.contains("F9") && !buttons.contains("Enter"),
+                    "manager hints: {buttons}"
+                );
+                press(ws, "enter", w, cx)?;
+                ensure!(
+                    pending.status() == Status::Running
+                        && ws.accepts_text_input(w, cx)
+                        && original.is_file()
+                );
+                ensure!(
+                    ws.execute_command(
+                        "files.confirm",
+                        json!({}),
+                        Call::user(Source::Direct),
+                        w,
+                        cx
+                    )
+                    .status()
+                        == Status::Denied
+                );
+                press(ws, "f9", w, cx)?;
+                Ok(pending)
+            })??;
+            pending.wait().await?;
+            let renamed = root.join("新名.txt");
+            ensure!(!original.exists() && fs::read_to_string(&renamed)? == "keep");
+            fs::write(root.join("exists"), "occupied")?;
+            let pending = handle.update(app, |ws, w, cx| {
+                ws.execute_command(
+                    "files.rename",
+                    json!({"name":"exists"}),
+                    Call::user(Source::Direct),
+                    w,
+                    cx,
+                )
+            })?;
+            ensure!(pending.wait().await.unwrap_err().status == Status::Failed);
+            ensure!(
+                fs::read_to_string(&renamed)? == "keep"
+                    && fs::read_to_string(root.join("exists"))? == "occupied"
+            );
+            let cancelled = handle.update(app, |ws, w, cx| -> Result<_> {
+                ensure!(
+                    ws.manager_dialog.is_none() && ws.projects.active().focus == Focus::Manager
+                );
+                let pending = ws.execute_command(
+                    "files.trash",
+                    json!({}),
+                    Call::user(Source::Keyboard),
+                    w,
+                    cx,
+                );
+                ensure!(ws.manager_dialog.is_some() && pending.status() == Status::Running);
+                press(ws, "escape", w, cx)?;
+                Ok(pending)
+            })??;
+            ensure!(
+                cancelled.wait().await.unwrap_err().status == Status::Cancelled && renamed.exists()
+            );
+            Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "uses an isolated native Windows workspace"]
+fn native_explorer_menu_rejects_changed_paths_and_rebinds_delete() -> Result<()> {
+    use nanobug::commands::{Call, Source, Status};
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("project");
+    fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    let a = root.join("a");
+    let b = root.join("b");
+    fs::write(&a, "original")?;
+    fs::write(&b, "other")?;
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async(
+        root,
+        options,
+        |ws| ws.projects.active_mut().focus_pane(Focus::Manager),
+        async move |handle, app| {
+            native_test::prepare_project_layout(handle, app).await?;
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                let call = Call::user(Source::Keyboard);
+                ws.execute_command("explorer.select", json!({"path":a}), call.clone(), w, cx)
+                    .into_ready()
+                    .unwrap()?;
+                press(ws, "m", w, cx)?;
+                ws.projects.active_mut().focus_pane(Focus::Editor);
+                press(ws, "v", w, cx)?;
+                ensure!(ws.projects.active().split_count() == 1 && ws.vim_menu.is_none());
+                ws.projects.active_mut().focus_pane(Focus::Manager);
+                press(ws, "m", w, cx)?;
+                fs::rename(&a, a.with_extension("old"))?;
+                fs::write(&a, "replacement")?;
+                press(ws, "v", w, cx)?;
+                ensure!(
+                    ws.projects.active().split_count() == 1 && ws.vim_menu.is_none(),
+                    "stale file opened in a split"
+                );
+                for binding in [
+                    json!({"keys":"Delete","modal":"menu","unbind":true}),
+                    json!({"keys":"F7","modal":"menu","command":"files.trash","primary":true}),
+                ] {
+                    ws.execute_command(
+                        "keymap.edit",
+                        json!({"scope":"session","binding":binding}),
+                        Call::user(Source::Menu),
+                        w,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                }
+                press(ws, "m", w, cx)?;
+                ensure!(ws.command_hints().primary("files.trash").as_deref() == Some("F7"));
+                press(ws, "delete", w, cx)?;
+                ensure!(ws.vim_menu.is_some() && ws.manager_dialog.is_none());
+                press(ws, "f7", w, cx)?;
+                ensure!(ws.manager_dialog.is_some() && ws.vim_menu.is_none());
+                fs::write(&a, "changed while confirming")?;
+                press(ws, "enter", w, cx)?;
+                ensure!(
+                    ws.manager_dialog.is_none()
+                        && fs::read_to_string(&a)? == "changed while confirming"
+                );
+                ensure!(
+                    ws.execute_command("files.trash", json!({}), Call::user(Source::Direct), w, cx)
+                        .status()
+                        != Status::Running
+                );
+                ws.execute_command(
+                    "workspace.split_vertical",
+                    json!({"source":"explorer"}),
+                    call,
+                    w,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
+                ensure!(
+                    ws.projects.active().split_count() == 2
+                        && ws.projects.active().editor.vim().doc.path.as_ref() == Some(&a)
+                );
                 Ok(())
             })?
         },

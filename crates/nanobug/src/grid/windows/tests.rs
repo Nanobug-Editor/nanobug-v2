@@ -2,7 +2,7 @@
 
 use super::{
     editor::EditorWindow,
-    manager::{ManagerCommand, ManagerWindow},
+    manager::{ManagerWindow, Transfer},
 };
 use crate::grid::render::Rect;
 use nanobug::document::Document;
@@ -48,10 +48,12 @@ fn manager_move_retargets_editor_and_edit_invalidates_transfer_undo() {
     let mut editor = EditorWindow::new(Document::open(&source).unwrap());
     let mut manager = ManagerWindow::new(root.clone());
     select(&mut manager, &source);
-    manager.key("s", None).unwrap();
-    manager.key("x", None).unwrap();
+    manager.toggle_mark();
+    manager
+        .capture_paths(manager.tree().marked.iter().cloned().collect(), true)
+        .unwrap();
     select(&mut manager, &destination);
-    let (changes, _, _) = manager.transfer("v", &root, &editor.dirty_paths(), None);
+    let (changes, _, _) = manager.transfer(Transfer::Paste, &root, &editor.dirty_paths(), None);
     assert!(!changes.is_empty());
     assert!(editor.apply_path_changes(&changes));
     let moved = destination.join("source.txt");
@@ -62,7 +64,7 @@ fn manager_move_retargets_editor_and_edit_invalidates_transfer_undo() {
     let edit = editor.edit(|vim, register| vim.text("i!", register));
     assert_eq!(edit.changed_path.as_deref(), Some(moved.as_path()));
     manager.invalidate_history(edit.changed_path.as_deref().unwrap());
-    let (changes, _, _) = manager.transfer("u", &root, &editor.dirty_paths(), None);
+    let (changes, _, _) = manager.transfer(Transfer::Undo, &root, &editor.dirty_paths(), None);
     assert!(changes.is_empty());
     assert!(moved.exists());
     assert!(!source.exists());
@@ -81,11 +83,13 @@ fn unsaved_editor_buffers_guard_manager_transfers() {
     let mut editor = EditorWindow::new(Document::open(&source).unwrap());
     let mut manager = ManagerWindow::new(root.clone());
     select(&mut manager, &source);
-    manager.key("s", None).unwrap();
-    manager.key("c", None).unwrap();
+    manager.toggle_mark();
+    manager
+        .capture_paths(manager.tree().marked.iter().cloned().collect(), false)
+        .unwrap();
     editor.edit(|vim, register| vim.text("i!", register));
     select(&mut manager, &destination);
-    let (changes, _, _) = manager.transfer("v", &root, &editor.dirty_paths(), None);
+    let (changes, _, _) = manager.transfer(Transfer::Paste, &root, &editor.dirty_paths(), None);
     assert!(changes.is_empty());
     assert!(!destination.join("source.txt").exists());
     assert_eq!(editor.vim().doc.text, "!saved");
@@ -100,13 +104,13 @@ fn manager_navigation_reports_the_selected_file_to_the_workspace() {
         fs::write(project.path().join(name), name).unwrap();
     }
     let mut manager = ManagerWindow::new(project.path().to_path_buf());
-    manager.key("3", None).unwrap();
-    manager.key("j", None).unwrap();
-    let (_, command) = manager.key("enter", None).unwrap();
-    let ManagerCommand::Open(path) = command else {
-        panic!("expected an editor file-open request");
-    };
+    manager.push_count(3);
+    let count = manager.take_window_count().unwrap();
+    manager.move_row(false, count);
+    let path = manager
+        .activate()
+        .expect("expected an editor file-open request");
     assert_eq!(path.file_name().unwrap(), "c.txt");
-    manager.key("g", Some('g')).unwrap();
+    manager.move_edge(false);
     assert_eq!(manager.tree().selected, 0);
 }

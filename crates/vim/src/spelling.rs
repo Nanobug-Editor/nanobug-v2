@@ -46,6 +46,31 @@ enum RareMark {
     Rare,
 }
 
+/// A personal dictionary update requested by a key or script. The owner must
+/// authorize this effect before committing it with `Vim::store_spelling`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SpellingChange {
+    word: String,
+    list: usize,
+    operation: WordOperation,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WordOperation {
+    Good,
+    Bad,
+    Rare,
+    Remove,
+}
+
+impl SpellingChange {
+    /// Explicit parameters use the same constraints as Ex.
+    pub fn valid(&self) -> bool {
+        self.list > 0 && !self.word.trim().is_empty() && !self.word.contains(['\n', '\r', '\0'])
+    }
+}
+
 /// Explicit overrides keyed by entered spelling.
 type WordList = BTreeMap<String, SpellingMark>;
 
@@ -259,6 +284,22 @@ impl Vim {
         }
     }
 
+    /// The picker belongs to one document revision. Indices in the public command start at one.
+    pub fn can_choose_spelling(&self, index: usize) -> bool {
+        !self.is_read_only()
+            && matches!(&self.pending, Some(Pending::SpellSuggestions(choices))
+                if choices.revision == self.doc.revision && (1..=choices.words.len()).contains(&index))
+    }
+
+    /// Commit the selected word through the same edit and dot-repeat path as a counted z=.
+    pub fn choose_spelling(&mut self, index: usize) {
+        if self.can_choose_spelling(index)
+            && let Some(Pending::SpellSuggestions(choices)) = self.pending.take()
+        {
+            self.replace_spelling(choices, index - 1);
+        }
+    }
+
     /// Apply the spelling command after z, using `count` as a list or candidate index.
     pub(super) fn spelling_command(&mut self, key: &str, count: Option<usize>) {
         if key == "=" && self.read_only {
@@ -390,32 +431,79 @@ impl Vim {
         index: usize,
         remove: bool,
     ) -> bool {
-        let result = if temporary {
-            let mut list = SESSION_WORDS
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            update_word(&mut list, word, mark, remove);
-            Ok(())
-        } else {
-            personal_word_path()
-                .and_then(|path| update_personal_words(&path, index, word, mark, remove))
+        let operation = match (mark, remove) {
+            (_, true) => WordOperation::Remove,
+            (SpellingMark::Valid(true), false) => WordOperation::Good,
+            (SpellingMark::Valid(false), false) => WordOperation::Bad,
+            (SpellingMark::Rare(_), false) => WordOperation::Rare,
         };
+        if !temporary {
+            self.spelling_changes.push(SpellingChange {
+                word: word.to_owned(),
+                list: index,
+                operation,
+            });
+            // The commit closes any visual selection only after a successful write.
+            return false;
+        }
+        let mut list = SESSION_WORDS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        update_word(&mut list, word, mark, remove);
+        self.report_spelling(word, operation);
+        true
+    }
+
+    /// Collect all writes, including ones parsed inside a :normal or menu body.
+    pub fn take_spelling_changes(&mut self) -> Vec<SpellingChange> {
+        std::mem::take(&mut self.spelling_changes)
+    }
+
+    /// Persist one authorized update without creating a document history entry.
+    pub fn store_spelling(&mut self, change: SpellingChange) -> bool {
+        if !change.valid() {
+            return false;
+        }
+        let SpellingChange {
+            word,
+            list,
+            operation,
+        } = change;
+        let mark = match operation {
+            WordOperation::Rare => SpellingMark::Rare(RareMark::Rare),
+            WordOperation::Good => SpellingMark::Valid(true),
+            WordOperation::Bad | WordOperation::Remove => SpellingMark::Valid(false),
+        };
+        let result = personal_word_path().and_then(|path| {
+            update_personal_words(
+                &path,
+                list,
+                &word,
+                mark,
+                matches!(operation, WordOperation::Remove),
+            )
+        });
         if let Err(error) = result {
             self.ex_failed = true;
             self.message = i18n::format("vim_spell.dictionary_error", &[("error", &error)]);
             return false;
         }
-        let key = if remove {
-            "vim_spell.removed"
-        } else {
-            match mark {
-                SpellingMark::Valid(true) => "vim_spell.good",
-                SpellingMark::Valid(false) => "vim_spell.bad",
-                SpellingMark::Rare(_) => "vim_spell.rare",
-            }
+        if self.mode.is_visual() {
+            self.mode = Mode::Normal;
+            self.clamp_normal();
+        }
+        self.report_spelling(&word, operation);
+        true
+    }
+
+    fn report_spelling(&mut self, word: &str, operation: WordOperation) {
+        let key = match operation {
+            WordOperation::Remove => "vim_spell.removed",
+            WordOperation::Good => "vim_spell.good",
+            WordOperation::Bad => "vim_spell.bad",
+            WordOperation::Rare => "vim_spell.rare",
         };
         self.message = i18n::format(key, &[("word", &word)]);
-        true
     }
 
     /// Apply the zero-based `index` in `choices` when its revision is still current.

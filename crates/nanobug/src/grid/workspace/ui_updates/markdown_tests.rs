@@ -378,7 +378,8 @@ fn native_markdown_rejects_unpainted_document_links() -> Result<()> {
     let project = temp.path().join("workspace");
     fs::create_dir(&project)?;
     let path = project.join("README.md");
-    fs::write(&path, "[Displayed link](#old)\n\n# old\n")?;
+    fs::write(&path, "[Displayed link](destination.md)\n\n# old\n")?;
+    fs::write(project.join("destination.md"), "# Destination\n")?;
     let options = Options::take(
         &mut vec![
             "--no-plugins".into(),
@@ -402,8 +403,8 @@ fn native_markdown_rejects_unpainted_document_links() -> Result<()> {
             app.background_executor()
                 .timer(Duration::from_millis(80))
                 .await;
-            app.update(|app| {
-                handle.update(app, |ws, _, _| -> Result<()> {
+            let p = app.update(|app| {
+                handle.update(app, |ws, window, cx| -> Result<_> {
                     let bounds = ws
                         .projects
                         .active()
@@ -429,13 +430,72 @@ fn native_markdown_rejects_unpainted_document_links() -> Result<()> {
                         }
                     }
                     let p = found.ok_or_else(|| anyhow::anyhow!("no painted link"))?;
+                    ws.mouse_down(
+                        &gpui::MouseDownEvent {
+                            button: gpui::MouseButton::Left,
+                            position: p,
+                            click_count: 1,
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
                     ws.projects.active_mut().editor.edit(|vim, _| {
-                        vim.doc.replace(0..1, "x", true);
+                        vim.doc.replace(1..2, "d", true);
                         nanobug::vim::Action::None
                     });
                     ensure!(
                         ws.markdown_link_at(p).is_none(),
                         "link from an older document revision stayed actionable"
+                    );
+                    ws.sync(window, cx);
+                    Ok(p)
+                })
+            })??;
+            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            while !handle.update(app, |ws, _, _| ws.markdown_link_at(p).is_some())? {
+                ensure!(
+                    std::time::Instant::now() < deadline,
+                    "updated link was never repainted"
+                );
+                app.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            }
+            app.update(|app| {
+                handle.update(app, |ws, window, cx| -> Result<()> {
+                    let up = gpui::MouseUpEvent {
+                        button: gpui::MouseButton::Left,
+                        position: p,
+                        ..Default::default()
+                    };
+                    let original = ws.projects.active().editor.vim().doc.opening;
+                    ws.mouse_up(&up, window, cx);
+                    ensure!(
+                        ws.projects.active().editor.vim().doc.opening == original,
+                        "a click crossed a document revision"
+                    );
+                    ws.mouse_down(
+                        &gpui::MouseDownEvent {
+                            button: gpui::MouseButton::Left,
+                            position: p,
+                            click_count: 1,
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                    ws.mouse_up(&up, window, cx);
+                    ensure!(
+                        ws.projects
+                            .active()
+                            .editor
+                            .vim()
+                            .doc
+                            .path
+                            .as_ref()
+                            .is_some_and(|p| p.ends_with("destination.md")),
+                        "a fresh click must open the relative target"
                     );
                     Ok(())
                 })

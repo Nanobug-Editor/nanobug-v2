@@ -156,11 +156,11 @@ impl<T> HostView<T> {
             .clone()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn painted_at(&self) -> Option<std::time::Instant> {
         self.displayed.lock().expect("displayed UI lock").painted_at
     }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn presented_times(&self) -> Option<(std::time::Instant, std::time::Instant)> {
         let shown = self.displayed.lock().expect("displayed UI lock");
         Some((shown.accepted_at?, shown.painted_at?))

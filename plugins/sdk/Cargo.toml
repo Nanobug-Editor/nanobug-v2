@@ -43,3 +43,11 @@ crate-type = ["cdylib"]
 [[example]]
 name = "view-preview"
 crate-type = ["cdylib"]
+
+[[example]]
+name = "command-bridge"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "edit-group"
+crate-type = ["cdylib"]

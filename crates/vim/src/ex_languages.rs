@@ -7,7 +7,8 @@ use std::{path::Path, sync::Arc};
 pub(super) const NAMES: &[&str] = &["filetype", "lsp", "setfiletype"];
 
 /// An action affecting this workspace's automatic filetype detection.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FiletypeCommand {
     /// Show whether detection is enabled.
     Status,
@@ -20,7 +21,8 @@ pub enum FiletypeCommand {
 }
 
 /// A language server lifecycle operation requested by the user.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum LspCommand {
     Enable,
     Disable,

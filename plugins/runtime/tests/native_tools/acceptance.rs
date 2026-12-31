@@ -149,7 +149,10 @@ fn editing_apply_update_and_tool_result_survive_the_same_worker_failure() -> any
         .insert("main".into(), Rule::Always);
     editor.send(Action::StageConfig(scope, proposed.clone()))?;
     editor.send(Action::ApplyConfig(scope))?;
-    let waiting = wait(&editor, |view| view.message.starts_with("Apply is waiting"));
+    let waiting = wait(&editor, |view| {
+        view.configurations[&scope].draft.as_ref() == Some(&proposed)
+            && view.message == nanobug::i18n::text("plugin_feedback.apply_waiting")
+    });
     assert_eq!(waiting.configurations[&scope].applied, original);
     editor.send(Action::InspectZip(second))?;
     let reviewed = wait(&editor, |view| view.review.is_some());

@@ -1,12 +1,13 @@
 //! Keep an individual fade and exit picture for each notification.
-use super::super::notifications::MAX_NOTICES;
+use super::super::notifications::{MAX_NOTICES, Notifications};
 use super::{Motion, Overlay};
-use crate::grid::render::{GridLayer, Rect};
+use crate::grid::render::{GridLayer, PopupMask, Rect};
 use gpui::{EntityId, Window};
 use nanobug::animation::transition::Effect;
 
 pub(super) struct ToastMotion {
     id: EntityId,
+    above_prompt: bool,
     pub(super) overlay: Overlay,
 }
 
@@ -35,6 +36,7 @@ impl Motion {
     pub(in crate::grid::workspace) fn position_toasts(
         &mut self,
         layers: &[(GridLayer, Rect)],
+        notifications: &Notifications,
         now: f64,
         reduced: bool,
         window: &Window,
@@ -48,6 +50,7 @@ impl Motion {
                 .map(|i| previous.remove(i))
                 .unwrap_or_else(|| ToastMotion {
                     id,
+                    above_prompt: notifications.is_prompt_notice(&layer.panel),
                     overlay: Overlay::default(),
                 });
             item.overlay
@@ -76,5 +79,21 @@ impl Motion {
 
     pub(in crate::grid::workspace) fn toast_overlay(&mut self, index: usize) -> &mut Overlay {
         &mut self.toasts[index].overlay
+    }
+
+    pub(in crate::grid::workspace) fn toast_above_prompt(&self, index: usize) -> bool {
+        self.toasts[index].above_prompt
+    }
+
+    /// Retain the contour with the exit picture even after the notice timer expires.
+    pub(in crate::grid::workspace) fn prompt_toast_masks(&self) -> Vec<PopupMask> {
+        self.toasts
+            .iter()
+            .filter(|item| item.above_prompt)
+            .filter_map(|item| {
+                let overlay = &item.overlay;
+                Some(overlay.masks.first()?.motion(overlay.pose()))
+            })
+            .collect()
     }
 }

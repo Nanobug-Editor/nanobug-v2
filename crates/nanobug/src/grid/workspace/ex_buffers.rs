@@ -15,7 +15,7 @@ use nanobug::{
 
 impl Workspace {
     /// Apply a parsed buffer lifetime or argument-scope command.
-    pub(super) fn buffer_lifecycle(
+    pub(super) fn apply_buffer_lifecycle(
         &mut self,
         command: BufferCommand,
         window: &mut Window,

@@ -360,10 +360,10 @@ impl Workspace {
         if let Some(project) = self.projects.active_project_mut() {
             project.editor.composition_mut().clear();
         }
-        self.prefix = None;
         if let Some(client) = &probe.client {
             client.mark("draft_focus", json!({ "scope": scope, "focused": focused }));
         }
+        self.cancel_registered_prefix(cx);
         self.sync(window, cx);
         #[cfg(windows)]
         if had_preedit {

@@ -16,8 +16,25 @@ use nanobug::animation::scroll::ScrollInput;
 use std::ops::Range;
 
 impl Workspace {
+    /// End input on the outgoing surface, before a modal or another window takes focus.
+    pub(super) fn finish_text_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keymap.protected.cancel();
+        self.flush_pending_text(window, cx);
+        if let Some(composition) = self.composition_mut()
+            && !composition.is_empty()
+        {
+            composition.clear();
+            #[cfg(windows)]
+            self.sync_native_ime(window, cx, true);
+            cx.notify();
+        }
+    }
+
     /// Clear preedit when the active surface stops accepting text and sync the system IME.
-    pub(super) fn sync_text_input(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_text_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.retire_stale_prompt();
+        self.retire_inactive_tree_filter(window, cx);
+        self.sync_registered_prefix(window, cx);
         if !self.accepts_native_text() {
             if let Some(dialog) = &mut self.manager_dialog {
                 dialog.composition.clear();
@@ -56,8 +73,19 @@ impl Workspace {
         let _ = (window, cx);
     }
 
+    pub(super) fn has_active_composition(&self) -> bool {
+        self.composition()
+            .is_some_and(|composition| !composition.is_empty())
+    }
+
     /// Read preedit from the surface that currently owns native input.
     fn composition(&self) -> Option<&Composition> {
+        if let Some(prompt) = &self.command_prompt {
+            return prompt.composition();
+        }
+        if let Some(palette) = &self.palette {
+            return palette.accepts_text().then(|| palette.composition());
+        }
         if self.project_trust_area().is_some() { return None; }
         if let Some(dialog) = &self.manager_dialog {
             return dialog.accepts_text().then_some(&dialog.composition);
@@ -128,6 +156,13 @@ impl Workspace {
 
     /// Update preedit on the surface that currently owns native input.
     fn composition_mut(&mut self) -> Option<&mut Composition> {
+        if self.command_prompt.is_some() {
+            return self.command_prompt.as_mut()?.composition_mut();
+        }
+        if self.palette.is_some() {
+            let palette = self.palette.as_mut()?;
+            return palette.accepts_text().then(|| palette.composition_mut());
+        }
         if self.project_trust_area().is_some() { return None; }
         if self.manager_dialog.is_some() {
             return self.manager_dialog.as_mut()
@@ -210,6 +245,12 @@ impl Workspace {
 
     /// Whether the active surface accepts native text input at this moment.
     pub(super) fn accepts_native_text(&self) -> bool {
+        if let Some(prompt) = &self.command_prompt {
+            return prompt.composition().is_some();
+        }
+        if let Some(palette) = &self.palette {
+            return palette.accepts_text();
+        }
         if self.project_trust_area().is_some() { return false; }
         if let Some(dialog) = &self.manager_dialog {
             return dialog.accepts_text();
@@ -270,6 +311,10 @@ impl Workspace {
 
     /// Refresh the preedit and candidate anchor in `window` through `cx`.
     fn repaint_preedit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tree_filter().is_some() {
+            self.repaint_tree_filter(ScrollInput::Advance, window, cx);
+            return;
+        }
         if self.hover_navigation().is_some() {
             self.refresh_hover_cursor(window, cx);
             cx.notify();
@@ -296,6 +341,14 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.plugins.protects_input()
+            || self
+                .command_prompt
+                .as_ref()
+                .is_some_and(|prompt| prompt.masked())
+        {
+            return None;
+        }
         self.composition()?.text_for_range(range, adjusted)
     }
 
@@ -323,7 +376,7 @@ impl EntityInputHandler for Workspace {
         let Some(composition) = self.composition_mut() else {
             return;
         };
-        let text = composition.take();
+        let text = zeroize::Zeroizing::new(composition.take());
         if !text.is_empty() {
             self.commit_text(&text, window, cx);
         } else {
@@ -354,6 +407,11 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !text.is_empty() {
+            self.keymap.protected.cancel();
+            self.keymap.recording_keys.clear();
+            self.flush_pending_text(window, cx);
+        }
         if self.accepts_native_text()
             && let Some(composition) = self.composition_mut()
         {
@@ -361,6 +419,10 @@ impl EntityInputHandler for Workspace {
             // Keep candidate navigation with the OS while it owns a preedit.
             if !text.is_empty() {
                 self.dismiss_completion(cx);
+            }
+            if self.command_prompt.is_some() || self.palette.is_some() {
+                self.sync(window, cx);
+                return;
             }
             self.trace_plugin_preedit(text.encode_utf16().count());
             #[cfg(feature = "plugin-probe")]
@@ -385,6 +447,16 @@ impl EntityInputHandler for Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         use super::{layout_motion::PaneKey, viewport::CursorSpace};
+
+        if self.command_prompt.is_some() || self.palette.is_some() {
+            let (x, y, _, _, visible) = self.caret();
+            return visible.then(|| {
+                Bounds::new(
+                    self.metrics.at(x, y),
+                    size(px(self.metrics.cw), px(self.metrics.lh)),
+                )
+            });
+        }
 
         if let Some(nav) = self.hover_navigation() {
             return nav.caret(&self.definition_hover_popup(window, cx)?, self.metrics, &self.spacing);

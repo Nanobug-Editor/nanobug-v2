@@ -1,12 +1,16 @@
 //! Verify editing commands through a native Workspace and actual plugin workers.
 
-use super::{Detail, Workspace, comparison::Source, edits::PlanOwner, rows::Target};
+mod composites;
+mod hints;
+
+use super::{Detail, Workspace, edits::PlanOwner, rows::Target};
+use crate::grid::windows::plugin_manager::comparison::Source;
 use crate::grid::workspace::native_test;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{AsyncApp, Context, KeyDownEvent, Keystroke, Window, WindowHandle};
 use nanobug::plugins::{
     file_operations::{self, FileStepState},
-    package::{Identity, InstallStore, Provider},
+    package::{Identity, InstallStore},
     session::{Action, Config, ConfigEdit, ConfigScope, Formatting, Key, Options, Session, State},
 };
 use nanobug_plugin_sdk::{FileOperation, Instance, Permission, PluginEvent};
@@ -21,7 +25,7 @@ use std::{
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-/// A small no-import module supplies replies only for its declared provider event.
+/// A small no-import module supplies replies only for its declared event.
 struct Fixture {
     id: &'static str,
     event: &'static str,
@@ -94,12 +98,16 @@ fn install(root: &Path, profile: &Path, fixture: Fixture) -> Result<Identity> {
         grants.insert(Permission::ChangeFiles);
     }
     let permissions = serde_json::to_string(&grants)?;
+    let declaration = if fixture.event == "command" {
+        "[[commands]]\nid='propose'\ntitle='Propose edits'\nmodule='language'".to_owned()
+    } else {
+        format!("provides=[{:?}]", fixture.event)
+    };
     let manifest = format!(
         "name='Fixture Provider'\nid={id:?}\nversion='1.0.0'\n\
          permissions={permissions}\n\
          [engines]\nnanobug='*'\n[[modules]]\nid='language'\nwasm='main.wasm'\n\
-         rule='rule.js'\nprovides=[{:?}]\n",
-        fixture.event
+         rule='rule.js'\n{declaration}\n"
     );
     let rule = if fixture.active {
         "return true;"
@@ -409,8 +417,18 @@ fn native_shaped_line_reports_geometry_once_per_scene() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires native Windows GPUI and the bundled debug plugin runtime"]
+#[ignore = "requires native Windows GPUI and the matching plugin runtime"]
 fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result<()> {
+    check_config_comparison(true)
+}
+
+#[test]
+#[ignore = "requires offscreen Windows GPUI and the matching plugin runtime"]
+fn offscreen_manager_config_comparison() -> Result<()> {
+    check_config_comparison(false)
+}
+
+fn check_config_comparison(visible: bool) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let profile = temp.path().join("profile");
     let project = temp.path().join("workspace");
@@ -458,11 +476,11 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
     let preserved_path = project
         .join("保留👩‍💻".repeat(30))
         .join("raw-configuration.json");
-    let editor = Session::start(options(temp.path(), &profile)?).0;
-    native_test::run_async(
+    // The first frame starts the supervisor and subscribes the workspace to package receipts.
+    super::command_tests::run_manager_test(
         project,
         options(temp.path(), &profile)?,
-        move |workspace| use_session(workspace, editor),
+        visible,
         async move |window, app| {
             native_test::prepare_project_layout(window, app).await?;
             let namespace = owner.namespace();
@@ -517,7 +535,7 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
                     }))
             })
             .await?;
-            let origin = step(app, window, |workspace, native, cx| {
+            let (origin, origin_offset) = step(app, window, |workspace, native, cx| {
                 workspace.open_plugin_manager(native, cx);
                 let manager = &mut workspace.plugins.manager;
                 manager.detail = Some(namespace.clone());
@@ -528,7 +546,15 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
                     .iter()
                     .position(|row| matches!(row.target, Target::Detail(Detail::Compare)))
                     .context("Compare row")?;
-                workspace.plugins.manager.selection = origin;
+                workspace.click_manager_row("list", origin, false, native, cx);
+                ensure!(workspace.plugins.manager.selection == origin);
+                let origin_offset = workspace.plugins.manager.offset;
+                press(workspace, "enter", native, cx)?;
+                ensure!(workspace.plugins.manager.detail_page == Detail::Compare);
+                press(workspace, "q", native, cx)?;
+                ensure!(workspace.plugins.manager.detail_page == Detail::Settings);
+                ensure!(workspace.plugins.manager.selection == origin);
+                ensure!(workspace.plugins.manager.offset == origin_offset);
                 press(workspace, "enter", native, cx)?;
                 ensure!(workspace.plugins.manager.detail_page == Detail::Compare);
                 for (source, text) in [
@@ -536,7 +562,9 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
                     (Source::External, &external_text),
                 ] {
                     let index = workspace.plugins.rows().iter().position(|row| matches!(&row.target, Target::Compare(candidate) if *candidate == source)).context("Version row")?;
-                    workspace.plugins.manager.selection = index;
+                    workspace.click_manager_row("list", index, false, native, cx);
+                    ensure!(workspace.plugins.manager.selection == index);
+                    let before = workspace.plugins.manager.offset;
                     press(workspace, "enter", native, cx)?;
                     let area = workspace.plugin_manager_area();
                     let manager_view = workspace.plugin_manager_view();
@@ -575,6 +603,7 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
                     ensure!(workspace.plugins.manager.selection == 0);
                     press(workspace, "q", native, cx)?;
                     ensure!(workspace.plugins.manager.selection == index);
+                    ensure!(workspace.plugins.manager.offset == before);
                 }
                 // Simulate the published sidecar metadata without changing the pinned real draft.
                 let comparison = workspace.plugins.manager.comparison.as_mut().unwrap();
@@ -603,7 +632,7 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
                 ensure!(displayed == preserved_path.display().to_string());
                 press(workspace, "escape", native, cx)?;
                 ensure!(workspace.plugins.manager.selection == preserved);
-                Ok(origin)
+                Ok((origin, origin_offset))
             })?;
             let choose_external = |workspace: &mut Workspace,
                                    native: &mut Window,
@@ -620,7 +649,10 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
                         )
                     })
                     .context("Resolution row")?;
-                press(workspace, "enter", native, cx)
+                press(workspace, "enter", native, cx)?;
+                ensure!(workspace.plugin_manager_mode() == "waiting");
+                ensure!(workspace.plugins.manager.detail_page == Detail::Compare);
+                Ok(())
             };
             fs::write(&path, serde_json::to_vec(&latest)?)?;
             until(app, window, "second external version", |workspace| {
@@ -633,19 +665,31 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
                     == Some(&latest))
             })
             .await?;
-            step(app, window, |workspace, native, cx| {
-                choose_external(workspace, native, cx)?;
+            step(app, window, choose_external)?;
+            until(app, window, "rejected comparison", |workspace| {
+                Ok(workspace.plugins.manager.comparison.is_none())
+            })
+            .await?;
+            step(app, window, |workspace, _, cx| {
                 ensure!(
-                    workspace.plugins.manager.detail_page == Detail::Settings
+                    workspace.plugins.open
+                        && workspace.plugins.manager.detail.as_ref() == Some(&namespace)
+                        && workspace.plugins.manager.detail_page == Detail::Settings
                         && workspace.plugins.manager.selection == origin
+                        && workspace.plugins.manager.offset == origin_offset
                 );
+                let warning = nanobug::i18n::text("plugin_manager.compare_changed_again");
                 ensure!(
-                    workspace.plugins.manager.feedback.as_deref()
-                        == Some(nanobug::i18n::text("plugin_manager.compare_changed_again"))
+                    workspace.notifications.latest().is_some_and(|toast| toast
+                        .matches_message(crate::grid::render::MessageLevel::Warning, warning)),
+                    "stale comparison did not notify the restored settings page"
                 );
-                ensure!(
-                    workspace.plugins.view.configurations[&scope].draft.as_ref() == Some(&local)
-                );
+                let layers = workspace.notification_layers(cx);
+                ensure!(layers.len() == 1 && layers[0].1 == workspace.plugin_manager_area());
+                let config = &workspace.plugins.view.configurations[&scope];
+                ensure!(config.applied == initial && config.draft.as_ref() == Some(&local));
+                ensure!(config.external.as_ref() == Some(&latest));
+                ensure!(fs::read(&path)? == serde_json::to_vec(&latest)?);
                 Ok(())
             })?;
             fs::write(&path, &external_bytes)?;
@@ -667,25 +711,18 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
                     .position(|row| matches!(row.target, Target::Detail(Detail::Compare)))
                     .context("Compare row")?;
                 press(workspace, "enter", native, cx)?;
-                choose_external(workspace, native, cx)?;
-                ensure!(workspace.plugins.manager.detail_page == Detail::Settings);
-                Ok(())
+                choose_external(workspace, native, cx)
             })?;
             until(
                 app,
                 window,
                 "resolution stages the external version",
                 |workspace| {
-                    Ok(workspace
-                        .plugins
-                        .view
-                        .configurations
-                        .get(&scope)
-                        .is_some_and(|config| {
-                            config.applied == initial
-                                && config.draft.as_ref() == Some(&external)
-                                && config.external.is_none()
-                        }))
+                    let config = &workspace.plugins.view.configurations[&scope];
+                    Ok(workspace.plugins.manager.comparison.is_none()
+                        && config.applied == initial
+                        && config.draft.as_ref() == Some(&external)
+                        && config.external.is_none())
                 },
             )
             .await?;
@@ -694,6 +731,11 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
                 "Resolution rewrote the file before Apply"
             );
             step(app, window, |workspace, native, cx| {
+                ensure!(
+                    workspace.plugins.open
+                        && workspace.plugins.manager.detail.as_ref() == Some(&namespace)
+                        && workspace.plugins.manager.detail_page == Detail::Settings
+                );
                 workspace.plugins.manager.selection = workspace
                     .plugins
                     .rows()
@@ -703,14 +745,14 @@ fn native_config_comparison_shows_full_text_and_keeps_apply_explicit() -> Result
                 press(workspace, "enter", native, cx)
             })?;
             until(app, window, "explicit Apply", |workspace| {
-                Ok(workspace
-                    .plugins
-                    .view
-                    .configurations
-                    .get(&scope)
-                    .is_some_and(|config| config.applied == external && config.draft.is_none()))
+                let config = &workspace.plugins.view.configurations[&scope];
+                Ok(workspace.plugins.management.is_empty()
+                    && config.applied == external
+                    && config.draft.is_none())
             })
-            .await
+            .await?;
+            ensure!(serde_json::from_slice::<Config>(&fs::read(&path)?)? == external);
+            Ok(())
         },
     )
 }
@@ -1150,7 +1192,19 @@ fn native_language_panel_handles_fast_slow_failed_and_stale_providers() -> Resul
                 },
             )
             .await?;
-            step(app, window, |workspace, native, cx| {
+            use nanobug::commands::{Call, Origin, Source, Status};
+            let pending = step(app, window, |workspace, native, cx| {
+                let denied = workspace.execute_command(
+                    "completion.request",
+                    json!({}),
+                    Call::restricted(Origin::User(Source::Menu), ["edit.input"]),
+                    native,
+                    cx,
+                );
+                ensure!(
+                    denied.status() == Status::Denied,
+                    "cannot query providers without permission"
+                );
                 let project = workspace
                     .projects
                     .active_project()
@@ -1175,8 +1229,15 @@ fn native_language_panel_handles_fast_slow_failed_and_stale_providers() -> Resul
                         timeout: Duration::from_secs(3),
                     })?;
                 }
-                workspace.plugin_language(Provider::Complete, native, cx);
-                Ok(())
+                let job = workspace.execute_command(
+                    "completion.request",
+                    json!({}),
+                    Call::user(Source::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(job.status() == Status::Running);
+                Ok(job)
             })?;
             until(app, window, "fast completion", |workspace| {
                 let rows = workspace.plugins.rows();
@@ -1184,6 +1245,10 @@ fn native_language_panel_handles_fast_slow_failed_and_stale_providers() -> Resul
                     && rows.iter().any(|row| row.label == "Waiting for providers…"))
             })
             .await?;
+            ensure!(
+                pending.status() == Status::Running,
+                "a partial list cannot finish the request"
+            );
             until(app, window, "all provider replies", |workspace| {
                 let rows = workspace.plugins.rows();
                 let Some(row) = rows.iter().find(|row| row.label == "zeta") else {
@@ -1210,17 +1275,35 @@ fn native_language_panel_handles_fast_slow_failed_and_stale_providers() -> Resul
                 Ok(true)
             })
             .await?;
-            step(app, window, |workspace, native, cx| {
-                workspace.plugin_back();
-                workspace.plugin_language(Provider::Complete, native, cx);
+            pending.wait().await?;
+            let stale = step(app, window, |workspace, native, cx| {
+                workspace
+                    .execute_command(
+                        "plugins.back",
+                        json!({}),
+                        Call::user(Source::Keyboard),
+                        native,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                let job = workspace.execute_command(
+                    "completion.request",
+                    json!({}),
+                    Call::user(Source::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(job.status() == Status::Running);
                 let editor = &mut workspace
                     .projects
                     .active_project_mut()
                     .context("Missing project")?
                     .editor;
                 editor.buffer_mut().vim.doc.replace(0..0, "new ", true);
-                Ok(())
+                Ok(job)
             })?;
+            ensure!(stale.wait().await.unwrap_err().status == Status::Unavailable);
             until(app, window, "stale result rejection", |workspace| {
                 Ok(workspace.plugins.rows().is_empty())
             })
@@ -1233,6 +1316,8 @@ fn native_language_panel_handles_fast_slow_failed_and_stale_providers() -> Resul
 #[test]
 #[ignore = "requires Windows native GPUI and the bundled debug plugin runtime"]
 fn native_formatting_checks_selection_undo_cancel_and_save_join() -> Result<()> {
+    use crate::grid::render::MessageLevel;
+    use nanobug::commands::{Call, Origin, Source as Ingress, Status};
     let temp = tempfile::tempdir()?;
     let profile = temp.path().join("profile");
     let project = temp.path().join("workspace");
@@ -1260,6 +1345,7 @@ fn native_formatting_checks_selection_undo_cancel_and_save_join() -> Result<()> 
         options(temp.path(), &profile)?,
         move |workspace| use_session(workspace, editor),
         async move |window, app| {
+            native_test::prepare_project_layout(window, app).await?;
             until(app, window, "ready formatter", |workspace| {
                 Ok(workspace
                     .plugins
@@ -1269,11 +1355,109 @@ fn native_formatting_checks_selection_undo_cancel_and_save_join() -> Result<()> 
                     .any(|state| *state == State::Ready))
             })
             .await?;
-            step(app, window, |workspace, native, cx| {
-                workspace.manual_format(None, native, cx);
-                workspace.save_with_plugins(None, false, native, cx);
-                Ok(())
+            // The same file reopened on the same pane has a new document identity.
+            let replaced = step(app, window, |ws, native, cx| {
+                let opening = ws.projects.active().editor.vim().doc.opening;
+                let job = ws.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(job.status() == Status::Running);
+                ws.execute_command(
+                    "buffer.wipe",
+                    json!({}),
+                    Call::user(Ingress::Menu),
+                    native,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
+                ws.open(document.clone(), native, cx);
+                ws.sync(native, cx);
+                let doc = &ws.projects.active().editor.vim().doc;
+                ensure!(
+                    doc.opening != opening
+                        && doc.path.as_ref().is_some_and(|p| p.ends_with("README.md"))
+                );
+                Ok(job)
             })?;
+            ensure!(replaced.wait().await.unwrap_err().status == Status::Unavailable);
+            until(app, window, "formatter on reopened document", |ws| {
+                Ok(ws.plugins.view.modules.values().any(|s| *s == State::Ready))
+            })
+            .await?;
+            let cancelled = step(app, window, |ws, native, cx| {
+                ensure!(ws.projects.active().editor.vim().doc.text == "ab cd\n");
+                let job = ws.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(job.cancel());
+                Ok(job)
+            })?;
+            ensure!(cancelled.wait().await.unwrap_err().status == Status::Cancelled);
+            let pinned = step(app, window, |ws, native, cx| {
+                ensure!(ws.projects.active().editor.vim().doc.text == "ab cd\n");
+                use nanobug::commands::{Host, Target, TargetKind};
+                let original = ws.resolve(TargetKind::Focused, &Target::default())?;
+                let pinned = ws.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Menu).with_target(original),
+                    native,
+                    cx,
+                );
+                ensure!(pinned.status() == Status::Running);
+                ws.execute_command(
+                    "file.save",
+                    json!({}),
+                    Call::user(Ingress::Keyboard),
+                    native,
+                    cx,
+                );
+                Ok(pinned)
+            })?;
+            ensure!(pinned.wait().await.unwrap_err().status == Status::Unavailable);
+            let manual = step(app, window, |workspace, native, cx| {
+                ensure!(workspace.projects.active().editor.vim().doc.text == "ab cd\n");
+                let denied = workspace.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::restricted(Origin::User(Ingress::Menu), ["language.format"]),
+                    native,
+                    cx,
+                );
+                ensure!(
+                    denied.status() == Status::Denied,
+                    "format must require editing privileges"
+                );
+                let job = workspace.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(job.status() == Status::Running);
+                workspace.execute_command(
+                    "file.save",
+                    json!({}),
+                    nanobug::commands::Call::user(nanobug::commands::Source::Keyboard),
+                    native,
+                    cx,
+                );
+                Ok(job)
+            })?;
+            manual
+                .wait()
+                .await
+                .context("manual request after a plain save")?;
             until(
                 app,
                 window,
@@ -1286,6 +1470,19 @@ fn native_formatting_checks_selection_undo_cancel_and_save_join() -> Result<()> 
                 "An ordinary save adopted a still-running manual result"
             );
             step(app, window, |workspace, native, cx| {
+                let formatted = nanobug::i18n::text("plugin_feedback.formatted");
+                let footer = workspace.footer_panel.read(cx).row_labels(0);
+                ensure!(
+                    !footer.iter().any(|label| label == formatted),
+                    "formatter replaced footer: {footer:?}"
+                );
+                ensure!(
+                    workspace
+                        .notifications
+                        .latest()
+                        .is_some_and(|toast| toast.matches_message(MessageLevel::Info, formatted))
+                );
+                dismiss_notices(workspace, native, cx)?;
                 let editor = &mut workspace.projects.active_mut().editor;
                 let doc = &mut editor.buffer_mut().vim.doc;
                 doc.undo(false);
@@ -1293,7 +1490,28 @@ fn native_formatting_checks_selection_undo_cancel_and_save_join() -> Result<()> 
                     doc.text == "ab cd\n",
                     "The complete group was not undone together"
                 );
-                workspace.manual_format(Some(3..5), native, cx);
+                for bad_range in [
+                    json!({"start":2}),
+                    json!({"start":5,"end":3}),
+                    json!({"start":0,"end":50}),
+                ] {
+                    let job = workspace.execute_command(
+                        "language.format",
+                        bad_range,
+                        Call::user(Ingress::Menu),
+                        native,
+                        cx,
+                    );
+                    ensure!(job.status() == Status::Unavailable);
+                }
+                let job = workspace.execute_command(
+                    "language.format",
+                    json!({"start":3,"end":5}),
+                    Call::user(Ingress::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(job.status() == Status::Running);
                 Ok(())
             })?;
             until(app, window, "selection formatting", |workspace| {
@@ -1303,24 +1521,55 @@ fn native_formatting_checks_selection_undo_cancel_and_save_join() -> Result<()> 
             step(app, window, |workspace, native, cx| {
                 let editor = &mut workspace.projects.active_mut().editor;
                 editor.buffer_mut().vim.doc.undo(false);
-                workspace.manual_format(None, native, cx);
-                workspace.cancel_format(native, cx);
+                let job = workspace.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Keyboard),
+                    native,
+                    cx,
+                );
+                workspace
+                    .execute_command(
+                        "language.cancel_format",
+                        json!({}),
+                        Call::user(Ingress::Menu),
+                        native,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                ensure!(job.status() == Status::Cancelled);
                 ensure!(
-                    workspace.projects.active().status == "Formatting cancelled",
+                    workspace
+                        .notifications
+                        .latest()
+                        .is_some_and(|toast| toast.matches_message(
+                            MessageLevel::Info,
+                            nanobug::i18n::text("plugin_feedback.format_cancelled"),
+                        ))
+                        && workspace.projects.active().status.is_empty(),
                     "Cancellation was not reported"
                 );
-                workspace.manual_format(None, native, cx);
+                let job = workspace.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Keyboard),
+                    native,
+                    cx,
+                );
+                ensure!(job.status() == Status::Running);
                 let editor = &mut workspace.projects.active_mut().editor;
                 editor.buffer_mut().vim.doc.replace(0..0, "new ", true);
                 Ok(())
             })?;
             until(app, window, "stale format reply", |workspace| {
                 let project = workspace.projects.active();
-                Ok((project
-                    .status
-                    .to_ascii_lowercase()
-                    .contains("document changed")
-                    || project.status == "Plugin result is out of date")
+                Ok(workspace.notifications.latest().is_some_and(|toast| {
+                    toast.matches_message(
+                        MessageLevel::Warning,
+                        nanobug::i18n::text("plugin_feedback.format_stale"),
+                    )
+                }) && project.status.is_empty()
                     && project.editor.vim().doc.text == "new ab cd\n")
             })
             .await?;
@@ -1352,10 +1601,27 @@ fn native_formatting_checks_selection_undo_cancel_and_save_join() -> Result<()> 
             .await?;
             let revision = step(app, window, |workspace, native, cx| {
                 let revision = workspace.projects.active().editor.vim().doc.revision;
-                workspace.manual_format(None, native, cx);
-                workspace.save_with_plugins(None, false, native, cx);
-                Ok(revision)
+                let job = workspace.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Keyboard),
+                    native,
+                    cx,
+                );
+                ensure!(job.status() == Status::Running);
+                workspace.execute_command(
+                    "file.save",
+                    json!({}),
+                    nanobug::commands::Call::user(nanobug::commands::Source::Keyboard),
+                    native,
+                    cx,
+                );
+                Ok((revision, job))
             })?;
+            let (revision, job) = revision;
+            job.wait()
+                .await
+                .context("manual request joined by a formatting save")?;
             until(
                 app,
                 window,
@@ -1368,6 +1634,455 @@ fn native_formatting_checks_selection_undo_cancel_and_save_join() -> Result<()> 
                 },
             )
             .await?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires Windows native GPUI and a matched plugin runtime"]
+fn native_file_save_formatter_failure_writes_once_but_stops_all_close_paths() -> Result<()> {
+    use crate::grid::workspace::editor_close::CloseTarget;
+    use nanobug::commands::{Call, Source as Ingress, Status};
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().join("profile");
+    let project = temp.path().join("workspace");
+    fs::create_dir(&project)?;
+    let document = project.join("README.md");
+    fs::write(&document, "first\n")?;
+    let provider = install(
+        temp.path(),
+        &profile,
+        Fixture {
+            id: "formatter",
+            event: "format",
+            reply: Some(json!({"format_error":"deliberate failure"})),
+            selected: None,
+            iterations: 0,
+            active: true,
+            change_files: false,
+        },
+    )?;
+    let editor = Session::start(options(temp.path(), &profile)?).0;
+    native_test::run_async(
+        project,
+        options(temp.path(), &profile)?,
+        move |workspace| use_session(workspace, editor),
+        async move |window, app| {
+            native_test::prepare_project_layout(window, app).await?;
+            until(app, window, "active formatter", |ws| {
+                Ok(ws
+                    .plugins
+                    .view
+                    .modules
+                    .values()
+                    .any(|state| *state == State::Ready))
+            })
+            .await?;
+            let scope = step(app, window, |ws, _, _| {
+                let scope = ConfigScope::Project(ws.projects.active().plugin_scope);
+                set_formatting(ws, scope, Some(provider))?;
+                Ok(scope)
+            })?;
+            until(app, window, "active save formatting", |ws| {
+                Ok(ws
+                    .plugins
+                    .view
+                    .configurations
+                    .get(&scope)
+                    .and_then(|view| view.applied.formatters.get("md"))
+                    .is_some_and(|format| format.on_save == Some(true)))
+            })
+            .await?;
+            for (i, name) in ["document", "dialog", "all", "joined"].iter().enumerate() {
+                let (save, id) = step(app, window, |ws, native, cx| {
+                    dismiss_notices(ws, native, cx)?;
+                    let editor = &mut ws.projects.active_mut().editor;
+                    let id = editor.buffer().id;
+                    editor.edit(|vim, _| {
+                        vim.doc.replace(0..vim.doc.text.len(), name, true);
+                        nanobug::vim::Action::None
+                    });
+                    if *name == "joined" {
+                        // The command handler and save join the same provider request.
+                        ws.run_user_command(
+                            "language.format",
+                            json!({}),
+                            Call::user(Ingress::Keyboard),
+                            native,
+                            cx,
+                        );
+                    }
+                    let save = if *name == "dialog" {
+                        ensure!(ws.begin_close(CloseTarget::Buffer(id)));
+                        ws.execute_command(
+                            "close.respond",
+                            json!({"choice":"save"}),
+                            Call::user(Ingress::Keyboard),
+                            native,
+                            cx,
+                        )
+                    } else {
+                        let scope = if *name == "joined" { "document" } else { *name };
+                        ws.execute_command(
+                            "file.save",
+                            json!({"scope":scope,"close":true}),
+                            Call::user(Ingress::Vim),
+                            native,
+                            cx,
+                        )
+                    };
+                    ensure!(save.status() == Status::Running);
+                    Ok((save, id))
+                })?;
+                let result = save.wait().await;
+                ensure!(
+                    matches!(&result, Err(error) if error.status == Status::Failed && error.code == "written_without_format"),
+                    "{name} lost the unformatted write result: {result:?}"
+                );
+                if *name == "joined" {
+                    // Let the keyboard command's deferred error handler run, too.
+                    app.background_executor()
+                        .timer(Duration::from_millis(5))
+                        .await;
+                }
+                step(app, window, |ws, native, cx| {
+                    let buffer = ws.projects.active().editor.buffer();
+                    ensure!(buffer.id == id && !ws.main_window_removing);
+                    ensure!(buffer.vim.doc.save_generation() == i as u64 + 1);
+                    ensure!(fs::read_to_string(&document)? == *name);
+                    let message = nanobug::i18n::format(
+                        "plugin_feedback.format_saved",
+                        &[("error", &"deliberate failure")],
+                    );
+                    ensure!(
+                        ws.notifications.latest().is_some_and(|toast| toast
+                            .matches_message(crate::grid::render::MessageLevel::Warning, &message))
+                            && ws.notification_layers(cx).len() == 1
+                            && ws.projects.active().status.is_empty(),
+                        "{name} did not report the successful unformatted write, status={:?} toast={}",
+                        ws.projects.active().status,
+                        ws.notifications.latest().is_some()
+                    );
+                    if *name == "dialog" {
+                        ensure!(ws.editor_close.is_some());
+                        ws.cancel_editor_close(nanobug::commands::Source::Keyboard, native, cx);
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires Windows native GPUI and a matched plugin runtime"]
+fn native_file_save_ex_waits_for_formatting_before_the_next_statement() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().join("profile");
+    let project = temp.path().join("workspace");
+    fs::create_dir(&project)?;
+    let document = project.join("README.md");
+    fs::write(&document, "ab cd\n")?;
+    fs::write(project.join("write.vim"), "write | %s/AB/after/\n")?;
+    fs::write(
+        project.join("outer.vim"),
+        "source write.vim\n%s/cd/later/\n",
+    )?;
+    fs::write(project.join("second.md"), "second\n")?;
+    let provider = install(
+        temp.path(),
+        &profile,
+        Fixture {
+            id: "formatter",
+            event: "format",
+            reply: Some(json!({"edits":[{"start":0,"end":2,"text":"AB"}]})),
+            selected: None,
+            iterations: 0,
+            active: true,
+            change_files: false,
+        },
+    )?;
+    let editor = Session::start(options(temp.path(), &profile)?).0;
+    native_test::run_async(
+        project,
+        options(temp.path(), &profile)?,
+        move |workspace| use_session(workspace, editor),
+        async move |window, app| {
+            until(app, window, "active formatter", |ws| {
+                Ok(ws
+                    .plugins
+                    .view
+                    .modules
+                    .values()
+                    .any(|state| *state == State::Ready))
+            })
+            .await?;
+            let scope = step(app, window, |ws, _, _| {
+                let scope = ConfigScope::Project(ws.projects.active().plugin_scope);
+                set_formatting(ws, scope, Some(provider))?;
+                Ok(scope)
+            })?;
+            until(app, window, "active save formatting", |ws| {
+                Ok(ws
+                    .plugins
+                    .view
+                    .configurations
+                    .get(&scope)
+                    .and_then(|view| view.applied.formatters.get("md"))
+                    .is_some_and(|format| format.on_save == Some(true)))
+            })
+            .await?;
+            step(app, window, |ws, native, cx| {
+                ws.activate_input_mappings();
+                for line in ["args README.md second.md", "source outer.vim"] {
+                    ws.run_vim(
+                        |vim, register| vim.execute_ex_line(line, register),
+                        native,
+                        cx,
+                    );
+                }
+                ensure!(
+                    ws.projects.active().editor.vim().doc.text == "ab cd\n",
+                    "advanced a sourced statement before the formatter replied"
+                );
+                Ok(())
+            })?;
+            until(app, window, "post-write script", |ws| {
+                Ok(ws.projects.active().editor.vim().doc.text == "after later\n")
+            })
+            .await?;
+            ensure!(fs::read_to_string(&document)? == "AB cd\n");
+            step(app, window, |ws, native, cx| {
+                ws.run_vim(
+                    |vim, register| vim.execute_ex_line("wnext", register),
+                    native,
+                    cx,
+                );
+                ensure!(ws.projects.active().editor.vim().doc.modified());
+                Ok(())
+            })?;
+            until(app, window, "write and next argument", |ws| {
+                Ok(ws.projects.active().editor.vim().doc.text == "second\n")
+            })
+            .await?;
+            ensure!(fs::read_to_string(&document)? == "ABter later\n");
+            step(app, window, |ws, native, cx| {
+                ws.run_vim(
+                    |vim, register| vim.execute_ex_line("argdo write", register),
+                    native,
+                    cx,
+                );
+                ensure!(
+                    ws.projects.active().editor.vim().doc.path == Some(document.canonicalize()?),
+                    "argdo advanced to the next buffer before the first write finished"
+                );
+                Ok(())
+            })?;
+            until(app, window, "last batch write", |ws| {
+                Ok(ws.projects.active().editor.vim().doc.text == "ABcond\n")
+            })
+            .await?;
+            ensure!(fs::read_to_string(document.with_file_name("second.md"))? == "ABcond\n");
+            Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires Windows native GPUI and a matched plugin runtime"]
+fn native_file_save_formatting_cancels_stale_writes_and_closes_only_the_original() -> Result<()> {
+    use nanobug::commands::{Call, Source as Ingress, Status};
+    let temp = tempfile::tempdir()?;
+    let profile = temp.path().join("profile");
+    let project = temp.path().join("workspace");
+    let document = project.join("README.md");
+    let other = project.join("other.md");
+    fs::create_dir(&project)?;
+    fs::write(&document, "ab cd\n")?;
+    fs::write(&other, "other\n")?;
+    let provider = install(
+        temp.path(),
+        &profile,
+        Fixture {
+            id: "formatter",
+            event: "format",
+            reply: Some(json!({"edits":[{"start":0,"end":2,"text":"AB"}]})),
+            selected: None,
+            iterations: 0,
+            active: true,
+            change_files: false,
+        },
+    )?;
+    let editor = Session::start(options(temp.path(), &profile)?).0;
+    native_test::run_async(
+        project,
+        options(temp.path(), &profile)?,
+        move |workspace| use_session(workspace, editor),
+        async move |window, app| {
+            native_test::prepare_project_layout(window, app).await?;
+            until(app, window, "formatter", |ws| {
+                Ok(ws
+                    .plugins
+                    .view
+                    .modules
+                    .values()
+                    .any(|state| *state == State::Ready))
+            })
+            .await?;
+            let scope = step(app, window, |ws, _, _| {
+                let scope = ConfigScope::Project(ws.projects.active().plugin_scope);
+                set_formatting(ws, scope, Some(provider))?;
+                Ok(scope)
+            })?;
+            until(app, window, "save formatting", |ws| {
+                Ok(ws
+                    .plugins
+                    .view
+                    .configurations
+                    .get(&scope)
+                    .and_then(|view| view.applied.formatters.get("md"))
+                    .is_some_and(|format| format.on_save == Some(true)))
+            })
+            .await?;
+
+            // A hidden document has no editor pane to enforce create-new semantics. Another
+            // process can claim the Save As destination while the formatter is running.
+            let claimed = document.with_file_name("claimed.md");
+            let retained = document.with_file_name("hidden.md");
+            fs::write(&retained, "ab hidden\n")?;
+            let (save, mut hidden, visible_footer) = step(app, window, |ws, native, cx| {
+                let mut hidden = ws.projects.active_mut().comparison_document(&retained)?;
+                hidden.replace(3..9, "CHANGED", true);
+                ws.sync(native, cx);
+                let before = ws.footer_panel.read(cx).row_labels(0);
+                let target = nanobug::commands::Target {
+                    project: Some(ws.projects.active().plugin_scope),
+                    buffer_number: Some(hidden.buffer_number()),
+                    ..Default::default()
+                };
+                let save = ws.execute_command(
+                    "file.save",
+                    json!({"mode":"as","path":claimed}),
+                    Call::user(Ingress::Palette).with_target(target),
+                    native,
+                    cx,
+                );
+                ensure!(save.status() == Status::Running);
+                fs::write(&claimed, "from another process")?;
+                ws.sync(native, cx);
+                let progress = ws.footer_panel.read(cx).row_labels(0);
+                ensure!(
+                    progress == before,
+                    "hidden format progress on visible editor: {progress:?}"
+                );
+                ensure!(ws.notification_layers(cx).is_empty());
+                Ok((save, hidden, before))
+            })?;
+            ensure!(
+                save.wait().await.is_err(),
+                "a late creation was overwritten"
+            );
+            step(app, window, |ws, _, cx| {
+                let after = ws.footer_panel.read(cx).row_labels(0);
+                ensure!(
+                    after == visible_footer,
+                    "hidden save failure on visible editor: {after:?}"
+                );
+                ensure!(ws.notification_layers(cx).is_empty());
+                Ok(())
+            })?;
+            hidden.refresh_shared();
+            ensure!(fs::read_to_string(&claimed)? == "from another process");
+            ensure!(
+                hidden.modified()
+                    && hidden.path == Some(retained.canonicalize()?)
+                    && hidden.text == "ab CHANGED\n",
+                "a lost destination applied formatting to the draft: {:?}",
+                hidden.text
+            );
+            let stale = step(app, window, |ws, native, cx| {
+                let save = ws.execute_command(
+                    "file.save",
+                    json!({"close":true}),
+                    Call::user(Ingress::Vim),
+                    native,
+                    cx,
+                );
+                ensure!(
+                    save.status() == Status::Running,
+                    "closed without waiting for the formatter"
+                );
+                ws.projects.active_mut().editor.edit(|vim, _| {
+                    vim.doc.replace(3..5, "NEW", true);
+                    nanobug::vim::Action::None
+                });
+                Ok(save)
+            })?;
+            ensure!(stale.wait().await.is_err());
+            ensure!(fs::read_to_string(&document)? == "ab cd\n");
+            let cancelled = step(app, window, |ws, native, cx| {
+                let save = ws.execute_command(
+                    "file.save",
+                    json!({}),
+                    Call::user(Ingress::Palette),
+                    native,
+                    cx,
+                );
+                ensure!(save.cancel());
+                Ok(save)
+            })?;
+            ensure!(cancelled.wait().await.unwrap_err().status == Status::Cancelled);
+            ensure!(fs::read_to_string(&document)? == "ab cd\n");
+            let save = step(app, window, |ws, native, cx| {
+                ensure!(ws.projects.active().editor.vim().doc.text == "ab NEW\n");
+                let save = ws.execute_command(
+                    "file.save",
+                    json!({"close":true}),
+                    Call::user(Ingress::Vim),
+                    native,
+                    cx,
+                );
+                ensure!(save.status() == Status::Running);
+                ws.open(other.clone(), native, cx);
+                ws.activate_input_mappings();
+                ws.run_vim(
+                    |vim, register| vim.execute_ex_line("echo 'other-output'", register),
+                    native,
+                    cx,
+                );
+                ws.sync(native, cx);
+                let before = ws.footer_panel.read(cx).row_labels(0).concat();
+                let project = ws.projects.active();
+                ensure!(
+                    before.contains("other-output"),
+                    "before save reply: {before:?}, status={:?}, message={:?}",
+                    project.status,
+                    project.editor.vim().message
+                );
+                Ok(save)
+            })?;
+            ensure!(
+                save.wait().await.is_err(),
+                "a switched target must not close"
+            );
+            step(app, window, |ws, _, cx| {
+                ensure!(ws.projects.active().editor.vim().doc.path == Some(other.canonicalize()?));
+                ensure!(fs::read_to_string(&other)? == "other\n");
+                ensure!(ws.editor_close.is_none());
+                ensure!(fs::read_to_string(&document)? == "AB NEW\n");
+                let footer = ws.footer_panel.read(cx).row_labels(0).concat();
+                ensure!(
+                    footer.contains("other-output"),
+                    "late save replaced Ex output: {footer:?}"
+                );
+                ensure!(
+                    ws.notification_layers(cx).is_empty(),
+                    "late save notified the other editor"
+                );
+                Ok(())
+            })?;
             Ok(())
         },
     )
@@ -1395,9 +2110,31 @@ fn set_formatting(
     session.send(Action::ApplyConfig(scope))
 }
 
+/// Distinct actions can legitimately have the same localized result within two seconds.
+fn dismiss_notices(
+    ws: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    use nanobug::commands::{Call, Source};
+    while !ws.notification_layers(cx).is_empty() {
+        ws.execute_command(
+            "notification.dismiss",
+            json!({}),
+            Call::user(Source::Menu),
+            window,
+            cx,
+        )
+        .into_ready()
+        .unwrap()?;
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires Windows native GPUI and the bundled debug plugin runtime"]
 fn native_formatter_defaults_use_project_identity_and_never_prompt_during_save() -> Result<()> {
+    use nanobug::commands::{Call, Source as Ingress, Status};
     let temp = tempfile::tempdir()?;
     let profile = temp.path().join("profile");
     let project = temp.path().join("workspace");
@@ -1427,6 +2164,7 @@ fn native_formatter_defaults_use_project_identity_and_never_prompt_during_save()
         options(temp.path(), &profile)?,
         move |workspace| use_session(workspace, editor),
         async move |window, app| {
+            native_test::prepare_project_layout(window, app).await?;
             until(app, window, "two ready formatters", |workspace| {
                 Ok(workspace
                     .plugins
@@ -1438,11 +2176,72 @@ fn native_formatter_defaults_use_project_identity_and_never_prompt_during_save()
                     == 2)
             })
             .await?;
-            let scope = step(app, window, |workspace, _, _| {
+            let (in_flight, index) = step(app, window, |ws, native, cx| {
                 ensure!(
-                    workspace.plugins.formatting.choices.is_none(),
+                    ws.plugins.formatting.choices.is_none(),
                     "Startup opened a formatter picker"
                 );
+                let request = ws.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(request.status() == Status::Running);
+                let index=ws.plugins.rows().into_iter().position(|row| {
+                    matches!(row.target,Target::Formatter(key) if key.namespace==local.namespace())
+                }).context("Missing local provider choice")?;
+                ws.plugins
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .send(Action::SetEnabled(local.namespace(), false))?;
+                Ok((request, index))
+            })?;
+            until(
+                app,
+                window,
+                "provider disabled while chooser is open",
+                |ws| {
+                    Ok(ws.plugins.view.modules.iter().any(|(key, state)| {
+                        key.namespace == local.namespace() && *state == State::Disabled
+                    }))
+                },
+            )
+            .await?;
+            step(app, window, |ws, native, cx| {
+                for (id, args) in [
+                    ("plugins.select", json!({"pane":"list","index":index})),
+                    ("plugins.activate", json!({})),
+                ] {
+                    ws.execute_command(id, args, Call::user(Ingress::Keyboard), native, cx)
+                        .into_ready()
+                        .unwrap()?;
+                }
+                Ok(())
+            })?;
+            ensure!(in_flight.wait().await.unwrap_err().status == Status::Unavailable);
+            step(app, window, |ws, _, _| {
+                ensure!(ws.projects.active().editor.vim().doc.text == "ab cd\n");
+                ws.plugins
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .send(Action::SetEnabled(local.namespace(), true))
+            })?;
+            until(app, window, "both providers available again", |ws| {
+                Ok(ws
+                    .plugins
+                    .view
+                    .modules
+                    .values()
+                    .filter(|state| **state == State::Ready)
+                    .count()
+                    == 2)
+            })
+            .await?;
+            let scope = step(app, window, |workspace, _, _| {
                 let scope = ConfigScope::Project(workspace.projects.active().plugin_scope);
                 set_formatting(workspace, scope, None)?;
                 Ok(scope)
@@ -1458,37 +2257,78 @@ fn native_formatter_defaults_use_project_identity_and_never_prompt_during_save()
             })
             .await?;
             step(app, window, |workspace, native, cx| {
-                workspace.save_with_plugins(None, false, native, cx);
+                // The earlier provider change is a separate failure.
+                dismiss_notices(workspace, native, cx)?;
+                workspace.execute_command(
+                    "file.save",
+                    json!({}),
+                    nanobug::commands::Call::user(nanobug::commands::Source::Keyboard),
+                    native,
+                    cx,
+                );
                 ensure!(
                     workspace.plugins.formatting.choices.is_none(),
                     "Save opened a formatter picker"
                 );
+                let message = nanobug::i18n::format(
+                    "plugin_feedback.format_saved",
+                    &[(
+                        "error",
+                        &nanobug::i18n::text("plugin_feedback.formatter_default"),
+                    )],
+                );
                 ensure!(
-                    workspace
-                        .projects
-                        .active()
-                        .status
-                        .contains("Choose a default formatter"),
-                    "Save did not explain the missing default"
+                    workspace.notifications.latest().is_some_and(|toast| toast
+                        .matches_message(crate::grid::render::MessageLevel::Warning, &message))
+                        && workspace.notification_layers(cx).len() == 1,
+                    "Save did not explain the missing default exactly once"
                 );
                 ensure!(
                     fs::read_to_string(&document)? == "ab cd\n",
                     "Save unexpectedly formatted the document"
                 );
-                workspace.manual_format(None, native, cx);
+                dismiss_notices(workspace, native, cx)?;
+                workspace.activate_input_mappings();
+                workspace.run_vim(
+                    |vim, register| vim.execute_ex_line("write", register),
+                    native,
+                    cx,
+                );
+                workspace.sync(native, cx);
+                ensure!(
+                    workspace.notifications.latest().is_some_and(|toast| toast
+                        .matches_message(crate::grid::render::MessageLevel::Warning, &message))
+                        && workspace.notification_layers(cx).len() == 1
+                        && workspace.projects.active().status.is_empty(),
+                    "Ex repeated the unformatted write warning, footer={:?}",
+                    workspace.projects.active().status
+                );
+                let job = workspace.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(job.status() == Status::Running);
                 let rows = workspace.plugins.rows();
                 ensure!(
                     rows.len() == 2,
                     "First manual format did not offer both providers"
                 );
-                let selected = rows
-                    .into_iter()
-                    .find_map(|row| match row.target {
-                        Target::Formatter(key) if key.namespace == global.namespace() => Some(key),
-                        _ => None,
-                    })
-                    .context("Missing global provider choice")?;
-                workspace.choose_formatter(selected, native, cx);
+                let index = rows.into_iter().position(|row| {
+                    matches!(row.target,Target::Formatter(key) if key.namespace == global.namespace())
+                }).context("Missing global provider choice")?;
+                for (id, args) in [
+                    ("plugins.select", json!({"pane":"list","index":index})),
+                    ("plugins.activate", json!({})),
+                ] {
+                    workspace
+                        .execute_command(id, args, Call::user(Ingress::Keyboard), native, cx)
+                        .into_ready()
+                        .unwrap()?;
+                }
+                ensure!(job.status() == Status::Running);
                 Ok(())
             })?;
             until(app, window, "chosen formatter result", |workspace| {
@@ -1515,7 +2355,14 @@ fn native_formatter_defaults_use_project_identity_and_never_prompt_during_save()
             })
             .await?;
             step(app, window, |workspace, native, cx| {
-                workspace.manual_format(None, native, cx);
+                let job = workspace.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(job.status() == Status::Running);
                 Ok(())
             })?;
             until(app, window, "project override result", |workspace| {
@@ -1539,10 +2386,30 @@ fn native_formatter_defaults_use_project_identity_and_never_prompt_during_save()
             })
             .await?;
             step(app, window, |workspace, native, cx| {
-                workspace.manual_format(None, native, cx);
+                dismiss_notices(workspace, native, cx)?;
+                let job = workspace.execute_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Menu),
+                    native,
+                    cx,
+                );
+                ensure!(job.status() == Status::Unavailable);
+                workspace.run_user_command(
+                    "language.format",
+                    json!({}),
+                    Call::user(Ingress::Keyboard),
+                    native,
+                    cx,
+                );
+                let message = nanobug::i18n::text("plugin_feedback.formatter_none");
                 ensure!(
-                    workspace.projects.active().status == "No applicable formatter is ready",
-                    "The host did not report the unavailable default"
+                    workspace.notifications.latest().is_some_and(|toast| toast
+                        .matches_message(crate::grid::render::MessageLevel::Warning, message))
+                        && workspace.notification_layers(cx).len() == 1
+                        && workspace.projects.active().status.is_empty(),
+                    "The host must report the unavailable default once, footer={:?}",
+                    workspace.projects.active().status
                 );
                 ensure!(
                     workspace.projects.active().editor.vim().doc.text == "ab cd\n",
@@ -1561,6 +2428,7 @@ fn native_formatter_defaults_use_project_identity_and_never_prompt_during_save()
 #[test]
 #[ignore = "requires Windows native GPUI and the bundled debug plugin runtime"]
 fn native_file_plan_protects_dirty_buffers_and_consumes_one_confirmation() -> Result<()> {
+    use nanobug::commands::{Call, Origin, Source, Status};
     let temp = tempfile::tempdir()?;
     let profile = temp.path().join("profile");
     let project = temp.path().join("workspace");
@@ -1630,7 +2498,7 @@ fn native_file_plan_protects_dirty_buffers_and_consumes_one_confirmation() -> Re
                 Ok(workspace.plugins.file_plan.is_some())
             })
             .await?;
-            step(app, window, |workspace, native, cx| {
+            let task = step(app, window, |workspace, native, cx| {
                 let rows = workspace.plugins.rows();
                 ensure!(
                     rows.len() == 3 && matches!(rows[0].target, Target::ApplyFiles),
@@ -1638,11 +2506,22 @@ fn native_file_plan_protects_dirty_buffers_and_consumes_one_confirmation() -> Re
                 );
                 let editor = &mut workspace.projects.active_mut().editor;
                 editor.buffer_mut().vim.doc.replace(0..0, "unsaved ", true);
-                workspace.apply_plugin_files(native, cx);
+                let mut activate = |ws: &mut Workspace, call| {
+                    ws.execute_command("plugins.activate", json!({}), call, native, cx)
+                };
+                let request = activate(workspace, Call::user(Source::Keyboard));
+                ensure!(
+                    request.status() == Status::Unavailable,
+                    "dirty file reported as applied"
+                );
                 ensure!(
                     workspace.plugins.file_plan.is_some()
-                        && workspace.plugins.manager.feedback.as_deref()
-                            == Some("Save affected buffers before applying file operations"),
+                        && workspace.notifications.latest().is_some_and(|toast| {
+                            toast.matches_message(
+                                crate::grid::render::MessageLevel::Warning,
+                                nanobug::i18n::text("plugin_feedback.files_save_buffers"),
+                            )
+                        }),
                     "The dirty buffer was not protected"
                 );
                 ensure!(
@@ -1651,15 +2530,22 @@ fn native_file_plan_protects_dirty_buffers_and_consumes_one_confirmation() -> Re
                 );
                 let editor = &mut workspace.projects.active_mut().editor;
                 editor.buffer_mut().vim.doc.undo(false);
-                workspace.apply_plugin_files(native, cx);
-                workspace.apply_plugin_files(native, cx);
-                Ok(())
+                let limited = Call::restricted(Origin::User(Source::Pointer), ["plugins.activate"]);
+                ensure!(activate(workspace, limited).status() == Status::Denied);
+                ensure!(activate(workspace, Call::user(Source::Direct)).status() == Status::Denied);
+                let task = activate(workspace, Call::user(Source::Pointer));
+                ensure!(task.status() == Status::Running);
+                ensure!(
+                    activate(workspace, Call::user(Source::Keyboard)).status() != Status::Success
+                );
+                Ok(task)
             })?;
             until(app, window, "file operation receipt", |workspace| {
                 Ok(!workspace.plugins.file_busy && workspace.plugins.file_report.len() == 2)
             })
             .await?;
             let receipts = file_operations::review(&profile, &namespace)?;
+            task.wait().await?;
             ensure!(
                 receipts.len() == 1
                     && receipts[0]

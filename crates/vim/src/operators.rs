@@ -883,6 +883,9 @@ impl Vim {
 
     /// Apply a shell filter result to its original byte `range` as one undoable edit.
     pub fn apply_filter(&mut self, range: Range<usize>, output: &str) -> Action {
+        if self.is_plain() {
+            return Action::None;
+        }
         if self.read_only {
             return self.reject_edit();
         }
@@ -904,6 +907,7 @@ impl Vim {
             };
             self.replace_tracking_marks(range, output, true, Some(filter_lines));
         }
+        self.finish_filter_change();
         self.set_cursor(start);
         Action::None
     }

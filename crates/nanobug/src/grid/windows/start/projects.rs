@@ -5,7 +5,7 @@ use crate::ui::components::grid_view::GridView;
 
 use crate::ui::components::grid_key_hints::GridKeyHints;
 use crate::ui::components::grid_list::GridList;
-use crate::ui::components::grid_text_field::{FieldLayout, GridTextField};
+use crate::ui::components::grid_text_field::{FieldEdit, FieldLayout, GridTextField};
 use crate::{
     grid::{
         render::{Frame, Metrics, OutlineStyle, Rect},
@@ -19,7 +19,7 @@ use crate::{
         theme::{ACCENT, GOLD, MUTED, SELECTION, TEXT},
     },
 };
-use gpui::{KeyDownEvent, Pixels, Point};
+use gpui::{Pixels, Point};
 use nanobug::{animation::scroll::ScrollInput, i18n};
 use std::{
     borrow::Cow,
@@ -59,6 +59,14 @@ static MISSING_FOLDER: LazyLock<Icon> = LazyLock::new(|| {
 
 /// Borrowed directory scan result. None indicates a scan in progress for a selected project.
 pub(super) type PreviewRows<'a> = Option<Result<&'a [Entry], &'a str>>;
+
+/// A title identifies one pane independently of the current focus or visible width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::grid) enum ProjectPane {
+    List,
+    Preview,
+}
 
 /// Which panes remain visible in the open recent-project picker.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,23 +182,6 @@ struct ProjectChoice {
     parent: Option<String>,
 }
 
-/// Workspace action requested by a key in the project picker.
-#[derive(Debug, PartialEq, Eq)]
-pub(in crate::grid) enum ProjectPickerAction {
-    /// Refresh the picker and the selected directory preview.
-    Update,
-    /// Open the selected project.
-    Open,
-    /// Ask whether to remove the selected project from history.
-    ConfirmRemove,
-    /// Let the native text handler process a key for the filter.
-    Text,
-    /// Return to the launcher.
-    Close,
-    /// Leave the view as it is.
-    Ignore,
-}
-
 /// Snapshot of project history and input state for one open picker.
 pub(in crate::grid) struct ProjectPicker {
     /// The pane titles still open in this picker session.
@@ -210,8 +201,12 @@ pub(in crate::grid) struct ProjectPicker {
     filter_focused: bool,
     /// Decimal repeat count for the next `j` or `k` in the list.
     count: isize,
+    /// Active shortcuts supplied by the workspace, in the current input mode.
+    pub(in crate::grid) hints: [String; 5],
     /// Selection within the filtered list.
     selected: usize,
+    /// A double click may open only the row selected by its first press in this list.
+    clicked: bool,
     /// First visible project when scrolling the filtered list.
     list_scroll: GridView,
     /// First visible entry in the selected directory preview.
@@ -254,7 +249,9 @@ impl ProjectPicker {
             composition: Composition::default(),
             filter_focused: false,
             count: 0,
+            hints: Default::default(),
             selected: 0,
+            clicked: false,
             list_scroll: GridView::default(),
             preview_scroll: GridView::default(),
         }
@@ -277,6 +274,7 @@ impl ProjectPicker {
     pub(in crate::grid) fn refresh_history(&mut self, roots: &[PathBuf]) {
         let mut refreshed = Self::new(roots);
         refreshed.panes = self.panes;
+        refreshed.hints = std::mem::take(&mut self.hints);
         refreshed.missing = std::mem::take(&mut self.missing);
         refreshed.query = std::mem::take(&mut self.query);
         refreshed.field = std::mem::take(&mut self.field);
@@ -312,7 +310,7 @@ impl ProjectPicker {
     }
 
     /// Whether the picker still shows the projects and filter.
-    pub(super) fn shows_list(&self) -> bool {
+    pub(in crate::grid) fn shows_list(&self) -> bool {
         self.panes != ProjectPanes::Preview
     }
 
@@ -321,34 +319,48 @@ impl ProjectPicker {
         self.panes != ProjectPanes::List
     }
 
-    /// Close the title at `position`, or return to the launcher if it was the last pane.
-    pub(in crate::grid) fn close_title_at(
-        &mut self,
+    /// Hit testing must not change the input owner before a command is accepted.
+    pub(in crate::grid) fn pane_title_at(
+        &self,
         layout: ProjectLayout,
         position: Point<Pixels>,
         metrics: Metrics,
         spacing: &TextSpacing,
-    ) -> ProjectPickerAction {
-        let remaining = if layout.list_area().is_some_and(|area| {
+    ) -> Option<ProjectPane> {
+        if layout.list_area().is_some_and(|area| {
             title_at(area, i18n::text("start.recent"), position, metrics, spacing)
         }) {
-            ProjectPanes::Preview
+            Some(ProjectPane::List)
         } else if layout
             .preview_area()
             .is_some_and(|area| title_at(area, self.preview_title(), position, metrics, spacing))
         {
-            ProjectPanes::List
+            Some(ProjectPane::Preview)
         } else {
-            return ProjectPickerAction::Ignore;
-        };
+            None
+        }
+    }
+
+    pub(in crate::grid) fn shows_pane(&self, pane: ProjectPane) -> bool {
+        match pane {
+            ProjectPane::List => self.shows_list(),
+            ProjectPane::Preview => self.shows_preview(),
+        }
+    }
+
+    /// Return true only when closing the last visible pane dismisses this picker.
+    pub(in crate::grid) fn close_pane(&mut self, pane: ProjectPane) -> bool {
         if self.panes != ProjectPanes::Both {
-            return ProjectPickerAction::Close;
+            return self.shows_pane(pane);
         }
-        self.panes = remaining;
-        if !self.shows_list() {
-            self.focus_list();
-        }
-        ProjectPickerAction::Update
+        self.panes = match pane {
+            ProjectPane::List => {
+                self.focus_list();
+                ProjectPanes::Preview
+            }
+            ProjectPane::Preview => ProjectPanes::List,
+        };
+        false
     }
 
     /// Measure the caret's column with `spacing` and return its row relative to `layout`.
@@ -368,84 +380,50 @@ impl ProjectPicker {
 
     /// Give the filter the cursor and keep its current query.
     pub(in crate::grid) fn focus_filter(&mut self) {
+        self.clicked = false;
         self.filter_focused = true;
         self.count = 0;
     }
 
     /// Focus the list while keeping the current query and selection.
     pub(in crate::grid) fn focus_list(&mut self) {
+        self.clicked = false;
         self.filter_focused = false;
         self.composition.clear();
         self.count = 0;
     }
 
-    /// Interpret `event` and its printable ASCII `character` in a list with `rows` visible rows.
-    /// Return the workspace action to take after updating the query, focus or selection.
-    pub(in crate::grid) fn key(
-        &mut self,
-        event: &KeyDownEvent,
-        character: Option<&str>,
-        rows: usize,
-    ) -> ProjectPickerAction {
-        use ProjectPickerAction::{Close, ConfirmRemove, Ignore, Open, Text, Update};
+    /// Unclaimed digits are part of the list's repeat-count syntax.
+    pub(in crate::grid) fn input_count(&mut self, character: Option<&str>) {
+        self.count = match character.map(str::as_bytes) {
+            Some([digit @ b'0'..=b'9']) => (self.count * 10 + isize::from(*digit - b'0')).min(9999),
+            _ => 0,
+        };
+    }
 
-        let key = &event.keystroke;
-        let raw = key.key.as_str();
-        let modifiers = key.modifiers;
-        if self.filter_focused && !self.composition.is_empty() {
-            return Text;
+    pub(in crate::grid) fn clear_count(&mut self) {
+        self.count = 0;
+    }
+
+    pub(in crate::grid) fn edit_filter(&mut self, action: FieldEdit, extend: bool) {
+        if self.field.apply(&mut self.query, action, extend) {
+            self.refilter();
         }
-        if modifiers.alt || modifiers.platform || modifiers.function {
-            self.count = 0;
-            return if self.filter_focused { Text } else { Ignore };
-        }
-        // Held keys must not close the picker or type a slash after switching modes.
-        if event.is_held && (matches!(raw, "escape" | "enter") || character == Some("/")) {
-            return Ignore;
-        }
-        if !self.filter_focused
-            && let Some([digit @ b'0'..=b'9']) = character.map(str::as_bytes)
-        {
-            self.count = self
-                .count
-                .saturating_mul(10)
-                .saturating_add(isize::from(*digit - b'0'));
-            return Ignore;
-        }
-        let count = std::mem::take(&mut self.count).max(1);
-        match (modifiers.control, raw) {
-            (false, "up") | (true, "k") => self.move_selection(-1),
-            (false, "down") | (true, "j") => self.move_selection(1),
-            (false, "pageup") => self.move_selection(-(rows as isize)),
-            (false, "pagedown") => self.move_selection(rows as isize),
-            (true, "u") if self.filter_focused => self.clear_filter(),
-            _ if self.filter_focused
-                && let Some(changed) = self.field.edit(&mut self.query, key) =>
-            {
-                if changed {
-                    self.refilter();
-                }
-            }
-            (false, "enter") => return Open,
-            (false, "escape") if self.filter_focused => self.focus_list(),
-            (false, "escape") => return Close,
-            _ => match (self.filter_focused, character) {
-                (true, _) => return Text,
-                (false, Some("j")) => self.move_selection(count),
-                (false, Some("k")) => self.move_selection(-count),
-                (false, Some("/")) if self.shows_list() => self.focus_filter(),
-                (false, Some("d")) if !event.is_held && self.selected().is_some() => {
-                    return ConfirmRemove;
-                }
-                _ => return Ignore,
-            },
-        }
-        Update
     }
 
     /// Return the native path of the selected project.
     pub(in crate::grid) fn selected_root(&self) -> Option<&Path> {
         self.selected_choice().map(|project| project.root.as_path())
+    }
+
+    pub(in crate::grid) fn row_root(&self, index: usize) -> Option<&Path> {
+        self.matches
+            .get(index)
+            .map(|&row| self.projects[row].root.as_path())
+    }
+
+    pub(in crate::grid) fn clicked_row(&self, index: usize) -> bool {
+        self.clicked && self.selected() == Some(index)
     }
 
     /// Return the project record for the highlighted row.
@@ -463,13 +441,17 @@ impl ProjectPicker {
 
     /// Replace the selected text with the committed single-line query and update matches.
     pub(in crate::grid) fn commit_filter(&mut self, text: &str) {
-        let clean: String = text.chars().filter(|ch| !ch.is_control()).collect();
-        self.field.insert(&mut self.query, &clean);
-        self.refilter();
+        if self.field.insert_filtered(&mut self.query, text) {
+            self.refilter();
+        }
+    }
+
+    pub(in crate::grid) fn take_count(&mut self) -> isize {
+        std::mem::take(&mut self.count).max(1)
     }
 
     /// Clear the query and reset its selection and horizontal offset together.
-    fn clear_filter(&mut self) {
+    pub(in crate::grid) fn clear_filter(&mut self) {
         self.field.select_prefix(&self.query, self.query.len());
         self.field.insert(&mut self.query, "");
         self.refilter();
@@ -485,6 +467,7 @@ impl ProjectPicker {
             .filter_map(|(index, project)| project.search.contains(&query).then_some(index))
             .collect();
         self.selected = 0;
+        self.clicked = false;
         self.list_scroll = GridView::default();
         self.preview_scroll = GridView::default();
     }
@@ -495,10 +478,19 @@ impl ProjectPicker {
         self.select(index);
     }
 
+    pub(in crate::grid) fn select_row(&mut self, index: usize, pointer: bool) {
+        if self.filter_focused {
+            self.focus_list();
+        }
+        self.select(index);
+        self.clicked = pointer;
+    }
+
     /// Select a filtered project and reset its directory preview while keeping the input focus.
-    pub(in crate::grid) fn select(&mut self, index: usize) {
-        self.count = 0;
+    fn select(&mut self, index: usize) {
+        self.clicked = false;
         if index < self.matches.len() && index != self.selected {
+            self.clear_count();
             self.selected = index;
             self.preview_scroll = GridView::default();
         }
@@ -724,30 +716,35 @@ impl ProjectPicker {
 
     /// Format complete shortcuts for the current focus and selection within `columns`, measured by `spacing`.
     fn key_hints(&self, columns: usize, spacing: &TextSpacing) -> GridKeyHints {
-        let focus_hints: &[(&str, &str)] = if !self.shows_list() {
-            &[("picker.hint_back", "Esc")]
-        } else if self.filter_focused() {
-            &[("start.browse_projects", "Esc")]
-        } else if self.query.is_empty() {
-            &[("picker.hint_filter", "/"), ("picker.hint_back", "Esc")]
+        let [filter, back, movement, open, remove] = &self.hints;
+        let mut labels = Vec::new();
+        if self.filter_focused {
+            labels.push(("start.browse_projects", back));
         } else {
-            &[("start.continue_filter", "/"), ("picker.hint_back", "Esc")]
-        };
-        let selection_hints: &[(&str, &str)] = match (self.selected(), self.filter_focused()) {
-            (None, _) => &[],
-            (Some(_), true) => &[("picker.hint_move", "↑/↓"), ("picker.hint_open", "Enter")],
-            (Some(_), false) => &[
-                ("picker.hint_move", "j/k"),
-                ("picker.hint_open", "Enter"),
-                ("start.hint_remove_entry", "d"),
-            ],
-        };
+            if self.shows_list() {
+                labels.push((
+                    if self.query.is_empty() {
+                        "picker.hint_filter"
+                    } else {
+                        "start.continue_filter"
+                    },
+                    filter,
+                ));
+            }
+            labels.push(("picker.hint_back", back));
+        }
+        if self.selected().is_some() {
+            labels.extend([("picker.hint_move", movement), ("picker.hint_open", open)]);
+            if !self.filter_focused {
+                labels.push(("start.hint_remove_entry", remove));
+            }
+        }
         GridKeyHints::fit(
             columns,
-            focus_hints
-                .iter()
-                .chain(selection_hints)
-                .map(|&(action, key)| (i18n::text(action), key)),
+            labels
+                .into_iter()
+                .filter(|(_, key)| !key.is_empty())
+                .map(|(action, key)| (i18n::text(action), key.as_str())),
             spacing,
         )
     }
@@ -764,25 +761,28 @@ impl ProjectPicker {
         )
     }
 
-    /// Position the filter caret using the same clipped graphemes as its grid row.
-    pub(in crate::grid) fn press_filter(
-        &mut self,
+    /// Measure the nearest caret using the same clipped graphemes as the painted filter.
+    pub(in crate::grid) fn filter_byte_at(
+        &self,
         layout: ProjectLayout,
         point: Point<Pixels>,
         metrics: Metrics,
         spacing: &TextSpacing,
-        extend: bool,
-    ) {
-        self.focus_filter();
+    ) -> Option<usize> {
         if !self.composition.is_empty() {
-            return;
+            return None;
         }
-        if let Some(area) = layout.list_area() {
-            let x =
-                f32::from(point.x - metrics.at((area.x + QUERY_COLUMN) as f32, 0.).x) / metrics.cw;
-            let byte = self.filter_row(area.w, spacing).0.byte_at(x, spacing);
-            self.field.place(&self.query, byte, extend);
-        }
+        let area = layout.list_area()?;
+        let x = f32::from(point.x - metrics.at((area.x + QUERY_COLUMN) as f32, 0.).x) / metrics.cw;
+        Some(self.filter_row(area.w, spacing).0.byte_at(x, spacing))
+    }
+
+    pub(in crate::grid) fn can_place_filter(&self, byte: usize) -> bool {
+        self.composition.is_empty() && self.query.is_char_boundary(byte)
+    }
+
+    pub(in crate::grid) fn place_filter(&mut self, byte: usize, extend: bool) {
+        self.field.place(&self.query, byte, extend);
     }
 
     /// Draw the query and match count inside the left pane.
@@ -901,8 +901,8 @@ fn title_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::keys::normal_character;
-    use gpui::{FontId, Keystroke, NoopTextSystem, point, px};
+
+    use gpui::{FontId, NoopTextSystem, point, px};
     use std::sync::Arc;
 
     /// Give tests fixed-width ASCII and double-width Han spacing without a native window.
@@ -910,31 +910,12 @@ mod tests {
         TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 10.)
     }
 
-    /// Press `binding` in the `picker` at `layout`, committing printable native text when requested.
-    fn press(
-        picker: &mut ProjectPicker,
-        layout: ProjectLayout,
-        binding: &'static str,
-    ) -> ProjectPickerAction {
-        let keystroke = Keystroke::parse(binding).unwrap();
-        let character = normal_character(&keystroke);
-        let action = picker.key(
-            &KeyDownEvent {
-                keystroke,
-                is_held: false,
-                prefer_character_input: false,
-            },
-            character.as_deref(),
-            layout.project_rows(),
-        );
-        if action == ProjectPickerAction::Text
-            && let Some(text) = character
-        {
-            picker.commit_filter(&text);
-            ProjectPickerAction::Update
-        } else {
-            action
+    /// Feed unclaimed physical digits, the only list syntax outside the keymap.
+    fn count(picker: &mut ProjectPicker, digits: &[&'static str]) -> isize {
+        for key in digits {
+            picker.input_count(Some(key));
         }
+        picker.take_count()
     }
 
     /// After scrolling, the preview keeps the icon and clipped name inside its own pane.
@@ -1003,8 +984,6 @@ mod tests {
     /// Dismiss either visible caption independently and close on the last title.
     #[test]
     fn project_titles_close_independently() {
-        use ProjectPickerAction::{Close, Ignore, Open, Update};
-
         let roots = [PathBuf::from("Team/project")];
         let metrics = Metrics {
             origin: point(px(0.), px(0.)),
@@ -1027,30 +1006,32 @@ mod tests {
             .unwrap();
             let border = metrics.at(first.x as f32 + 0.5, first.y as f32 + 0.5);
             assert_eq!(
-                picker.close_title_at(layout, border, metrics, &spacing),
-                Ignore
+                picker.pane_title_at(layout, border, metrics, &spacing),
+                None
             );
-            assert_eq!(
-                picker.close_title_at(layout, center(first), metrics, &spacing),
-                Update
-            );
+            let pane = picker
+                .pane_title_at(layout, center(first), metrics, &spacing)
+                .unwrap();
+            assert!(picker.shows_list() && picker.shows_preview() && picker.filter_focused());
+            assert!(!picker.close_pane(pane));
 
             let layout = picker.layout(90, 24);
             assert!(layout.pane_areas().eq([layout.area]));
             assert_eq!(picker.shows_list(), !close_list_first);
             assert_eq!(picker.shows_preview(), close_list_first);
             assert_eq!(picker.filter_focused(), !close_list_first);
-            assert_eq!(press(&mut picker, layout, "enter"), Open);
+            assert_eq!(picker.selected_root(), Some(roots[0].as_path()));
             if close_list_first {
-                assert_eq!(press(&mut picker, layout, "/"), Ignore);
+                assert!(!picker.shows_list());
                 assert!(!layout.over_filter(layout.area.x + 2, layout.area.y + QUERY_ROW));
             }
             picker.refresh_history(&roots);
             assert!(picker.layout(90, 24).pane_areas().eq([layout.area]));
-            assert_eq!(
-                picker.close_title_at(layout, center(layout.area), metrics, &spacing),
-                Close
-            );
+            let last = picker
+                .pane_title_at(layout, center(layout.area), metrics, &spacing)
+                .unwrap();
+            assert_ne!(pane, last);
+            assert!(picker.close_pane(last));
         }
     }
 
@@ -1072,7 +1053,7 @@ mod tests {
             picker.caret(layout, &spacing),
             (PROJECT_CURSOR_COLUMN as f32, PROJECT_TOP)
         );
-        assert_eq!(press(&mut picker, layout, "/"), ProjectPickerAction::Update);
+        picker.focus_filter();
         assert_eq!(
             picker.caret(layout, &spacing),
             (QUERY_COLUMN as f32, QUERY_ROW)
@@ -1097,16 +1078,13 @@ mod tests {
             ((QUERY_COLUMN + query.text().len()) as f32, QUERY_ROW)
         );
         assert_eq!(QUERY_COLUMN + query.text().len() + count.len() + 4, width);
-        assert_eq!(
-            press(&mut picker, layout, "escape"),
-            ProjectPickerAction::Update
-        );
+        picker.focus_list();
         assert_eq!(
             picker.caret(layout, &spacing),
             (PROJECT_CURSOR_COLUMN as f32, PROJECT_TOP)
         );
         assert_eq!(picker.selected_root(), None);
-        assert_eq!(press(&mut picker, layout, "/"), ProjectPickerAction::Update);
+        picker.focus_filter();
         picker.clear_filter();
         assert_eq!(picker.selected_root(), Some(roots[0].as_path()));
         assert_eq!(
@@ -1118,16 +1096,14 @@ mod tests {
         assert_eq!(picker.selected_root(), Some(roots[0].as_path()));
         picker.focus_list();
         assert!(picker.composition.is_empty());
-        press(&mut picker, layout, "/");
+        picker.focus_filter();
         picker.commit_filter("项目");
         assert_eq!(picker.selected_root(), Some(roots[2].as_path()));
     }
 
-    /// Escape keeps the active filter and selection, and a held Escape cannot close the picker.
+    /// Leaving the filter keeps its committed text and current selection.
     #[test]
     fn escape_leaves_filter_before_closing_picker() {
-        use ProjectPickerAction::{Close, Ignore, Open, Update};
-
         let roots = [
             PathBuf::from("Team/jk2-first"),
             PathBuf::from("Team/jk2-second"),
@@ -1135,32 +1111,20 @@ mod tests {
         let mut picker = ProjectPicker::new(&roots);
         let layout = picker.layout(90, 24);
         let spacing = spacing();
-        assert_eq!(press(&mut picker, layout, "/"), Update);
-        for key in ["j", "k", "2", "down"] {
-            assert_eq!(press(&mut picker, layout, key), Update);
-        }
+        picker.focus_filter();
+        picker.commit_filter("jk2");
+        picker.move_selection(1);
         assert_eq!(
             picker.caret(layout, &spacing),
             ((QUERY_COLUMN + 3) as f32, QUERY_ROW)
         );
-        assert_eq!(press(&mut picker, layout, "escape"), Update);
+        picker.focus_list();
         assert_eq!(picker.query, "jk2");
         assert_eq!(picker.selected_root(), Some(roots[1].as_path()));
         assert_eq!(
             picker.caret(layout, &spacing),
             (PROJECT_CURSOR_COLUMN as f32, PROJECT_TOP + 1)
         );
-        let held_escape = KeyDownEvent {
-            keystroke: Keystroke::parse("escape").unwrap(),
-            is_held: true,
-            prefer_character_input: false,
-        };
-        assert_eq!(
-            picker.key(&held_escape, None, layout.project_rows()),
-            Ignore
-        );
-        assert_eq!(press(&mut picker, layout, "enter"), Open);
-        assert_eq!(press(&mut picker, layout, "escape"), Close);
     }
 
     /// Change the hint with the input mode while giving feedback priority.
@@ -1169,15 +1133,16 @@ mod tests {
         let mut picker = ProjectPicker::new(&[]);
         let layout = picker.layout(90, 24);
         let spacing = spacing();
+        picker.hints = ["/", "Esc", "", "", ""].map(String::from);
         let browsing = picker.frame(layout, "", None, &spacing);
         let status = "Project unavailable";
         let feedback = picker.frame(layout, status, None, &spacing);
 
-        press(&mut picker, layout, "/");
+        picker.focus_filter();
         assert!(picker.frame(layout, "", None, &spacing) != browsing);
         assert!(picker.frame(layout, status, None, &spacing) == feedback);
 
-        press(&mut picker, layout, "escape");
+        picker.focus_list();
         assert!(picker.frame(layout, "", None, &spacing) == browsing);
     }
 
@@ -1188,6 +1153,7 @@ mod tests {
         let mut picker = ProjectPicker::new(&roots);
         let spacing = spacing();
         picker.focus_filter();
+        picker.hints = ["", "Esc", "↑/↓", "Enter", ""].map(String::from);
         let browse = i18n::text("start.browse_projects");
         let movement = i18n::text("picker.hint_move");
         let open = i18n::text("picker.hint_open");
@@ -1205,6 +1171,7 @@ mod tests {
         );
 
         picker.focus_list();
+        picker.hints = ["/", "Esc", "j/k", "Enter", "d"].map(String::from);
         let filter = i18n::text("picker.hint_filter");
         let back = i18n::text("picker.hint_back");
         let remove = i18n::text("start.hint_remove_entry");
@@ -1217,21 +1184,18 @@ mod tests {
     /// Only list navigation requests removal, and history changes keep the filter and reveal a match.
     #[test]
     fn remove_key_and_history_refresh_keep_the_filter() {
-        use ProjectPickerAction::{ConfirmRemove, Ignore, Update};
-
         let roots = [
             PathBuf::from("Team/delta"),
             PathBuf::from("Other/delta"),
             PathBuf::from("Team/first"),
         ];
         let mut picker = ProjectPicker::new(&roots);
-        let layout = picker.layout(90, 24);
-        assert_eq!(press(&mut picker, layout, "d"), ConfirmRemove);
-        assert_eq!(press(&mut picker, layout, "/"), Update);
-        assert_eq!(press(&mut picker, layout, "d"), Update);
+        assert_eq!(picker.selected_root(), Some(roots[0].as_path()));
+        picker.focus_filter();
+        picker.commit_filter("d");
         assert_eq!(picker.query, "d");
-        assert_eq!(press(&mut picker, layout, "escape"), Update);
-        assert_eq!(press(&mut picker, layout, "d"), ConfirmRemove);
+        picker.focus_list();
+        assert_eq!(picker.selected_root(), Some(roots[0].as_path()));
         picker.refresh_history(&roots[1..]);
         assert_eq!(picker.query, "d");
         assert!(!picker.filter_focused());
@@ -1239,7 +1203,7 @@ mod tests {
         assert!(picker.selected_choice().unwrap().parent.is_none());
         picker.refresh_history(&roots[2..]);
         assert_eq!(picker.selected_root(), None);
-        assert_eq!(press(&mut picker, layout, "d"), Ignore);
+        assert!(picker.row_root(0).is_none());
     }
 
     /// Counted motions reveal the target and preserve the mapping from visible rows to projects.
@@ -1251,9 +1215,8 @@ mod tests {
         let mut picker = ProjectPicker::new(&roots);
         let layout = picker.layout(90, 24);
         let rows = layout.project_rows();
-        for key in ["4", "0", "j"] {
-            press(&mut picker, layout, key);
-        }
+        let n = count(&mut picker, &["4", "0"]);
+        picker.move_selection(n);
         picker.track(rows, layout.preview_rows(), 0, 1.);
         assert_eq!(picker.selected(), Some(39));
         assert_eq!(
@@ -1270,11 +1233,10 @@ mod tests {
             picker.hit(layout, layout.preview_area().unwrap().x + 1, last as f32),
             None
         );
-        for key in ["1", "2", "k"] {
-            press(&mut picker, layout, key);
-        }
+        let n = count(&mut picker, &["1", "2"]);
+        picker.move_selection(-n);
         assert_eq!(picker.selected(), Some(27));
-        press(&mut picker, layout, "j");
+        picker.move_selection(1);
         assert_eq!(picker.selected(), Some(28));
     }
 }

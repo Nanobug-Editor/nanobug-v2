@@ -2,6 +2,7 @@
 
 mod committed;
 mod directory;
+mod hints;
 mod identity;
 mod monitor;
 mod moves;
@@ -12,6 +13,7 @@ mod reader;
 mod scopes;
 mod snapshot;
 mod stats;
+pub use hints::DirectoryHints;
 pub use identity::FileIdentity;
 pub use moves::VerifiedMove;
 pub use patterns::{PatternInterest, PatternObservation, ProjectFileFilter};

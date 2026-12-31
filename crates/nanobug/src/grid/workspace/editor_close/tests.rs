@@ -3,6 +3,8 @@
 use super::*;
 use crate::grid::render::LabelStyle;
 use crate::grid::workspace::projects::SplitDocument;
+#[cfg(windows)]
+use gpui::KeyDownEvent;
 use gpui::{FontId, Keystroke, NoopTextSystem, OperatingSystem};
 use nanobug::i18n::Locale;
 use std::{fs, sync::Arc};
@@ -13,6 +15,84 @@ fn edit_active(projects: &mut WorkspaceTabs) {
         vim.text("i!", register);
         vim.key("Escape", register)
     });
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_standalone_save_closes_only_the_requested_file_tab() -> anyhow::Result<()> {
+    use super::super::native_test;
+    use anyhow::{Result, ensure};
+    use nanobug::{
+        commands::{Call, Source, Status},
+        plugins::session::Options,
+    };
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let closing = root.join("closing.txt");
+    let retained = root.join("retained.txt");
+    fs::write(&closing, "first")?;
+    fs::write(&retained, "other")?;
+    let options = Options::take(&mut vec!["--no-plugins".into()], &root)?;
+    native_test::run_async(
+        retained.clone(),
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            let (scope, close) = handle.update(app, |ws, w, cx| -> Result<_> {
+                edit_active(&mut ws.projects);
+                let scope = ws.projects.active().plugin_scope;
+                ws.open_standalone_file(closing.clone(), w, cx)?;
+                ensure!(ws.projects.len() == 2 && ws.projects.active().manager.is_none());
+                edit_active(&mut ws.projects);
+                ws.sync(w, cx);
+                let save = KeyDownEvent {
+                    keystroke: Keystroke::parse("y")?,
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                let stale = ws.execute_command(
+                    "project.close_tab",
+                    serde_json::json!({}),
+                    Call::user(Source::Palette),
+                    w,
+                    cx,
+                );
+                ensure!(stale.status() == Status::Running && ws.editor_close.is_some());
+                // Returning to the same tab restores the labels, but invalidates the prompt.
+                ensure!(ws.select_tab(0, w, cx) && ws.select_tab(1, w, cx));
+                ws.key_down(&save, w, cx);
+                ensure!(stale.into_ready().unwrap().unwrap_err().code == "stale_close");
+                ensure!(ws.projects.len() == 2 && ws.projects.active().editor.modified());
+                ensure!(fs::read_to_string(&closing)? == "first");
+                let close = ws.execute_command(
+                    "project.close_tab",
+                    serde_json::json!({}),
+                    Call::user(Source::Palette),
+                    w,
+                    cx,
+                );
+                ensure!(close.status() == Status::Running && ws.editor_close.is_some());
+                ws.key_down(&save, w, cx);
+                ensure!(ws.editor_close.as_ref().is_none_or(|p| p.waiting.is_some()));
+                Ok((scope, close))
+            })??;
+            let result = close.wait().await;
+            ensure!(fs::read_to_string(&closing)? == "!first");
+            result?;
+            handle.update(app, |ws, _, _| -> Result<()> {
+                ensure!(ws.projects.len() == 1 && ws.projects.active().plugin_scope == scope);
+                ensure!(ws.editor_close.is_none() && ws.close_receipt.is_none());
+                let doc = &ws.projects.active().editor.vim().doc;
+                ensure!(
+                    doc.path.as_ref() == Some(&retained) && doc.modified() && doc.text == "!other"
+                );
+                ensure!(fs::read_to_string(&retained)? == "other");
+                Ok(())
+            })?
+        },
+    )
 }
 
 /// Closing one label asks about its own draft and preserves another page's draft.
@@ -57,7 +137,8 @@ fn range_close_queues_only_its_own_labels() {
         (BufferRange::Right, vec![right]),
         (BufferRange::Others, vec![0, right]),
     ] {
-        let target = CloseTarget::BufferRange(projects.active().active_editor_id(), reference, range);
+        let target =
+            CloseTarget::BufferRange(projects.active().active_editor_id(), reference, range);
         let mut close = EditorClose::new(&projects, target).unwrap();
         assert_eq!(
             close
@@ -95,17 +176,43 @@ fn background_tab_range_excludes_pins_and_other_panes() {
     edit_active(&mut projects);
     let path = directory.path().join("saved.txt");
     fs::write(&path, "saved").unwrap();
-    let saved = projects.active_mut().editor.retain_document(Document::open(&path).unwrap());
-    assert_eq!(BufferRange::Saved.indices(&projects.active().editor, id).collect::<Vec<_>>(), [saved]);
-    assert!(projects.active_mut().open_split(SplitAxis::Columns, false, SplitDocument::Empty,
-        Rect { w:100,h:36,..Default::default() }).unwrap());
+    let saved = projects
+        .active_mut()
+        .editor
+        .retain_document(Document::open(&path).unwrap());
+    assert_eq!(
+        BufferRange::Saved
+            .indices(&projects.active().editor, id)
+            .collect::<Vec<_>>(),
+        [saved]
+    );
+    assert!(
+        projects
+            .active_mut()
+            .open_split(
+                SplitAxis::Columns,
+                false,
+                SplitDocument::Empty,
+                Rect {
+                    w: 100,
+                    h: 36,
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+    );
     edit_active(&mut projects);
     let target = CloseTarget::BufferRange(pane, pinned, BufferRange::All);
     let mut close = EditorClose::new(&projects, target).unwrap();
-    assert_eq!(close.pending,[PendingBuffer::pane(0,pane,index)]);
-    assert!(close.resolve(Choice::Cancel,None,&mut projects));
+    assert_eq!(close.pending, [PendingBuffer::pane(0, pane, index)]);
+    assert!(close.resolve(Choice::Cancel, None, &mut projects));
     assert!(projects.active().editor.modified());
-    assert!(projects.active().editor_by_id(pane).unwrap().buffers()[0].vim.doc.modified());
+    assert!(
+        projects.active().editor_by_id(pane).unwrap().buffers()[0]
+            .vim
+            .doc
+            .modified()
+    );
 }
 
 /// A counted close resolves the addressed split without changing its sibling's draft.
@@ -255,6 +362,92 @@ fn native_last_editor_title_stays_closed_after_reopening_the_editor() -> anyhow:
     )
 }
 
+/// A cancellation signal belongs to the original close caller. It remains effective
+/// while a native filename choice has exclusive ownership of the answer.
+#[cfg(windows)]
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_cancelling_a_close_during_path_selection_preserves_the_draft() -> anyhow::Result<()> {
+    use super::super::native_test;
+    use anyhow::{Result, ensure};
+    use nanobug::{
+        commands::{Call, Source, Status},
+        plugins::session::Options,
+    };
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let options = Options::take(&mut vec!["--no-plugins".into()], &root)?;
+    native_test::run_async(
+        root,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            native_test::prepare_project_layout(handle, app).await?;
+            let close = handle.update(app, |ws, window, cx| -> Result<_> {
+                edit_active(&mut ws.projects);
+                ensure!(ws.projects.active().editor.vim().doc.path.is_none());
+                let close = ws.execute_command(
+                    "project.close_tab",
+                    serde_json::json!({}),
+                    Call::user(Source::Menu),
+                    window,
+                    cx,
+                );
+                ensure!(close.status() == Status::Running && ws.editor_close.is_some());
+                let rejected = ws.execute_command(
+                    "close.respond",
+                    serde_json::json!({"choice": "discard"}),
+                    Call::background(["close.respond"]),
+                    window,
+                    cx,
+                );
+                ensure!(rejected.into_ready().is_some_and(|answer| answer.is_err()));
+                // Enter the real unnamed-buffer transition without showing a native Save As dialog.
+                let prompt = ws.editor_close.as_mut().unwrap();
+                ensure!(
+                    matches!(
+                        prompt.step(Choice::Save, None, false, &mut ws.projects),
+                        Step::Pending
+                    ) && prompt.picking_path
+                );
+                ensure!(close.cancel());
+                Ok(close)
+            })??;
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while handle.update(app, |ws, _, _| {
+                ws.editor_close.is_some() || ws.close_receipt.is_some()
+            })? {
+                ensure!(
+                    std::time::Instant::now() < until,
+                    "the close cancellation was rejected as a new user answer"
+                );
+                app.background_executor()
+                    .timer(std::time::Duration::from_millis(15))
+                    .await;
+            }
+            ensure!(close.status() == Status::Cancelled);
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                ensure!(ws.projects.active().editor.modified());
+                ensure!(ws.projects.active().editor.vim().doc.text == "!");
+                let next = ws.execute_command(
+                    "project.close_tab",
+                    serde_json::json!({}),
+                    Call::user(Source::Menu),
+                    w,
+                    cx,
+                );
+                ensure!(next.status() == Status::Running && ws.editor_close.is_some());
+                let area = ws.editor_close_area().unwrap();
+                native_test::middle_popup_title(ws, area, w, cx)?;
+                ensure!(next.status() == Status::Cancelled && ws.editor_close.is_none());
+                ensure!(ws.projects.active().editor.modified());
+                Ok(())
+            })?
+        },
+    )
+}
+
 /// The visible Cancel key and its mouse target must preserve both dirty files.
 #[cfg(windows)]
 #[test]
@@ -300,7 +493,7 @@ fn native_close_shortcuts_preserve_drafts() -> anyhow::Result<()> {
             })??;
             handle.update(app, |ws, window, cx| -> Result<()> {
                 let area = ws.editor_close_area().context("missing confirmation")?;
-                let slots = button_slots(&ws.spacing, true, area.w);
+                let slots = button_slots(&ws.spacing, true, area.w, &ws.command_hints());
                 ensure!(slots.len() == 5);
                 let cancel = slots.iter().find(|s| s.action == Choice::Cancel).unwrap();
                 ws.mouse_down(
@@ -351,28 +544,48 @@ fn native_close_shortcuts_preserve_drafts() -> anyhow::Result<()> {
     )
 }
 
-/// Match `key` against the current locale's captions, accounting for repeats and `multiple` files.
+use nanobug::shortcuts::bindings::{Context as KeyContext, Decision, Keymap, Resolver};
+fn close_context() -> KeyContext {
+    KeyContext {
+        modal: Some("editor_close"),
+        focus: "editor_close",
+        ..Default::default()
+    }
+}
+fn close_keys() -> Keymap {
+    let mut keys = Vec::new();
+    default_bindings(&mut keys);
+    Keymap::new(keys)
+}
 fn press(key: &str, is_held: bool, multiple: bool) -> Option<Choice> {
-    key_choice(
-        &KeyDownEvent {
-            keystroke: Keystroke::parse_with_os(key, OperatingSystem::Windows).unwrap(),
-            is_held,
-            prefer_character_input: false,
-        },
-        multiple,
-    )
+    let stroke =
+        crate::ui::keys::stroke(&Keystroke::parse_with_os(key, OperatingSystem::Windows).unwrap())
+            .unwrap();
+    let mut resolver = Resolver::new(close_keys());
+    let Decision::Invoke(binding) =
+        resolver.press(stroke, is_held, &close_context(), std::time::Instant::now())
+    else {
+        return None;
+    };
+    let choice = serde_json::from_value(binding.args["choice"].clone()).unwrap();
+    (multiple || !matches!(choice, Choice::SaveAll | Choice::DiscardAll)).then_some(choice)
 }
 
 /// Only the access letter is decorated, using the locale's caption convention.
 #[test]
 fn localized_captions_supply_both_the_decoration_and_the_key() {
+    let registry = super::super::command_bus::initial_registry();
+    let map = close_keys();
+    let hints = Hints::for_keys(&registry, &map, &close_context());
     let captions = match i18n::locale() {
         Locale::English => ["[Yes]", "[No]", "[Save All]", "[Discard All]", "[Cancel]"],
         Locale::SimplifiedChinese => ["[是Y]", "[否N]", "[全部保存A]", "[全部放弃D]", "[取消C]"],
     };
     let keys = ["y", "n", "a", "d", "c"];
-    assert_eq!(buttons(true).count(), captions.len());
-    for ((choice, label), (caption, key)) in buttons(true).zip(captions.into_iter().zip(keys)) {
+    assert_eq!(buttons(true, &hints).count(), captions.len());
+    for ((choice, label), (caption, key)) in
+        buttons(true, &hints).zip(captions.into_iter().zip(keys))
+    {
         let spans = label.spans();
         assert_eq!(spans.map(|(text, _)| text).concat(), caption);
         let expected = match i18n::locale() {
@@ -391,7 +604,9 @@ fn localized_captions_supply_both_the_decoration_and_the_key() {
         assert_eq!(press(key, true, true), None);
     }
     assert_eq!(
-        buttons(false).map(|(choice, _)| choice).collect::<Vec<_>>(),
+        buttons(false, &hints)
+            .map(|(choice, _)| choice)
+            .collect::<Vec<_>>(),
         [Choice::Save, Choice::Discard, Choice::Cancel]
     );
     assert_eq!(press("a", false, false), None);
@@ -404,6 +619,9 @@ fn localized_captions_supply_both_the_decoration_and_the_key() {
 /// Clicks hit the drawn labels, and a double click cannot resolve the next file.
 #[test]
 fn repeated_mouse_presses_do_not_confirm_a_second_file() {
+    let registry = super::super::command_bus::initial_registry();
+    let map = close_keys();
+    let hints = Hints::for_keys(&registry, &map, &close_context());
     let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
     let area = Rect {
         x: 15,
@@ -413,12 +631,13 @@ fn repeated_mouse_presses_do_not_confirm_a_second_file() {
     };
     let row = area.y + area.h - 2;
     for multiple in [false, true] {
+        let slots = button_slots(&spacing, multiple, area.w, &hints);
         for ConfirmButton {
             action: choice,
             caption: label,
             columns: slot,
             ..
-        } in button_slots(&spacing, multiple, area.w)
+        } in &slots
         {
             assert!(slot.end <= COLUMNS - 2);
             let key = label
@@ -429,25 +648,29 @@ fn repeated_mouse_presses_do_not_confirm_a_second_file() {
                 .0
                 .to_ascii_lowercase();
             let keyed = press(&key, false, multiple);
-            assert_eq!(keyed, Some(choice));
-            for x in slot {
-                assert_eq!(
-                    click_choice(area, (area.x + x, row), 1, &spacing, multiple),
-                    keyed
-                );
-                assert_eq!(
-                    click_choice(area, (area.x + x, row), 2, &spacing, multiple),
-                    None
-                );
+            assert_eq!(keyed, Some(*choice));
+            for x in slot.clone() {
+                assert_eq!(click_choice(area, (area.x + x, row), 1, &slots), keyed);
+                assert_eq!(click_choice(area, (area.x + x, row), 2, &slots), None);
             }
         }
     }
     assert_eq!(
-        click_choice(area, (area.x + 1, row), 1, &spacing, true),
+        click_choice(
+            area,
+            (area.x + 1, row),
+            1,
+            &button_slots(&spacing, true, area.w, &hints)
+        ),
         None
     );
     assert_eq!(
-        click_choice(area, (area.x + 2, row - 1), 1, &spacing, true),
+        click_choice(
+            area,
+            (area.x + 2, row - 1),
+            1,
+            &button_slots(&spacing, true, area.w, &hints)
+        ),
         None
     );
 }
@@ -702,4 +925,37 @@ fn save_all_requires_individual_decisions_for_duplicate_drafts() {
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), "draft");
     assert!(tabs.ordered().all(|project| project.editor.modified()));
+}
+
+// Drive the decision state machine with the shared file publisher in non-UI tests.
+// Native tests cover the command, picker, script and formatter boundary.
+impl EditorClose {
+    fn resolve(
+        &mut self,
+        choice: Choice,
+        mut path: Option<PathBuf>,
+        projects: &mut WorkspaceTabs,
+    ) -> bool {
+        let mut saved = false;
+        loop {
+            match self.step(choice, path.take(), saved, projects) {
+                Step::Done => return true,
+                Step::Pending => return false,
+                Step::Save(buffer, path) => {
+                    let different = path.is_some();
+                    if let Err(error) = projects.write_document(
+                        &buffer.target(projects),
+                        path,
+                        false,
+                        different,
+                        false,
+                    ) {
+                        self.error = Some(error.root_cause().to_string());
+                        return false;
+                    }
+                    saved = true;
+                }
+            }
+        }
+    }
 }

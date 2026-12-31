@@ -1,8 +1,8 @@
 //! Keep unpublished buffer text in atomically replaced local checkpoints.
 
-use nanobug::filesystem::display_path;
 use anyhow::{Context, Result, ensure};
 use nanobug::document::RecoveryDraft;
+use nanobug::filesystem::{ExclusiveFileLock, display_path};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -27,14 +27,14 @@ pub(super) struct Draft {
 pub(super) struct Store {
     root: PathBuf,
     run: PathBuf,
-    lease: Option<File>,
+    lease: Option<ExclusiveFileLock>,
 }
 
 /// A checkpoint that stays locked against other recovering editors until it is dropped.
 pub(super) struct Candidate {
     pub(super) draft: Draft,
     path: PathBuf,
-    abandoned_lease: Option<File>,
+    abandoned_lease: Option<ExclusiveFileLock>,
 }
 
 impl Candidate {
@@ -68,7 +68,7 @@ impl Store {
             .write(true)
             .create_new(true)
             .open(run.path().join(LEASE))?;
-        lease.lock()?;
+        let lease = ExclusiveFileLock::lock(lease)?;
         Ok(Self {
             root,
             run: run.keep(),
@@ -238,18 +238,17 @@ fn draft_filename(path: &Path) -> bool {
 }
 
 /// Acquire a formerly running instance's lease without interrupting a live editor.
-fn lock_abandoned(run: &Path) -> Option<File> {
+fn lock_abandoned(run: &Path) -> Option<ExclusiveFileLock> {
     let path = run.join(LEASE);
     if !path.symlink_metadata().ok()?.is_file() {
         return None;
     }
     let file = OpenOptions::new().read(true).write(true).open(path).ok()?;
-    file.try_lock().ok()?;
-    Some(file)
+    ExclusiveFileLock::try_lock(file).ok()
 }
 
 /// Remove interrupted writes and retire an abandoned run once it has no useful files.
-fn clean_abandoned_run(run: &Path, lease: File) {
+fn clean_abandoned_run(run: &Path, lease: ExclusiveFileLock) {
     let Ok(files) = fs::read_dir(run) else {
         return;
     };
@@ -333,12 +332,25 @@ mod tests {
         let own = first.open(&saved)?.expect("owned draft");
         assert!(own.is_owned());
         assert_eq!(own.draft.buffer.text, "second\n");
+        // A child may still hold a duplicate when the editor releases its lease.
+        let owner_copy = first.lease.as_ref().unwrap().as_file().try_clone()?;
         drop(first);
 
         let recovered = second.find(scope, Some(&path))?.expect("abandoned draft");
         assert_eq!(recovered.draft.buffer.text, "second\n");
         assert!(!recovered.is_owned());
+        drop(owner_copy);
         assert!(second.open(&saved)?.is_none());
+        let reader_copy = recovered
+            .abandoned_lease
+            .as_ref()
+            .unwrap()
+            .as_file()
+            .try_clone()?;
+        drop(recovered);
+        let recovered = second.open(&saved)?.expect("released candidate");
+        drop(reader_copy);
+        assert!(second.find(scope, Some(&path))?.is_none());
         recovered.remove()?;
         assert!(!saved.exists());
         assert!(!saved.parent().unwrap().exists());

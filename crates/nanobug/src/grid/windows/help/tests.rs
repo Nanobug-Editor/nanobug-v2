@@ -5,12 +5,10 @@ use super::{
     list::{HelpList, Scope},
 };
 use crate::{
-    grid::{
-        render::{Metrics, Rect},
-    },
+    grid::render::{Metrics, Rect},
     ui::text::TextSpacing,
 };
-use gpui::{FontId, KeyDownEvent, Keystroke, NoopTextSystem, point, px};
+use gpui::{FontId, Keystroke, NoopTextSystem, point, px};
 use nanobug::{
     animation::scroll::ScrollInput,
     i18n::{self, Locale},
@@ -27,12 +25,20 @@ fn file_query() -> &'static str {
 
 /// Press a binding in `list` with a `height`-row viewport at `now` and apply its scroll intent.
 fn press(list: &mut HelpList, key: &'static str, height: usize, now: f64) -> HelpCommand {
-    let event = KeyDownEvent {
-        keystroke: Keystroke::parse(key).unwrap(),
-        is_held: false,
-        prefer_character_input: false,
+    let token = if key == "g g" {
+        key.to_owned()
+    } else {
+        crate::ui::keys::stroke(&Keystroke::parse(key).unwrap())
+            .unwrap()
+            .to_string()
     };
-    let command = list.key(&event, height, now, false);
+    let action = super::HELP_KEYS.iter().find_map(|(keys, action)| {
+        let keys: nanobug::shortcuts::bindings::Sequence = keys.parse().unwrap();
+        (keys.to_string() == token).then_some(*action)
+    });
+    let command = action.map_or(HelpCommand::Ignore, |action| {
+        list.operate(action, height, now)
+    });
     match command {
         HelpCommand::Update(input) => {
             list.track(input, height, now);
@@ -78,7 +84,7 @@ fn switch_scopes_and_filter_descriptions_from_the_keyboard() {
 
     press(&mut list, "/", 10, 0.);
     assert!(list.is_filtering());
-    assert!(matches!(press(&mut list, "j", 10, 0.), HelpCommand::Text));
+    assert!(matches!(press(&mut list, "j", 10, 0.), HelpCommand::Ignore));
     list.commit_filter("F5", 0.);
     assert_eq!(list.len(), 0);
     list.commit_filter("🙂", 0.);
@@ -142,7 +148,11 @@ fn help_tab_targets_follow_localized_title_widths() {
     let footer = super::HelpWindow::footer_bounds(area, metrics);
     let border = area.pixels(metrics).bottom() - px(metrics.lh * 0.5);
     assert_eq!(border - footer.bottom(), px(metrics.lh * 0.125));
-    let list = HelpList::for_window(super::catalog::files(false,false), "picker.help_title", true);
+    let list = HelpList::for_window(
+        super::catalog::files(false, false),
+        "picker.help_title",
+        true,
+    );
     let [_, (left_scope, left), (right_scope, right)] =
         list.tab_targets(area, metrics, &spacing, true);
     assert!(left_scope == Scope::Window && right_scope == Scope::Global);
@@ -172,19 +182,9 @@ fn help_close_keys_respect_filter_input() {
         press(&mut list, "escape", 10, 0.),
         HelpCommand::Update(_)
     ));
-    let held_escape = KeyDownEvent {
-        keystroke: Keystroke::parse("escape").unwrap(),
-        is_held: true,
-        prefer_character_input: false,
-    };
-    assert!(matches!(
-        list.key(&held_escape, 10, 0., false),
-        HelpCommand::Ignore
-    ));
-
     press(&mut list, "/", 10, 0.);
     for key in ["q", "x", "space"] {
-        assert!(matches!(press(&mut list, key, 10, 0.), HelpCommand::Text));
+        assert!(matches!(press(&mut list, key, 10, 0.), HelpCommand::Ignore));
     }
     assert!(matches!(
         press(&mut list, "escape", 10, 0.),
@@ -226,6 +226,47 @@ fn page_keys_use_the_editors_row_distance() {
     assert_eq!(list.selected, 0);
 }
 
+#[test]
+fn refreshing_bindings_preserves_a_scrolling_help_page_until_its_matches_change() {
+    let mut list = HelpList::for_window(Vec::new(), "help.editor_title", true);
+    let mut keys: Vec<_> = (1..=12)
+        .map(|n| (format!("F{n}"), format!("Move {n}")))
+        .collect();
+    let publish = |list: &mut HelpList, rows| {
+        list.replace_commands(false, &Default::default(), Vec::new(), rows, Vec::new());
+    };
+    publish(&mut list, keys.clone());
+    press(&mut list, "/", 8, 0.);
+    list.commit_filter("MOVE", 0.);
+    press(&mut list, "enter", 8, 0.);
+    press(&mut list, "pagedown", 8, 0.);
+    list.track(ScrollInput::Advance, 8, 0.03);
+    let position = list.scroll.y().position();
+    assert!(position > 0. && position < 4.);
+    keys.push(("F13".into(), "Copy".into()));
+    publish(&mut list, keys.clone());
+    assert_eq!(list.selected, 8);
+    assert_eq!(list.scroll.y().position(), position);
+    assert_eq!(list.scroll.y().target(), 4);
+    list.track(ScrollInput::Advance, 8, 0.5);
+    assert_eq!(list.scroll.y().position(), 4.);
+
+    keys[8].0 = "F14".into();
+    publish(&mut list, keys.clone());
+    assert_eq!(list.rows[8], ("F14".into(), "Move 9".into()));
+    assert_eq!(list.len(), 12);
+    press(&mut list, "shift-g", 8, 0.5);
+    keys.drain(1..12);
+    publish(&mut list, keys);
+    assert_eq!(list.rows, [("F1".into(), "Move 1".into())]);
+    assert_eq!(list.selected, 0);
+    assert_eq!(list.scroll.y().target(), 0);
+    assert_eq!(list.scroll.y().position(), 0.);
+    publish(&mut list, vec![("F13".into(), "Copy".into())]);
+    assert_eq!(list.len(), 0);
+    assert_eq!(list.scroll.y().target(), 0);
+}
+
 /// Read-only Normal jumps work, while editing commands and retired chords stay local and inert.
 #[test]
 fn normal_jumps_are_available_without_editor_modes() {
@@ -233,15 +274,13 @@ fn normal_jumps_are_available_without_editor_modes() {
     let last = list.len() - 1;
     press(&mut list, "shift-g", 10, 0.);
     assert_eq!(list.selected, last);
-    press(&mut list, "g", 10, 0.);
-    assert_eq!(list.selected, last);
-    press(&mut list, "g", 10, 0.);
+    press(&mut list, "g g", 10, 0.);
     assert_eq!(list.selected, 0);
     for key in ["1", "2", "shift-g"] {
         press(&mut list, key, 10, 0.);
     }
     assert_eq!(list.selected, 11);
-    for key in ["3", "g", "g"] {
+    for key in ["3", "g g"] {
         press(&mut list, key, 10, 0.);
     }
     assert_eq!(list.selected, 2);

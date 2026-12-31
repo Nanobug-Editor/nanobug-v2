@@ -1,23 +1,8 @@
 //! Route buffer management to the editor that owns the displayed file labels.
 
-use super::{Workspace, editor_close::CloseTarget, layout::Focus};
+use super::{Workspace, layout::Focus};
 use crate::grid::windows::editor::EditorWindow;
 use gpui::{Context, Window};
-
-/// Close action requested from the buffer Leader group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BufferClose {
-    /// Close the selected file, retaining its editor window.
-    Current,
-    /// Keep the selected file and close its siblings.
-    Others,
-    /// Close file labels preceding the selected label.
-    Left,
-    /// Close file labels following the selected label.
-    Right,
-    /// Close the split and the buffers it owns.
-    WithWindow,
-}
 
 /// Part of a window's buffer order relative to a retained reference label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,42 +89,6 @@ impl Workspace {
         }
     }
 
-    /// Close the requested `scope` in the focused editor, resolving unsaved files first.
-    pub(super) fn request_buffer_close(
-        &mut self,
-        scope: BufferClose,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self
-            .projects
-            .active_project()
-            .filter(|project| project.focus == Focus::Editor && !self.modal_open())
-        else {
-            return;
-        };
-        let id = project.editor.buffer().id;
-        let target = match scope {
-            BufferClose::Current => CloseTarget::Buffer(id),
-            BufferClose::Others => {
-                CloseTarget::BufferRange(project.active_editor_id(), id, BufferRange::Others)
-            }
-            BufferClose::Left => {
-                CloseTarget::BufferRange(project.active_editor_id(), id, BufferRange::Left)
-            }
-            BufferClose::Right => {
-                CloseTarget::BufferRange(project.active_editor_id(), id, BufferRange::Right)
-            }
-            BufferClose::WithWindow if project.split_count() > 1 => {
-                CloseTarget::Split(project.active_editor_id())
-            }
-            BufferClose::WithWindow => return,
-        };
-        self.finish_editor_input(window, cx);
-        self.request_close(target, window, cx);
-        self.sync(window, cx);
-    }
-
     /// Resolve the same owner and range as the confirmation dialog, without switching tabs.
     pub(super) fn finish_close_buffer_range(
         &mut self,
@@ -159,6 +108,13 @@ impl Workspace {
             .map(|i| editor.buffers()[i].id)
             .collect::<Vec<_>>();
         let empty = ids.len() == editor.buffers().len();
+        if empty && project.split_count() > 1 {
+            for id in ids {
+                project.remember_closed_tab(pane, id);
+            }
+            self.finish_close_editor_split(pane, window, cx);
+            return;
+        }
         for id in ids {
             project.remember_closed_tab(pane, id);
             project
@@ -168,9 +124,6 @@ impl Workspace {
         }
         if pane == project.active_editor_id() {
             self.last_cursor_space = None;
-        }
-        if empty && project.split_count() > 1 {
-            self.finish_close_editor_split(pane, window, cx);
         }
     }
 }

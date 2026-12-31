@@ -30,10 +30,20 @@ pub fn path() -> Result<PathBuf> {
 
 /// Load the newest ten positions at `path`, or an empty history for a fresh installation.
 pub fn load(path: &Path) -> Result<Vec<Mark>> {
+    read_positions(path, true)
+}
+
+/// Import an explicitly named file. A missing file is an error, not an empty
+/// history that could replace the live marks on a forced read.
+pub fn load_existing(path: &Path) -> Result<Vec<Mark>> {
+    read_positions(path, false)
+}
+
+fn read_positions(path: &Path, allow_missing: bool) -> Result<Vec<Mark>> {
     let mut marks: Vec<Mark> = match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .with_context(|| format!("Parse {}", display_path(path)))?,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if allow_missing && error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error).with_context(|| format!("Read {}", display_path(path))),
     };
     marks.truncate(LIMIT);

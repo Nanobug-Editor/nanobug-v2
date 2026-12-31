@@ -1,6 +1,7 @@
 //! Checkpoint shared text buffers and reconcile them with the live workspace.
 
 mod commands;
+pub(super) use commands::register_commands;
 mod store;
 #[cfg(all(test, windows))]
 mod tests;
@@ -27,7 +28,7 @@ pub(super) struct Recovery {
     generation: u64,
     reported_error: bool,
     /// Reopening a view must not resurrect a draft explicitly discarded during this run.
-    restored_shared:HashSet<PathBuf>,
+    restored_shared: HashSet<(PathBuf, PathBuf)>,
 }
 
 /// Serializes file publication, cleanup and explicit commands within one workspace.
@@ -56,20 +57,52 @@ struct Batch {
 
 impl Recovery {
     /// Reattach an abandoned host draft before granting a new comparison view; never write the file.
-    pub(in crate::grid::workspace) fn restore_shared(&mut self,scope:&Path,document:&mut Document)->anyhow::Result<Option<String>>{
-        let Some(path)=document.path.clone() else{return Ok(None)};
-        if document.modified() || !self.restored_shared.insert(path.clone()){return Ok(None);}
-        let Some(writer)=self.writer.clone()else{return Ok(None);};
-        let generation=self.next_generation();
-        let mut writer=writer.lock().expect("recovery writer");
-        let Some(candidate)=writer.store.find(scope,Some(&path))?else{return Ok(None);};
-        if candidate.is_owned() || candidate.draft.buffer.written_to_disk().unwrap_or(false){return Ok(None);}
-        let matches=candidate.draft.buffer.matches_disk().unwrap_or(false);
+    pub(in crate::grid::workspace) fn restore_shared(
+        &mut self,
+        scope: &Path,
+        document: &mut Document,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(path) = document.path.clone() else {
+            return Ok(None);
+        };
+        let key = (scope.to_owned(), path);
+        if document.modified() || self.restored_shared.contains(&key) {
+            return Ok(None);
+        }
+        let Some(writer) = self.writer.clone() else {
+            return Ok(None);
+        };
+        let mut writer = writer.lock().expect("recovery writer");
+        let Some(candidate) = writer.store.find(scope, Some(&key.1))? else {
+            return Ok(None);
+        };
+        // Manual recovery may search by filename across projects. An automatic
+        // comparison binding only owns the exact project's checkpoint.
+        if candidate.draft.scope != scope
+            || candidate.is_owned()
+            || candidate.draft.buffer.written_to_disk().unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        let matches = candidate.draft.buffer.matches_disk().unwrap_or(false);
         document.recover_draft(&candidate.draft.buffer)?;
-        writer.generation=generation;
-        writer.write(document.buffer_number(),Record::new(scope,document),&Draft{scope:scope.to_owned(),buffer:document.recovery_draft()})?;
+        writer.generation = self.next_generation();
+        writer.write(
+            document.buffer_number(),
+            Record::new(scope, document),
+            &Draft {
+                scope: scope.to_owned(),
+                buffer: document.recovery_draft(),
+            },
+        )?;
+        self.restored_shared.insert(key);
         candidate.remove()?;
-        Ok(Some(i18n::text(if matches{"ex.recovery_applied"}else{"ex.recovery_conflict"}).into()))
+        let message = if matches {
+            "ex.recovery_applied"
+        } else {
+            "ex.recovery_conflict"
+        };
+        Ok(Some(i18n::text(message).into()))
     }
     /// Open a separate run beneath `root`; `None` denotes an isolated workspace.
     pub(super) fn new(root: Option<anyhow::Result<PathBuf>>) -> Self {

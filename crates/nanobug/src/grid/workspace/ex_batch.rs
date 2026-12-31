@@ -1,27 +1,29 @@
 //! Apply Ex list commands in Session order and retain a version-checked undo receipt.
 
-use super::{Workspace, editor_splits::PaneId};
+use super::{Workspace, edit_history::Kind, editor_splits::PaneId};
 use gpui::{Context, Window};
 use nanobug::{
+    document::EditGroup,
     i18n,
     vim::{Action, ArgumentCommand, BatchScope, Vim},
 };
-use std::collections::BTreeMap;
 
 /// Target selected once for a list command, with its one-based Ex address.
-#[derive(Clone, Copy)]
 enum Target {
-    Argument(usize),
+    Argument(usize, std::path::PathBuf),
     Buffer(u64),
     Window(PaneId),
-    Tabpage(usize),
+    Tabpage(usize, Option<u64>),
 }
 
-/// Actual text changes of one completed or partially completed batch.
-#[derive(Default)]
-pub(super) struct BatchUndo {
-    /// Stable buffer number to text before the first change and the last seen revision.
-    edits: BTreeMap<u64, (String, u64)>,
+/// A suspended batch owns its remaining work. No view or edit group is kept active
+/// while the user is free to type and the formatter is running.
+struct Batch {
+    session: u64,
+    group: EditGroup,
+    targets: std::collections::VecDeque<Target>,
+    lines: Vec<String>,
+    line: usize,
 }
 
 impl Workspace {
@@ -43,8 +45,14 @@ impl Workspace {
         let current_buffer = project.editor.vim().doc.buffer_number();
         let (targets, current) = match scope {
             BatchScope::Arguments => (
-                (1..=project.arguments.len(project.active_editor_id()))
-                    .map(|index| (index as u64, Target::Argument(index)))
+                project
+                    .arguments
+                    .files(project.active_editor_id())
+                    .iter()
+                    .enumerate()
+                    .map(|(index, path)| {
+                        (index as u64 + 1, Target::Argument(index + 1, path.clone()))
+                    })
                     .collect::<Vec<_>>(),
                 project.arguments.index(project.active_editor_id()) as u64 + 1,
             ),
@@ -74,7 +82,13 @@ impl Workspace {
             }
             BatchScope::Tabpages => (
                 (0..project.page_count())
-                    .map(|page| (page as u64 + 1, Target::Tabpage(page)))
+                    .map(|page| {
+                        let opening = project
+                            .tabpage_editors(page)
+                            .next()
+                            .map(|e| e.vim().doc.opening);
+                        (page as u64 + 1, Target::Tabpage(page, opening))
+                    })
                     .collect(),
                 project.active_page() as u64 + 1,
             ),
@@ -84,28 +98,62 @@ impl Workspace {
             self.set_status(i18n::text("ex.batch_range").into());
             return;
         };
-        let mut undo = BatchUndo::default();
+        let batch = Batch {
+            session,
+            group: EditGroup::current().unwrap_or_default(),
+            targets: targets
+                .into_iter()
+                .filter(|(address, _)| (first..=last).contains(address))
+                .map(|(_, target)| target)
+                .collect(),
+            lines: Vim::ex_statements(commands)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            line: 0,
+        };
+        self.advance_ex_batch(batch, window, cx);
+    }
+
+    fn advance_ex_batch(&mut self, mut batch: Batch, window: &mut Window, cx: &mut Context<Self>) {
         self.ex_batch_active = true;
-        for (_, target) in targets
-            .into_iter()
-            .filter(|(address, _)| (first..=last).contains(address))
-        {
-            if !self.select_batch_target(target, window, cx) {
-                break;
-            }
-            for line in Vim::ex_statements(commands).filter(|line| !line.is_empty()) {
-                if !self.execute_batch_line(line, &mut undo, window, cx) {
+        while !batch.lines.is_empty() {
+            if batch.line == 0 {
+                let Some(target) = batch.targets.pop_front() else {
+                    break;
+                };
+                if !self.select_batch_target(target, window, cx) {
                     break;
                 }
             }
-            if !self.projects.active().status.is_empty() {
+            let line = &batch.lines[batch.line];
+            let ok = batch
+                .group
+                .run(|| self.execute_batch_line(line, window, cx));
+            batch.line = (batch.line + 1) % batch.lines.len();
+            if self.pending_ex.is_some() {
+                self.ex_batch_active = false;
+                self.defer_ex_batch(
+                    (batch.session, batch.group),
+                    Box::new(move |ws, window, cx, failure| {
+                        if let Some(message) = failure {
+                            ws.set_status(message);
+                            ws.record_edit_group(batch.session, batch.group, Kind::Batch);
+                        } else {
+                            ws.advance_ex_batch(batch, window, cx);
+                        }
+                    }),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            if !ok {
                 break;
             }
         }
         self.ex_batch_active = false;
-        if !undo.edits.is_empty() {
-            self.ex_batch_undo.insert(session, undo);
-        }
+        self.record_edit_group(batch.session, batch.group, Kind::Batch);
     }
 
     /// Reveal a batch target in its editor without opening extra splits.
@@ -118,13 +166,22 @@ impl Workspace {
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         self.set_status(String::new());
         match target {
-            Target::Argument(index) => self.argument_list_command(
-                ArgumentCommand::At,
-                Some(index),
-                String::new(),
-                window,
-                cx,
-            ),
+            Target::Argument(index, path) => {
+                let project = self.projects.active();
+                if project.arguments.get(project.active_editor_id(), index - 1)
+                    != Some(path.as_path())
+                {
+                    self.set_status(i18n::text("ex.batch_structure").into());
+                    return false;
+                }
+                self.argument_list_command(
+                    ArgumentCommand::At,
+                    Some(index),
+                    String::new(),
+                    window,
+                    cx,
+                );
+            }
             Target::Buffer(number) => {
                 if !self
                     .allow_split_file_open(&super::projects::SplitDocument::SessionBuffer(number))
@@ -140,9 +197,24 @@ impl Workspace {
                 }
             }
             Target::Window(pane) => {
+                if self.projects.active().editor_by_id(pane).is_none() {
+                    self.set_status(i18n::text("ex.batch_structure").into());
+                    return false;
+                }
                 self.projects.active_mut().focus_editor_by_id(pane, now);
             }
-            Target::Tabpage(page) => {
+            Target::Tabpage(page, opening) => {
+                let project = self.projects.active();
+                if page >= project.page_count()
+                    || project
+                        .tabpage_editors(page)
+                        .next()
+                        .map(|e| e.vim().doc.opening)
+                        != opening
+                {
+                    self.set_status(i18n::text("ex.batch_structure").into());
+                    return false;
+                }
                 self.projects.active_mut().select_page(page, now);
             }
         }
@@ -150,20 +222,15 @@ impl Workspace {
         self.projects.active().status.is_empty()
     }
 
-    /// Execute one statement, collecting text only if that buffer actually changed.
+    /// Execute one statement within the batch's document edit group.
     fn execute_batch_line(
         &mut self,
         line: &str,
-        undo: &mut BatchUndo,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let project = self.projects.active_mut();
         project.refresh_shared_documents();
-        let doc = &project.editor.vim().doc;
-        let number = doc.buffer_number();
-        let revision = doc.revision;
-        let before = doc.text.clone();
         let edit = project
             .editor
             .edit(|vim, register| vim.execute_ex_line(line, register));
@@ -185,55 +252,17 @@ impl Workspace {
         } else {
             self.apply_edit(edit, window, cx);
         }
-        let doc = &self.projects.active().editor.vim().doc;
-        if doc.buffer_number() == number && doc.revision != revision && doc.text != before {
-            let entry = undo.edits.entry(number).or_insert((before, revision));
-            entry.1 = doc.revision;
-            if doc.text == entry.0 {
-                undo.edits.remove(&number);
-            }
-        }
         self.projects.active().status.is_empty()
     }
 
     /// Restore the last batch in memory after checking every modified buffer's revision.
     pub(super) fn undo_ex_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self.projects.active_mut();
-        project.refresh_shared_documents();
-        let session = project.plugin_scope;
-        let Some(undo) = self.ex_batch_undo.get(&session) else {
-            self.set_status(i18n::text("ex.no_batch").into());
-            return;
+        let status = match self.undo_group_from_ex(Kind::Batch, window, cx) {
+            Ok(()) => String::new(),
+            Err(error) if error.code == "empty_group_history" => i18n::text("ex.no_batch").into(),
+            Err(_) => i18n::text("ex.batch_stale").into(),
         };
-        let mut targets = Vec::new();
-        for (pane, index) in project.session_buffers() {
-            let doc = &project.editor_by_id(pane).expect("retained pane").buffers()[index]
-                .vim
-                .doc;
-            if let Some((text, version)) = undo.edits.get(&doc.buffer_number())
-                && doc.revision == *version
-            {
-                targets.push((pane, index, text.clone()));
-            }
-        }
-        if targets.len() != undo.edits.len() {
-            self.set_status(i18n::text("ex.batch_stale").into());
-            return;
-        }
-        self.ex_batch_undo.remove(&session);
-        for (pane, index, text) in targets {
-            let editor = self
-                .projects
-                .active_mut()
-                .editor_by_id_mut(pane)
-                .expect("validated pane");
-            let edit = editor.edit_buffer(index, |vim, _| {
-                nanobug::plugins::edits::apply(&mut vim.doc, &text);
-                Action::None
-            });
-            self.apply_edit(edit, window, cx);
-        }
-        self.set_status(String::new());
+        self.set_status(status);
     }
 }
 

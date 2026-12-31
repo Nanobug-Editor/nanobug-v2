@@ -3,6 +3,7 @@
 // Keep a single set of types and state for existing nanobug::* callers and direct crate users.
 pub use nanobug_animation as animation;
 pub use nanobug_app_data as app_data;
+pub use nanobug_commands as commands;
 pub use nanobug_comparison as comparison;
 pub use nanobug_document as document;
 pub use nanobug_file_history as file_history;
@@ -16,8 +17,9 @@ pub mod filesystem {
     pub use nanobug_file_history::{OperationHistory, PreparedHistory};
     pub(crate) use nanobug_filesystem::is_repository_metadata;
     pub use nanobug_filesystem::{
-        DirectoryEntry, DirectoryOptions, HistoryOperation, MAX_TEXT_FILE_BYTES, PathChange,
-        TransferKind, changes, display_path, move_exclusive, normalized_path, read_directory, shelf,
+        DirectoryEntry, DirectoryOptions, ExclusiveFileLock, HistoryOperation, MAX_TEXT_FILE_BYTES,
+        PathChange, TransferKind, changes, display_path, move_exclusive, normalized_path,
+        read_directory, shelf,
     };
     pub type FileTransfers = nanobug_filesystem::FileTransfers<OperationHistory>;
 }

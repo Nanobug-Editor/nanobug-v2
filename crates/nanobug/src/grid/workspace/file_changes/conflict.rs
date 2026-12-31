@@ -1,9 +1,28 @@
 //! Version-guarded adapter between document conflicts and the existing native comparison window.
 
-use nanobug::filesystem::display_path;
 use super::*;
 use crate::grid::windows::{file_conflict::ConflictWindow, native_panel::Effect};
-use nanobug::{document::Document, filesystem::changes::FileObservation, i18n};
+use crate::grid::workspace::layout::Focus;
+use nanobug::filesystem::display_path;
+use nanobug::{
+    commands::{
+        Call, CommandResult, Completion, Execution, Failure, FocusTarget, Host, Invocation, NoArgs,
+        Origin, Source, Status, Target, TargetKind,
+    },
+    document::Document,
+    filesystem::changes::FileObservation,
+    i18n,
+};
+use serde_json::Value;
+use std::collections::VecDeque;
+
+pub(super) struct Check {
+    queued: VecDeque<DocumentTarget>,
+    focus: Focus,
+    failure: Option<Failure>,
+    done: Completion<Value>,
+    _cancel: gpui::Task<()>,
+}
 
 /// A single immutable disk decision, bound to its project opening and document/save revisions.
 pub(in crate::grid::workspace) struct ConflictSession {
@@ -11,14 +30,17 @@ pub(in crate::grid::workspace) struct ConflictSession {
     pub(in crate::grid::workspace) window: ConflictWindow,
     /// Exact participating buffer state captured before the disk read.
     target: DocumentTarget,
+    /// The decision belongs to this panel even if the same file is checked again.
+    displayed: Target,
     /// Exact bytes and version actually shown to the user.
     observation: FileObservation,
 }
 
 impl DocumentTarget {
     /// Confirm that a decision still belongs to these live contents and their save permission.
-    fn matches(&self, doc: &Document) -> bool {
-        doc.buffer_number() == self.number
+    pub(super) fn matches(&self, doc: &Document) -> bool {
+        doc.opening == self.opening
+            && doc.buffer_number() == self.number
             && doc.revision == self.revision
             && doc.save_generation() == self.save_generation
             && doc.disk_baseline() == self.baseline
@@ -27,41 +49,79 @@ impl DocumentTarget {
 }
 
 impl Workspace {
-    /// Continue the explicit command while its project and buffer still exist.
-    pub(in crate::grid::workspace) fn open_next_disk_conflict(
+    /// Superseding a read, even with a clean check, invalidates its entire queue.
+    pub(super) fn review_disk_conflicts(
         &mut self,
+        invocation: &Invocation,
+        queued: VecDeque<DocumentTarget>,
+        failure: Option<Failure>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        while let Some((scope, number)) = self.file_changes.conflict_queue.pop_front() {
-            if self.projects.active_project().is_some_and(|project| {
-                project.plugin_scope == scope
-                    && project.session_buffer_loaded(number)
-                    && project
-                        .session_buffer(number)
-                        .is_some_and(|buffer| buffer.vim.doc.path.is_some())
-            }) {
-                self.open_disk_conflict(scope, number, window, cx);
-                break;
-            }
+    ) -> Execution {
+        self.finish_file_check(Some(Failure::cancelled()));
+        if queued.is_empty() {
+            return Execution::ready(failure.map_or(Ok(Value::Null), Err));
+        }
+        let request = self.file_changes.request;
+        let (job, done) = invocation.pending();
+        let cancel = invocation.call.cancellation().clone();
+        let watcher = cx.spawn_in(window, async move |view, cx| {
+            cancel.cancelled().await;
+            let _ = cx.update(|window, cx| {
+                view.update(cx, |ws, cx| {
+                    if ws.file_changes.request == request {
+                        ws.file_changes.conflict = None;
+                        ws.finish_file_check(Some(Failure::cancelled()));
+                        ws.sync(window, cx);
+                    }
+                })
+            });
+        });
+        self.file_changes.check = Some(Check {
+            queued,
+            focus: self.projects.active().focus,
+            failure,
+            done,
+            _cancel: watcher,
+        });
+        self.open_next_disk_conflict(window, cx);
+        job
+    }
+
+    fn finish_file_check(&mut self, failure: Option<Failure>) {
+        self.file_changes.request += 1;
+        if let Some(check) = self.file_changes.check.take() {
+            check
+                .done
+                .finish(failure.or(check.failure).map_or(Ok(Value::Null), Err));
         }
     }
-    /// Read a fresh comparison for explicit `number` in `scope`; late results cannot reopen owners.
-    pub(in crate::grid::workspace) fn open_disk_conflict(
-        &mut self,
-        scope: u64,
-        number: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+
+    fn file_check_current(&self) -> bool {
+        self.file_changes.check.as_ref().is_some_and(|check| {
+            !check.done.is_cancelled()
+                && self.current_file(&check.done.invocation().target)
+                && self.projects.active().focus == check.focus
+                && !self.modal_open()
+                && !self.native_overlay_focused()
+                && !self.plugins.owns_input()
+                && !self.has_active_composition()
+                && self.pending_text_opening().is_none()
+        })
+    }
+
+    fn open_next_disk_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self
-            .file_change_targets()
-            .into_iter()
-            .find(|target| target.project == scope && target.number == number)
+            .file_changes
+            .check
+            .as_mut()
+            .and_then(|c| c.queued.pop_front())
         else {
+            self.finish_file_check(None);
             return;
         };
-        self.file_changes.request += 1;
+        let scope = target.project;
+        let number = target.number;
         let request = self.file_changes.request;
         let path = target.path.clone();
         let task = cx
@@ -74,25 +134,25 @@ impl Workspace {
                     if workspace.file_changes.request != request {
                         return;
                     }
-                    if workspace
-                        .projects
-                        .active_project()
-                        .is_none_or(|project| project.plugin_scope != scope)
-                    {
-                        workspace.file_changes.conflict_queue.clear();
+                    if !workspace.file_check_current() {
+                        workspace.finish_file_check(Some(Failure::unavailable("inactive_target")));
                         return;
                     }
-                    let result = (|| -> anyhow::Result<ConflictWindow> {
+                    let result = (|| -> anyhow::Result<_> {
+                        let mut displayed =
+                            workspace.resolve(TargetKind::File, &target.request())?;
+                        displayed.focus = Some(FocusTarget::FileConflict { session: request });
                         let project = workspace
                             .projects
                             .project_by_scope_mut(scope)
                             .ok_or_else(|| anyhow::anyhow!(i18n::text("document.disk_changed")))?;
                         let buffer = project
                             .session_buffer(number)
+                            .filter(|_| project.session_buffer_loaded(number))
                             .filter(|buffer| target.matches(&buffer.vim.doc))
                             .ok_or_else(|| anyhow::anyhow!(i18n::text("document.disk_changed")))?;
                         let disk = Document::observed_text(&observation)?;
-                        Ok(ConflictWindow::new(
+                        let panel = ConflictWindow::new(
                             buffer.vim.doc.text.clone(),
                             disk,
                             buffer.vim.doc.common_disk_base(),
@@ -101,22 +161,23 @@ impl Workspace {
                                 i18n::text("file_sync.title"),
                                 display_path(&target.path)
                             ),
-                        ))
+                        );
+                        Ok((panel, displayed))
                     })();
                     match result {
-                        Ok(panel) => {
-                            workspace.close_plugin_surface();
-                            workspace.plugins.open = false;
-                            workspace.file_history.close();
-                            workspace.prefix = None;
+                        Ok((panel, displayed)) => {
+                            workspace.cancel_registered_prefix(cx);
                             workspace.file_changes.conflict = Some(ConflictSession {
                                 window: panel,
                                 target,
+                                displayed,
                                 observation,
                             });
                             workspace.sync(window, cx);
                         }
                         Err(error) => {
+                            workspace.file_changes.check.as_mut().unwrap().failure =
+                                Some(Failure::unavailable("stale_conflict"));
                             workspace.warn_file_change(format!("{error:#}"), window, cx);
                             workspace.open_next_disk_conflict(window, cx);
                         }
@@ -127,101 +188,148 @@ impl Workspace {
         .detach();
     }
 
-    /// Route native effects to their owning document without accepting a stale merge or reload.
+    pub(in crate::grid::workspace) fn disk_conflict_target(&self) -> Option<Target> {
+        self.file_changes
+            .conflict
+            .as_ref()
+            .map(|session| session.displayed.clone())
+    }
+
+    pub(super) fn disk_response_allowed(&self, invocation: &Invocation) -> CommandResult<()> {
+        if !matches!(
+            invocation.call.origin(),
+            Origin::User(Source::Pointer | Source::Menu | Source::Keyboard | Source::Palette)
+        ) || invocation.call.chain().count() != 1
+            || invocation.call.is_held()
+        {
+            return Err(Failure::denied("interactive_response_required"));
+        }
+        if self.disk_conflict_target().as_ref() != Some(&invocation.target)
+            || self
+                .file_changes
+                .check
+                .as_ref()
+                .is_none_or(|c| c.done.is_cancelled())
+        {
+            return Err(Failure::unavailable("stale_conflict"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn disk_choice_available(
+        &self,
+        invocation: &Invocation,
+        merge: bool,
+    ) -> CommandResult<()> {
+        self.disk_response_allowed(invocation)?;
+        let stale = || Failure::unavailable("stale_conflict");
+        let session = self.file_changes.conflict.as_ref().ok_or_else(stale)?;
+        let check = self.file_changes.check.as_ref().ok_or_else(stale)?;
+        if !self.current_file(&check.done.invocation().target)
+            || self.projects.active().focus != check.focus
+        {
+            return Err(stale());
+        }
+        let live = self.resolve(
+            TargetKind::File,
+            &Target {
+                focus: None,
+                ..invocation.target.clone()
+            },
+        )?;
+        let doc = &self.file_buffer(&live).ok_or_else(stale)?.vim.doc;
+        if Some(session.target.project) != invocation.target.project
+            || !session.target.matches(doc)
+            || merge && session.window.result.is_none()
+        {
+            return Err(stale());
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_disk_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_changes.conflict = None;
+        self.sync(window, cx);
+        self.open_next_disk_conflict(window, cx);
+    }
+
+    pub(super) fn accept_disk_change(
+        &mut self,
+        target: &Target,
+        merge: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> CommandResult<()> {
+        let session = self
+            .file_changes
+            .conflict
+            .take()
+            .ok_or_else(|| Failure::unavailable("no_conflict"))?;
+        let replacement = if merge {
+            session.window.result.as_deref()
+        } else {
+            None
+        };
+        let result = self.change_document(target, |doc, _| {
+            doc.accept_disk_choice(&session.observation, replacement)
+        });
+        if result.is_err() {
+            self.file_changes.conflict = Some(session);
+            return Err(Failure::unavailable("stale_conflict"));
+        }
+        self.file_changes.force = true;
+        self.finish_disk_conflict(window, cx);
+        Ok(())
+    }
+
+    /// The panel supplies a decision only. The command validates the displayed observation.
     pub(in crate::grid::workspace) fn flush_file_conflict_actions(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut session) = self.file_changes.conflict.take() else {
+        let Some(session) = self.file_changes.conflict.as_mut() else {
             return;
         };
-        let mut close = false;
-        for effect in std::mem::take(&mut session.window.pending) {
-            match effect {
-                Effect::Draft(text) => session.window.result = Some(text),
-                Effect::Clipboard(text) => {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
-                }
-                Effect::Close => close = true,
-                Effect::Action { action, .. } if action == "keep" => close = true,
-                Effect::Action { action, .. } if action == "reload" || action == "apply-merge" => {
-                    let result = (|| -> anyhow::Result<_> {
-                        let project = self
-                            .projects
-                            .project_by_scope_mut(session.target.project)
-                            .ok_or_else(|| anyhow::anyhow!(i18n::text("document.disk_changed")))?;
-                        let buffer = project
-                            .session_buffer(session.target.number)
-                            .ok_or_else(|| anyhow::anyhow!(i18n::text("document.disk_changed")))?;
-                        anyhow::ensure!(
-                            session.target.matches(&buffer.vim.doc),
-                            i18n::text("document.disk_changed")
-                        );
-                        let replacement = if action == "apply-merge" {
-                            Some(session.window.result.as_deref().ok_or_else(|| {
-                                anyhow::anyhow!(i18n::text("document.disk_changed"))
-                            })?)
-                        } else {
-                            None
-                        };
-                        let location =
-                            project
-                                .session_buffers()
-                                .into_iter()
-                                .find(|&(pane, index)| {
-                                    project.editor_by_id(pane).unwrap().buffers()[index]
-                                        .vim
-                                        .doc
-                                        .buffer_number()
-                                        == session.target.number
-                                });
-                        let mut accepted = Ok(());
-                        if let Some((pane, index)) = location {
-                            let edit = project.editor_by_id_mut(pane).unwrap().edit_buffer(
-                                index,
-                                |vim, _| {
-                                    accepted = vim
-                                        .doc
-                                        .accept_disk_choice(&session.observation, replacement);
-                                    Action::None
-                                },
-                            );
-                            accepted?;
-                            Ok(Some(edit))
-                        } else {
-                            project
-                                .detached_document_mut(session.target.number)
-                                .ok_or_else(|| {
-                                    anyhow::anyhow!(i18n::text("document.disk_changed"))
-                                })?
-                                .accept_disk_choice(&session.observation, replacement)?;
-                            Ok(None)
-                        }
-                    })();
-                    match result {
-                        Ok(edit) => {
-                            if let Some(edit) = edit {
-                                self.apply_edit(edit, window, cx);
-                            }
-                            close = true;
-                            self.file_changes.force = true;
-                        }
-                        Err(error) => self.warn_file_change(format!("{error:#}"), window, cx),
+        let effects = std::mem::take(&mut session.window.pending);
+        for effect in effects {
+            let call = Call::user(Source::Menu);
+            let status = match effect {
+                Effect::Draft(text) => {
+                    if let Some(session) = &mut self.file_changes.conflict {
+                        session.window.result = Some(text);
                     }
+                    continue;
                 }
-                _ => (),
+                Effect::Clipboard(text) => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    continue;
+                }
+                Effect::Action { action, .. } if action == "reload" => self
+                    .invoke_command(
+                        commands::RELOAD,
+                        commands::Reload::default(),
+                        call,
+                        window,
+                        cx,
+                    )
+                    .status(),
+                Effect::Action { action, .. } if action == "apply-merge" => self
+                    .invoke_command(commands::MERGE, NoArgs {}, call, window, cx)
+                    .status(),
+                Effect::Action { action, .. } if action == "keep" => self
+                    .invoke_command(commands::KEEP, NoArgs {}, call, window, cx)
+                    .status(),
+                Effect::Close => self
+                    .invoke_command(commands::KEEP, NoArgs {}, call, window, cx)
+                    .status(),
+                _ => continue,
+            };
+            if status != Status::Success {
+                self.warn_file_change(i18n::text("document.disk_changed").into(), window, cx);
             }
-            if close {
-                break;
-            }
-        }
-        if close {
-            self.file_changes.request += 1;
-            self.sync(window, cx);
-            self.open_next_disk_conflict(window, cx);
-        } else {
-            self.file_changes.conflict = Some(session);
+            // A second queued action cannot choose for a newly opened conflict.
+            break;
         }
     }
 }

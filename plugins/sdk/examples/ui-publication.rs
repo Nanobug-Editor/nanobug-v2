@@ -8,6 +8,7 @@ struct State {
     publisher: UiPublisher,
     handles: [SurfaceHandle; 2],
     last: Option<UiReceipt>,
+    receipts: u64,
     presented: Vec<u64>,
     clicks: u64,
     fault: u64,
@@ -74,6 +75,7 @@ fn run(input: Input) -> Output {
             publisher,
             handles,
             last: None,
+            receipts: 0,
             presented: Vec::new(),
             clicks: 0,
             fault: 100,
@@ -88,6 +90,7 @@ fn run(input: Input) -> Output {
             notice: Notice::Receipt { receipt },
         } => {
             state.publisher.acknowledge(&receipt).unwrap();
+            state.receipts += 1;
             let first = matches!(&receipt, UiReceipt::Accepted { id: 1, .. });
             state.last = Some(receipt);
             if first {
@@ -147,6 +150,8 @@ fn run(input: Input) -> Output {
             let tx = state
                 .publisher
                 .batch(|batch| {
+                    // Retain the complete atomic surface set, including before first paint.
+                    batch.patch(state.handles[0], Vec::new())?;
                     batch.patch(
                         state.handles[1],
                         vec![UiOp::SetProps {
@@ -164,7 +169,7 @@ fn run(input: Input) -> Output {
         PluginEvent::Command { id, .. } if id == "state" => {
             return Output {
                 service_value: Some(
-                    serde_json::json!({ "sequence": state.publisher.sequence(state.handles[0]), "last": state.last, "presented": state.presented, "clicks": state.clicks }),
+                    serde_json::json!({ "sequence": state.publisher.sequence(state.handles[0]), "last": state.last, "receipts": state.receipts, "presented": state.presented, "clicks": state.clicks }),
                 ),
                 ..Default::default()
             };

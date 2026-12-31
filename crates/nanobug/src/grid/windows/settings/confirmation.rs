@@ -1,5 +1,5 @@
 //! Use the settings popover layers and shared shortcuts for a destructive policy decision.
-use super::{Action, GridShortcut, Settings};
+use super::{Action, GridShortcut, Intent, Legend, Settings};
 use crate::{
     grid::render::{Frame, GridLayer, Metrics, OutlineStyle, Rect},
     ui::{
@@ -8,18 +8,26 @@ use crate::{
         theme::{ACCENT, TEXT},
     },
 };
-use gpui::{App, Bounds, KeyDownEvent, Pixels};
+use gpui::{App, Bounds, Pixels};
 use nanobug::i18n;
 
-fn choices() -> GridConfirm<Action> {
+fn choices(key: &Legend) -> GridConfirm<Action> {
     GridConfirm::new([
         (
             Action::DismissCleanup,
-            GridShortcut::localized_button(i18n::text("settings.cancel")),
+            GridShortcut::assigned(
+                i18n::text("settings.cancel"),
+                key(Intent::Host(Action::DismissCleanup)),
+            )
+            .button(),
         ),
         (
             Action::AcceptCleanup,
-            GridShortcut::localized_button(i18n::text("file_history.settings_accept")),
+            GridShortcut::assigned(
+                i18n::text("file_history.settings_accept"),
+                key(Intent::Host(Action::AcceptCleanup)),
+            )
+            .button(),
         ),
     ])
 }
@@ -53,40 +61,31 @@ impl Settings {
         self.cleanup = lines;
     }
 
-    pub(super) fn confirmation_key(&self, event: &KeyDownEvent) -> Option<Action> {
-        let key = &event.keystroke;
-        if event.is_held
-            || key.modifiers.control
-            || key.modifiers.platform
-            || key.modifiers.function
-        {
-            return None;
-        }
-        if matches!(key.key.as_str(), "enter" | "escape") {
-            Some(Action::DismissCleanup)
-        } else {
-            choices().key(&key.key)
-        }
-    }
-
     pub(super) fn confirmation_click(
         &self,
         area: Rect,
         col: usize,
         row: usize,
         spacing: &TextSpacing,
+        key: &Legend,
     ) -> Option<Action> {
         let (_, body) = geometry(area)?;
         if !body.contains(col, row) || row != body.y + body.h - 1 {
             return None;
         }
         GridConfirm::hit(
-            &choices().slots(1..body.w, ButtonAlign::Start, 2, spacing),
+            &choices(key).slots(1..body.w, ButtonAlign::Start, 2, spacing),
             col - body.x,
         )
     }
 
-    pub(super) fn refresh_confirmation(&self, area: Rect, spacing: &TextSpacing, cx: &mut App) {
+    pub(super) fn refresh_confirmation(
+        &self,
+        area: Rect,
+        spacing: &TextSpacing,
+        key: &Legend,
+        cx: &mut App,
+    ) {
         let Some(lines) = &self.cleanup else { return };
         let Some((frame, body)) = geometry(area) else {
             return;
@@ -116,7 +115,7 @@ impl Settings {
         for (n, line) in lines.iter().enumerate() {
             content.label(n + 1, 1..body.w, line, TEXT, spacing);
         }
-        for button in choices().slots(1..body.w, ButtonAlign::Start, 2, spacing) {
+        for button in choices(key).slots(1..body.w, ButtonAlign::Start, 2, spacing) {
             content.button(
                 body.h - 1,
                 &button,

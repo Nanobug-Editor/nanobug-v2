@@ -5,7 +5,9 @@ use std::{
     fs,
     ops::Range,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Maximum commands to retain in each history, matching Neovim's default.
 const HISTORY_LIMIT: usize = 10_000;
@@ -15,6 +17,8 @@ const HISTORY_LIMIT: usize = 10_000;
 pub(super) struct Histories {
     /// Entries grouped by Ex, search, shell filter, or expression, oldest first.
     entries: [Vec<String>; 4],
+    /// @: must not fall back to an unrelated command after a protected submission.
+    blocked_ex_repeat: bool,
 }
 
 impl Histories {
@@ -46,15 +50,26 @@ impl Histories {
 
     /// Read the most recently accepted line in `prompt`'s history.
     pub(super) fn latest(&self, prompt: char) -> Option<&str> {
+        if prompt == ':' && self.blocked_ex_repeat {
+            return None;
+        }
         self.entries[history_index(prompt)]
             .last()
             .map(String::as_str)
+    }
+
+    /// Omit a protected submission without letting @: repeat an unrelated line.
+    pub(super) fn block_ex_repeat(&mut self) {
+        self.blocked_ex_repeat = true;
     }
 
     /// Record the submitted `text` in its `prompt` history, newest entries winning duplicates.
     pub(super) fn remember(&mut self, prompt: char, text: &str) {
         if text.is_empty() {
             return;
+        }
+        if prompt == ':' {
+            self.blocked_ex_repeat = false;
         }
         let entries = &mut self.entries[history_index(prompt)];
         if let Some(index) = entries.iter().position(|prior| prior == text) {
@@ -76,9 +91,32 @@ fn history_index(prompt: char) -> usize {
     }
 }
 
+/// A macro gesture may enter a view with a pre-existing prompt. Order prompt
+/// openings across views, even after disabling and re-enabling Vim in one view.
+static LAST_OPENING: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub(super) struct Opening(u64);
+
+impl Opening {
+    pub(super) fn new() -> Self {
+        let previous = LAST_OPENING
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .expect("prompt opening counter exhausted");
+        Self(previous + 1)
+    }
+
+    /// Playback snapshots only the order. The prompts remain local to each view.
+    pub(super) fn latest() -> Self {
+        Self(LAST_OPENING.load(Ordering::Relaxed))
+    }
+}
+
 /// Input state specific to the current command-line prompt.
 #[derive(Default)]
 pub(super) struct State {
+    /// A nested expression borrows the navigation but leaves this search open.
+    pub(super) search_opening: Option<Opening>,
     /// Host directory used by commands that accept a relative path.
     directory: PathBuf,
     /// Candidate cycle for the currently completed text.
@@ -102,6 +140,42 @@ pub(super) struct State {
 }
 
 impl State {
+    /// Project a single line of register input without changing the prompt.
+    /// The expression preview and actual insertion must consume the same
+    /// graphemes, including replaced text that a backspace cannot restore.
+    pub(super) fn with_register_line(
+        &self,
+        command: &str,
+        caret: usize,
+        line: &str,
+        literal: bool,
+    ) -> (String, usize) {
+        let (before, after) =
+            command.split_at(command.floor_char_boundary(caret.min(command.len())));
+        let mut draft = String::with_capacity(command.len() + line.len());
+        draft.push_str(before);
+        let mut tail = after.graphemes(true);
+        if !self.overstrike && (literal || !line.contains('\u{8}')) {
+            draft.push_str(line);
+        } else {
+            for grapheme in line.graphemes(true) {
+                if !literal && grapheme == "\u{8}" {
+                    if let Some((previous, _)) = draft.grapheme_indices(true).next_back() {
+                        draft.truncate(previous);
+                    }
+                } else {
+                    draft.push_str(grapheme);
+                    if self.overstrike {
+                        tail.next();
+                    }
+                }
+            }
+        }
+        let pos = draft.len();
+        draft.push_str(tail.as_str());
+        (draft, pos)
+    }
+
     /// Drop navigation for the current text, retaining the host directory.
     pub(super) fn reset(&mut self) {
         self.completion = None;
@@ -177,6 +251,53 @@ impl Vim {
         self.command_prompt.alternate_path = path;
     }
 
+    /// Check the current draft after applying edits, input mappings and pastes.
+    pub fn protected_ex_draft(&self, register: &Register) -> bool {
+        self.protected_prompt_start(&self.command, register)
+            .is_some()
+    }
+
+    fn protected_prompt_start(&self, draft: &str, register: &Register) -> Option<usize> {
+        match (self.mode, self.prompt) {
+            (Mode::Command, ':') if !self.collecting_ex_lines() => {
+                self.protected_ex_start(draft, register)
+            }
+            (Mode::Command, '=') if self.protected_ex_expression(draft, register) => Some(0),
+            _ => None,
+        }
+    }
+
+    /// Compose the visible prompt and its byte caret. Raw operands stay in
+    /// the editable draft, including when the first argument is still preedit.
+    pub fn command_display(&self, preedit: &str, register: &Register) -> (String, usize) {
+        let cursor = self.command_cursor();
+        let (before, after) = self.command.split_at(cursor);
+        let composed;
+        let draft = if preedit.is_empty() {
+            self.command.as_str()
+        } else {
+            composed = format!("{before}{preedit}{after}");
+            composed.as_str()
+        };
+        let mut text = self.prompt().to_string();
+        let mut caret = text.len() + cursor;
+        if let Some(start) = self.protected_prompt_start(draft, register) {
+            const BULLET: &str = "•";
+            text.push_str(&draft[..start]);
+            if start < cursor {
+                caret = text.len() + BULLET.len() * draft[start..cursor].graphemes(true).count();
+            }
+            text.push_str(&BULLET.repeat(draft[start..].graphemes(true).count()));
+        } else {
+            text.push_str(draft);
+            if !self.message.is_empty() {
+                text.push_str("  ");
+                text.push_str(&self.message);
+            }
+        }
+        (text, caret)
+    }
+
     /// Return editable history for `prompt` followed by its current draft, with a byte caret.
     pub fn command_window_text(&self, prompt: char, register: &Register) -> (String, usize) {
         let mut text = register.command_history.entries[history_index(prompt)].join("\n");
@@ -184,7 +305,10 @@ impl Vim {
             text.push('\n');
         }
         let mut cursor = text.len();
-        if matches!(self.mode, Mode::Command | Mode::Search) && self.prompt == prompt {
+        if matches!(self.mode, Mode::Command | Mode::Search)
+            && self.prompt == prompt
+            && !self.protected_ex_draft(register)
+        {
             cursor += self.command_cursor();
             text.push_str(&self.command);
         }

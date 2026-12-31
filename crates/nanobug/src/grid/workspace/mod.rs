@@ -5,14 +5,18 @@ mod activity;
 mod software_update;
 #[cfg(windows)]
 mod alt_escape;
+mod app_commands;
 mod argument_list;
 mod buffer_management;
 mod tab_menu;
+mod command_bus;
 mod command_window;
 mod commands;
+mod deadline;
 #[cfg(all(test, windows))]
 mod dialog_tests;
 mod dpi;
+mod edit_history;
 mod editing_panes;
 mod editor_close;
 mod editor_splits;
@@ -27,6 +31,7 @@ mod ex_sign;
 mod ex_windows;
 mod explorer;
 mod file_changes;
+mod file_commands;
 mod file_history;
 mod file_picker;
 mod file_operations;
@@ -36,29 +41,38 @@ mod frames;
 mod fullscreen;
 mod help_code;
 mod ime;
+mod input_fields;
 mod input_maps;
 mod keyboard;
+mod keymap;
 mod language;
 mod layout;
 mod layout_motion;
 mod motion;
 mod leader_hint;
+mod literal_input;
+mod macros;
 mod markdown;
 #[cfg(all(test, windows))]
 mod native_test;
 mod notifications;
 mod numbered_marks;
+mod palette;
 mod pane_presentation;
+mod plain;
 mod plugins;
 mod pointer;
+mod preview_scroll;
 #[cfg(feature = "plugin-probe")]
 mod probe;
 mod projects;
 mod quickfix;
 mod recent_projects;
 mod recovery;
+mod selection_edit;
 mod session_export;
 mod settings;
+mod shortcut_help;
 mod sleep;
 mod start_page;
 mod tabs;
@@ -66,6 +80,7 @@ mod terminal;
 mod ui_updates;
 mod view;
 mod viewport;
+mod vim_commands;
 mod vim_config;
 mod vim_menu;
 mod window_keys;
@@ -83,7 +98,6 @@ use crate::grid::{
 use self::{
     editor_close::{CloseTarget, EditorClose},
     file_picker::PickerSession,
-    keyboard::PendingPrefix,
     layout::{Layout, ShellWindow},
     leader_hint::HintDelay,
     recent_projects::RecentProjects,
@@ -103,6 +117,11 @@ pub(crate) struct Workspace {
     focus_handle: FocusHandle,
     /// Tab order, with each start page or project retaining its own state.
     projects: WorkspaceTabs,
+    /// Immutable built-ins shared by default, extensible for this workspace's live providers.
+    command_registry: Arc<command_bus::HostRegistry>,
+    /// Compiled bindings and local keyboard state for the current window.
+    keymap: keymap::State,
+    playback: Option<macros::Playback>,
     /// Tab strip layout and its independent animated selection.
     tabs: TabBar,
     activity: activity::ActivityBar,
@@ -122,14 +141,21 @@ pub(crate) struct Workspace {
     vim_menu: Option<crate::grid::windows::vim_menu::VimMenu>,
     /// Interruptible input delay used by Vim's gs command.
     editor_sleep: Option<sleep::Sleep>,
+    sleep_keys: Vec<(nanobug::commands::Cancellation, Vec<gpui::KeyDownEvent>)>,
+    running_shells: Vec<nanobug::commands::Cancellation>,
     /// Definitions made without a buffer scope and shared by every editing surface.
     input_mappings: nanobug::vim::InputMappings,
     /// Portable settings for global Vim options and mappings in normal app windows.
     vim_settings_path: Option<PathBuf>,
     /// Stack of scripts currently running through the native Ex dispatcher.
     ex_source_depth: usize,
+    /// The active Vim command only lives here while it is dispatching on the UI thread.
+    vim_dispatch: Option<vim_commands::Dispatch>,
+    /// Synchronous source frames attach their remaining statements before yielding.
+    pending_ex: Option<ex_commands::ExPending>,
     /// Ex autocommand event dispatch and the last observed editor buffer.
     script_events: ex_autocmd::State,
+    saving: std::collections::HashSet<(u64, u64)>,
     /// Canonical paths in the order first loaded by :source.
     ex_sourced_files: Vec<PathBuf>,
     /// App-wide Ex directory set by :cd, falling back to a Session's own root initially.
@@ -151,8 +177,8 @@ pub(crate) struct Workspace {
     main_window_removing: bool,
     /// Additional directories indexed by :helptags in this application window.
     help_tag_directories: Vec<PathBuf>,
-    /// The latest completed text edit batch in each retained Session.
-    ex_batch_undo: std::collections::HashMap<u64, ex_batch::BatchUndo>,
+    /// Reversible document groups local to each retained Session.
+    edit_groups: std::collections::HashMap<u64, edit_history::Groups>,
     /// Prevent a list command from replacing the target list of a running batch.
     ex_batch_active: bool,
     /// Timeout belonging to one in-progress user-defined mapping.
@@ -163,6 +189,11 @@ pub(crate) struct Workspace {
     file_picker: Option<PickerSession>,
     /// Filename input or recycle confirmation above the current project tree.
     manager_dialog: Option<crate::grid::windows::manager::ManagerDialog>,
+    file_question: Option<file_operations::Question>,
+    command_prompt: Option<command_bus::CommandPrompt>,
+    palette: Option<crate::grid::windows::palette::Palette>,
+    diagnosis: Option<palette::Diagnosis>,
+    command_confirmations: nanobug::commands::Confirmations,
     /// Last successfully browsed directory for openings from the start page.
     file_picker_directory: Option<PathBuf>,
     /// Passive warnings shared by ordinary panes and the file picker.
@@ -183,10 +214,14 @@ pub(crate) struct Workspace {
     settings_catalog_started: bool,
     /// Serialize all setting writes, including compensating writes after an error.
     settings_writing: bool,
+    settings_requests: Vec<nanobug::commands::Completion<()>>,
     /// Resume a native close after outstanding settings rollbacks finish.
     close_after_settings: bool,
     /// Pending decisions for closing a pane, project or the native window.
     editor_close: Option<EditorClose>,
+    close_receipt: Option<editor_close::Receipt>,
+    layout_history: projects::history::History,
+    recent_removal: Option<start_page::Removal>,
     /// Explicit discard requested by an Ex close, pending plugin close preparation.
     forced_editor_close: Option<editor_close::CloseTarget>,
     /// Highlighted language while the picker is open.
@@ -195,6 +230,10 @@ pub(crate) struct Workspace {
     language_list: Entity<Panel>,
     /// Cached cells for workspace popup chrome.
     popup_panel: Entity<Panel>,
+    /// A response hint and its question are painted at the same time.
+    response_hint_panel: Entity<Panel>,
+    /// Scrolled rows of the current popup (command palette or Explorer filter).
+    palette_body: Entity<Panel>,
     /// Opening timer and visibility of the current key sequence hint.
     hint_delay: HintDelay,
     /// Current page of an oversized key sequence hint.
@@ -208,8 +247,6 @@ pub(crate) struct Workspace {
     /// Windows interception of Alt+Esc while this native window is active.
     #[cfg(windows)]
     alt_escape: Option<alt_escape::AltEscape>,
-    /// Pending workspace leader, window command, or Explorer sequence.
-    prefix: Option<PendingPrefix>,
     /// Current shared font geometry.
     metrics: Metrics,
     /// Editor-wide theme, grid font and independent user zoom.
@@ -264,6 +301,8 @@ pub(crate) struct Workspace {
     tree_name_preview_rect: Option<Rect>,
     /// Monotonic clock shared by viewport animations.
     scroll_epoch: Instant,
+    /// The outer scroll frame owns caret movement while pending text is being committed.
+    committing_scroll_text: bool,
     motion: motion::Motion,
     /// Whether one viewport frame callback is pending.
     scroll_scheduled: crate::ui::update::FrameRequest,
@@ -309,6 +348,12 @@ impl Workspace {
         #[cfg(not(feature = "plugin-probe"))]
         let isolated = false;
         let isolate_data = isolated || plugins.options.isolated();
+        let keymap_data = (!isolated && (!cfg!(test) || plugins.options.isolated()))
+            .then(|| plugins.options.editor_data_directory().ok())
+            .flatten();
+        let shortcut_journal = keymap_data
+            .as_ref()
+            .and_then(|_| plugins.options.plugin_shortcut_journal().ok());
         let numbered_marks_path = (!isolate_data)
             .then(|| nanobug::app_data::numbered_marks::path().ok())
             .flatten();
@@ -336,63 +381,38 @@ impl Workspace {
         Self::install_caption_tabs(window, cx);
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            weak.update(cx, |workspace, cx| {
-                // A title-bar menu must yield keyboard input to the save confirmation.
-                workspace.vim_menu = None;
-                if workspace.manager_dialog.as_ref().is_some_and(|dialog| dialog.busy) {
-                    return false;
-                }
-                workspace.manager_dialog = None;
-                if workspace.settings.is_some() {
-                    if workspace.settings_writing {
-                        return false;
-                    }
-                    workspace.settings_action(
-                        crate::grid::windows::settings::Action::Cancel,
-                        window,
-                        cx,
-                    );
-                    if workspace.settings.is_some() {
-                        workspace.close_after_settings = workspace.settings_writing;
-                        return false;
-                    }
-                }
-                if workspace.editor_close.is_some()
-                    || workspace.picker_operation_pending()
-                    || workspace.plugins.file_busy
-                {
-                    return false;
-                }
-                if workspace.file_picker.is_some() {
-                    workspace.help.close();
-                    workspace.finish_file_picker(None, window, cx);
-                }
-                if workspace.prepare_plugin_close(CloseTarget::Quit, window, cx) {
-                    return false;
-                }
-                if workspace.begin_close(CloseTarget::Quit) {
-                    workspace.sync(window, cx);
-                    false
-                } else if !workspace.save_closing_project_sessions(CloseTarget::Quit) {
-                    workspace.warn_project_session_close(CloseTarget::Quit, window, cx);
-                    false
-                } else {
-                    workspace.save_numbered_mark();
-                    workspace.save_window_geometry(window, cx);
-                    workspace.recovery.finish();
-                    true
-                }
-            })
-            .unwrap_or(true)
+            weak.update(cx, |ws, cx| ws.native_close_request(window, cx))
+                .unwrap_or(true)
         });
         cx.observe_window_activation(window, |workspace, window, cx| {
             if window.is_window_active() {
                 workspace.file_changes.force = true;
             }
             if !window.is_window_active() {
+                workspace.stop_macro(nanobug::commands::Failure::cancelled(), window, cx);
+                workspace.finish_text_input(window, cx);
+                if workspace
+                    .palette
+                    .as_mut()
+                    .is_some_and(|page| page.cancel_recording())
+                {
+                    workspace.sync(window, cx);
+                }
+                if workspace.diagnosis.take().is_some() {
+                    workspace.palette = None;
+                    workspace.sync(window, cx);
+                }
                 workspace.set_activity_alt(false, cx);
                 workspace.dismiss_sequence_hint(cx);
-                if workspace.pane_resize.take().is_some() {
+                if workspace.projects.active_project().is_some_and(|project| {
+                    project.focus == layout::Focus::Manager
+                        || project.editor.vim().has_command_count()
+                }) {
+                    workspace.cancel_pending_pane_input();
+                }
+                if workspace.cancel_layout_drag() {
+                    workspace.sync(window, cx);
+                } else if workspace.pane_resize.take().is_some() {
                     cx.notify();
                 }
             }
@@ -426,6 +446,9 @@ impl Workspace {
             focus_handle,
             shell_publication: Default::default(),
             projects,
+            command_registry: command_bus::initial_registry(),
+            keymap: keymap::State::default(),
+            playback: None,
             tabs: TabBar::new(metrics, cx),
             activity: activity::ActivityBar::new(!isolate_data),
             recent_projects,
@@ -438,12 +461,17 @@ impl Workspace {
             command_window: None,
             vim_menu: None,
             editor_sleep: None,
+            sleep_keys: Vec::new(),
+            running_shells: Vec::new(),
             input_mappings,
             vim_settings_path: (!isolate_data)
                 .then(|| nanobug::app_data::settings::path().ok())
                 .flatten(),
             ex_source_depth: 0,
+            vim_dispatch: None,
+            pending_ex: None,
             script_events: Default::default(),
+            saving: Default::default(),
             ex_sourced_files: Vec::new(),
             ex_directory: Default::default(),
             recovery: recovery::Recovery::new((!isolate_data && !cfg!(test)).then(|| {
@@ -458,12 +486,17 @@ impl Workspace {
             software_update: software_update::State::default(),
             main_window_removing: false,
             help_tag_directories: Vec::new(),
-            ex_batch_undo: std::collections::HashMap::new(),
+            edit_groups: std::collections::HashMap::new(),
             ex_batch_active: false,
             mapping_timer: None,
             remove_recent_project: None,
             file_picker: None,
             manager_dialog: None,
+            file_question: None,
+            command_prompt: None,
+            palette: None,
+            diagnosis: None,
+            command_confirmations: Default::default(),
             file_picker_directory: None,
             notifications: notifications::Notifications::default(),
             help: HelpWindow::new(metrics, cx),
@@ -475,12 +508,18 @@ impl Workspace {
             settings_generation: 0,
             settings_catalog_started: false,
             settings_writing: false,
+            settings_requests: Vec::new(),
             close_after_settings: false,
             editor_close: None,
+            close_receipt: None,
+            layout_history: Default::default(),
+            recent_removal: None,
             forced_editor_close: None,
             language_selection: None,
             language_list: cx.new(|_| Panel::new(metrics)),
             popup_panel: cx.new(|_| Panel::new(metrics)),
+            response_hint_panel: cx.new(|_| Panel::new(metrics)),
+            palette_body: cx.new(|_| Panel::new(metrics)),
             hint_delay: HintDelay::default(),
             hint_page: 0,
             hovered_controls: None,
@@ -488,7 +527,6 @@ impl Workspace {
             held_close_key: None,
             #[cfg(windows)]
             alt_escape,
-            prefix: None,
             metrics,
             appearance,
             appearance_settings_path: nanobug::app_data::settings::path().ok(),
@@ -515,6 +553,7 @@ impl Workspace {
             tree_name_preview: cx.new(|_| Panel::new(metrics)),
             tree_name_preview_rect: None,
             scroll_epoch: Instant::now(),
+            committing_scroll_text: false,
             motion: Default::default(),
             scroll_scheduled: Default::default(),
             terminal_frame_pending: false,
@@ -532,6 +571,7 @@ impl Workspace {
             #[cfg(feature = "plugin-probe")]
             probe: plugins.probe.map(|options| probe::Probe::new(options, metrics, cx)),
         };
+        workspace.start_keymaps(keymap_data, shortcut_journal, window, cx);
         workspace.load_vim_config();
         workspace.start_recovery(window, cx);
         workspace.start_file_history(window, cx);
@@ -587,6 +627,8 @@ impl Workspace {
     /// Whether an overlay over the panes currently owns input.
     fn small_modal_open(&self) -> bool {
         self.project_trust_area().is_some()
+            || self.command_prompt.is_some()
+            || self.palette.is_some()
             || self.manager_dialog.is_some()
             || self.vim_menu.is_some()
             || self.command_window.is_some()
@@ -595,13 +637,19 @@ impl Workspace {
             || self.remove_recent_project.is_some()
     }
 
-    /// Enable Alt+Escape when the editor pane owns input.
+    /// Keep the native hook in sync with the keymap, including explicit unbinds.
     #[cfg(windows)]
     fn editor_accepts_alt_escape(&self) -> bool {
-        !self.modal_open()
-            && self
-                .projects
-                .active_project()
-                .is_some_and(|project| project.focus == layout::Focus::Editor)
+        use nanobug::shortcuts::bindings::{Reason, Sequence};
+        static KEY: std::sync::LazyLock<Sequence> =
+            std::sync::LazyLock::new(|| "Alt+Escape".parse().expect("valid system chord"));
+        let map = self.keymap.resolver.map();
+        let owner = self.shortcut_context();
+        if let Some(binding) = map.resolve(&KEY, &owner) {
+            return binding.command.is_some();
+        }
+        map.explain_prefix(&KEY, &owner)
+            .iter()
+            .any(|binding| binding.reason == Reason::Selected)
     }
 }

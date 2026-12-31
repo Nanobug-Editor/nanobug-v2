@@ -1,8 +1,12 @@
 //! Parse Vim expression operators and call read-only builtins.
 
-use super::{VALUE_LIMIT, Value};
+use super::{SOURCE_LIMIT, VALUE_LIMIT, Value};
 use crate::{Register, Vim};
 use std::{cell::Cell, collections::BTreeMap};
+
+mod inspection;
+use inspection::Inspection;
+pub(crate) use inspection::protected_literal;
 
 /// Tokenize and evaluate source against an editor, registers, and named local bindings.
 pub(super) fn evaluate(
@@ -38,30 +42,50 @@ pub(super) fn evaluate_list(
 /// Tokenize `source` and bind it to the editor state needed for evaluation.
 fn prepare<'editor, 'source>(
     vim: &'editor Vim,
-    mut source: &'source str,
+    source: &'source str,
     register: &'editor Register,
     locals: &'editor [(&'editor str, Value)],
     command_pos: Option<&'editor Cell<Option<usize>>>,
 ) -> Result<Parser<'editor, 'source>, String> {
-    if source.len() > 64 * 1024 {
+    Ok(Parser {
+        tokens: tokenize(source, false)?.into_iter().peekable(),
+        context: Context::Live(Editor {
+            vim,
+            register,
+            locals,
+            command_pos,
+        }),
+    })
+}
+
+fn tokenize(mut source: &str, draft: bool) -> Result<Vec<Token<'_>>, String> {
+    if source.len() > SOURCE_LIMIT {
         return Err("Expression is too long".into());
     }
     let mut tokens = Vec::new();
     while !source.trim_start().is_empty() {
-        let (token, rest) = token(source.trim_start())?;
+        let input = source.trim_start();
+        let (token, rest) = match token(input, draft) {
+            Ok(part) => part,
+            // Keep scanning the surrounding literals of an invalid draft.
+            Err(_) if draft => {
+                let size = input
+                    .bytes()
+                    .take_while(u8::is_ascii_digit)
+                    .count()
+                    .max(input.chars().next().unwrap().len_utf8());
+                (Token::Invalid, &input[size..])
+            }
+            Err(error) => return Err(error),
+        };
         tokens.push(token);
         source = rest;
     }
-    Ok(Parser {
-        tokens: tokens.into_iter().peekable(),
-        vim,
-        register,
-        locals,
-        command_pos,
-    })
+    Ok(tokens)
 }
 
 /// A literal, identifier, register reference, or operator.
+#[derive(Clone)]
 enum Token<'a> {
     /// Fully decoded text or number.
     Value(Value),
@@ -73,6 +97,8 @@ enum Token<'a> {
     Option(&'a str),
     /// Syntactic symbol, including an operator or delimiter.
     Symbol(&'static str),
+    /// A malformed or not yet complete draft token.
+    Invalid,
 }
 
 /// Vim syntax tokens, longest forms first where they share a prefix.
@@ -83,10 +109,15 @@ const SYMBOLS: &[&str] = &[
 ];
 
 /// Read one token at the start of nonblank source and return the remaining input.
-fn token(source: &str) -> Result<(Token<'_>, &str), String> {
+fn token(source: &str, draft: bool) -> Result<(Token<'_>, &str), String> {
     let ch = source.chars().next().expect("nonempty source");
     if matches!(ch, '"' | '\'') {
-        let (value, rest) = quoted_string(source, ch)?;
+        let mut value = String::new();
+        let rest = match quoted_string(source, ch, &mut value) {
+            Ok(rest) => rest,
+            Err(_) if draft => "", // Keep the decoded prefix of a string being typed.
+            Err(error) => return Err(error),
+        };
         return Ok((Token::Value(Value::String(value)), rest));
     }
     if ch.is_ascii_digit() {
@@ -145,9 +176,8 @@ fn token(source: &str) -> Result<(Token<'_>, &str), String> {
     Err(format!("Unexpected character {ch:?}"))
 }
 
-/// Decode a single- or double-quoted Vim String and return the remaining source.
-fn quoted_string(source: &str, quote: char) -> Result<(String, &str), String> {
-    let mut value = String::new();
+/// Append a single- or double-quoted Vim String and return the remaining source.
+fn quoted_string<'a>(source: &'a str, quote: char, value: &mut String) -> Result<&'a str, String> {
     let mut rest = &source[1..];
     while let Some(ch) = rest.chars().next() {
         rest = &rest[ch.len_utf8()..];
@@ -157,7 +187,7 @@ fn quoted_string(source: &str, quote: char) -> Result<(String, &str), String> {
                 rest = &rest[1..];
                 continue;
             }
-            return Ok((value, rest));
+            return Ok(rest);
         }
         if ch != '\\' || quote == '\'' {
             value.push(ch);
@@ -318,6 +348,24 @@ pub(super) fn string_number(text: &str) -> i64 {
 struct Parser<'editor, 'source> {
     /// Pending tokens, with one symbol of lookahead.
     tokens: std::iter::Peekable<std::vec::IntoIter<Token<'source>>>,
+    context: Context<'editor>,
+}
+
+/// Function inputs that control formatting, splitting, selection or counts
+/// are distinct from the values they act on.
+#[derive(Default)]
+struct Sequence {
+    values: Vec<Value>,
+    dynamic: [bool; 2],
+}
+
+/// Only normal evaluation can read registers, names, options or call functions.
+enum Context<'editor> {
+    Live(Editor<'editor>),
+    Inspect(&'editor mut Inspection),
+}
+
+struct Editor<'editor> {
     /// Buffer and cursor from which pure helpers read.
     vim: &'editor Vim,
     /// Registers from which expressions may read.
@@ -329,6 +377,11 @@ struct Parser<'editor, 'source> {
 }
 
 impl<'source> Parser<'_, 'source> {
+    /// Only an inspection may accept unfinished input at the end of a draft.
+    fn draft_end(&mut self) -> bool {
+        matches!(self.context, Context::Inspect(_)) && self.tokens.peek().is_none()
+    }
+
     /// Consume the next symbol when it matches expected.
     fn take(&mut self, expected: &str) -> bool {
         if matches!(self.tokens.peek(), Some(Token::Symbol(symbol)) if *symbol == expected) {
@@ -341,48 +394,68 @@ impl<'source> Parser<'_, 'source> {
 
     /// Require symbol before continuing.
     fn expect(&mut self, symbol: &str) -> Result<(), String> {
-        self.take(symbol)
+        (self.take(symbol) || self.draft_end() && matches!(symbol, ")" | "]" | "}"))
             .then_some(())
             .ok_or_else(|| format!("Expected {symbol:?}"))
     }
 
     /// Parse from the minimum precedence, optionally bypassing execution of an unused branch.
     fn parse(&mut self, precedence: u8, active: bool, depth: usize) -> Result<Value, String> {
+        let start = self.context.dynamic_inputs();
+        if depth > 32
+            && let Context::Inspect(probe) = &mut self.context
+        {
+            return Err(probe.exhausted());
+        }
         if depth > 80 {
             return Err("Expression is too deeply nested".into());
         }
         let mut value = match self.tokens.next().ok_or("Expected an expression")? {
             Token::Value(value) => value,
-            Token::Register(name) if active => {
-                Value::String(self.vim.text_register(Some(name), self.register).text)
-            }
+            Token::Invalid => return Err("Invalid expression token".into()),
+            Token::Register(name) if active => self.context.resolve(|editor| {
+                Ok(Value::String(
+                    editor.vim.text_register(Some(name), editor.register).text,
+                ))
+            })?,
             Token::Register(_) => Value::Null,
-            Token::Option(name) if active => match name {
-                "verbose" | "vbs" => Value::Integer(self.register.input_maps.ex_verbose().into()),
-                "verbosefile" | "vfile" => Value::String(
-                    self.register
-                        .input_maps
-                        .with_options(|options| options.verbosefile.clone()),
-                ),
-                _ => return Err(format!("Unknown option: {name}")),
-            },
+            Token::Option(name) if active => self.context.resolve(|editor| {
+                let maps = &editor.register.input_maps;
+                Ok(match name {
+                    "verbose" | "vbs" => Value::Integer(maps.ex_verbose().into()),
+                    "verbosefile" | "vfile" => {
+                        Value::String(maps.with_options(|options| options.verbosefile.clone()))
+                    }
+                    _ => return Err(format!("Unknown option: {name}")),
+                })
+            })?,
             Token::Option(_) => Value::Null,
             Token::Name(name) if self.take("(") => {
                 let args = self.sequence(")", active, depth)?;
-                if active {
-                    self.call(name, args)?
-                } else {
+                if !active {
                     Value::Null
+                } else if let Some(value) = self.context.literal_transform(name, &args)? {
+                    value
+                } else {
+                    match &mut self.context {
+                        Context::Live(editor) => editor.call(name, args.values)?,
+                        Context::Inspect(probe) => probe.call_inputs(args.values)?,
+                    }
                 }
             }
-            Token::Name(name) if active => self.name(name)?,
+            Token::Name(name) if active => match name {
+                "v:true" => Value::Bool(true),
+                "v:false" => Value::Bool(false),
+                "v:null" | "v:none" => Value::Null,
+                _ => self.context.resolve(|editor| editor.name(name))?,
+            },
             Token::Name(_) => Value::Null,
             Token::Symbol("(") => {
                 let value = self.parse(0, active, depth + 1)?;
                 self.expect(")")?;
                 value
             }
-            Token::Symbol("[") => Value::List(self.sequence("]", active, depth)?),
+            Token::Symbol("[") => Value::List(self.sequence("]", active, depth)?.values),
             Token::Symbol(symbol @ ("{" | "#{")) => {
                 self.dictionary(symbol == "#{", active, depth)?
             }
@@ -397,16 +470,19 @@ impl<'source> Parser<'_, 'source> {
             Token::Symbol(symbol) => return Err(format!("Unexpected {symbol:?}")),
         };
         while let Some(Token::Symbol(symbol)) = self.tokens.peek() {
-            check_size(value.size_hint())?;
+            self.context.check_value(&value)?;
             let symbol = *symbol;
             if symbol == "[" {
                 self.tokens.next();
-                let key = self.parse(0, active, depth + 1)?;
+                if self.draft_end() {
+                    break;
+                }
+                let key = self.subscript(&value, active, depth, false)?;
                 if self.take(":") {
-                    let end = if self.take("]") {
+                    let end = if self.take("]") || self.draft_end() {
                         None
                     } else {
-                        let end = self.parse(0, active, depth + 1)?;
+                        let end = self.subscript(&value, active, depth, true)?;
                         self.expect("]")?;
                         Some(end)
                     };
@@ -435,10 +511,25 @@ impl<'source> Parser<'_, 'source> {
                 break;
             }
             self.tokens.next();
+            if self.draft_end() {
+                break;
+            }
             if symbol == "?" {
-                let condition = active && value.number()? != 0;
+                let condition = if start != self.context.dynamic_inputs()
+                    && let Context::Inspect(probe) = &mut self.context
+                {
+                    probe.pick(2)? == 0
+                } else {
+                    active && value.number()? != 0
+                };
                 let yes = self.parse(0, condition, depth + 1)?;
+                if self.draft_end() {
+                    return Ok(yes);
+                }
                 self.expect(":")?;
+                if self.draft_end() {
+                    return Ok(yes);
+                }
                 let no = self.parse(1, active && !condition, depth + 1)?;
                 value = if condition { yes } else { no };
             } else {
@@ -452,38 +543,76 @@ impl<'source> Parser<'_, 'source> {
                 if active {
                     value = if skip {
                         Value::Integer(i64::from(symbol == "||"))
+                    } else if symbol.contains('~')
+                        && let Context::Inspect(probe) = &mut self.context
+                    {
+                        probe.placeholder()?
                     } else {
-                        binary(symbol, value, rhs)?
+                        let rhs = if matches!(symbol, "." | "..")
+                            && self.draft_end()
+                            && let Context::Inspect(probe) = &mut self.context
+                        {
+                            probe.pending_item(rhs)?
+                        } else {
+                            rhs
+                        };
+                        binary(&mut self.context, symbol, value, rhs)?
                     };
                 }
             }
         }
-        check_size(value.size_hint())?;
+        self.context.check_value(&value)?;
         Ok(value)
     }
 
+    /// An unknown key may select any valid entry. A slice can also start at
+    /// the end, or finish before the first element, producing an empty value.
+    fn subscript(
+        &mut self,
+        value: &Value,
+        active: bool,
+        depth: usize,
+        end: bool,
+    ) -> Result<Value, String> {
+        let before = self.context.dynamic_inputs();
+        let key = self.parse(0, active, depth + 1)?;
+        if before != self.context.dynamic_inputs()
+            && let Context::Inspect(probe) = &mut self.context
+        {
+            let start = !end && matches!(self.tokens.peek(), Some(Token::Symbol(":")));
+            return probe.key(value, start, end);
+        }
+        Ok(key)
+    }
+
     /// Parse a comma-separated sequence through its closer.
-    fn sequence(&mut self, close: &str, active: bool, depth: usize) -> Result<Vec<Value>, String> {
-        let mut values = Vec::new();
+    fn sequence(&mut self, close: &str, active: bool, depth: usize) -> Result<Sequence, String> {
+        let mut sequence = Sequence::default();
         let mut size = 0usize;
-        while !self.take(close) {
+        while !self.take(close) && !self.draft_end() {
+            let start = self.context.dynamic_inputs();
             let value = self.parse(0, active, depth + 1)?;
-            size = size.saturating_add(value.size_hint()).saturating_add(2);
-            check_size(size)?;
-            values.push(value);
-            if self.take(close) {
+            if let Some(flag) = sequence.dynamic.get_mut(sequence.values.len()) {
+                *flag = self.context.dynamic_inputs() != start;
+            }
+            size = size
+                .saturating_add(self.context.size_hint(&value))
+                .saturating_add(2);
+            self.context.ensure_available(size)?;
+            sequence.values.push(value);
+            if self.take(close) || self.draft_end() {
                 break;
             }
             self.expect(",")?;
         }
-        Ok(values)
+        Ok(sequence)
     }
 
     /// Parse a keyed value expression, allowing bare keys in legacy literal dictionaries.
     fn dictionary(&mut self, literal: bool, active: bool, depth: usize) -> Result<Value, String> {
         let mut values = BTreeMap::new();
         let mut size = 0usize;
-        while !self.take("}") {
+        while !self.take("}") && !self.draft_end() {
             let key = if literal {
                 match self.tokens.next() {
                     Some(Token::Name(name)) => name.to_owned(),
@@ -497,25 +626,187 @@ impl<'source> Parser<'_, 'source> {
             size = size
                 .saturating_add(key.len().saturating_mul(2))
                 .saturating_add(6)
-                .saturating_add(value.size_hint());
-            check_size(size)?;
+                .saturating_add(self.context.size_hint(&value));
+            self.context.ensure_available(size)?;
             if values.insert(key, value).is_some() && active {
                 return Err("Duplicate Dictionary key".into());
             }
-            if self.take("}") {
+            if self.take("}") || self.draft_end() {
                 break;
             }
             self.expect(",")?;
         }
         Ok(Value::Dictionary(values))
     }
+}
 
-    /// Find name in scoped bindings or Vim constants.
+impl Context<'_> {
+    fn resolve(
+        &mut self,
+        read: impl FnOnce(&Editor<'_>) -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        match self {
+            Self::Live(editor) => read(editor),
+            Self::Inspect(probe) => probe.placeholder(),
+        }
+    }
+
+    fn dynamic_inputs(&self) -> usize {
+        match self {
+            Self::Live(_) => 0,
+            Self::Inspect(probe) => probe.dynamic_inputs,
+        }
+    }
+
+    fn size_hint(&self, value: &Value) -> usize {
+        value.size_hint(matches!(self, Self::Inspect(_)))
+    }
+
+    fn check_value(&mut self, value: &Value) -> Result<(), String> {
+        let size = self.size_hint(value);
+        match self {
+            Self::Inspect(probe) => probe.charge(size),
+            Self::Live(_) => check_size(size),
+        }
+    }
+
+    fn ensure_available(&mut self, bytes: usize) -> Result<(), String> {
+        match self {
+            Self::Inspect(probe) => probe.ensure_available(bytes),
+            Self::Live(_) => check_size(bytes),
+        }
+    }
+
+    /// Check before allocating. The parser charges the completed value in check_value.
+    fn check_text_size(&mut self, bytes: usize) -> Result<(), String> {
+        match self {
+            Self::Inspect(probe) => probe.ensure_available(Value::string_size_hint(bytes)),
+            Self::Live(_) => check_size(bytes),
+        }
+    }
+
+    fn join(&mut self, items: &[Value], sep: &str) -> Result<String, String> {
+        let mut size = sep.len().saturating_mul(items.len().saturating_sub(1));
+        self.check_text_size(size)?;
+        let mut result = String::new();
+        for (index, value) in items.iter().enumerate() {
+            let text = value.display();
+            size = size.saturating_add(text.len());
+            self.check_text_size(size)?;
+            if index != 0 {
+                result.push_str(sep);
+            }
+            result.push_str(&text);
+        }
+        Ok(result)
+    }
+
+    /// Fold known transformations in place so inspection sees separators,
+    /// quotes and subscripts in the same context as the live expression.
+    /// Only the arguments are available, never an editor or script callback.
+    fn literal_transform(&mut self, name: &str, args: &Sequence) -> Result<Option<Value>, String> {
+        use Value::{Integer, List, String as S};
+        let [first_dynamic, second_dynamic] = args.dynamic;
+        Ok(Some(match (name, args.values.as_slice()) {
+            ("trim", [value]) => S(value.display().trim().to_owned()),
+            ("len", [List(values)]) => Integer(values.len() as i64),
+            ("len", [Value::Dictionary(values)]) => Integer(values.len() as i64),
+            ("len" | "strlen", [value]) => Integer(value.display().len() as i64),
+            ("strchars", [value]) => Integer(value.display().chars().count() as i64),
+            ("string", [value]) => S(value.quoted()),
+            ("str2nr", [value]) => Integer(string_number(&value.display())),
+            ("str2nr", [value, base]) => Integer(
+                i64::from_str_radix(
+                    &value.display(),
+                    base.number()?
+                        .try_into()
+                        .ok()
+                        .filter(|n| (2..=36).contains(n))
+                        .ok_or("Invalid Number radix")?,
+                )
+                .unwrap_or(0),
+            ),
+            ("toupper", [value]) => S(value.display().to_uppercase()),
+            ("tolower", [value]) => S(value.display().to_lowercase()),
+            ("abs", [Value::Float(value)]) => Value::Float(value.abs()),
+            ("abs", [value]) => Integer(value.number()?.wrapping_abs()),
+            ("empty", [value]) => Integer(i64::from(is_empty(value))),
+            ("join", [List(items)]) => S(self.join(items, " ")?),
+            ("join", [List(items), sep]) => S(self.join(items, &sep.display())?),
+            ("split", [value]) if let Self::Inspect(probe) = self => {
+                probe.pieces(value.display().split_whitespace())?
+            }
+            ("split", [value, pattern]) if let Self::Inspect(probe) = self => {
+                let text = value.display();
+                let pattern = pattern.display();
+                if !second_dynamic && crate::pattern::literal_pattern(&pattern) {
+                    probe.pieces(text.split(&pattern))?
+                } else if probe.pick(2)? == 0 {
+                    // Never compile a draft regexp. Keep the input intact or
+                    // consider its words in the enclosing expression.
+                    List(vec![S(text)])
+                } else {
+                    probe.pieces(text.split_whitespace())?
+                }
+            }
+            ("split", [value]) => List(
+                value
+                    .display()
+                    .split_whitespace()
+                    .map(|piece| S(piece.into()))
+                    .collect(),
+            ),
+            ("repeat", [value, amount]) => {
+                // An unknown repetition can omit a word, preserve it, or put
+                // its end and beginning next to one another.
+                let amount = if second_dynamic && let Context::Inspect(probe) = self {
+                    probe.pick(3)?
+                } else {
+                    amount.number()?.max(0) as usize
+                };
+                let size = self.size_hint(value).saturating_mul(amount);
+                if let Context::Inspect(probe) = self {
+                    probe.charge(size)?;
+                }
+                match value {
+                    List(values) => {
+                        self.ensure_available(size)?;
+                        List((0..amount).flat_map(|_| values.iter().cloned()).collect())
+                    }
+                    _ => {
+                        let value = value.display();
+                        self.check_text_size(value.len().saturating_mul(amount))?;
+                        S(value.repeat(amount))
+                    }
+                }
+            }
+            ("get", [collection, _, default @ ..])
+                if (first_dynamic || second_dynamic)
+                    && let Context::Inspect(probe) = self =>
+            {
+                probe.lookup(collection, default.first())?
+            }
+            ("get", [list, key]) => index(list.clone(), key.clone()).unwrap_or(Integer(0)),
+            ("get", [list, key, default]) => {
+                index(list.clone(), key.clone()).unwrap_or_else(|_| default.clone())
+            }
+            ("printf", [_, values @ ..])
+                if first_dynamic
+                    && let Self::Inspect(probe) = self
+                    && probe.pick(2)? == 0 =>
+            {
+                probe.call_inputs(vec![List(values.to_vec())])?
+            }
+            ("printf", [format, values @ ..]) => S(printf(self, &format.display(), values)?),
+            _ => return Ok(None),
+        }))
+    }
+}
+
+impl Editor<'_> {
+    /// Find a name in scoped bindings or editor state.
     fn name(&self, name: &str) -> Result<Value, String> {
         Ok(match name {
-            "v:true" => Value::Bool(true),
-            "v:false" => Value::Bool(false),
-            "v:null" | "v:none" => Value::Null,
             "v:errmsg" => Value::String(self.register.input_maps.last_ex_error()),
             _ => self
                 .locals
@@ -535,7 +826,6 @@ impl<'source> Parser<'_, 'source> {
     fn call(&self, name: &str, args: Vec<Value>) -> Result<Value, String> {
         use Value::{Integer, List, String as S};
         let text = |v: &Value| v.display();
-        let count = |v: &Value| v.number().map(|n| n.max(0) as usize);
         let cursor = self.vim.doc.cursor;
         let (row, _) = self.vim.doc.location(cursor);
         let line = |arg: &Value| match arg {
@@ -567,29 +857,6 @@ impl<'source> Parser<'_, 'source> {
                 .filter(|&at| at > 0 && at <= self.vim.line_count())
         };
         Ok(match (name, args.as_slice()) {
-            ("len", [List(values)]) => Integer(values.len() as i64),
-            ("len", [Value::Dictionary(values)]) => Integer(values.len() as i64),
-            ("len" | "strlen", [value]) => Integer(text(value).len() as i64),
-            ("strchars", [value]) => Integer(text(value).chars().count() as i64),
-            ("string", [value]) => S(value.quoted()),
-            ("str2nr", [value]) => Integer(string_number(&text(value))),
-            ("str2nr", [value, base]) => Integer(
-                i64::from_str_radix(
-                    &text(value),
-                    base.number()?
-                        .try_into()
-                        .ok()
-                        .filter(|n| (2..=36).contains(n))
-                        .ok_or("Invalid Number radix")?,
-                )
-                .unwrap_or(0),
-            ),
-            ("toupper", [value]) => S(text(value).to_uppercase()),
-            ("tolower", [value]) => S(text(value).to_lowercase()),
-            ("trim", [value]) => S(text(value).trim().to_owned()),
-            ("abs", [Value::Float(value)]) => Value::Float(value.abs()),
-            ("abs", [value]) => Integer(value.number()?.wrapping_abs()),
-            ("empty", [value]) => Integer(i64::from(is_empty(value))),
             ("line", [arg]) => Integer(line(arg)?),
             ("col", [arg]) => Integer(column(arg)?),
             ("getpos", [arg]) => List(vec![
@@ -664,14 +931,6 @@ impl<'source> Parser<'_, 'source> {
             ("expand", [key]) if matches!(text(key).as_str(), "<cword>" | "<cWORD>") => {
                 S(self.word_at_cursor(text(key) == "<cWORD>").to_owned())
             }
-            ("join", [List(items)]) => S(join(items, " ")?),
-            ("join", [List(items), sep]) => S(join(items, &text(sep))?),
-            ("split", [value]) => List(
-                text(value)
-                    .split_whitespace()
-                    .map(|piece| S(piece.into()))
-                    .collect(),
-            ),
             ("split", [value, pattern]) => {
                 let pattern = text(pattern);
                 let regex = crate::pattern::compile(&pattern, None)?;
@@ -683,22 +942,6 @@ impl<'source> Parser<'_, 'source> {
                         .collect(),
                 )
             }
-            ("repeat", [value, amount]) => {
-                let amount = count(amount)?;
-                match value {
-                    List(values) => {
-                        check_size(value.size_hint().saturating_mul(amount))?;
-                        List((0..amount).flat_map(|_| values.iter().cloned()).collect())
-                    }
-                    _ => {
-                        let value = text(value);
-                        if value.len().saturating_mul(amount) > VALUE_LIMIT {
-                            return Err("Expression result is too large".into());
-                        }
-                        S(value.repeat(amount))
-                    }
-                }
-            }
             ("range", [end]) => List(number_range(0, end.number()?.saturating_sub(1), 1)?),
             ("range", [start, end]) => List(number_range(start.number()?, end.number()?, 1)?),
             ("range", [start, end, step]) => List(number_range(
@@ -706,11 +949,6 @@ impl<'source> Parser<'_, 'source> {
                 end.number()?,
                 step.number()?,
             )?),
-            ("get", [list, key]) => index(list.clone(), key.clone()).unwrap_or(Integer(0)),
-            ("get", [list, key, default]) => {
-                index(list.clone(), key.clone()).unwrap_or_else(|_| default.clone())
-            }
-            ("printf", [format, values @ ..]) => S(printf(&text(format), values)?),
             _ => return Err(format!("Unknown function or invalid arguments: {name}()")),
         })
     }
@@ -754,21 +992,6 @@ fn is_empty(value: &Value) -> bool {
     }
 }
 
-/// Join items with sep, checking output growth before allocating.
-fn join(items: &[Value], sep: &str) -> Result<String, String> {
-    let mut result = String::new();
-    for (index, value) in items.iter().enumerate() {
-        if index != 0 {
-            result.push_str(sep);
-        }
-        result.push_str(&value.display());
-        if result.len() > VALUE_LIMIT {
-            return Err("Expression result is too large".into());
-        }
-    }
-    Ok(result)
-}
-
 /// Build an inclusive sequence between start and end with a signed step.
 fn number_range(mut start: i64, end: i64, step: i64) -> Result<Vec<Value>, String> {
     if step == 0 {
@@ -789,21 +1012,34 @@ fn number_range(mut start: i64, end: i64, step: i64) -> Result<Vec<Value>, Strin
 }
 
 /// Format basic Vim printf placeholders in format with a value per conversion.
-fn printf(format: &str, values: &[Value]) -> Result<String, String> {
+fn printf(context: &mut Context<'_>, format: &str, values: &[Value]) -> Result<String, String> {
+    let draft = matches!(context, Context::Inspect(_));
     let mut input = format.chars();
     let mut vals = values.iter();
     let mut output = String::new();
     while let Some(ch) = input.next() {
         if ch != '%' {
+            context.check_text_size(output.len() + ch.len_utf8())?;
             output.push(ch);
             continue;
         }
-        let kind = input.next().ok_or("Incomplete printf conversion")?;
+        let Some(kind) = input.next() else {
+            if draft {
+                break;
+            }
+            return Err("Incomplete printf conversion".into());
+        };
         if kind == '%' {
+            context.check_text_size(output.len() + 1)?;
             output.push('%');
             continue;
         }
-        let value = vals.next().ok_or("Not enough printf arguments")?;
+        let Some(value) = vals.next() else {
+            if draft {
+                continue;
+            }
+            return Err("Not enough printf arguments".into());
+        };
         let text = match kind {
             's' => value.display(),
             'd' | 'i' => value.number()?.to_string(),
@@ -816,10 +1052,8 @@ fn printf(format: &str, values: &[Value]) -> Result<String, String> {
                 .to_string(),
             _ => return Err(format!("Unsupported printf conversion: %{kind}")),
         };
+        context.check_text_size(output.len().saturating_add(text.len()))?;
         output.push_str(&text);
-        if output.len() > VALUE_LIMIT {
-            return Err("Expression result is too large".into());
-        }
     }
     Ok(output)
 }
@@ -836,7 +1070,7 @@ fn unary(op: &str, value: Value) -> Result<Value, String> {
 }
 
 /// Compare the left and right values or evaluate their binary arithmetic operation.
-fn binary(op: &str, lhs: Value, rhs: Value) -> Result<Value, String> {
+fn binary(context: &mut Context<'_>, op: &str, lhs: Value, rhs: Value) -> Result<Value, String> {
     use Value::{Integer, List, String as S};
     let logical = |result| Ok(Integer(i64::from(result)));
     match op {
@@ -844,9 +1078,7 @@ fn binary(op: &str, lhs: Value, rhs: Value) -> Result<Value, String> {
         "." | ".." => {
             let left = lhs.display();
             let right = rhs.display();
-            if left.len().saturating_add(right.len()) > VALUE_LIMIT {
-                return Err("Expression result is too large".into());
-            }
+            context.check_text_size(left.len().saturating_add(right.len()))?;
             Ok(S(left + &right))
         }
         "+" if matches!((&lhs, &rhs), (List(_), List(_))) => {
@@ -854,7 +1086,10 @@ fn binary(op: &str, lhs: Value, rhs: Value) -> Result<Value, String> {
                 unreachable!()
             };
             if left.len().saturating_add(right.len()) > 65_536 {
-                return Err("Expression result is too large".into());
+                return Err(match context {
+                    Context::Inspect(probe) => probe.exhausted(),
+                    Context::Live(_) => "Expression result is too large".into(),
+                });
             }
             left.extend(right);
             Ok(List(left))

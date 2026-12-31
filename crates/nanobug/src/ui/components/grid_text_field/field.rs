@@ -4,11 +4,23 @@ use crate::ui::{
     ime::Composition,
     text::{TextSpacing, UNITS_PER_COLUMN},
 };
-use gpui::Keystroke;
 use std::{borrow::Cow, cell::Cell, ops::Range};
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 const MAX_INPUT: usize = 64 * 1024;
+
+/// Text editing intent, independent of keyboard layout and the owning window.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FieldEdit {
+    SelectAll,
+    Left,
+    Right,
+    Home,
+    End,
+    Backspace,
+    Delete,
+}
 
 /// Byte endpoints are on grapheme boundaries. The default caret is at the end.
 #[derive(Clone)]
@@ -124,18 +136,19 @@ impl GridTextField {
         true
     }
 
-    /// Return whether an editing key was handled and whether it changed committed text.
-    pub(crate) fn edit(&mut self, text: &mut String, key: &Keystroke) -> Option<bool> {
-        let modifiers = key.modifiers;
-        if modifiers.alt || modifiers.function {
-            return None;
-        }
-        if modifiers.control || modifiers.platform {
-            return (key.key == "a" && !modifiers.shift).then(|| {
-                self.anchor = Some(0);
-                self.caret = Some(text.len());
-                false
-            });
+    /// Single-line fields that strip control characters must leave an existing selection
+    /// untouched when a paste contains only line breaks. Explicit deletion still uses apply.
+    pub(crate) fn insert_filtered(&mut self, text: &mut String, input: &str) -> bool {
+        let clean: String = input.chars().filter(|c| !c.is_control()).collect();
+        !clean.is_empty() && self.insert(text, &clean)
+    }
+
+    /// Apply an already resolved action. The return value indicates a text change.
+    pub(crate) fn apply(&mut self, text: &mut String, action: FieldEdit, extend: bool) -> bool {
+        if action == FieldEdit::SelectAll {
+            self.anchor = Some(0);
+            self.caret = Some(text.len());
+            return false;
         }
         let caret = self.caret(text);
         let selection = self.selection(text);
@@ -146,17 +159,16 @@ impl GridTextField {
                 .map_or(0, |(index, _)| index)
         };
         let right = || caret + text[caret..].graphemes(true).next().map_or(0, str::len);
-        let extend = modifiers.shift;
-        let target = match key.key.as_str() {
-            "left" if !extend && !selection.is_empty() => selection.start,
-            "right" if !extend && !selection.is_empty() => selection.end,
-            "left" => left(),
-            "right" => right(),
-            "home" => 0,
-            "end" => text.len(),
-            "backspace" | "delete" => {
+        let target = match action {
+            FieldEdit::Left if !extend && !selection.is_empty() => selection.start,
+            FieldEdit::Right if !extend && !selection.is_empty() => selection.end,
+            FieldEdit::Left => left(),
+            FieldEdit::Right => right(),
+            FieldEdit::Home => 0,
+            FieldEdit::End => text.len(),
+            FieldEdit::Backspace | FieldEdit::Delete => {
                 if selection.is_empty() {
-                    self.anchor = Some(if key.key == "backspace" {
+                    self.anchor = Some(if action == FieldEdit::Backspace {
                         left()
                     } else {
                         right()
@@ -164,12 +176,12 @@ impl GridTextField {
                 }
                 let changed = !self.selection(text).is_empty();
                 self.insert(text, "");
-                return Some(changed);
+                return changed;
             }
-            _ => return None,
+            FieldEdit::SelectAll => unreachable!(),
         };
         self.place(text, target, extend);
-        Some(false)
+        false
     }
 
     /// Lay out only the visible part of the line around the insertion endpoint.
@@ -267,29 +279,17 @@ fn visible_left(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::Modifiers;
-
-    fn key(key: &str, shift: bool) -> Keystroke {
-        Keystroke {
-            key: key.into(),
-            key_char: None,
-            modifiers: Modifiers {
-                shift,
-                ..Modifiers::default()
-            },
-        }
-    }
 
     #[test]
     fn plugin_field_replaces_a_selection_without_splitting_graphemes() {
         let mut text = String::from("A中文👩‍💻B");
         let mut field = GridTextField::default();
-        assert_eq!(field.edit(&mut text, &key("left", false)), Some(false));
-        assert_eq!(field.edit(&mut text, &key("left", true)), Some(false));
+        assert!(!field.apply(&mut text, FieldEdit::Left, false));
+        assert!(!field.apply(&mut text, FieldEdit::Left, true));
         assert_eq!(&text[field.selection(&text)], "👩‍💻");
         assert!(field.insert(&mut text, "📝"));
         assert_eq!(text, "A中文📝B");
-        assert_eq!(field.edit(&mut text, &key("backspace", false)), Some(true));
+        assert!(field.apply(&mut text, FieldEdit::Backspace, false));
         assert_eq!(text, "A中文B");
         assert_eq!(field.caret(&text), "A中文".len());
     }
@@ -298,11 +298,11 @@ mod tests {
     fn plugin_field_keeps_the_caret_after_a_joined_grapheme() {
         let mut text = String::from("👩💻");
         let mut field = GridTextField::default();
-        field.edit(&mut text, &key("left", false));
+        field.apply(&mut text, FieldEdit::Left, false);
         assert!(field.insert(&mut text, "\u{200d}"));
         assert_eq!(text, "👩‍💻");
         assert_eq!(field.caret(&text), text.len());
-        assert_eq!(field.edit(&mut text, &key("backspace", false)), Some(true));
+        assert!(field.apply(&mut text, FieldEdit::Backspace, false));
         assert!(text.is_empty());
     }
 

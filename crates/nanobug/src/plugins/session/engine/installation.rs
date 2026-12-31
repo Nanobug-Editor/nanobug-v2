@@ -1,6 +1,7 @@
 //! Plugin supervisor installation.
 
 use super::*;
+mod management;
 pub(super) enum Change {
     Install(Box<Prepared>),
     Development(Box<Prepared>, developer::Candidate),
@@ -62,9 +63,18 @@ pub(super) struct Installations {
     pub(super) inspecting: Option<u64>,
     /// Explicit direct requests queued in arrival order, independent of the local picker.
     direct: VecDeque<DirectBatch>,
+    replies: Vec<management::Receipt>,
+    waiting: Option<management::Pending>,
+    /// The manually requested build, owned by the same review and installation receipt.
+    pub(super) building: Option<Arc<AtomicBool>>,
 }
 
 impl Engine {
+    pub(super) fn begin_installation(&mut self) {
+        self.view.installation_id = self.next();
+        self.view.installing = true;
+    }
+
     /// Queue approved `paths` for `reply`, or report an occupied interactive installer explicitly.
     pub(super) fn install_zips(
         &mut self,
@@ -231,6 +241,9 @@ impl Engine {
         {
             return false;
         }
+        if self.installation.waiting.is_some() {
+            return false;
+        }
         self.installation.review.take();
         self.view.review = None;
         let id = self.next();
@@ -261,7 +274,7 @@ impl Engine {
             let _ = finish.send(ResultEvent::Prepared(id, result));
         }) {
             self.installation.inspecting = Some(id);
-            self.view.installing = true;
+            self.begin_installation();
             self.message(crate::i18n::text("plugin_feedback.checking_zip"));
             true
         } else {
@@ -314,6 +327,17 @@ impl Engine {
 
     pub(super) fn advance_install(&mut self) {
         self.advance_direct_install();
+        if self
+            .installation
+            .waiting
+            .as_ref()
+            .is_some_and(|pending| pending.cancellation.is_cancelled())
+            && self.installation.cancel()
+        {
+            self.view.installing = false;
+            self.view.review = None;
+            self.message(crate::i18n::text("plugin_feedback.cancelled"));
+        }
         let Some(change) = &self.installation.pending_change else {
             return;
         };
@@ -370,16 +394,36 @@ impl Engine {
                 } else {
                     self.view.installing = false;
                     self.message(crate::i18n::text("plugin_feedback.choose_zip_again"));
-                    self.finish_direct_install(Err(crate::i18n::text("plugin_feedback.installer_busy").into()));
+                    self.finish_direct_install(Err(crate::i18n::text(
+                        "plugin_feedback.installer_busy",
+                    )
+                    .into()));
+                    self.installation
+                        .finish_change(Err(crate::commands::Failure::failed(
+                            "package_install_busy",
+                        )));
                 }
             }
             Change::Remove(namespace) => {
                 self.view.installing = false;
-                self.lifecycle.runtimes.remove(&namespace);
-                self.view
-                    .surfaces
-                    .retain(|key, _| key.namespace != namespace);
-                let result = self.store.uninstall(&namespace);
+                let expected = self
+                    .installation
+                    .waiting
+                    .as_ref()
+                    .and_then(|pending| pending.digest.as_deref());
+                let result = self.store.uninstall(&namespace, expected);
+                if result.is_ok() {
+                    self.lifecycle.runtimes.remove(&namespace);
+                    self.view
+                        .surfaces
+                        .retain(|key, _| key.namespace != namespace);
+                }
+                self.installation.finish_change(
+                    result
+                        .as_ref()
+                        .map(|_| ())
+                        .map_err(|_| crate::commands::Failure::failed("package_remove_failed")),
+                );
                 self.reload();
                 match result {
                     Ok(()) => self.message(crate::i18n::text("plugin_feedback.uninstalled")),
@@ -444,8 +488,9 @@ impl Installations {
     }
 
     /// Interactive review and asynchronous work all reserve the single installation pipeline.
-    fn occupied(&self) -> bool {
-        self.inspecting.is_some()
+    pub(super) fn occupied(&self) -> bool {
+        self.waiting.is_some()
+            || self.inspecting.is_some()
             || self.review.is_some()
             || self.pending_change.is_some()
             || self.mutating.is_some()
@@ -487,6 +532,10 @@ impl Installations {
         if self.mutating.is_some() {
             return false;
         }
+        if let Some(cancelled) = self.building.take() {
+            cancelled.store(true, Ordering::Release);
+        }
+        self.finish_change(Err(crate::commands::Failure::cancelled()));
         self.inspecting.take();
         self.review.take();
         self.pending_change.take();

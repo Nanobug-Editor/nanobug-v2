@@ -1,15 +1,389 @@
-//! Native recent-project opening measurements with an isolated copy of saved navigation.
+//! Native recent-project commands, pointer interactions and history timing.
 
 use super::*;
 use crate::grid::workspace::native_test;
 use anyhow::{Result, ensure};
-use gpui::Keystroke;
+use gpui::{KeyDownEvent, Keystroke};
 use nanobug::plugins::session::Options;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     time::{Duration, Instant},
 };
+
+mod prefix;
+
+fn recent_test_options(root: &Path) -> Result<Options> {
+    Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            root.join("profile").into_os_string(),
+        ],
+        root,
+    )
+}
+
+fn key(
+    ws: &mut Workspace,
+    key: &'static str,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    ws.key_down(
+        &KeyDownEvent {
+            keystroke: Keystroke::parse(key)?,
+            is_held: false,
+            prefer_character_input: false,
+        },
+        w,
+        cx,
+    );
+    Ok(())
+}
+
+fn selected(ws: &Workspace) -> Option<&Path> {
+    ws.projects.start()?.picker.as_ref()?.selected_root()
+}
+
+/// A lone x is pending until a pointer event resolves the sequence.
+fn open_with_prefix(
+    ws: &mut Workspace,
+    recent: &[PathBuf],
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    let user = Call::user(Source::Palette);
+    ws.recent_projects.roots = recent.to_vec();
+    ws.execute_command("project.recent", json!({}), user.clone(), w, cx)
+        .into_ready()
+        .unwrap()?;
+    ws.execute_command(
+        "keymap.edit",
+        json!({"scope":"session","binding":{
+            "keys":"x x","command":"project.recent_clear","modal":"recent","mode":"input"
+        }}),
+        user,
+        w,
+        cx,
+    )
+    .into_ready()
+    .unwrap()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an isolated native Windows workspace"]
+fn native_recent_pane_commands_close_only_visible_titles_and_restore_focus() -> Result<()> {
+    use gpui::MouseButton;
+    use nanobug::commands::{Call, Source, Status};
+    use serde_json::json;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let other = root.join("other");
+    fs::create_dir(&other)?;
+    let options = recent_test_options(&root)?;
+    native_test::run_async(
+        root.clone(),
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _keep = temp;
+            native_test::prepare_project_layout(handle, app).await?;
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                let user = Call::user(Source::Palette);
+                let close = "project.recent_close_pane";
+                ws.recent_projects.roots = vec![other.clone()];
+                ws.execute_command("project.recent", json!({}), user.clone(), w, cx)
+                    .into_ready()
+                    .unwrap()?;
+                ws.execute_command("project.recent_filter", json!({}), user.clone(), w, cx)
+                    .into_ready()
+                    .unwrap()?;
+                ws.commit_text("oth", w, cx);
+                ensure!(ws.accepts_native_text());
+                ws.execute_command(
+                    "keymap.edit",
+                    json!({"scope":"session","binding":{
+                        "keys":"F9","command":close,"args":{"pane":"preview"},"modal":"recent"
+                    }}),
+                    user.clone(),
+                    w,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
+                let args = json!({"pane":"preview"});
+                ensure!(
+                    ws.execute_command(close, args.clone(), Call::background([close]), w, cx)
+                        .status()
+                        == Status::Denied
+                );
+                key(ws, "f9", w, cx)?;
+                let picker = ws.projects.start().unwrap().picker.as_ref().unwrap();
+                ensure!(picker.shows_list() && !picker.shows_preview() && ws.accepts_native_text());
+                ensure!(picker.selected_root() == Some(other.as_path()));
+                ensure!(
+                    ws.execute_command(close, args, user.clone(), w, cx)
+                        .status()
+                        == Status::Unavailable
+                );
+                let middle = |ws: &mut Workspace,
+                              fraction: f32,
+                              w: &mut Window,
+                              cx: &mut Context<Workspace>| {
+                    let area = ws.start_layout().unwrap().frame_area();
+                    let position = StartPage::content_metrics(ws.metrics).at(
+                        area.x as f32 + area.w as f32 * fraction,
+                        area.y as f32 + 0.5,
+                    );
+                    ws.middle_mouse_down(
+                        &MouseDownEvent {
+                            button: MouseButton::Middle,
+                            position,
+                            click_count: 1,
+                            ..Default::default()
+                        },
+                        w,
+                        cx,
+                    );
+                };
+                middle(ws, 0.5, w, cx);
+                ensure!(ws.projects.active_project().is_some_and(|p| p.root == root));
+                ws.execute_command("project.recent", json!({}), user.clone(), w, cx)
+                    .into_ready()
+                    .unwrap()?;
+                ws.execute_command("project.recent_filter", json!({}), user.clone(), w, cx)
+                    .into_ready()
+                    .unwrap()?;
+                middle(ws, 0.25, w, cx);
+                let picker = ws.projects.start().unwrap().picker.as_ref().unwrap();
+                ensure!(
+                    !picker.shows_list() && picker.shows_preview() && !ws.accepts_native_text()
+                );
+                ensure!(
+                    ws.execute_command(close, json!({"pane":"list"}), user.clone(), w, cx)
+                        .status()
+                        == Status::Unavailable
+                );
+                ws.execute_command(close, json!({"pane":"preview"}), user, w, cx)
+                    .into_ready()
+                    .unwrap()?;
+                ensure!(ws.projects.active_project().is_some_and(|p| p.root == root));
+                Ok(())
+            })?
+        },
+    )
+}
+
+fn wheel(
+    ws: &mut Workspace,
+    fraction: f32,
+    rows: f32,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let area = ws.start_layout().unwrap().frame_area();
+    ws.scroll(
+        &ScrollEvent {
+            position: StartPage::content_metrics(ws.metrics)
+                .at(area.x as f32 + area.w as f32 * fraction, area.y as f32 + 5.),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-rows * ws.metrics.lh))),
+            ..Default::default()
+        },
+        w,
+        cx,
+    );
+}
+
+#[test]
+#[ignore = "requires an isolated native Windows workspace"]
+fn native_recent_wheel_commits_filter_before_selecting_and_scrolls_only_its_pane() -> Result<()> {
+    use nanobug::commands::{Call, Source, Status};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let recent = ["base", "x-blue", "x-red"].map(|name| root.join(name));
+    for dir in &recent {
+        fs::create_dir(dir)?;
+    }
+    for i in 0..80 {
+        fs::write(recent[2].join(format!("file-{i:02}.txt")), "")?;
+    }
+    let options = recent_test_options(&root)?;
+    native_test::run_async(
+        root,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _keep = temp;
+            native_test::prepare_project_layout(handle, app).await?;
+            let user = Call::user(Source::Palette);
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                open_with_prefix(ws, &recent, w, cx)?;
+                key(ws, "/", w, cx)?;
+                key(ws, "x", w, cx)?;
+                ensure!(ws.accepts_native_text() && selected(ws) == Some(recent[0].as_path()));
+                wheel(ws, 0.25, 1., w, cx);
+                ensure!(
+                    selected(ws) == Some(recent[2].as_path()),
+                    "the filter must apply before one row down"
+                );
+                wheel(ws, 0.25, 3., w, cx);
+                ensure!(selected(ws) == Some(recent[2].as_path()));
+                wheel(ws, 0.25, -4., w, cx);
+                ensure!(selected(ws) == Some(recent[1].as_path()));
+                wheel(ws, 0.25, 1., w, cx);
+                ensure!(ws.accepts_native_text() && selected(ws) == Some(recent[2].as_path()));
+                Ok(())
+            })??;
+            let wait_for_preview = async |app: &mut gpui::AsyncApp, name: &str| -> Result<()> {
+                let until = Instant::now() + Duration::from_secs(5);
+                loop {
+                    let (top, moving) = handle.update(app, |ws, w, cx| {
+                        ws.sync(w, cx);
+                        (
+                            ws.start_bodies[1].read(cx).row_labels(0),
+                            ws.projects
+                                .start()
+                                .unwrap()
+                                .picker
+                                .as_ref()
+                                .unwrap()
+                                .scrolling(),
+                        )
+                    })?;
+                    if !moving && top.iter().any(|label| label == name) {
+                        return Ok(());
+                    }
+                    ensure!(
+                        Instant::now() < until,
+                        "preview {top:?} did not settle at {name}"
+                    );
+                    app.background_executor()
+                        .timer(Duration::from_millis(10))
+                        .await;
+                }
+            };
+            wait_for_preview(app, "file-00.txt").await?;
+            let scroll = "project.recent_scroll_preview";
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                ws.execute_command(
+                    "keymap.edit",
+                    json!({"scope":"session","binding":{
+                        "keys":"F8","command":scroll,"args":{"rows":-3},"modal":"recent"
+                    }}),
+                    user.clone(),
+                    w,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
+                wheel(ws, 0.75, 2., w, cx);
+                wheel(ws, 0.75, 3., w, cx);
+                ensure!(ws.accepts_native_text() && selected(ws) == Some(recent[2].as_path()));
+                Ok(())
+            })??;
+            wait_for_preview(app, "file-05.txt").await?;
+            handle.update(app, |ws, w, cx| key(ws, "f8", w, cx))??;
+            wait_for_preview(app, "file-02.txt").await?;
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                ws.execute_command(
+                    "project.recent_close_pane",
+                    json!({"pane":"preview"}),
+                    user.clone(),
+                    w,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
+                ensure!(
+                    ws.execute_command(scroll, json!({"rows":1}), user, w, cx)
+                        .status()
+                        == Status::Unavailable
+                );
+                key(ws, "enter", w, cx)?;
+                ensure!(ws.projects.active().root == recent[2]);
+                Ok(())
+            })?
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires an isolated native Windows workspace"]
+fn native_recent_click_commits_a_prefix_and_never_opens_a_replaced_row() -> Result<()> {
+    use gpui::{EntityInputHandler, MouseButton};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let recent = ["base", "x项目-1", "x项目-2", "x项目-3"].map(|name| root.join(name));
+    for dir in &recent {
+        fs::create_dir(dir)?;
+    }
+    let options = recent_test_options(&root)?;
+    native_test::run_async(
+        root,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _keep = temp;
+            native_test::prepare_project_layout(handle, app).await?;
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                open_with_prefix(ws, &recent, w, cx)?;
+                let area = ws.start_layout().unwrap().frame_area();
+                let click = |ws: &mut Workspace,
+                             row: usize,
+                             click_count,
+                             w: &mut Window,
+                             cx: &mut Context<Workspace>| {
+                    let position = StartPage::content_metrics(ws.metrics)
+                        .at((area.x + 12) as f32, (area.y + row) as f32 + 0.5);
+                    ws.mouse_down(
+                        &MouseDownEvent {
+                            button: MouseButton::Left,
+                            position,
+                            click_count,
+                            ..Default::default()
+                        },
+                        w,
+                        cx,
+                    );
+                };
+                click(ws, 1, 1, w, cx);
+                ensure!(ws.accepts_native_text());
+                key(ws, "x", w, cx)?;
+                click(ws, 1, 1, w, cx);
+                ensure!(
+                    selected(ws) == Some(recent[1].as_path()),
+                    "a pending filter character was lost on click"
+                );
+                ws.replace_and_mark_text_in_range(None, "xiang", Some(5..5), w, cx);
+                click(ws, 4, 1, w, cx);
+                ensure!(!ws.accepts_native_text() && !ws.has_active_composition());
+                ensure!(selected(ws) == Some(recent[2].as_path()));
+                ws.projects
+                    .refresh_project_pickers(&[recent[1].clone(), recent[3].clone()]);
+                ws.sync(w, cx);
+                ensure!(selected(ws) == Some(recent[3].as_path()));
+                click(ws, 4, 2, w, cx);
+                ensure!(
+                    selected(ws) == Some(recent[3].as_path()),
+                    "the second click opened a replacement"
+                );
+                click(ws, 3, 1, w, cx);
+                click(ws, 3, 2, w, cx);
+                ensure!(
+                    ws.projects
+                        .active_project()
+                        .is_some_and(|p| p.root == recent[1])
+                );
+                Ok(())
+            })?
+        },
+    )
+}
 
 /// History maintenance must not delay Enter or consume another navigation key while opening.
 #[test]
@@ -311,6 +685,127 @@ fn native_recent_project_enter_latency() -> Result<()> {
                 "Recent-project Enter blocked for {dispatch:?}"
             );
             Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires an isolated native Windows workspace"]
+fn native_recent_commands_rebind_filter_and_navigate_projects() -> Result<()> {
+    use nanobug::commands::{Call, Source, Status};
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let recent = ["apple", "berry", "cider"].map(|name| root.join(name));
+    for dir in &recent {
+        fs::create_dir(dir)?;
+    }
+    let options = native_test::preview_profile(temp.path())?;
+    native_test::run_async(
+        root,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            handle.update(app, |ws, w, cx| -> Result<()> {
+            let call = Call::user(Source::Palette);
+            let press = |ws:&mut Workspace, key:&'static str,w:&mut Window,cx:&mut Context<Workspace>| -> Result<()> {
+                ws.key_down(&KeyDownEvent { keystroke:Keystroke::parse(key)?, is_held:false, prefer_character_input:false },w,cx);
+                Ok(())
+            };
+            ws.recent_projects.roots = recent.to_vec();
+            ws.execute_command("project.recent",json!({}),call.clone(),w,cx).into_ready().unwrap()?;
+            let selected=|ws:&Workspace|ws.projects.start().unwrap().picker.as_ref().unwrap().selected();
+            ensure!(selected(ws)==Some(0));
+            for binding in [
+                json!({"keys":"j","unbind":true,"modal":"recent"}),
+                json!({"keys":"F8","command":"project.recent_down","modal":"recent","primary":true}),
+                json!({"keys":"Enter","unbind":true,"modal":"recent"}),
+                json!({"keys":"F9","command":"project.open","modal":"recent","primary":true}),
+            ] {
+                ws.execute_command("keymap.edit",json!({"scope":"session","binding":binding}),call.clone(),w,cx).into_ready().unwrap()?;
+            }
+            press(ws,"j",w,cx)?;
+            ensure!(selected(ws)==Some(0));
+            for key in ["2","f8","enter"] { press(ws,key,w,cx)?; }
+            ensure!(selected(ws)==Some(2));
+            press(ws,"/",w,cx)?;
+            ws.commit_text("berry",w,cx);
+            ensure!(ws.accepts_native_text() && selected(ws)==Some(0));
+            press(ws,"escape",w,cx)?;
+            ensure!(!ws.accepts_native_text() && ws.command_hints().primary("project.open").as_deref()==Some("F9"));
+            press(ws,"f9",w,cx)?;
+            ensure!(ws.projects.active().root==recent[1]);
+            ensure!(ws.execute_command("project.recent_down",json!({}),call.clone(),w,cx).status()==Status::Unavailable);
+            press(ws,"alt-k",w,cx)?;
+            ensure!(ws.projects.selected==0);
+            ws.execute_command("project.select",json!({"index":1}),call,w,cx).into_ready().unwrap()?;
+            ensure!(ws.projects.active().root==recent[1]);
+            Ok(())
+        })?
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires an isolated native Windows workspace"]
+fn native_project_commands_wait_for_removal_and_dirty_tab_confirmation() -> Result<()> {
+    use nanobug::commands::{Call, Source, Status};
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let other = root.join("other");
+    fs::create_dir(&other)?;
+    fs::write(root.join("README.md"), "sentinel")?;
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            root.join("profile").into_os_string(),
+        ],
+        &root,
+    )?;
+    native_test::run_async(
+        root,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            native_test::prepare_project_layout(handle, app).await?;
+            handle.update(app,|ws,w,cx|->Result<()>{
+            let press=|ws:&mut Workspace,key:&'static str,w:&mut Window,cx:&mut Context<Workspace>|->Result<()>{
+                ws.key_down(&KeyDownEvent{keystroke:Keystroke::parse(key)?,is_held:false,prefer_character_input:false},w,cx);
+                Ok(())
+            };
+            let call=Call::user(Source::Palette);
+            ws.recent_projects.roots=vec![other.clone()];
+            ws.execute_command("project.recent",json!({}),call.clone(),w,cx).into_ready().unwrap()?;
+            let remove=ws.execute_command("project.remove_recent",json!({}),call.clone(),w,cx);
+            ensure!(remove.status()==Status::Running && ws.remove_recent_project.is_some());
+            ensure!(ws.execute_command("project.confirm_remove",json!({}),Call::user(Source::Direct),w,cx).status()==Status::Denied);
+            press(ws,"escape",w,cx)?;
+            ensure!(remove.status()==Status::Cancelled && ws.recent_projects.roots.len()==1);
+            for binding in [json!({"keys":"y","unbind":true,"modal":"remove_recent"}),json!({"keys":"F9","command":"project.confirm_remove","modal":"remove_recent","primary":true})] {
+                ws.execute_command("keymap.edit",json!({"scope":"session","binding":binding}),call.clone(),w,cx).into_ready().unwrap()?;
+            }
+            for key in ["d","y"]{press(ws,key,w,cx)?;}
+            ensure!(ws.remove_recent_project.is_some());
+            press(ws,"f9",w,cx)?;
+            ensure!(ws.remove_recent_project.is_none() && ws.recent_projects.roots.is_empty() && other.is_dir());
+            press(ws,"escape",w,cx)?;
+            ensure!(ws.projects.active_project().is_some());
+            press(ws,"x",w,cx)?;
+            ensure!(ws.projects.active().editor.modified());
+            let close=ws.execute_command("project.close_tab",json!({}), call.clone(),w,cx);
+            ensure!(close.status()==Status::Running && ws.editor_close.is_some());
+            press(ws,"escape",w,cx)?;
+            ensure!(close.status()==Status::Cancelled && ws.projects.active().editor.modified());
+            let close=ws.execute_command("project.close_all",json!({}),call,w,cx);
+            ensure!(close.status()==Status::Running);
+            press(ws,"n",w,cx)?;
+            ensure!(ws.projects.start().is_some() && close.into_ready().unwrap().is_ok());
+            Ok(())
+        })?
         },
     )
 }

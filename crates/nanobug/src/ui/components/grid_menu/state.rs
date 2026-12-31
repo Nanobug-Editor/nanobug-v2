@@ -24,6 +24,17 @@ pub(crate) struct HoverTicket {
     pub(crate) deadline: Instant,
 }
 
+impl HoverTicket {
+    /// Platform timers may fire slightly early. Keep the same ticket and deadline.
+    pub(crate) async fn wait(self, executor: &gpui::BackgroundExecutor) {
+        while let Some(remaining) = self.deadline.checked_duration_since(Instant::now()) {
+            executor
+                .timer(remaining.max(Duration::from_millis(1)))
+                .await;
+        }
+    }
+}
+
 /// Retained state for one visible menu level, separate from immutable declarations.
 pub(super) struct Level {
     pub(super) key: String,
@@ -44,6 +55,7 @@ pub(crate) struct GridMenu {
     pub(super) active: usize,
     pub(super) painted_areas: Vec<Rect>,
     wheel_target: usize,
+    pending_wheel: Option<isize>,
     instance: u64,
     generation: u64,
     hover: Option<(usize, usize, HoverTicket)>,
@@ -68,10 +80,23 @@ impl Level {
 }
 
 impl GridMenu {
+    /// Supply the currently active navigation labels before refreshing the layout.
+    pub(crate) fn set_hint(&mut self, hint: String) {
+        self.hint = hint;
+    }
+
     /// Only geometry and selection contribute to hit freshness, never the menu's text payload.
     pub(crate) fn hit_signature(&self) -> Vec<(String, Option<usize>, u32)> {
-        self.levels.iter().map(|level| (level.key.clone(), level.selected,
-            level.scroll.y().position().to_bits())).collect()
+        self.levels
+            .iter()
+            .map(|level| {
+                (
+                    level.key.clone(),
+                    level.selected,
+                    level.scroll.y().position().to_bits(),
+                )
+            })
+            .collect()
     }
 
     /// Validate a bounded graph and open its root near the caret or pointer `anchor`.
@@ -90,6 +115,7 @@ impl GridMenu {
             active: 0,
             painted_areas: Vec::new(),
             wheel_target: 0,
+            pending_wheel: None,
             instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             generation: 0,
             hover: None,
@@ -104,17 +130,27 @@ impl GridMenu {
 
     /// Reconcile a publisher update by stable IDs without resetting local selection or scroll.
     pub(crate) fn update(&mut self, tree: MenuTree) -> Result<(), String> {
-        if *self.tree == tree { return Ok(()); }
+        if *self.tree == tree {
+            return Ok(());
+        }
         tree.validate()?;
         if self.tree.root != tree.root {
             self.levels = vec![Level::new(tree.root.clone(), &tree)];
         } else {
             for depth in 0..self.levels.len() {
                 let key = &self.levels[depth].key;
-                let Some(next) = tree.levels.get(key) else { self.levels.truncate(depth); break; };
-                let selected = self.levels[depth].selected.and_then(|row| self.items(depth).get(row))
+                let Some(next) = tree.levels.get(key) else {
+                    self.levels.truncate(depth);
+                    break;
+                };
+                let selected = self.levels[depth]
+                    .selected
+                    .and_then(|row| self.items(depth).get(row))
                     .map(|entry| entry.id.as_str());
-                let row = next.items.iter().position(|entry| entry.selectable() && Some(entry.id.as_str()) == selected)
+                let row = next
+                    .items
+                    .iter()
+                    .position(|entry| entry.selectable() && Some(entry.id.as_str()) == selected)
                     .or_else(|| next.items.iter().position(MenuEntry::selectable));
                 self.levels[depth].selected = row;
                 if let Some(child) = self.levels.get(depth + 1)
@@ -131,12 +167,51 @@ impl GridMenu {
         Ok(())
     }
 
+    /// Recompute the shortcut column by stable item ID, preserving every menu level
+    /// and selection. A caller must refresh the geometry before the next hit test.
+    pub(crate) fn update_shortcuts(&mut self, mut shortcut: impl FnMut(&str) -> Option<String>) {
+        let mut changed = false;
+        for level in Arc::make_mut(&mut self.tree).levels.values_mut() {
+            for item in &mut level.items {
+                let next = shortcut(&item.id);
+                if item.shortcut != next {
+                    item.shortcut = next;
+                    changed = true;
+                }
+            }
+        }
+        // Republishing bindings for another context must not strand a stationary pointer.
+        if changed {
+            self.cancel_hover();
+        }
+    }
+
     /// Re-anchor an explicit selection when layout changes; pointer anchors stay fixed.
-    pub(crate) fn set_anchor(&mut self, anchor: (usize, usize)) { self.anchor = anchor; }
+    pub(crate) fn set_anchor(&mut self, anchor: (usize, usize)) {
+        self.anchor = anchor;
+    }
 
     /// Root-only accelerators must not trigger while a child owns keyboard navigation.
     pub(crate) fn root_active(&self) -> bool {
         self.active == 0
+    }
+
+    /// Rebind only the level that currently owns keyboard input.
+    pub(crate) fn active_level(&self) -> &str {
+        &self.levels[self.active].key
+    }
+
+    /// Validate a retained action against the current level, never against a hidden parent.
+    pub(crate) fn select_entry(&mut self, id: &str) -> bool {
+        let Some(row) = self
+            .items(self.active)
+            .iter()
+            .position(|item| item.id == id && item.selectable())
+        else {
+            return false;
+        };
+        self.select(self.active, row);
+        true
     }
 
     /// Current action or submenu in the menu level owning keyboard navigation.
@@ -148,7 +223,9 @@ impl GridMenu {
 
     /// Move among selectable rows without wrapping or changing the underlying editor.
     pub(crate) fn move_selection(&mut self, delta: isize) {
-        for level in &mut self.levels {level.hovered=None;}
+        for level in &mut self.levels {
+            level.hovered = None;
+        }
         let candidates: Vec<_> = self
             .items(self.active)
             .iter()
@@ -205,9 +282,9 @@ impl GridMenu {
         true
     }
 
-    /// Resolve a unique mnemonic within the currently active level.
-    pub(crate) fn select_mnemonic(&mut self, letter: char) -> bool {
-        let matches: Vec<_> = self
+    /// Resolve a unique enabled mnemonic on the active level, without moving its cursor.
+    fn mnemonic_row(&self, letter: char) -> Option<usize> {
+        let mut matches = self
             .items(self.active)
             .iter()
             .enumerate()
@@ -217,10 +294,18 @@ impl GridMenu {
                         .mnemonic
                         .is_some_and(|ch| ch.eq_ignore_ascii_case(&letter)))
                 .then_some(row)
-            })
-            .collect();
-        if let [row] = matches.as_slice() {
-            self.levels[self.active].selected = Some(*row);
+            });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
+    pub(crate) fn has_mnemonic(&self, letter: char) -> bool {
+        self.mnemonic_row(letter).is_some()
+    }
+
+    pub(crate) fn select_mnemonic(&mut self, letter: char) -> bool {
+        if let Some(row) = self.mnemonic_row(letter) {
+            self.levels[self.active].selected = Some(row);
             self.levels.truncate(self.active + 1);
             self.cancel_hover();
             true
@@ -264,7 +349,7 @@ impl GridMenu {
                         as usize;
                 self.items(depth)
                     .get(row)
-                    .filter(|entry| !matches!(entry.kind,MenuKind::Separator))
+                    .filter(|entry| !matches!(entry.kind, MenuKind::Separator))
                     .map(|_| (depth, row))
             })
     }
@@ -281,7 +366,9 @@ impl GridMenu {
         let Some((depth, row)) = self.hit(point, viewport, spacing, metrics) else {
             return false;
         };
-        if !self.items(depth)[row].selectable() {return false;}
+        if !self.items(depth)[row].selectable() {
+            return false;
+        }
         self.select(depth, row);
         true
     }
@@ -320,13 +407,20 @@ impl GridMenu {
         }
         self.corridor_until = None;
         let Some((depth, row)) = self.hit(point, viewport, spacing, metrics) else {
-            for level in &mut self.levels {level.hovered=None;}
+            for level in &mut self.levels {
+                level.hovered = None;
+            }
             self.cancel_hover();
             return None;
         };
-        for level in &mut self.levels {level.hovered=None;}
-        self.levels[depth].hovered=Some(row);
-        if !self.items(depth)[row].selectable() {self.cancel_hover();return None;}
+        for level in &mut self.levels {
+            level.hovered = None;
+        }
+        self.levels[depth].hovered = Some(row);
+        if !self.items(depth)[row].selectable() {
+            self.cancel_hover();
+            return None;
+        }
         self.corridor_origin = Some(point);
         let unchanged = self.levels[depth].selected == Some(row);
         self.select(depth, row);
@@ -364,6 +458,21 @@ impl GridMenu {
     fn cancel_hover(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.hover = None;
+        self.pending_wheel = None;
+    }
+
+    /// The hit belongs to this menu only for the synchronous navigation command.
+    pub(crate) fn pending_wheel(&self) -> Option<isize> {
+        self.pending_wheel
+    }
+
+    pub(crate) fn finish_wheel(&mut self) {
+        self.pending_wheel = None;
+    }
+
+    /// Identity within this menu while the owner advances a retained scroll frame.
+    pub(crate) fn navigation_target(&self) -> (usize, Option<usize>) {
+        (self.active, self.levels[self.active].selected)
     }
 
     /// Accumulate wheel fractions for the pointed menu level; never scroll an underlying view.
@@ -375,17 +484,26 @@ impl GridMenu {
         spacing: &TextSpacing,
         metrics: Metrics,
     ) -> Option<isize> {
+        self.pending_wheel = None;
         let areas = self.areas(viewport, spacing);
         let depth = areas
             .iter()
             .rposition(|area| area.pixels(metrics).contains(&point))?;
-        self.wheel_target = depth;
+        self.cancel_hover();
+        let height = self.body(depth, areas[depth]).h;
+        if height == 0 || self.items(depth).len() <= height {
+            return None;
+        }
         let level = &mut self.levels[depth];
         level.wheel += rows;
         let whole = level.wheel.trunc() as isize;
         level.wheel -= whole as f32;
-        self.cancel_hover();
-        Some(whole)
+        if whole == 0 {
+            return None;
+        }
+        self.wheel_target = depth;
+        self.pending_wheel = Some(whole);
+        self.pending_wheel
     }
 
     /// Advance all visible smooth-scroll models through the workspace frame scheduler.
@@ -406,16 +524,20 @@ impl GridMenu {
                 input => input,
             };
             let level = &mut self.levels[depth];
-            let (row, _) = level.scroll.y_mut().track_rows(local, level.selected, height, len, now);
+            let (row, _) = level
+                .scroll
+                .y_mut()
+                .track_rows(local, level.selected, height, len, now);
             if row != level.selected {
-                let first=level.scroll.y().first_cell();
-                let last=(first+height).min(len);
-                let selected=(first..last).filter(|row|self.items(depth)[*row].selectable())
+                let first = level.scroll.y().first_cell();
+                let last = (first + height).min(len);
+                let selected = (first..last)
+                    .filter(|row| self.items(depth)[*row].selectable())
                     .min_by_key(|candidate| candidate.abs_diff(row.unwrap_or(first)));
-                if let Some(selected)=selected {
-                    self.levels[depth].selected=Some(selected);
-                    self.levels.truncate(depth+1);
-                    self.active=self.active.min(depth);
+                if let Some(selected) = selected {
+                    self.levels[depth].selected = Some(selected);
+                    self.levels.truncate(depth + 1);
+                    self.active = self.active.min(depth);
                     break;
                 }
             }

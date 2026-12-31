@@ -142,7 +142,15 @@ fn canvas_delta_resynchronizes_after_gaps_relayout_and_restart() -> anyhow::Resu
     });
     let new_layout = sync()?;
     assert_ne!(new_layout.epoch, after_asset.epoch);
+    assert_eq!(
+        (new_layout.viewport, new_layout.sequence),
+        (Some(8), Some(1))
+    );
     let revision = resized.surfaces[&owner].revision;
+    // Repeating a confirmed layout cannot create another baseline or another visible frame.
+    resize(8)?;
+    assert_eq!(sync()?, new_layout);
+    assert_eq!(editor.view().surfaces[&owner].revision, revision);
     request("delta", json!({"viewport": 7, "epoch": after_asset.epoch}))
         .map_err(anyhow::Error::msg)?;
     assert_eq!(sync()?, new_layout);
@@ -289,9 +297,13 @@ fn draft_write_failure_retains_input_and_can_be_retried() -> anyhow::Result<()> 
     wait(&editor, |view| {
         view.surfaces[&key].draft == "写失败仍保留 👩‍💻"
     });
-    assert!(flush(&editor, &key).is_err());
+    let cause = flush(&editor, &key).unwrap_err();
     let pending = wait(&editor, |view| {
-        view.draft_pending && view.message.contains("Could not save plugin input")
+        view.draft_pending
+            && view
+                .message
+                .starts_with(super::localized_error_prefix("plugin_feedback.save_input"))
+            && view.message.contains(&cause)
     });
     assert_eq!(pending.surfaces[&key].draft, "写失败仍保留 👩‍💻");
     assert!(fs::read_to_string(&previous)?.contains("previous draft"));
@@ -388,6 +400,7 @@ fn canvas_faults_keep_confirmed_input_and_drop_old_actions() -> anyhow::Result<(
     let calls = settled.runtime_status[&namespace].completed;
     editor.send(Action::SurfaceAction {
         key: key.clone(),
+        generation: previous_generation,
         revision: previous_revision,
         action: "echo0001".into(),
         argument: Value::Null,

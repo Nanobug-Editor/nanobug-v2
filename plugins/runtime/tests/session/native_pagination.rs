@@ -109,12 +109,14 @@ fn native_pagination_survives_paint_revision_but_rejects_stale_regular_actions()
     let send = |action: &str, argument: Value, generation: u64| {
         editor
             .send(Action::PanelAction {
+                origin: nanobug::plugins::session::PanelOrigin::UserInput,
                 key: key.clone(),
                 generation,
                 surface_revision: old.revision,
                 panel_id: old_panel.id.clone(),
                 panel_revision: old_panel.revision,
                 menu: None,
+                checkbox: None,
                 pane: "list".into(),
                 action: action.into(),
                 argument,
@@ -172,12 +174,23 @@ fn unchanged_native_menu_survives_repaint_without_accepting_a_different_target()
     let old_panel = old.frame.panel.as_ref().unwrap();
     let original = old_panel.menu.clone().unwrap();
     let before = barrier(&editor, &key);
-    let send = |menu, generation| editor.send(Action::PanelAction {
-        key: key.clone(), generation, surface_revision: old.revision,
-        panel_id: old_panel.id.clone(), panel_revision: old_panel.revision,
-        menu: Some(menu), pane: "@menu".into(), action: "choose".into(),
-        argument: json!({"id":"first"}),
-    }).unwrap();
+    let send = |menu, generation| {
+        editor
+            .send(Action::PanelAction {
+                origin: nanobug::plugins::session::PanelOrigin::UserInput,
+                key: key.clone(),
+                generation,
+                surface_revision: old.revision,
+                panel_id: old_panel.id.clone(),
+                panel_revision: old_panel.revision,
+                menu: Some(menu),
+                checkbox: None,
+                pane: "@menu".into(),
+                action: "choose".into(),
+                argument: json!({"id":"first"}),
+            })
+            .unwrap()
+    };
     send(original.clone(), old.generation);
     assert_eq!(barrier(&editor, &key), before + 2, "unchanged menu action was silently dropped after repaint");
     let mut replaced = original.clone();

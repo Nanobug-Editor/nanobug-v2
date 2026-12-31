@@ -27,15 +27,14 @@ const ANSI: [u32; 16] = [
 const CURSOR_MARGIN: usize = 3;
 
 impl Terminal {
-    /// Track screen `body` using row/column `inputs` at animation time `now`.
+    /// Follow the live or review row target and apply horizontal input at animation time `now`.
     /// Return the retained-frame invalidation bit and fractional caret displacement.
     pub(in crate::grid) fn track_view(
         &mut self,
         body: Rect,
-        inputs: [ScrollInput; 2],
+        column_input: ScrollInput,
         now: f64,
     ) -> (bool, f32, f32) {
-        let [input, column_input] = inputs;
         if body.w == 0 || body.h == 0 {
             return (false, 0., 0.);
         }
@@ -48,10 +47,6 @@ impl Terminal {
         let previous = self.scroll.y().first_cell();
         let previous_left = self.scroll.x().first_cell();
         let height = self.view_rows(&term);
-        if let ScrollInput::Wheel(delta) = input {
-            self.set_input(false);
-            self.scroll_review(&term, delta);
-        }
         let target = self.target_top(&term);
         let point = cursor_cell(&term, self.review_point(&term));
         let cells = if term.grid()[point].flags.contains(Flags::WIDE_CHAR) {
@@ -205,13 +200,17 @@ impl Terminal {
 
     /// Move the review viewport in `term` by a signed number of rows `delta`.
     pub(super) fn scroll_review(&mut self, term: &Term<Events>, delta: isize) {
-        let point = self.review_point(term);
-        let height = self.view_rows(term);
-        let maximum = term.total_lines().saturating_sub(height);
+        let maximum = term.total_lines().saturating_sub(self.view_rows(term));
         let target = self
             .target_top(term)
             .saturating_add_signed(delta)
             .min(maximum);
+        self.review_at_top(term, self.review_point(term), target);
+    }
+
+    /// Reconcile the review caret and selection with a keyboard or wheel destination.
+    pub(super) fn review_at_top(&mut self, term: &Term<Events>, point: Point, target: usize) {
+        let height = self.view_rows(term);
         self.top = Some(target);
         let top = term.topmost_line() + target as i32;
         let bottom = top + height.saturating_sub(1) as i32;
@@ -233,7 +232,12 @@ impl Terminal {
         let mut frame = Frame::viewport(body.w + 1, body.h + 1, first);
         frame.set_theme_component(ThemeComponent::Editor);
         let term = self.session.screen.lock();
-        frame.bind_terminal((opening, self.session.revision.load(std::sync::atomic::Ordering::Acquire)));
+        frame.bind_terminal((
+            opening,
+            self.session
+                .revision
+                .load(std::sync::atomic::Ordering::Acquire),
+        ));
         let render = term.renderable_content();
         let left = self.scroll.x().first_cell().min(term.columns());
         let selection = self
@@ -447,7 +451,6 @@ fn rgba(rgb: Rgb) -> u32 {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use gpui::Keystroke;
 
     /// A freshly opened shell starts at its banner instead of exposing discarded blank history.
     #[test]
@@ -480,7 +483,7 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        terminal.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 0.);
+        terminal.track_view(body, ScrollInput::Reveal, 0.);
         let term = terminal.session.screen.lock();
         assert!(
             term.grid()[Line(0)].line_length().0 > 0,
@@ -521,18 +524,16 @@ mod tests {
             "\x1b[2J\x1b[H\r\nintentional empty first row> ",
         ] {
             vt.advance(&mut *terminal.session.screen.lock(), output.as_bytes());
-            terminal.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 0.);
+            terminal.track_view(body, ScrollInput::Reveal, 0.);
             let term = terminal.session.screen.lock();
             assert_eq!(terminal.scroll.y().first_cell(), term.history_size());
         }
         terminal.enter_normal();
-        for key in ["g", "g"] {
-            terminal.key(&Keystroke::parse(key)?);
-        }
-        terminal.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 1.);
+        terminal.review("first", None);
+        terminal.track_view(body, ScrollInput::Reveal, 1.);
         assert!(terminal.scroll.y().target() < terminal.session.screen.lock().history_size());
         terminal.enter_input();
-        terminal.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 2.);
+        terminal.track_view(body, ScrollInput::Reveal, 2.);
         let term = terminal.session.screen.lock();
         assert_eq!(terminal.scroll.y().first_cell(), term.history_size());
         assert_eq!(
@@ -566,13 +567,12 @@ mod tests {
             w: 24,
             h: 8,
         };
-        terminal.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 0.);
-        terminal.key(&Keystroke::parse("escape")?);
-        terminal.key(&Keystroke::parse("g")?);
-        terminal.key(&Keystroke::parse("g")?);
+        terminal.track_view(body, ScrollInput::Reveal, 0.);
+        terminal.enter_normal();
+        terminal.review("first", None);
         for row in 1..=12 {
-            terminal.key(&Keystroke::parse("j")?);
-            terminal.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], row as f64);
+            terminal.review("down", None);
+            terminal.track_view(body, ScrollInput::Reveal, row as f64);
             assert_eq!(terminal.review.unwrap().line.0, row);
             assert_eq!(
                 terminal.scroll.y().target(),
@@ -580,17 +580,14 @@ mod tests {
             );
         }
         for (row, top) in [(11, 8), (10, 7), (9, 6)] {
-            terminal.key(&Keystroke::parse("k")?);
-            terminal.track_view(
-                body,
-                [ScrollInput::Reveal, ScrollInput::Reveal],
-                (24 - row) as f64,
-            );
+            terminal.review("up", None);
+            terminal.track_view(body, ScrollInput::Reveal, (24 - row) as f64);
             assert_eq!(terminal.review.unwrap().line.0, row);
             assert_eq!(terminal.scroll.y().target(), top);
         }
-        for (delta, top, row) in [(4, 10, 13), (-2, 8, 12)] {
-            terminal.track_view(body, [ScrollInput::Wheel(delta), ScrollInput::Reveal], 20.);
+        for (action, count, top, row) in [("line_down", 4, 10, 13), ("line_up", 2, 8, 12)] {
+            terminal.review(action, Some(count));
+            terminal.track_view(body, ScrollInput::Reveal, 20.);
             assert_eq!(
                 terminal.scroll.y().target(),
                 top,
@@ -598,14 +595,14 @@ mod tests {
             );
             assert_eq!(terminal.review.unwrap().line.0, row);
         }
-        for (key, top) in [("ctrl-d", 12), ("ctrl-u", 8)] {
-            terminal.key(&Keystroke::parse(key)?);
-            terminal.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 21.);
+        for (key, top) in [("half_down", 12), ("half_up", 8)] {
+            terminal.review(key, None);
+            terminal.track_view(body, ScrollInput::Reveal, 21.);
             assert_eq!(terminal.scroll.y().target(), top);
         }
-        for (key, row) in [("shift-h", 11), ("shift-l", 12)] {
-            terminal.key(&Keystroke::parse(key)?);
-            terminal.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 22.);
+        for (key, row) in [("high", 11), ("low", 12)] {
+            terminal.review(key, None);
+            terminal.track_view(body, ScrollInput::Reveal, 22.);
             assert_eq!(terminal.review.unwrap().line.0, row);
             assert_eq!(
                 terminal.scroll.y().target(),
@@ -613,20 +610,19 @@ mod tests {
                 "H/L select visible rows without scrolling"
             );
         }
-        terminal.track_view(body, [ScrollInput::Advance, ScrollInput::Reveal], 23.);
+        terminal.track_view(body, ScrollInput::Reveal, 23.);
         assert!(!terminal.scroll.is_active());
         assert_eq!(terminal.scroll.y().fraction(), 0.);
 
         for (height, cursor_row) in [(2, 1.), (4, 2.), (6, 3.), (8, 4.)] {
             let mut view = terminal.shared_view();
             let body = Rect { h: height, ..body };
-            view.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 0.);
-            view.key(&Keystroke::parse("escape")?);
-            for key in ["g", "g", "1", "5", "g", "g"] {
-                view.key(&Keystroke::parse(key)?);
-            }
-            view.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 1.);
-            view.track_view(body, [ScrollInput::Advance, ScrollInput::Reveal], 3.);
+            view.track_view(body, ScrollInput::Reveal, 0.);
+            view.enter_normal();
+            view.review("first", None);
+            view.review("first", Some(15));
+            view.track_view(body, ScrollInput::Reveal, 1.);
+            view.track_view(body, ScrollInput::Reveal, 3.);
             assert_eq!(view.caret(body).1, cursor_row, "height {height}");
             assert_eq!(view.review.unwrap().line.0, 14);
         }
@@ -639,7 +635,8 @@ mod tests {
                 }
             }
         }
-        terminal.track_view(body, [ScrollInput::Wheel(2), ScrollInput::Reveal], 24.);
+        terminal.review("line_down", Some(2));
+        terminal.track_view(body, ScrollInput::Reveal, 24.);
         assert_eq!(
             terminal.scroll.y().target(),
             10,
@@ -650,31 +647,31 @@ mod tests {
             12,
             "retain a real character within the viewport"
         );
-        terminal.key(&Keystroke::parse("shift-g")?);
-        terminal.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 24.);
+        terminal.review("last", None);
+        terminal.track_view(body, ScrollInput::Reveal, 24.);
         assert_eq!(terminal.scroll.y().target(), terminal.line_count() - body.h);
         assert_eq!(terminal.session.screen.lock().grid().display_offset(), 0);
         let mut live = terminal.shared_view();
         let small = Rect { h: 4, ..body };
         vt.advance(&mut *terminal.session.screen.lock(), b"\x1b[2;1H");
-        live.track_view(small, [ScrollInput::Reveal, ScrollInput::Reveal], 0.);
+        live.track_view(small, ScrollInput::Reveal, 0.);
         assert_eq!(
             live.caret(small).1,
             1.,
             "live input starts within the active screen"
         );
         vt.advance(&mut *terminal.session.screen.lock(), b"\x1b[1;1H");
-        live.track_view(small, [ScrollInput::Reveal, ScrollInput::Reveal], 1.);
+        live.track_view(small, ScrollInput::Reveal, 1.);
         assert_eq!(live.caret(small).1, 0.);
         vt.advance(&mut *terminal.session.screen.lock(), b"\x1b[8;1H");
-        live.track_view(small, [ScrollInput::Reveal, ScrollInput::Reveal], 2.);
+        live.track_view(small, ScrollInput::Reveal, 2.);
         assert_eq!(live.caret(small).1, 3., "the last PTY row remains visible");
 
         vt.advance(
             &mut *terminal.session.screen.lock(),
             b"\x1b[?1049h\x1b[8;1H",
         );
-        live.track_view(body, [ScrollInput::Reveal, ScrollInput::Reveal], 3.);
+        live.track_view(body, ScrollInput::Reveal, 3.);
         assert_eq!(
             live.scroll.y().target(),
             0,
@@ -754,7 +751,7 @@ mod tests {
             w: 24,
             h: 8,
         };
-        terminal.key(&Keystroke::parse("escape")?);
+        terminal.enter_normal();
         terminal.click(22, 0);
         let position = |terminal: &Terminal| {
             let (x, y, ..) = terminal.caret(body);
@@ -766,22 +763,19 @@ mod tests {
             "line end on the leading cell of 中"
         );
         for (key, point) in [
-            ("l", (6, 0)),
-            ("j", (0, 1)),
-            ("j", (6, 3)),
-            ("k", (0, 1)),
-            ("k", (6, 0)),
-            ("g", (6, 0)),
-            ("g", (0, 0)),
-            ("w", (6, 0)),
+            ("right", (6, 0)),
+            ("down", (0, 1)),
+            ("down", (6, 3)),
+            ("up", (0, 1)),
+            ("up", (6, 0)),
+            ("first", (0, 0)),
+            ("word", (6, 0)),
         ] {
-            terminal.key(&Keystroke::parse(key)?);
+            terminal.review(key, None);
             assert_eq!(position(&terminal), point, "{key}");
         }
-        terminal.key(&Keystroke::parse("v")?);
-        assert!(
-            matches!(terminal.key(&Keystroke::parse("y")?), KeyResult::Copy(ref s, _) if s == "中")
-        );
+        terminal.review("characters", None);
+        assert!(matches!(terminal.review("copy",None), KeyResult::Copy(ref s, _) if s == "中"));
         terminal.click(23, 7);
         assert_eq!(
             position(&terminal),
@@ -789,21 +783,43 @@ mod tests {
             "unused terminal rows are outside the text"
         );
         for (keys, expected, caret) in [
-            (&["0", "y", "w"][..], "long ", (0, 3)),
-            (&["w", "y", "shift-4"][..], "word", (5, 3)),
-            (&["y", "y"][..], "long word\n", (5, 3)),
-            (&["y", "w"][..], "word", (5, 3)),
-            (&["g", "g", "2", "y", "y"][..], "alpha 中\nx\n", (0, 0)),
-            (&["j", "2", "y", "y"][..], "x\n\n", (0, 1)),
             (
-                &["g", "g", "v", "j", "shift-v", "y"][..],
+                &[("line_start", None), ("copy", None), ("word", None)][..],
+                "long ",
+                (0, 3),
+            ),
+            (
+                &[("word", None), ("copy", None), ("line_end", None)][..],
+                "word",
+                (5, 3),
+            ),
+            (&[("copy", None), ("copy", None)][..], "long word\n", (5, 3)),
+            (&[("copy", None), ("word", None)][..], "word", (5, 3)),
+            (
+                &[("first", None), ("copy", Some(2)), ("copy", None)][..],
+                "alpha 中\nx\n",
+                (0, 0),
+            ),
+            (
+                &[("down", None), ("copy", Some(2)), ("copy", None)][..],
+                "x\n\n",
+                (0, 1),
+            ),
+            (
+                &[
+                    ("first", None),
+                    ("characters", None),
+                    ("down", None),
+                    ("lines", None),
+                    ("copy", None),
+                ][..],
                 "alpha 中\nx\n",
                 (0, 0),
             ),
         ] {
             let mut copied = None;
-            for key in keys {
-                if let KeyResult::Copy(text, _) = terminal.key(&Keystroke::parse(key)?) {
+            for &(key, count) in keys {
+                if let KeyResult::Copy(text, _) = terminal.review(key, count) {
                     copied = Some(text);
                 }
             }
@@ -844,14 +860,14 @@ mod tests {
             screen.grid_mut()[point].c = 'x';
             screen.grid_mut().cursor.point = point;
         }
-        live.track_view(area, [ScrollInput::Advance, ScrollInput::Reveal], 0.);
+        live.track_view(area, ScrollInput::Reveal, 0.);
         assert!(live.caret(area).4);
         assert!(live.scroll.x().target() > 0);
         let left = live.scroll.x().target();
         let caret = live.session.screen.lock().grid().cursor.point;
-        live.track_view(area, [ScrollInput::Advance, ScrollInput::Wheel(-5)], 0.01);
+        live.track_view(area, ScrollInput::Wheel(-5), 0.01);
         assert_eq!(live.scroll.x().target(), left - 5);
-        live.track_view(area, [ScrollInput::Advance; 2], 0.04);
+        live.track_view(area, ScrollInput::Advance, 0.04);
         assert_eq!(
             live.scroll.x().target(),
             left - 5,
@@ -860,8 +876,9 @@ mod tests {
         assert_eq!(live.session.screen.lock().grid().cursor.point, caret);
         assert_eq!(review.scroll.x().target(), 0);
 
-        review.track_view(area, [ScrollInput::Wheel(-6), ScrollInput::Reveal], 0.);
-        review.key(&Keystroke::parse("v")?);
+        review.review("line_up", Some(6));
+        review.track_view(area, ScrollInput::Reveal, 0.);
+        review.review("characters", None);
         assert!(review.selection.is_some());
         assert!(live.selection.is_none());
         assert_ne!(review.top, live.top);

@@ -5,10 +5,10 @@ use crate::grid::render::{Metrics, Rect};
 use gpui::MouseDownEvent;
 use std::path::PathBuf;
 
-/// A valid tree-row click, optionally requesting an editor file open.
+/// Resolved against the displayed publication, consumed synchronously by the controller.
 pub(in crate::grid) struct ManagerSelection {
-    /// Activated file; directories expand within the manager itself.
-    pub open: Option<PathBuf>,
+    pub row: usize,
+    pub activate: bool,
 }
 
 impl ManagerWindow {
@@ -41,12 +41,13 @@ impl ManagerWindow {
         if event.click_count == 1 {
             self.click = Some(entry.path.clone());
         }
-        self.tree.selected = index;
         if !hit.pinned {
             self.scroll.y_mut().snap(hit.aligned_first, now);
         }
-        let open = if activate { self.tree.activate() } else { None };
-        Some(ManagerSelection { open })
+        Some(ManagerSelection {
+            row: index,
+            activate,
+        })
     }
 }
 
@@ -84,10 +85,13 @@ mod tests {
                 ..Default::default()
             };
             let first = manager.take_click();
-            manager
-                .press(&event, area, metrics, first, 0.)
-                .unwrap()
-                .open
+            let hit = manager.press(&event, area, metrics, first, 0.).unwrap();
+            manager.select_row(hit.row);
+            if hit.activate {
+                manager.activate()
+            } else {
+                None
+            }
         };
         assert!(click(&mut manager, 0, 1).is_none());
         assert_eq!(

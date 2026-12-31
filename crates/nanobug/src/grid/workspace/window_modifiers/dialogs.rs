@@ -1,29 +1,29 @@
 //! Offer existing editor and native file dialogs for Ex command modifiers.
 
-use nanobug::filesystem::display_path;
 use super::Workspace;
-use crate::grid::{
-    windows::editor::EditResult,
-    workspace::{editor_close::CloseTarget, ex_files::edit_arguments},
-};
+use crate::grid::{windows::editor::EditResult, workspace::ex_files::edit_arguments};
 use gpui::{Context, PromptLevel, Window};
+use nanobug::filesystem::display_path;
 use nanobug::{
+    commands::{Completion, Execution, Failure},
     i18n,
     vim::{Action, FileCommand, FileOperation, WindowModifiers},
 };
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 /// Identity and revision of an editor that is waiting for a dialog answer.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Origin {
     session: u64,
+    projects: u64,
     pane: usize,
     opening: u64,
     revision: u64,
+    saved: u64,
+    path: Option<PathBuf>,
 }
 
 impl Origin {
@@ -33,22 +33,88 @@ impl Origin {
         let doc = &project.editor.vim().doc;
         Some(Self {
             session: project.plugin_scope,
+            projects: workspace.projects.revision,
             pane: project.active_editor_id(),
             opening: doc.opening,
             revision: doc.revision,
+            saved: doc.save_generation(),
+            path: doc.path.clone(),
         })
     }
 }
 
-/// Capture the destination state presented to the user before requesting confirmation.
-fn file_stamp(path: &Path) -> Option<(PathBuf, u64, Option<SystemTime>, bool)> {
-    let meta = path.metadata().ok()?;
-    Some((
-        path.canonicalize().ok()?,
-        meta.len(),
-        meta.modified().ok(),
-        meta.permissions().readonly(),
-    ))
+/// The selection is an argument to the original command, not a new caller.
+struct Browse {
+    origin: Option<Origin>,
+    completion: Option<Completion<()>>,
+    _cancel: Option<gpui::Task<()>>,
+}
+
+impl Browse {
+    fn begin(
+        ws: &mut Workspace,
+        grid: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
+        let origin = Origin::current(ws);
+        let completion = ws.vim_request().cloned().map(|request| {
+            let (job, done) = request.pending();
+            ws.follow_ex_command(job, window, cx);
+            done
+        });
+        // The chooser owns the callback and drops the watcher on dismissal.
+        let watch = completion.as_ref().filter(|_| grid).map(|done| {
+            let cancel = done.invocation().call.cancellation().clone();
+            cx.spawn_in(window, async move |view, cx| {
+                cancel.cancelled().await;
+                let _ = cx.update(|window, cx| {
+                    view.update(cx, |ws, cx| {
+                        ws.finish_file_picker(None, window, cx);
+                        ws.sync(window, cx);
+                    })
+                });
+            })
+        });
+        Self {
+            origin,
+            completion,
+            _cancel: watch,
+        }
+    }
+
+    fn finish<T>(
+        self,
+        ws: &mut Workspace,
+        answer: Option<T>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+        run: impl FnOnce(&mut Workspace, T, &mut Window, &mut Context<Workspace>),
+    ) {
+        let current = self.origin.is_some()
+            && self.origin == Origin::current(ws)
+            && !ws.modal_open()
+            && !ws.has_active_composition()
+            && !ws.main_window_removing;
+        let Some(done) = self.completion else {
+            if let Some(answer) = answer.filter(|_| current) {
+                run(ws, answer, window, cx);
+            }
+            return;
+        };
+        let Some(answer) = answer.filter(|_| !done.is_cancelled()) else {
+            done.finish(Err(Failure::cancelled()));
+            return;
+        };
+        let request = done.invocation();
+        if !current || request.revalidate(ws).is_err() {
+            done.finish(Err(Failure::unavailable("stale_target")));
+            return;
+        }
+        let job = ws.dispatch_vim(request, |ws| run(ws, answer, window, cx));
+        cx.spawn(async move |_, _| done.finish(job.wait().await))
+            .detach();
+    }
 }
 
 impl Workspace {
@@ -79,15 +145,24 @@ impl Workspace {
             if matches!(edit.action, Action::QuitAll(false)) {
                 edit.action = Action::None;
                 self.apply_edit(edit, window, cx);
-                self.request_close(CloseTarget::Quit, window, cx);
+                self.exit_from_ex("app.quit", serde_json::json!({}), window, cx);
                 self.sync(window, cx);
                 return;
             }
-            if let Some(path) = self.confirmation_destination(&edit.action) {
-                let action = std::mem::replace(&mut edit.action, Action::None);
-                self.apply_edit(edit, window, cx);
-                self.confirm_ex_write(path, action, window, cx);
-                return;
+            if self.confirmation_destination(&edit.action).is_some() {
+                // The high-risk file.save review owns confirmation, including the
+                // original caller's grants, cancellation and frozen destination.
+                match &mut edit.action {
+                    Action::WriteFile { force, .. } | Action::SaveAs { force, .. } => *force = true,
+                    Action::SaveClose => {
+                        edit.action = Action::WriteFile {
+                            name: None,
+                            force: true,
+                            close: true,
+                        }
+                    }
+                    _ => unreachable!(),
+                }
             }
         }
         self.apply_edit(edit, window, cx);
@@ -112,64 +187,6 @@ impl Workspace {
         let existing_copy =
             !same && path.is_file() && (rename || !self.input_mappings.options().writeany);
         (existing_copy || same && vim.file_read_only()).then_some(path)
-    }
-
-    /// Prompt before forcing a write, rechecking the originating document and destination first.
-    fn confirm_ex_write(
-        &mut self,
-        path: PathBuf,
-        action: Action,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let origin = Origin::current(self);
-        let stamp = file_stamp(&path);
-        let detail = i18n::format("ex.confirm_write_detail", &[("path", &display_path(&path))]);
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            i18n::text("ex.confirm_write_title"),
-            Some(&detail),
-            &[
-                i18n::text("ex.confirm_cancel"),
-                i18n::text("ex.confirm_write_accept"),
-            ],
-            cx,
-        );
-        cx.spawn_in(window, async move |view, cx| {
-            if answer.await.ok() != Some(1) {
-                return;
-            }
-            let _ = cx.update(|window, cx| {
-                let _ = view.update(cx, |workspace, cx| {
-                    if Origin::current(workspace) != origin || file_stamp(&path) != stamp {
-                        workspace.set_status(i18n::text("document.disk_changed").into());
-                        workspace.sync(window, cx);
-                        return;
-                    }
-                    let name = escaped_path(&path);
-                    let forced = match action {
-                        Action::WriteFile { close, .. } => Action::WriteFile {
-                            name: Some(name),
-                            force: true,
-                            close,
-                        },
-                        Action::SaveAs { .. } => Action::SaveAs {
-                            path: name,
-                            force: true,
-                        },
-                        Action::SaveClose => Action::WriteFile {
-                            name: Some(name),
-                            force: true,
-                            close: true,
-                        },
-                        _ => return,
-                    };
-                    workspace.action(forced, window, cx);
-                    workspace.sync(window, cx);
-                });
-            });
-        })
-        .detach();
     }
 
     /// Select a pathname using the existing grid chooser or the native Save As prompt.
@@ -215,7 +232,7 @@ impl Workspace {
             ));
             return true;
         }
-        let origin = Origin::current(self);
+        let browse = Browse::begin(self, !save, window, cx);
         let mut modifiers = self.active_ex_window_modifiers.clone();
         modifiers.browse = false;
         let head = format!(
@@ -229,10 +246,22 @@ impl Workspace {
                            selection: Option<PathBuf>,
                            window: &mut Window,
                            cx: &mut Context<Workspace>| {
-            let Some(path) = selection.filter(|_| Origin::current(workspace) == origin) else {
-                return;
-            };
-            workspace.apply_browsed_path(&head, &path, after.as_deref(), modifiers, window, cx);
+            browse.finish(
+                workspace,
+                selection,
+                window,
+                cx,
+                |workspace, path, window, cx| {
+                    workspace.apply_browsed_path(
+                        &head,
+                        &path,
+                        after.as_deref(),
+                        modifiers,
+                        window,
+                        cx,
+                    );
+                },
+            );
         };
         if save {
             let vim = self.projects.active().editor.vim();
@@ -259,8 +288,11 @@ impl Workspace {
                 let _ = cx.update(|window, cx| {
                     let _ = view.update(cx, |workspace, cx| match result {
                         Ok(Ok(path)) => finish(workspace, path, window, cx),
-                        Ok(Err(error)) => workspace.set_status(format!("{error:#}")),
-                        Err(_) => {}
+                        Ok(Err(error)) => {
+                            workspace.set_status(format!("{error:#}"));
+                            finish(workspace, None, window, cx);
+                        }
+                        Err(_) => finish(workspace, None, window, cx),
                     });
                 });
             })
@@ -278,8 +310,9 @@ impl Workspace {
         let marks = self
             .numbered_marks
             .iter()
-            .filter(|mark| mark.path.is_file() && seen.insert(&mark.path))
             .cloned()
+            .enumerate()
+            .filter(|(_, mark)| mark.path.is_file() && seen.insert(mark.path.clone()))
             .collect::<Vec<_>>();
         if marks.is_empty() {
             self.set_status(i18n::text("ex.browse_no_oldfiles").into());
@@ -287,12 +320,12 @@ impl Workspace {
         }
         let choices = marks
             .iter()
-            .map(|mark| display_path(&mark.path).replace('&', "&&"))
+            .map(|(_, mark)| display_path(&mark.path).replace('&', "&&"))
             .collect::<Vec<_>>();
         let labels = std::iter::once(i18n::text("ex.confirm_cancel"))
             .chain(choices.iter().map(String::as_str))
             .collect::<Vec<_>>();
-        let origin = Origin::current(self);
+        let browse = Browse::begin(self, false, window, cx);
         let answer = window.prompt(
             PromptLevel::Info,
             i18n::text("ex.browse_oldfiles"),
@@ -301,22 +334,33 @@ impl Workspace {
             cx,
         );
         cx.spawn_in(window, async move |view, cx| {
-            let Some(index) = answer.await.ok().and_then(|index| index.checked_sub(1)) else {
-                return;
-            };
-            let Some(mark) = marks.get(index) else {
-                return;
-            };
+            let selected = answer
+                .await
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|n| marks.get(n));
             let _ = cx.update(|window, cx| {
                 let _ = view.update(cx, |workspace, cx| {
-                    if Origin::current(workspace) != origin {
-                        return;
-                    }
-                    if let Err(error) = workspace.jump_to_file(&mark.path, true, |doc| {
-                        Some(doc.offset(mark.row, mark.column))
-                    }) {
-                        workspace.set_status(format!("{error:#}"));
-                    }
+                    browse.finish(
+                        workspace,
+                        selected,
+                        window,
+                        cx,
+                        |ws, (slot, mark), window, cx| {
+                            if ws.numbered_marks.get(*slot) != Some(mark) {
+                                ws.set_vim_result(Execution::failure(Failure::unavailable(
+                                    "stale_mark",
+                                )));
+                                return;
+                            }
+                            ws.vim_destination(
+                                "vim.jump.file_mark",
+                                serde_json::json!({"name":slot.to_string()}),
+                                window,
+                                cx,
+                            );
+                        },
+                    );
                     workspace.sync(window, cx);
                 });
             });
@@ -367,10 +411,12 @@ impl Workspace {
                 });
             workspace.dispatch_window_modified_edit(edit, window, cx);
         });
-        if self
-            .projects
-            .active_project()
-            .is_some_and(|project| project.status.is_empty())
+        if !self.vim_stopped()
+            && !self.modal_open()
+            && self
+                .projects
+                .active_project()
+                .is_some_and(|project| project.status.is_empty())
         {
             self.after_file_load(after, window, cx);
         }

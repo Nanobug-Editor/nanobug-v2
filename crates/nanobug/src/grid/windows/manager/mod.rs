@@ -2,17 +2,19 @@
 
 mod commands;
 mod dialog;
+mod filter;
 mod input;
 mod menu;
+mod observation;
 mod pointer;
+mod publication;
 mod session;
 mod tree;
-mod publication;
 mod view;
-mod observation;
 
-pub(in crate::grid) use input::ManagerCommand;
-pub(in crate::grid) use dialog::{ManagerDialog, FileRequest};
+pub(in crate::grid) use commands::Transfer;
+pub(in crate::grid) use dialog::{FileRequest, ManagerDialog};
+pub(in crate::grid) use filter::TreeFilter;
 pub(in crate::grid) use menu::{ManagerAction, ManagerMenu};
 use nanobug::filesystem::{FileTransfers, TransferKind};
 pub(in crate::grid) use session::ExplorerSnapshot;

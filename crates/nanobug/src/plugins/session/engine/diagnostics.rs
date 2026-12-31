@@ -209,6 +209,7 @@ impl Engine {
         }
         if let Some(reply) = call.reply {
             let _ = reply.try_send(Ok(CallResult {
+                panel: None,
                 generation,
                 version: call.version,
                 output: Output {

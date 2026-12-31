@@ -4,7 +4,6 @@ use super::*;
 use crate::grid::windows::plugin_surface::native_field::NativeField;
 use crate::grid::{render::GridLayer, workspace::view::layer_element};
 use crate::ui::backdrop::BackdropRaster;
-use crate::ui::components::grid_list::GridList;
 use gpui::{App, Bounds, Pixels};
 use nanobug::plugins::session::Surface;
 use nanobug::vim::Mode;
@@ -61,7 +60,27 @@ impl PluginSurfaceBackdrop {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::grid::workspace) struct ManagerRecipient {
+    project: Option<u64>,
+    opening: u64,
+    package: Option<String>,
+}
+
 impl Workspace {
+    /// Settings, browser entries and their replies belong to the original project and package.
+    pub(in crate::grid::workspace) fn plugin_manager_recipient(&self) -> Option<ManagerRecipient> {
+        let ui = &self.plugins;
+        if !ui.open || ui.close_draft.is_some() || ui.outline.is_some() || ui.language.is_some() {
+            return None;
+        }
+        Some(ManagerRecipient {
+            project: self.projects.active_project().map(|p| p.plugin_scope),
+            opening: ui.manager_opening,
+            package: ui.manager.selected_namespace(&ui.row_context(None)),
+        })
+    }
+
     pub(in crate::grid::workspace) fn plugin_list_frame(&self)->Option<crate::ui::update::HostPaint<crate::ui::update::ListFrame<rows::Row>>> {
         (self.plugins.open&&self.plugin_manager_view().uses_plugin_list_layout()).then(||self.plugins.manager.begin_list_frame()).flatten()
     }
@@ -486,24 +505,7 @@ impl Workspace {
         let height = view.entries_area(area).h;
         let count = view.plugin_row_count(area);
         let now = self.scroll_epoch.elapsed().as_secs_f64();
-        let manager = &mut self.plugins.manager;
-        manager.reconcile_result_selection();
-        if manager.offset != manager.list_scroll.y().target() {
-            manager.list_scroll.y_mut().follow(
-                manager.offset as f32,
-                count.saturating_sub(height),
-                false,
-                now,
-            );
-        }
-        GridList::follow(
-            &mut manager.list_scroll,
-            count,
-            height,
-            manager.selection,
-            now,
-        );
-        manager.offset = manager.list_scroll.y().target();
+        self.plugins.manager.advance_list(count, height, now);
     }
     pub(in crate::grid::workspace) fn plugin_list_scrolling(&self) -> bool {
         self.plugins.open
@@ -546,6 +548,7 @@ impl Workspace {
         let entries = view.entries_area(area);
         if area.contains(x, y)
             && entries.contains(x - area.x, y - area.y)
+            && matches!(self.shortcut_modal(), Some("plugins" | "credential"))
             && !manager.help
             && manager.prompt.is_none()
             && manager.confirm_remove.is_none()
@@ -555,10 +558,9 @@ impl Workspace {
         {
             let count = view.plugin_row_count(area);
             let delta = self.take_wheel_rows(event).saturating_neg();
-            if delta != 0 {
-                self.plugins.manager.selection =
-                    GridList::moved(self.plugins.manager.selection, delta, count);
-                self.plugin_refresh(window, cx);
+            if delta != 0 && count > 0 {
+                let index = self.plugins.manager.moved_list_row(delta, count);
+                self.select_manager_list_row(index, false, window, cx);
             }
         }
         true
@@ -582,39 +584,16 @@ impl Workspace {
         } else {
             None
         };
-        let document_hint = (ui.outline.is_some() || ui.language.is_some()).then(|| {
-            if ui.outline.is_some()
-                || ui
-                    .language
-                    .as_ref()
-                    .is_some_and(|result| result.jumps_to_result())
-            {
-                "editor.document_jump_hint"
-            } else {
-                "editor.document_complete_hint"
-            }
-        });
         let bindings = if ui.manager.help {
-            shortcuts::bindings(&ui.view, ui.active, self.plugin_command_context())
-                .iter()
-                .map(|binding| {
-                    format!(
-                        "{:<15}{}{}",
-                        binding.shortcut,
-                        binding.label,
-                        binding
-                            .issue
-                            .map_or_else(String::new, |issue| format!(" · {issue}"))
-                    )
-                })
-                .collect()
+            self.plugin_key_help()
         } else {
             Vec::new()
         };
+        let keys = self.plugin_manager_keys();
         ManagerView {
             browser: Default::default(),
             manager: &ui.manager,
-            data: ui.row_context(),
+            data: ui.row_context(keys.activate.clone()),
             readme_syntax: ui.readme_syntax.colors(),
             mappings: &self.input_mappings,
             composition: &ui.composition,
@@ -622,12 +601,13 @@ impl Workspace {
             presentation: Presentation {
                 title,
                 rows: ui.has_operation_rows().then(|| workflow::rows(ui)),
-                document_hint,
+                document_list: ui.outline.is_some() || ui.language.is_some(),
                 empty_label: ui.language.as_ref().map_or_else(
                     || i18n::text("plugin_manager.empty"),
                     |results| results.empty_label(),
                 ),
                 bindings,
+                keys,
             },
         }
         .with_info_layout(self.plugin_manager_area())

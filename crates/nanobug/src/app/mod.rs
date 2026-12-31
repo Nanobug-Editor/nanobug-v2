@@ -1,5 +1,6 @@
 //! Process startup: resolve the initial project, register assets and open the native workspace.
 
+mod headless;
 mod plugin_install;
 mod plugin_pack;
 mod startup;

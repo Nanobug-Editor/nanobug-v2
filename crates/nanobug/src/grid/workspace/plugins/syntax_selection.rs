@@ -120,16 +120,18 @@ impl Workspace {
             }
             self.finish_focused_file_action(edit.action, "@", [ScrollInput::Reveal; 2], window, cx);
         } else {
-            let area = self.active_editor_area();
-            let editor = &mut self.projects.active_mut().editor;
-            let before = editor.register().yank_revision();
-            let edit = editor.apply_syntax_selection(version, nodes, area, &self.spacing);
-            let register = editor.register();
-            if register.yank_revision() != before {
-                cx.write_to_clipboard(ClipboardItem::new_string(register.text.clone()));
-            }
-            self.apply_edit(edit, window, cx);
-            self.sync(window, cx);
+            self.apply_syntax_result(request, !nodes.is_empty(), window, cx, |ws, window, cx| {
+                let area = ws.active_editor_area();
+                let editor = &mut ws.projects.active_mut().editor;
+                let before = editor.register().yank_revision();
+                let edit = editor.apply_syntax_selection(version, nodes, area, &ws.spacing);
+                let register = editor.register();
+                if register.yank_revision() != before {
+                    cx.write_to_clipboard(ClipboardItem::new_string(register.text.clone()));
+                }
+                ws.apply_edit(edit, window, cx);
+                ws.sync(window, cx);
+            });
         }
     }
 }
@@ -146,6 +148,81 @@ mod tests {
     use nanobug::plugins::session::Session;
     use nanobug_plugin_sdk::language::SyntaxKind;
     use std::fs;
+
+    #[test]
+    #[ignore = "opens a native offscreen workspace with the bundled parser"]
+    fn native_macro_waits_for_bundled_syntax_selection_before_applying_the_operator() -> Result<()>
+    {
+        use nanobug::commands::{Call, Source, Status};
+        let temp = tempfile::tempdir()?;
+        let profile = temp.path().join("profile");
+        let project = temp.path().join("project");
+        fs::create_dir(&project)?;
+        let first = project.join("first.rs");
+        let second = project.join("second.rs");
+        fs::write(&first, "fn needle() {}\n")?;
+        fs::write(&second, "fn another() {}\n")?;
+        let session = Session::start(options(temp.path(), &profile)?).0;
+        native_test::run_async(
+            project,
+            options(temp.path(), &profile)?,
+            move |ws| use_session(ws, session),
+            async move |handle, app| {
+                let press = |ws: &mut super::Workspace,
+                             w: &mut gpui::Window,
+                             c: &mut gpui::Context<super::Workspace>,
+                             keys: &'static str|
+                 -> Result<()> {
+                    for key in keys.split_ascii_whitespace() {
+                        ws.key_down(
+                            &KeyDownEvent {
+                                keystroke: Keystroke::parse(key)?,
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            w,
+                            c,
+                        );
+                    }
+                    Ok(())
+                };
+                step(app, handle, |ws, w, c| {
+                    ws.open(first, w, c);
+                    press(ws, w, c, "q a 0 w v a n")
+                })?;
+                until(app, handle, "record identifier selection", |ws| {
+                    let vim = ws.projects.active().editor.vim();
+                    Ok(vim.selection().and_then(|r| vim.doc.text.get(r)) == Some("needle"))
+                })
+                .await?;
+                let job = step(app, handle, |ws, w, c| {
+                    press(ws, w, c, "x q")?;
+                    ensure!(ws.projects.active().editor.vim().doc.text == "fn () {}\n");
+                    ws.open(second, w, c);
+                    let job = ws.execute_command(
+                        "vim.macro.play",
+                        serde_json::json!({"register":"a"}),
+                        Call::user(Source::Keyboard),
+                        w,
+                        c,
+                    );
+                    ensure!(
+                        job.status() == Status::Running
+                            && ws.projects.active().editor.vim().doc.text == "fn another() {}\n",
+                        "did not defer deletion"
+                    );
+                    Ok(job)
+                })?;
+                job.wait_guarded().await?;
+                step(app, handle, |ws, w, c| {
+                    ensure!(ws.projects.active().editor.vim().doc.text == "fn () {}\n");
+                    press(ws, w, c, "u")?;
+                    ensure!(ws.projects.active().editor.vim().doc.text == "fn another() {}\n");
+                    Ok(())
+                })
+            },
+        )
+    }
 
     /// Exercise native Vim key routing and the real bundled parser without a language plugin.
     #[test]

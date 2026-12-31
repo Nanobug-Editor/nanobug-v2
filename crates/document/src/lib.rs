@@ -2,6 +2,7 @@
 
 use nanobug_filesystem::display_path;
 mod anchor;
+mod edit_group;
 mod external;
 mod file_surface;
 mod folds;
@@ -13,6 +14,7 @@ mod shared;
 mod signs;
 
 pub use anchor::DocumentAnchor;
+pub use edit_group::EditGroup;
 pub use external::DiskUpdate;
 pub use file_surface::{
     is_preview_path, is_preview_path_for, is_reserved_preview_extension, set_preview_extensions,
@@ -25,6 +27,7 @@ pub use signs::{SignGroup, SignPlacement};
 
 use anyhow::{Context, Result, bail};
 use folds::Folds;
+pub use history::HistoryPosition;
 use history::{History, Snapshot};
 use nanobug_filesystem::changes::DiskVersion;
 use nanobug_i18n as i18n;
@@ -637,7 +640,12 @@ impl Document {
     fn checkpoint_content(&mut self) {
         let cursor = self.cursor;
         let content = Arc::make_mut(&mut self.content);
-        content.history.checkpoint(&content.text, cursor);
+        content.history.checkpoint(
+            &content.text,
+            cursor,
+            content.revision,
+            content.save_generation,
+        );
     }
 
     /// Replace valid byte `range` with `text`, optionally checkpointing; file previews reject edits.
@@ -663,7 +671,7 @@ impl Document {
         if self.text[range.clone()] == *text {
             return;
         }
-        if checkpoint {
+        if checkpoint || self.history.group_changed() {
             self.checkpoint_content();
         }
         let signs = if range == (0..self.text.len()) {
@@ -691,6 +699,26 @@ impl Document {
         self.last_replacement
             .as_ref()
             .map(|(range, len)| (range, *len))
+    }
+
+    /// Current undo-tree node, including format-only checkpoints without a text revision.
+    pub fn history_position(&self) -> HistoryPosition {
+        self.history.position(self.revision, self.save_generation())
+    }
+
+    /// Exact version before the first write of the current undo block, if still known.
+    pub fn previous_history_position(&self) -> Option<HistoryPosition> {
+        self.history.previous
+    }
+
+    /// A grouped edit which returns to its preimage must not consume the previous user edit.
+    pub fn changed_in_group(&self, group: EditGroup) -> bool {
+        self.is_current_snapshot() && self.history.changed_in_group(group, &self.text)
+    }
+
+    /// Check the requested branch without refreshing this view or moving its cursor.
+    pub fn can_undo(&self, redo: bool) -> bool {
+        self.is_current_snapshot() && self.history.branch(redo, &self.text).is_some()
     }
 
     /// Restore a checkpoint from undo, or from redo when `redo` is true.
@@ -760,6 +788,8 @@ impl Document {
         self.history = History::read_file(&self.text, path)?;
         self.history.set_recovery_file(recovery);
         self.publish_content();
+        // The archive can reuse change numbers for different edits at identical text.
+        self.invalidate_language_dependents();
         Ok(())
     }
 

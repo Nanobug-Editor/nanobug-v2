@@ -21,9 +21,10 @@ use std::path::{Path, PathBuf};
 
 impl Workspace {
     /// Execute file, buffer and argument actions in the current Session.
-    pub(super) fn file_ex_command(
+    pub(super) fn perform_file_operation(
         &mut self,
         command: FileCommand,
+        call: &nanobug::commands::Call,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -32,22 +33,30 @@ impl Workspace {
         }
         self.finish_editor_input(window, cx);
         match command.operation {
-            FileOperation::CheckTime => self.ex_checktime(command, window, cx),
-            FileOperation::Edit => self.ex_edit_file(command, false, window, cx),
-            FileOperation::Find(destination) => self.ex_find_file(command, destination, window, cx),
+            FileOperation::CheckTime => unreachable!("file.check owns its asynchronous result"),
+            FileOperation::Edit => self.ex_edit_file(command, false, call, window, cx),
+            FileOperation::Find(destination) => {
+                self.ex_find_file(command, destination, call, window, cx)
+            }
             FileOperation::Name => self.ex_file_name(command, window, cx),
             FileOperation::WorkingDirectory => self.show_ex_directory(),
             FileOperation::GlobalDirectory
             | FileOperation::TabDirectory
             | FileOperation::WindowDirectory => self.change_ex_directory(command),
-            FileOperation::Drop => self.ex_drop_files(command, window, cx),
-            FileOperation::View { split: false } => self.ex_edit_file(command, true, window, cx),
+            FileOperation::Drop => self.ex_drop_files(command, call, window, cx),
+            FileOperation::View { split: false } => {
+                self.ex_edit_file(command, true, call, window, cx)
+            }
             FileOperation::View { split: true } => self.ex_split_view(command, window, cx),
             FileOperation::Buffer { target, split } => {
                 self.ex_buffer_file(command, target, split, window, cx)
             }
-            FileOperation::Argument { target, write } => {
-                self.ex_argument_file(command, target, write, window, cx)
+            FileOperation::Argument {
+                target,
+                write: false,
+            } => self.ex_argument_file(command, target, window, cx),
+            FileOperation::Argument { write: true, .. } => {
+                unreachable!("dispatched by write_then_step")
             }
         }
     }
@@ -138,6 +147,7 @@ impl Workspace {
         &mut self,
         command: FileCommand,
         protect: bool,
+        call: &nanobug::commands::Call,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -154,7 +164,7 @@ impl Workspace {
                 if command.force {
                     self.discard_active_file();
                 }
-            } else if !self.reload_active_file(window, cx) {
+            } else if !self.reload_active_file(call, command.force, window, cx) {
                 return;
             }
         } else {
@@ -166,7 +176,7 @@ impl Workspace {
                 self.open_project(&path, window, cx);
                 return;
             }
-            if !self.open_ex_file(&path, command.force, window, cx) {
+            if !self.open_ex_file(&path, command.force, call, window, cx) {
                 return;
             }
         }
@@ -209,7 +219,13 @@ impl Workspace {
     }
 
     /// Reuse a window already displaying the first file and install its full argument list.
-    fn ex_drop_files(&mut self, command: FileCommand, window: &mut Window, cx: &mut Context<Self>) {
+    fn ex_drop_files(
+        &mut self,
+        command: FileCommand,
+        call: &nanobug::commands::Call,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((after, arguments)) = edit_arguments(&command.arguments) else {
             self.invalid_file_argument(&command.arguments);
             return;
@@ -249,11 +265,12 @@ impl Workspace {
             if self.projects.active_mut().focus_editor_by_id(pane, now) {
                 self.reset_tab_view(window, cx);
             }
-            self.refresh_dropped_file(window, cx);
+            let number = self.projects.active().editor.vim().doc.buffer_number();
+            self.check_loaded_files(call, Some(number), None, window, cx);
             true
         } else {
             // The pane retains its previous buffer, including any unsaved changes.
-            self.open_ex_file(path, command.force, window, cx)
+            self.open_ex_file(path, command.force, call, window, cx)
         };
         if opened {
             let project = self.projects.active_mut();
@@ -344,34 +361,12 @@ impl Workspace {
         }
     }
 
-    /// When :drop returns to a clean buffer, reread only if its disk contents have changed.
-    fn refresh_dropped_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut result = Ok(());
-        self.run_vim(
-            |vim, _| {
-                if !vim.doc.modified() {
-                    result = vim.doc.check_external_change().and_then(|change| {
-                        if change == Some(false) {
-                            vim.doc.reload_file()?;
-                        }
-                        Ok(())
-                    });
-                }
-                Action::None
-            },
-            window,
-            cx,
-        );
-        if let Err(error) = result {
-            self.set_status(format!("{error:#}"));
-        }
-    }
-
     /// Locate the requested occurrence in 'path' before changing any workspace topology.
     fn ex_find_file(
         &mut self,
         command: FileCommand,
         destination: FileDestination,
+        call: &nanobug::commands::Call,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -422,7 +417,7 @@ impl Workspace {
             return;
         }
         let opened = match destination {
-            FileDestination::Current => self.open_ex_file(&path, command.force, window, cx),
+            FileDestination::Current => self.open_ex_file(&path, command.force, call, window, cx),
             FileDestination::Split => {
                 self.open_ex_file_split(SplitDocument::File(path, None), command.count, window, cx)
             }
@@ -527,7 +522,6 @@ impl Workspace {
         &mut self,
         command: FileCommand,
         target: FileArgument,
-        write: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -538,18 +532,6 @@ impl Workspace {
         let project = self.projects.active();
         let pane = project.active_editor_id();
         let current = project.arguments.index(pane);
-        if write {
-            let count = command.count.unwrap_or(1);
-            let name = (!arguments.is_empty()).then_some(arguments);
-            if !self.write_ex_buffer(name, false, command.force, window, cx) {
-                return;
-            }
-            let cmd = nanobug::vim::ArgumentCommand::Step {
-                forward: target == FileArgument::Next,
-            };
-            self.argument_list_command(cmd, Some(count), String::new(), window, cx);
-            return;
-        }
         let new_list = (!arguments.is_empty() && target == FileArgument::Next).then(|| {
             argument_paths(
                 &argument_words(arguments),
@@ -623,6 +605,7 @@ impl Workspace {
         &mut self,
         path: &Path,
         force: bool,
+        call: &nanobug::commands::Call,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -635,7 +618,7 @@ impl Workspace {
                 self.set_status(i18n::text("ex.unsaved_buffers").into());
                 return false;
             }
-            return self.reload_active_file(window, cx);
+            return self.reload_active_file(call, force, window, cx);
         }
         match self.jump_to_file(path, false, |doc| Some(doc.cursor)) {
             Ok(true) => {
@@ -715,28 +698,8 @@ impl Workspace {
         });
     }
 
-    /// Reload the active file with its shared buffer identity intact.
-    fn reload_active_file(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mut result = Ok(());
-        self.run_vim(
-            |vim, _| {
-                result = vim.doc.reload_file();
-                Action::None
-            },
-            window,
-            cx,
-        );
-        if let Err(error) = result {
-            self.set_status(format!("{error:#}"));
-            false
-        } else {
-            self.set_status(String::new());
-            true
-        }
-    }
-
     /// Report a malformed file command through the same error channel as other Ex actions.
-    fn invalid_file_argument(&mut self, argument: &str) {
+    pub(super) fn invalid_file_argument(&mut self, argument: &str) {
         self.set_status(i18n::format(
             "editor.invalid_ex_argument",
             &[("argument", &argument)],
@@ -948,6 +911,16 @@ mod native_tests {
                         ensure!(workspace.projects.active().editor.vim().doc.modified());
                         ensure!(fs::read_to_string(&note)? == "note\n");
                         command(workspace, "write!", window, cx);
+                        ensure!(workspace.command_prompt.is_some());
+                        workspace.key_down(
+                            &gpui::KeyDownEvent {
+                                keystroke: gpui::Keystroke::parse("y")?,
+                                is_held: false,
+                                prefer_character_input: false,
+                            },
+                            window,
+                            cx,
+                        );
                         ensure!(fs::read_to_string(&note)? == "!note\n");
                         ensure!(!workspace.projects.active().editor.vim().file_read_only());
 

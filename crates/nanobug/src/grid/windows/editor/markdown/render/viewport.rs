@@ -19,7 +19,7 @@ pub(super) struct TextPlan {
 
 impl TextPlan {
     /// Inspect retained paint instructions without forcing offscreen native glyph allocation.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn foreground_of(&self, needle: &str) -> Option<Hsla> {
         text_foreground(&self.text, &self.styles, needle)
     }

@@ -262,6 +262,120 @@ fn native_file_history_restore_reused_deletion_and_failed_backup_are_safe() -> R
 
 #[test]
 #[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_file_history_saved_restore_invalidates_an_older_transfer() -> Result<()> {
+    use crate::grid::workspace::layout::Focus;
+    use nanobug::commands::{Call, Source, Status};
+    run(|root, store, ws, w, cx| {
+        let source = root.join("source.txt");
+        let folder = root.join("folder");
+        let copy = folder.join("source.txt");
+        fs::write(&source, "initial")?;
+        fs::create_dir(&folder)?;
+        // The copy itself may be archived as a new version. Restore the earlier path history.
+        store.capture(root, &copy, b"restored", HistorySource::Baseline, None)?;
+        let project = ws.projects.active_mut();
+        project.focus_pane(Focus::Manager);
+        let manager = project.manager.as_mut().context("manager")?;
+        manager.refresh()?;
+        ensure!(manager.select_path(&source.canonicalize()?));
+        keys(ws, w, cx, &["s", "c"])?;
+        ensure!(
+            ws.projects
+                .active_mut()
+                .manager
+                .as_mut()
+                .context("manager")?
+                .select_path(&folder.canonicalize()?)
+        );
+        press(ws, "v", w, cx)?;
+        ensure!(fs::read_to_string(&copy)? == "initial");
+        ensure!(
+            ws.projects
+                .active()
+                .manager
+                .as_ref()
+                .context("manager")?
+                .can_replay_transfer(false)
+        );
+        ws.open(copy.clone(), w, cx);
+        ensure!(ws.projects.active().editor.vim().doc.text == "initial");
+        ws.open_file_history(w, cx);
+        keys(ws, w, cx, &["end", "enter", "r"])?;
+        ensure!(
+            ws.file_history
+                .window
+                .as_ref()
+                .is_some_and(|history| history.confirming())
+        );
+        press(ws, "w", w, cx)?;
+        ensure!(
+            fs::read_to_string(&copy)? == "restored",
+            "restore did not write to disk"
+        );
+        if ws.file_history.window.is_some() {
+            press(ws, "escape", w, cx)?;
+        }
+        ws.projects.active_mut().focus_pane(Focus::Editor);
+        press(ws, "u", w, cx)?;
+        ensure!(ws.projects.active().editor.vim().doc.text == "initial");
+        ensure!(
+            fs::read_to_string(&copy)? == "restored",
+            "text undo wrote to disk"
+        );
+        press(ws, "ctrl-r", w, cx)?;
+        ensure!(ws.projects.active().editor.vim().doc.text == "restored");
+        ws.projects.active_mut().focus_pane(Focus::Manager);
+        let replay = ws.execute_command(
+            "files.undo_transfer",
+            serde_json::json!({}),
+            Call::user(Source::Palette),
+            w,
+            cx,
+        );
+        ensure!(
+            matches!(replay.status(), Status::Failed | Status::Unavailable),
+            "unexpected transfer result {:?}",
+            replay.status()
+        );
+        press(ws, "u", w, cx)?;
+        ensure!(fs::read_to_string(&source)? == "initial");
+        ensure!(fs::read_to_string(&copy)? == "restored");
+        ensure!(ws.projects.active().editor.vim().doc.text == "restored");
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_file_history_restore_and_save_respects_vim_read_only() -> Result<()> {
+    run(|root, store, ws, w, cx| {
+        let file = root.join("view.txt");
+        fs::write(&file, b"on disk")?;
+        store.capture(root, &file, b"old", HistorySource::Baseline, None)?;
+        ws.open(file.clone(), w, cx);
+        ws.run_vim(|vim, register| vim.execute_ex_line("view", register), w, cx);
+        ensure!(ws.projects.active().editor.vim().file_read_only());
+        ws.open_file_history(w, cx);
+        keys(ws, w, cx, &["end", "enter", "r", "w"])?;
+        ensure!(
+            fs::read(&file)? == b"on disk",
+            "restore overwrote a read-only buffer"
+        );
+        let doc = &ws.projects.active().editor.vim().doc;
+        ensure!(doc.modified() && doc.text == "old" && doc.save_generation() == 0);
+        ensure!(ws.file_history.window.is_some());
+        let backup = store
+            .list_file(root, &file)?
+            .into_iter()
+            .find(|entry| entry.source == HistorySource::BeforeRestore)
+            .context("restore did not keep its backup")?;
+        ensure!(store.read(&backup)? == b"on disk");
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
 fn native_file_history_restore_failed_save_preserves_bytes_and_backup() -> Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     run(|root, store, ws, w, cx| {

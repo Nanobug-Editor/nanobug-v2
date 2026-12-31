@@ -3,7 +3,7 @@
 mod projects;
 mod remove_project;
 
-pub(in crate::grid) use projects::{ProjectLayout, ProjectPicker, ProjectPickerAction};
+pub(in crate::grid) use projects::{ProjectLayout, ProjectPane, ProjectPicker};
 pub(in crate::grid) use remove_project::RemoveProject;
 
 use crate::{
@@ -44,8 +44,6 @@ const CAPTION_COLUMN: usize = 3;
 struct LauncherItem {
     /// Command invoked by the row, key or Enter.
     action: StartAction,
-    /// Direct shortcut shown at the right edge.
-    key: &'static str,
     /// Localized caption shown after the icon.
     caption: &'static str,
     /// Leftmost pictogram.
@@ -56,7 +54,6 @@ struct LauncherItem {
 const ACTIONS: [LauncherItem; 4] = [
     LauncherItem {
         action: StartAction::Projects,
-        key: "p",
         caption: "start.projects",
         icon: Icon::new(
             include_bytes!(concat!(
@@ -68,7 +65,6 @@ const ACTIONS: [LauncherItem; 4] = [
     },
     LauncherItem {
         action: StartAction::Open,
-        key: "o",
         caption: "start.open",
         icon: Icon::new(
             include_bytes!(concat!(
@@ -80,7 +76,6 @@ const ACTIONS: [LauncherItem; 4] = [
     },
     LauncherItem {
         action: StartAction::Config,
-        key: "c",
         caption: "start.config",
         icon: Icon::new(
             include_bytes!(concat!(
@@ -92,7 +87,6 @@ const ACTIONS: [LauncherItem; 4] = [
     },
     LauncherItem {
         action: StartAction::Quit,
-        key: "q",
         caption: "start.quit",
         icon: Icon::new(
             include_bytes!(concat!(
@@ -105,29 +99,17 @@ const ACTIONS: [LauncherItem; 4] = [
 ];
 
 /// Command chosen from the start menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(in crate::grid) enum StartAction {
     /// Show projects that have been opened before.
     Projects,
     /// Browse for a project directory or file in the file picker.
     Open,
-    /// Report the availability of global configuration.
+    /// Open global settings.
     Config,
     /// Close this start page.
     Quit,
-}
-
-impl StartAction {
-    /// Match a resolved ASCII `character`, treating uppercase bindings as case-sensitive.
-    pub(in crate::grid) fn from_key(character: &str) -> Option<Self> {
-        ACTIONS
-            .iter()
-            .find(|item| match item.key.as_bytes() {
-                [b'a'..=b'z'] => item.key.eq_ignore_ascii_case(character),
-                _ => item.key == character,
-            })
-            .map(|item| item.action)
-    }
 }
 
 /// An item selected with the pointer.
@@ -306,9 +288,12 @@ impl StartPage {
         history_error: Option<&str>,
         metrics: Metrics,
         spacing: &TextSpacing,
+        shortcut: impl Fn(StartAction) -> Option<String>,
     ) -> Frame {
         match layout {
-            StartLayout::Menu { area, actions } => self.menu_frame(area, actions, metrics, spacing),
+            StartLayout::Menu { area, actions } => {
+                self.menu_frame(area, actions, metrics, spacing, shortcut)
+            }
             StartLayout::Projects(area) => {
                 let picker = self
                     .picker
@@ -326,6 +311,7 @@ impl StartPage {
         actions: Rect,
         metrics: Metrics,
         spacing: &TextSpacing,
+        shortcut: impl Fn(StartAction) -> Option<String>,
     ) -> Frame {
         let mut frame = Frame::new(area.w, area.h);
         let logo_rows = actions.y - MENU_GAP;
@@ -353,14 +339,14 @@ impl StartPage {
                 i18n::text(item.caption),
                 width = actions.x + CAPTION_COLUMN
             );
-            frame.viewport_line(
-                row,
-                spacing.cells(&caption),
-                0..right.saturating_sub(2),
-                0,
-                |_| (TEXT, 0, false),
-            );
-            frame.right_label(row, right, item.key, GOLD, spacing);
+            let caption_end = shortcut(item.action).map_or(right, |key| {
+                frame
+                    .right_label(row, right, &key, GOLD, spacing)
+                    .saturating_sub(1)
+            });
+            frame.viewport_line(row, spacing.cells(&caption), 0..caption_end, 0, |_| {
+                (TEXT, 0, false)
+            });
         }
         frame.label(area.h - 1, actions.x..right, &self.status, GOLD, spacing);
         frame
@@ -422,8 +408,7 @@ impl StartLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::keys::normal_character;
-    use gpui::{FontId, Keystroke, NoopTextSystem};
+    use gpui::{FontId, NoopTextSystem};
     use std::sync::Arc;
 
     /// Clickable rows and ASCII shortcuts follow the same launcher order.
@@ -438,42 +423,20 @@ mod tests {
         };
         let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 10.);
         assert_eq!(page.selected_action(), StartAction::Projects);
-        assert_eq!(StartAction::from_key("f"), None);
-        assert_eq!(StartAction::from_key("n"), None);
-        assert_eq!(StartAction::from_key("q"), Some(StartAction::Quit));
-        for (binding, text, expected) in [
-            ("q", "Q", Some(StartAction::Quit)),
-            ("shift-q", "q", Some(StartAction::Quit)),
-            ("x", "X", None),
-            ("shift-x", "x", None),
-        ] {
-            let mut key = Keystroke::parse(binding).unwrap();
-            key.key_char = Some(text.into());
-            assert_eq!(
-                normal_character(&key)
-                    .as_deref()
-                    .and_then(StartAction::from_key),
-                expected
-            );
-        }
         let caption = match i18n::locale() {
             i18n::Locale::English => "Open a project / file",
             i18n::Locale::SimplifiedChinese => "打开项目 / 文件",
         };
         assert_eq!(ACTIONS[0].action, StartAction::Projects);
         assert_eq!(i18n::text(ACTIONS[1].caption), caption);
-        for item in &ACTIONS {
-            assert_eq!(StartAction::from_key(item.key), Some(item.action));
-            assert_eq!(
-                StartAction::from_key(&item.key.to_ascii_uppercase()),
-                Some(item.action)
-            );
-        }
         // Exercise the full-size logo and both width- and height-constrained launchers.
         for (cols, rows) in [(160, 48), (90, 24), (120, 18), (48, 20)] {
             let layout = page.layout(cols, rows, metrics);
             let area = layout.area();
-            let frame = page.frame(layout, None, metrics, &spacing);
+            let frame = page.frame(layout, None, metrics, &spacing, |action| {
+                (action == StartAction::Config).then(|| "F8".into())
+            });
+            assert!(frame.label_ink("F8").is_some());
             assert!(area.x + area.w <= cols && area.y + area.h <= rows);
             for item in &ACTIONS {
                 page.select_action(item.action);

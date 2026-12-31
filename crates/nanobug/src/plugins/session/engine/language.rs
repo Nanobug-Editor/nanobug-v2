@@ -43,6 +43,7 @@ pub(super) struct Pending {
     reply: Option<Answer>,
     kind: CallKind,
     format_path: Option<PathBuf>,
+    format_document: Option<Arc<DocumentSnapshot>>,
     /// Reject callbacks if the active file was renamed without a text edit.
     document_path: Option<std::path::PathBuf>,
     /// Prepared project settings used by the first half of the call.
@@ -68,6 +69,7 @@ impl Pending {
             reply: call.reply,
             kind: call.kind,
             format_path: call.format_path,
+            format_document: call.format_document,
             token,
             document_path: None,
             settings_revision,
@@ -92,7 +94,10 @@ impl Engine {
         let id = self.next();
         let key = &pending.key;
         let namespace = key.namespace.clone();
-        let document = self.active_document(key).cloned();
+        let document = pending
+            .format_document
+            .clone()
+            .or_else(|| self.active_document(key).cloned());
         if self
             .requests
             .service_pending
@@ -295,7 +300,10 @@ impl Engine {
         let key = &pending.key;
         self.finish_service(&key.namespace);
         let now = Instant::now();
-        let current = self.active_document(key);
+        let current = pending
+            .format_document
+            .as_ref()
+            .or_else(|| self.active_document(key));
         let settings_changed =
             pending.settings_revision != self.config.settings_revision(key.instance.project);
         if now >= pending.deadline
@@ -327,7 +335,7 @@ impl Engine {
         let key_namespace = key.namespace.clone();
         let instance = key.instance.clone();
         let reply = pending.reply.clone();
-        if !self.invoke_with_kind(
+        if !self.invoke_scoped(
             pending.key,
             PluginEvent::ServiceResult {
                 result: ServiceResult {
@@ -342,7 +350,7 @@ impl Engine {
             } else {
                 CallKind::Continued
             },
-            None,
+            pending.format_document.map(super::InvocationScope::Format),
         ) && reply.is_none()
             && let Some(live) = self
                 .lifecycle

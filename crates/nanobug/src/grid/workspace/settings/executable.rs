@@ -3,7 +3,7 @@
 use super::super::Workspace;
 use crate::grid::windows::settings::{Action, ExecutableField};
 use gpui::{Context, Window};
-use nanobug::i18n;
+use nanobug::{commands::Failure, i18n};
 use std::path::PathBuf;
 
 impl Workspace {
@@ -15,6 +15,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.settings_writing {
+            self.finish_settings_request(Err(Failure::unavailable("settings_busy")));
             return;
         }
         let Some(field) = self
@@ -22,6 +23,7 @@ impl Workspace {
             .as_ref()
             .and_then(|settings| settings.executable_field())
         else {
+            self.finish_settings_request(Err(Failure::unavailable("executable_field_missing")));
             return;
         };
         if action == Action::DetectExecutable {
@@ -33,6 +35,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|picker| picker.choosing_file() || picker.state.busy)
         {
+            self.finish_settings_request(Err(Failure::unavailable("picker_busy")));
             return;
         }
         let settings = self
@@ -56,6 +59,7 @@ impl Workspace {
                 if let Some(path) = path {
                     workspace.probe_executable_setting(field, Some(path), window, cx);
                 } else {
+                    workspace.finish_settings_request(Err(Failure::cancelled()));
                     workspace.sync(window, cx);
                 }
             },
@@ -88,6 +92,7 @@ impl Workspace {
                 })
             });
         if !authorized {
+            self.finish_settings_request(Err(Failure::denied("run_tool_required")));
             if let Some(settings) = self.settings.as_mut() {
                 settings.set_error(
                     "Executable validation requires the current plugin's run_tool permission"
@@ -126,6 +131,23 @@ impl Workspace {
                         return;
                     }
                     workspace.settings_writing = false;
+                    if workspace
+                        .settings_requests
+                        .iter()
+                        .any(|done| done.is_cancelled())
+                    {
+                        workspace.finish_settings_request(Err(Failure::cancelled()));
+                        if let Some(form) = workspace.settings.as_mut() {
+                            form.set_error(String::new());
+                        }
+                        workspace.sync(window, cx);
+                        return;
+                    }
+                    let status = if result.is_ok() {
+                        Ok(())
+                    } else {
+                        Err(Failure::failed("executable_check_failed"))
+                    };
                     if let Some(settings) = workspace.settings.as_mut() {
                         match result {
                             Ok((path, version)) => settings.set_executable_draft(
@@ -137,6 +159,7 @@ impl Workspace {
                         }
                     }
                     workspace.sync(window, cx);
+                    workspace.finish_settings_request(status);
                 })
             });
         })

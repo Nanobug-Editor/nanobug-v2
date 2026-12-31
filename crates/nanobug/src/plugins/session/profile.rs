@@ -88,6 +88,26 @@ impl Options {
         self.root.is_some()
     }
 
+    /// Keep explicitly isolated windows away from the ordinary editor's settings.
+    pub fn editor_data_directory(&self) -> Result<PathBuf> {
+        match &self.root {
+            Some(root) => Ok(root.join("data")),
+            None => crate::app_data::directory_for(&std::env::current_exe()?),
+        }
+    }
+
+    /// Local preferences belong to the state directory, never the directory of an open project.
+    pub fn plugin_shortcut_journal(&self) -> Result<PathBuf> {
+        let state = match &self.root {
+            Some(root) => root.clone(),
+            None if cfg!(debug_assertions) => {
+                crate::app_data::storage_root_for(&std::env::current_exe()?)?.join("plugins")
+            }
+            None => self.editor_data_directory()?.join("plugins"),
+        };
+        Ok(state.join("config/global.json"))
+    }
+
     /// Take the opt-in performance destination before opening the workspace.
     pub fn start_trace(&mut self) -> Option<Trace> {
         self.trace.take().map(Trace::new)
@@ -293,7 +313,7 @@ mod tests {
             b"1.0.0"
         );
 
-        store.uninstall(&identity)?;
+        store.uninstall(&identity, None)?;
         assert!(open()?.list()?.is_empty());
         assert_eq!(old.list()?.len(), 1);
         assert!(

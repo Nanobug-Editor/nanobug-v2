@@ -1675,6 +1675,8 @@ fn parse_immutable(vkey: VIRTUAL_KEY) -> Option<String> {
             VK_BROWSER_BACK => "back",
             VK_BROWSER_FORWARD => "forward",
             VK_ESCAPE => "escape",
+            VK_CANCEL => "break",
+            VK_PAUSE => "pause",
             VK_INSERT => "insert",
             VK_DELETE => "delete",
             VK_APPS => "menu",
@@ -1714,6 +1716,11 @@ fn parse_normal_key(
     mut modifiers: Modifiers,
 ) -> Option<(Keystroke, bool)> {
     let (key_char, prefer_character_input) = process_key(vkey, lparam.hiword());
+    // Win32 reports Ctrl+Break as its own virtual key, even if Ctrl has been released
+    // before the message is processed. Plain Pause and Ctrl+C remain distinct.
+    if vkey == VK_CANCEL {
+        modifiers.control = true;
+    }
 
     let key = parse_immutable(vkey).or_else(|| {
         let scan_code = lparam.hiword() & 0xFF;

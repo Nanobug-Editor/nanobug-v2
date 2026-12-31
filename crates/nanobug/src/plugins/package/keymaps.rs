@@ -1,6 +1,7 @@
 //! Static, package-owned Leader declarations loaded before any plugin code runs.
 
-use super::{CommandDecl, Manifest, Release, read_limited};
+use super::{CommandDecl, Manifest, Release, command_id, read_limited, valid_id};
+use crate::shortcuts::bindings::{Binding, Layer};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -22,6 +23,9 @@ pub struct Keymaps {
     /// Default Leader sequences targeting commands declared in the same manifest.
     #[serde(default)]
     pub bindings: Vec<KeymapBinding>,
+    /// A profile may refer to public commands outside the package. Only the host can select it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<KeymapProfile>,
 }
 
 impl Default for Keymaps {
@@ -30,7 +34,52 @@ impl Default for Keymaps {
             version: 1,
             groups: Vec::new(),
             bindings: Vec::new(),
+            profiles: Vec::new(),
         }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeymapProfile {
+    pub name: String,
+    pub bindings: Vec<ProfileBinding>,
+}
+
+/// A package cannot control the priority, project, profile owner or activation.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileBinding {
+    pub keys: String,
+    pub command: String,
+    pub when: Option<String>,
+    pub focus: Option<String>,
+    pub mode: Option<String>,
+    pub text: Option<bool>,
+    #[serde(default)]
+    pub primary: bool,
+    #[serde(default)]
+    pub args: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ProfileBinding {
+    /// The registry rechecks ownership, public visibility and parameter types on each activation.
+    pub fn compile(&self, namespace: &str) -> Result<Binding> {
+        let id = if self.command.contains('.') {
+            self.command.clone()
+        } else {
+            command_id(namespace, &self.command)
+        };
+        let mut binding = Binding::new(Layer::Profile, &self.keys, &id)?;
+        if let Some(condition) = &self.when {
+            binding = binding.when(condition)?;
+        }
+        binding.focus = self.focus.clone();
+        binding.mode = self.mode.clone();
+        binding.text = self.text;
+        binding.primary = self.primary;
+        binding.args = self.args.clone().into();
+        Ok(binding)
     }
 }
 
@@ -92,6 +141,26 @@ pub fn parse_leader_keys(value: &str) -> Option<String> {
     .then(|| suffix.to_owned())
 }
 
+/// Old commands and local overrides accepted spaces, including between suffix keys.
+/// Package files always use the strict parser above.
+pub fn legacy_leader_keys(value: &str) -> Option<String> {
+    let value = value.trim();
+    let suffix: String = value
+        .strip_prefix("leader ")
+        .or_else(|| value.strip_prefix("<leader>"))?
+        .split_whitespace()
+        .collect();
+    parse_leader_keys(&format!("<leader>{suffix}"))
+}
+
+pub(super) fn same_shortcut(left: &str, right: &str) -> bool {
+    match (legacy_leader_keys(left), legacy_leader_keys(right)) {
+        (Some(left), Some(right)) => left == right,
+        (None, None) => left.trim().eq_ignore_ascii_case(right.trim()),
+        _ => false,
+    }
+}
+
 fn localized<'a>(translations: &'a BTreeMap<String, String>, language: &str) -> Option<&'a str> {
     translations
         .get(language)
@@ -142,13 +211,56 @@ impl Keymaps {
     pub(super) fn validate(&self, manifest: &Manifest) -> Result<()> {
         ensure!(self.version == 1, "Unsupported plugin keymap version");
         ensure!(
-            self.groups.len() <= 64 && self.bindings.len() <= 256,
+            self.groups.len() <= 64
+                && self.bindings.len() <= 256
+                && self.profiles.len() <= 16
+                && self
+                    .profiles
+                    .iter()
+                    .map(|profile| profile.bindings.len())
+                    .sum::<usize>()
+                    <= 512,
             "Too many plugin keymaps"
         );
         ensure!(
-            manifest.keymaps.is_some() || self.groups.is_empty() && self.bindings.is_empty(),
+            manifest.keymaps.is_some()
+                || self.groups.is_empty() && self.bindings.is_empty() && self.profiles.is_empty(),
             "Cached keymaps have no declared package file"
         );
+        let namespace = manifest.identity().namespace();
+        let mut profiles = BTreeSet::new();
+        for profile in &self.profiles {
+            ensure!(
+                valid_id(&profile.name)
+                    && profile.name.len() <= 64
+                    && profiles.insert(&profile.name)
+                    && !profile.bindings.is_empty(),
+                "Invalid keymap profile"
+            );
+            for row in &profile.bindings {
+                ensure!(
+                    row.command.len() <= 256
+                        && row.command.split('.').all(|part| !part.is_empty()
+                            && part
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))),
+                    "Invalid profile command"
+                );
+                if !row.command.contains('.') {
+                    ensure!(
+                        manifest
+                            .commands
+                            .iter()
+                            .any(|command| (command.id == row.command
+                                || command.aliases().any(|alias| alias == &row.command))
+                                && manifest.command_access(command)
+                                    != nanobug_plugin_sdk::commands::Access::Internal),
+                        "Unknown local profile command"
+                    );
+                }
+                row.compile(&namespace)?;
+            }
+        }
         let mut sequences = BTreeSet::new();
         let mut commands = BTreeSet::new();
         for binding in &self.bindings {
@@ -161,7 +273,9 @@ impl Keymaps {
                 manifest
                     .commands
                     .iter()
-                    .any(|command| command.id == binding.command),
+                    .any(|command| command.id == binding.command
+                        && manifest.command_access(command)
+                            != nanobug_plugin_sdk::commands::Access::Internal),
                 "Keymap references an unknown command: {}",
                 binding.command
             );

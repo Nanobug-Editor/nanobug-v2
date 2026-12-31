@@ -49,20 +49,18 @@ impl EditorWindow {
 
     /// Format command or search input with preedit and any completion output after the prompt.
     pub(in crate::grid) fn command_text(&self) -> String {
-        let vim = self.vim();
-        let (before, after) = vim.command.split_at(vim.command_cursor());
-        let mut text = format!("{}{before}{}{after}", vim.prompt(), self.composition.text);
-        if !vim.message.is_empty() {
-            text.push_str("  ");
-            text.push_str(&vim.message);
-        }
-        text
+        self.vim()
+            .command_display(&self.composition.text, self.register())
+            .0
     }
 
     /// Command-line text up to the logical caret, for the IME candidate anchor.
     pub(in crate::grid) fn command_caret_text(&self) -> String {
-        let vim = self.vim();
-        format!("{}{}", vim.prompt(), &vim.command[..vim.command_cursor()])
+        let (mut text, caret) = self
+            .vim()
+            .command_display(&self.composition.text, self.register());
+        text.truncate(caret);
+        text
     }
 
     /// Open `path` at animation time `now`, reusing an existing buffer and retaining unsaved text.

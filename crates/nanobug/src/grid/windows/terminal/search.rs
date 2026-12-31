@@ -27,10 +27,10 @@ pub(super) struct ReviewText {
 impl Terminal {
     /// Supply Vim with searchable output and anchor its prompt at the current review character.
     /// Single-line find commands only read the logical line containing the caret.
-    pub(in crate::grid) fn prepare_search(&mut self, vim: &mut Vim, key: char) {
+    pub(in crate::grid) fn prepare_search(&mut self, vim: &mut Vim, line_only: bool) {
         let term = self.session.screen.lock();
         let origin = self.review_point(&term);
-        let (first, last) = if matches!(key, 'f' | 'F' | 't' | 'T' | ';' | ',') {
+        let (first, last) = if line_only {
             (
                 term.line_search_left(origin).line,
                 term.line_search_right(origin).line,

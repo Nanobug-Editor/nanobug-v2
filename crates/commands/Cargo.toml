@@ -1,0 +1,17 @@
+[package]
+name = "nanobug-commands"
+version = "0.1.1"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+description = "Typed command registration, authorization and execution for Nanobug"
+
+[dependencies]
+nanobug-conditions = { path = "../conditions" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+futures-channel = "0.3"
+
+[dev-dependencies]
+futures-lite = "2"

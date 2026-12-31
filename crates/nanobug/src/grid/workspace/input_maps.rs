@@ -1,11 +1,11 @@
-//! Connect workspace-shared input definitions and mapped-prefix timeouts to native keyboard routing.
+//! Share Vim definitions and track language table prefixes for native input.
 
 use super::{Workspace, sleep::Source};
 use crate::grid::windows::editor::EditorWindow;
 use gpui::{Context, Task, Window};
 use std::time::Duration;
 
-/// An incomplete mapping whose timeout is bound to its source buffer.
+/// A language table prefix tied to its source buffer.
 pub(super) struct MappingTimer {
     /// Buffer opening identity and key-prefix serial reported by the Vim model.
     token: (u64, u64),
@@ -77,19 +77,12 @@ impl Workspace {
                         return;
                     };
                     if current == token {
-                        if workspace.terminal_mapping_token() == Some(current) {
-                            workspace.finish_terminal_mapping(window, cx);
-                            workspace.sync(window, cx);
-                        } else if source != Source::Editor
-                            || !workspace.restore_mapped_shell_prefix(window, cx)
-                        {
-                            workspace.finish_deferred_vim_input(
-                                source,
-                                window,
-                                cx,
-                                EditorWindow::finish_mapping_timeout,
-                            );
-                        }
+                        workspace.finish_deferred_vim_input(
+                            source,
+                            window,
+                            cx,
+                            EditorWindow::finish_mapping_timeout,
+                        );
                         workspace.sync_sequence_hint_delay(cx);
                         workspace.track_mapping_timeout(window, cx);
                     }
@@ -101,9 +94,6 @@ impl Workspace {
 
     /// Report the pending map at the keyboard layer that can currently accept it.
     fn active_mapping(&self) -> Option<(Source, (u64, u64))> {
-        if let Some(token) = self.terminal_mapping_token() {
-            return Some((Source::Editor, token));
-        }
         let (source, editor) = self.active_vim_input()?;
         Some((source, editor.vim().mapping_timeout_token()?))
     }
@@ -137,10 +127,10 @@ mod tests {
         Ok(())
     }
 
-    /// Exercise general mappings through the same native key and text routes as the editor.
+    /// Physical commands, literal text and existing workspace groups share the native route.
     #[test]
     #[ignore = "opens a native Windows workspace"]
-    fn native_general_vim_mappings_route_all_four_modes() -> Result<()> {
+    fn native_vim_actions_follow_keyboard_bindings() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let project = temp.path().join("project");
         fs::create_dir(&project)?;
@@ -161,19 +151,22 @@ mod tests {
                     .await;
                 handle.update(app, |workspace, window, cx| -> Result<()> {
                     workspace.sync(window, cx);
-                    for command in [
-                        "nnoremap <F6> w",
-                        "nnoremap <C-Left> h",
-                        "nnoremap <Leader>zz 0",
-                        "nnoremap <C-w>zz 0",
-                        "inoremap jj <Esc>",
-                        "cnoremap <F2> echo 'native'<CR>",
-                        "onoremap <F3> iw",
+                    use nanobug::shortcuts::bindings::{Binding, Keymap, Layer};
+                    let mut keys = super::super::keymap::defaults();
+                    for (key, command) in [
+                        ("F6", "vim.motion.word_forward"),
+                        ("Ctrl+Left", "vim.motion.left"),
+                        ("Space z z", "vim.motion.line_start"),
+                        ("Ctrl+w z z", "vim.motion.line_start"),
+                        ("F3", "vim.object.inner_word"),
                     ] {
-                        press(workspace, ":", window, cx)?;
-                        workspace.replace_text_in_range(None, command, window, cx);
-                        press(workspace, "enter", window, cx)?;
+                        keys.push(
+                            Binding::new(Layer::User, key, command)?
+                                .focus("editor")
+                                .mode("normal"),
+                        );
                     }
+                    workspace.replace_keymap(Keymap::new(keys), cx);
                     press(workspace, "f6", window, cx)?;
                     ensure!(workspace.projects.active().editor.vim().doc.cursor == 4);
                     press(workspace, "ctrl-left", window, cx)?;
@@ -184,7 +177,8 @@ mod tests {
                     ensure!(workspace.projects.active().editor.vim().doc.text == "cat \n");
 
                     press(workspace, ":", window, cx)?;
-                    press(workspace, "f2", window, cx)?;
+                    workspace.replace_text_in_range(None, "echo 'native'", window, cx);
+                    press(workspace, "enter", window, cx)?;
                     ensure!(workspace.projects.active().editor.vim().mode == Mode::Normal);
                     ensure!(workspace.projects.active().editor.vim().message == "native");
 
@@ -194,10 +188,12 @@ mod tests {
                     ensure!(workspace.marked_text_range(window, cx).is_some());
                     workspace.replace_text_in_range(None, "猫", window, cx);
                     workspace.replace_text_in_range(None, "j", window, cx);
-                    ensure!(workspace.mapping_timer.is_some());
+                    ensure!(workspace.mapping_timer.is_none());
                     workspace.replace_text_in_range(None, "j", window, cx);
+                    ensure!(workspace.projects.active().editor.vim().mode == Mode::Insert);
+                    press(workspace, "escape", window, cx)?;
                     let vim = workspace.projects.active().editor.vim();
-                    ensure!(vim.doc.text == "cat jj猫\n");
+                    ensure!(vim.doc.text == "cat jj猫jj\n");
                     ensure!(vim.mode == Mode::Normal);
                     for key in ["space", "z", "z"] {
                         press(workspace, key, window, cx)?;
@@ -226,6 +222,7 @@ mod tests {
                         press(workspace, key, window, cx)?;
                     }
                     ensure!(workspace.projects.active().editor.vim().doc.cursor == 0);
+                    workspace.replace_keymap(Keymap::new(super::super::keymap::defaults()), cx);
                     let split_count = workspace.projects.active().split_count();
                     for key in ["ctrl-w", "n"] {
                         press(workspace, key, window, cx)?;
@@ -293,7 +290,6 @@ mod tests {
                     let vim = workspace.projects.active().editor.vim();
                     ensure!(vim.doc.cursor == 0 && vim.doc.text == "en猫cat\n");
 
-                    command(workspace, "lmap q G", window, cx)?;
                     command(workspace, "set keymap=nativebase", window, cx)?;
                     command(workspace, "set keymap?", window, cx)?;
                     ensure!(
@@ -367,7 +363,7 @@ mod tests {
         )
     }
 
-    /// Committed IME text, literal paste, timed lmap prefixes and gV use the native input layer.
+    /// Verify language table timeout, native IME, literal paste, abbreviations and menu selection.
     #[test]
     #[ignore = "opens a native Windows workspace"]
     fn native_language_mapping_abbreviation_timeout_and_gv() -> Result<()> {
@@ -375,6 +371,11 @@ mod tests {
         let project = temp.path().join("project");
         fs::create_dir(&project)?;
         fs::write(project.join("README.md"), "cat\n")?;
+        fs::create_dir(project.join("keymap"))?;
+        fs::write(
+            project.join("keymap/dead.vim"),
+            "loadkeymap\n猫 喵\n猫猫 双喵\n",
+        )?;
         let options = Options::take(&mut vec!["--no-plugins".into()], temp.path())?;
         native_test::run_async(
             project,
@@ -385,18 +386,16 @@ mod tests {
                 handle.update(app, |workspace, window, cx| -> Result<()> {
                     workspace.sync(window, cx);
                     for command in [
-                        "lmap 猫 喵",
-                        "lmap 猫猫 双喵",
+                        "setlocal keymap=dead",
                         "iabbrev tt word",
-                        "vnoremap <F2> <Esc>",
-                        "vnoremap <F3> <Esc>gV",
+                        "vnoremenu Test.Restore <Esc>",
+                        "vnoremenu Test.Exit <Esc>gV",
                     ] {
                         press(workspace, ":", window, cx)?;
                         workspace.replace_text_in_range(None, command, window, cx);
                         press(workspace, "enter", window, cx)?;
                     }
                     press(workspace, "i", window, cx)?;
-                    press(workspace, "ctrl-6", window, cx)?;
                     ensure!(workspace.accepts_text_input(window, cx));
                     workspace.replace_and_mark_text_in_range(None, "mao", Some(3..3), window, cx);
                     ensure!(workspace.marked_text_range(window, cx) == Some(0..3));
@@ -429,9 +428,27 @@ mod tests {
                     ensure!(
                         workspace.projects.active().editor.vim().doc.text == "喵猫 word word cat\n"
                     );
-                    for key in ["escape", "0", "g", "h", "ctrl-o", "l", "f2"] {
+                    for key in ["escape", "0", "g", "h", "ctrl-o", "l"] {
                         press(workspace, key, window, cx)?;
                     }
+                    let menu = |ws: &mut Workspace,
+                                name: &str,
+                                window: &mut Window,
+                                cx: &mut Context<Workspace>| {
+                        ws.run_vim(
+                            |vim, register| {
+                                vim.activate_menu(
+                                    register,
+                                    &["Test".into(), name.into()],
+                                    &mut |_, _, _, _| None,
+                                )
+                            },
+                            window,
+                            cx,
+                        );
+                        ws.sync(window, cx);
+                    };
+                    menu(workspace, "Restore", window, cx);
                     ensure!(workspace.accepts_text_input(window, cx));
                     ensure!(
                         workspace
@@ -442,7 +459,7 @@ mod tests {
                             .selection()
                             .is_some()
                     );
-                    press(workspace, "f3", window, cx)?;
+                    menu(workspace, "Exit", window, cx);
                     ensure!(!workspace.accepts_text_input(window, cx));
                     ensure!(workspace.projects.active().editor.vim().mode == Mode::Normal);
                     Ok(())

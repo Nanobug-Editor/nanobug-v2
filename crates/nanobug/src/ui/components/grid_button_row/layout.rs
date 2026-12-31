@@ -41,7 +41,8 @@ impl<'a, A: Copy> BorrowedButtonRow<'a, A> {
         }
     }
 
-    /// Match a native `key` to a displayed caption without applying any business action.
+    /// Compare a caption to its legacy mnemonic in layout tests only.
+    #[cfg(test)]
     pub(crate) fn key(&self, key: &str) -> Option<A> {
         self.choices
             .iter()

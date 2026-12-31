@@ -1,7 +1,8 @@
 //! Dispatch mouse and keyboard through the same plugin browser commands.
 use super::*;
-use crate::grid::windows::plugin_manager::{BrowserAction, BrowserHit};
+use crate::grid::windows::plugin_manager::BrowserHit;
 use nanobug::plugins::package::Readmes;
+use serde_json::json;
 
 impl Workspace {
     pub(in crate::grid::workspace) fn prepare_market_preview(
@@ -54,7 +55,7 @@ impl Workspace {
         .detach();
     }
 
-    fn focus_inspector(&mut self, page: Detail) -> bool {
+    pub(super) fn focus_inspector(&mut self, page: Detail) -> bool {
         let view = self.plugin_manager_view();
         if view.reading_review() {
             return true;
@@ -80,184 +81,70 @@ impl Workspace {
         );
     }
 
-    pub(super) fn browser_input(
-        &mut self,
-        raw: &str,
-        printable: &str,
-        held: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let view = self.plugin_manager_view();
-        if !view.uses_plugin_list_layout() {
-            return false;
-        }
-        let review = view.reading_review();
-        let manager = &self.plugins.manager;
-        let key = if printable.is_empty() { raw } else { printable };
-        if let Some(hit) = view.browser_key(key) {
-            if !held {
-                self.dispatch_browser(hit, false, window, cx)
-            }
-            return true;
-        }
-        if manager.detail.is_some() || review {
-            let height = || view.browser_state(self.plugin_manager_area()).height.max(1) as isize;
-            let delta = match raw {
-                "j" | "down" => Some(1),
-                "k" | "up" => Some(-1),
-                "home" => Some(isize::MIN),
-                "end" => Some(isize::MAX),
-                "pageup" => Some(-height()),
-                "pagedown" => Some(height()),
-                _ => None,
-            };
-            if let Some(delta) = delta {
-                self.move_inspector(delta);
-                return true;
-            }
-        }
-        if review {
-            if !held && matches!(raw, "q" | "escape" | "enter" | "3") {
-                self.plugins.manager.inspector.review = None;
-            }
-            return true;
-        }
-        match key {
-            "1" | "2" => {
-                if !held {
-                    self.dispatch_browser(
-                        BrowserHit::Source((key.as_bytes()[0] - b'1') as usize),
-                        false,
-                        window,
-                        cx,
-                    )
-                }
-            }
-            "tab" => {
-                if !held {
-                    if manager.detail.is_some() {
-                        self.plugins.manager.focus_source();
-                    } else {
-                        self.focus_inspector(self.plugins.manager.detail_page);
-                    }
-                }
-            }
-            "/" => {
-                if !held {
-                    self.plugins.manager.open_search();
-                }
-            }
-            "escape" if !manager.search.is_empty() => {
-                if !held {
-                    self.plugins.manager.focus_source();
-                    self.plugins.manager.apply_search(String::new());
-                }
-            }
-            "b" if self.plugins.view.development => {
-                if !held {
-                    self.plugins.manager.focus_source();
-                    self.plugins.manager.prompt =
-                        Some(Input::new(Prompt::Development, String::new()));
-                }
-            }
-            "enter" if manager.detail.is_some() => {
-                if held {
-                    return true;
-                }
-                if let Some(index) = view.market_index() {
-                    self.plugins.send(Action::InspectCatalog(
-                        self.plugins.view.catalog[index].clone(),
-                    ));
-                } else if !view.browser_state(self.plugin_manager_area()).document {
-                    self.plugin_activate(window, cx);
-                }
-            }
-            _ => return false,
-        }
-        true
-    }
-
-    pub(super) fn dispatch_browser(
+    /// Decode the measured hit once. Selection must succeed before a double click can activate it.
+    pub(super) fn click_browser(
         &mut self,
         hit: BrowserHit,
         double: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use BrowserAction::*;
         match hit {
             BrowserHit::Blocked => {}
-            BrowserHit::Filter => self.plugins.manager.open_search(),
+            BrowserHit::Filter => self.manager_command("plugins.filter", json!({}), window, cx),
             BrowserHit::Source(index) => {
-                self.plugins.manager.focus_source();
-                self.plugins.manager.detail_page = Detail::Overview;
-                self.plugin_tab(index as u8);
+                self.manager_command("plugins.source", json!({"index":index}), window, cx)
             }
-            BrowserHit::Row(index) => {
-                self.plugins.manager.focus_source();
-                self.plugins.manager.selection = index;
-                if double {
-                    self.plugin_activate(window, cx);
-                }
+            BrowserHit::Row(index) => self.click_manager_row("source", index, double, window, cx),
+            BrowserHit::DetailRow(index) => {
+                self.click_manager_row("detail", index, double, window, cx)
             }
             BrowserHit::Detail(page) => {
-                self.focus_inspector(page);
+                if let Some(index) = page.browser_tab() {
+                    self.manager_command("plugins.detail", json!({"index":index}), window, cx);
+                }
             }
             BrowserHit::Focus => {
-                self.focus_inspector(self.plugins.manager.detail_page);
-            }
-            BrowserHit::DetailRow(index) => {
-                if self.focus_inspector(self.plugins.manager.detail_page) {
-                    self.plugins.manager.selection = index;
-                    let view = self.plugin_manager_view();
-                    let button = view.rows().get(index).is_some_and(|row| {
-                        matches!(row.target, Target::ToggleModules | Target::RetryModule(_))
-                    });
-                    // Buttons fire on the first click. Other rows open on the second.
-                    let activate = if button { !double } else { double };
-                    if activate && view.market_index().is_none() {
-                        self.plugin_activate(window, cx);
-                    }
+                if self.plugins.manager.detail.is_none() {
+                    self.manager_command("plugins.toggle_pane", json!({}), window, cx);
                 }
             }
-            BrowserHit::Action(Zip) => self.choose_plugin_zip(window, cx),
-            BrowserHit::Action(Commands) => {
-                let context = self.plugin_command_context();
-                let ui = &mut self.plugins;
-                ui.manager.open_commands(&ui.view, ui.active, context);
+            BrowserHit::Action(action) => self.manager_command(action.id(), json!({}), window, cx),
+        }
+    }
+
+    pub(super) fn click_manager_row(
+        &mut self,
+        pane: &str,
+        index: usize,
+        double: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let call = nanobug::commands::Call::user(nanobug::commands::Source::Pointer);
+        let selected = self.execute_command(
+            "plugins.select",
+            json!({"pane":pane,"index":index}),
+            call,
+            window,
+            cx,
+        );
+        if !matches!(selected.into_ready(), Some(Ok(_))) {
+            return;
+        }
+        let button = if pane == "detail" {
+            let view = self.plugin_manager_view();
+            if view.market_index().is_some() {
+                return;
             }
-            BrowserHit::Action(Install | Update) => {
-                if let Some(index) = self.plugin_manager_view().market_index() {
-                    self.plugins.send(Action::InspectCatalog(
-                        self.plugins.view.catalog[index].clone(),
-                    ));
-                }
-            }
-            BrowserHit::Action(action) => {
-                let Some(namespace) = self.plugin_manager_view().browser_namespace() else {
-                    return;
-                };
-                match action {
-                    Settings => {
-                        self.plugins
-                            .manager
-                            .focus_detail(namespace, Detail::Settings);
-                        self.plugins.manager.offset = 0;
-                    }
-                    Enable | Disable => {
-                        self.plugins
-                            .send(Action::SetEnabled(namespace, action == Enable));
-                    }
-                    Retry => {
-                        self.plugins.send(Action::Retry(namespace));
-                    }
-                    Uninstall => {
-                        self.plugins.manager.confirm_remove = Some(namespace);
-                    }
-                    _ => unreachable!(),
-                }
-            }
+            view.rows().get(index).is_some_and(|row| {
+                matches!(row.target, Target::ToggleModules | Target::RetryModule(_))
+            })
+        } else {
+            false
+        };
+        if button != double && self.manager_can_activate() {
+            self.manager_command("plugins.activate", json!({}), window, cx);
         }
     }
 }

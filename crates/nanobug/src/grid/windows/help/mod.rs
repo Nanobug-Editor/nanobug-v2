@@ -5,7 +5,8 @@ mod input;
 mod list;
 mod view;
 
-pub(in crate::grid) use input::HelpCommand;
+pub(in crate::grid) use input::{HELP_KEYS, HelpAction, HelpCommand, Move};
+pub(in crate::grid) use list::Scope;
 
 use crate::{
     grid::render::{Metrics, Panel},
@@ -28,6 +29,9 @@ pub(in crate::grid) struct HelpWindow {
     pub(in crate::grid) search: Entity<Panel>,
     /// Native preedit for the filter prompt.
     pub(in crate::grid) composition: Composition,
+    pub(in crate::grid) hints: [String; 3],
+    pub(in crate::grid) buttons: [Option<String>; 2],
+    owner: Option<nanobug::shortcuts::bindings::Context>,
 }
 
 impl HelpWindow {
@@ -40,6 +44,9 @@ impl HelpWindow {
             footer: cx.new(|_| Panel::new(metrics)),
             search: cx.new(|_| Panel::new(metrics)),
             composition: Composition::default(),
+            hints: Default::default(),
+            buttons: Default::default(),
+            owner: None,
         }
     }
 
@@ -57,29 +64,41 @@ impl HelpWindow {
         text_preview: bool,
         choosing_file: bool,
     ) {
-        let title=if text_preview {"picker.preview_help_title"} else {"picker.help_title"};
-        self.list=Some(HelpList::for_window(catalog::files(text_preview,choosing_file),title,manager_available));
+        let title = if text_preview {
+            "picker.preview_help_title"
+        } else {
+            "picker.help_title"
+        };
+        self.list = Some(HelpList::for_window(
+            catalog::files(text_preview, choosing_file),
+            title,
+            manager_available,
+        ));
+    }
+
+    pub(in crate::grid) fn owner(&self) -> Option<&nanobug::shortcuts::bindings::Context> {
+        self.owner.as_ref().filter(|_| self.is_open())
     }
 
     /// Attach the workspace command registries without depending on workspace state.
     pub(in crate::grid) fn add_commands(
         &mut self,
+        owner: nanobug::shortcuts::bindings::Context,
+        replaced: &std::collections::HashSet<nanobug::shortcuts::bindings::Sequence>,
         vim: Vec<(String, String)>,
         editor: Vec<(String, String)>,
         global: Vec<(String, String)>,
     ) {
         if let Some(list) = &mut self.list {
-            if list.has_vim() {
-                list.extend(list::Scope::Vim, vim);
-                list.extend(list::Scope::Window, editor);
-            }
-            list.extend(list::Scope::Global, global);
+            list.replace_commands(owner.vim, replaced, vim, editor, global);
+            self.owner = Some(owner);
         }
     }
 
     /// Discard the browsing session and its transient text.
     pub(in crate::grid) fn close(&mut self) {
         self.list = None;
+        self.owner = None;
         self.composition.clear();
     }
 

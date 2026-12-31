@@ -63,6 +63,17 @@ mod tests {
             assert_eq!(effects.len(), 1);
             assert!(matches!(&effects[0], Effect::Action { action, argument, .. }
                 if action == "toggle" && argument["id"] == if index == 0 { "dir" } else { "file" }));
+            let Effect::Action {
+                pane,
+                action,
+                argument,
+            } = &effects[0]
+            else {
+                panic!()
+            };
+            assert!(panel.selected_checkbox(pane, action, argument));
+            assert!(!panel.selected_checkbox(pane, "expand", argument));
+            assert!(!panel.selected_checkbox(pane, action, &json!({"id":"other"})));
             assert!(panel.press(position, 2, metrics, &spacing, 0.).is_empty());
             let nanobug_plugin_sdk::panel::Content::List { rows, .. } = &mut panel.frame.panes[0].content else { panic!() };
             rows[index].disabled = true;

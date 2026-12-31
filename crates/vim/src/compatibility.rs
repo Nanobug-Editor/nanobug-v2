@@ -512,8 +512,8 @@ fn editor(case: &Case, initial_top: usize, directory: &Path) -> State {
     for key in strokes(case.keys) {
         let action = vim.key(&key, &mut registers);
         match action {
-            Action::None => assert_ne!(key, "Ctrl+s"),
-            Action::Save(None) => assert_eq!(case.shortcut, "Ctrl+s"),
+            // A physical save key belongs to the host keymap. Vim itself does not write.
+            Action::None => {}
             Action::SaveClose if case.close => {
                 vim.doc.save(None).unwrap();
                 closed = true;
@@ -538,6 +538,7 @@ fn editor(case: &Case, initial_top: usize, directory: &Path) -> State {
         "closed"
     } else {
         match vim.mode {
+            Mode::Plain => panic!("modal fixture unexpectedly left Vim"),
             Mode::Normal => "n",
             Mode::Visual => "v",
             Mode::VisualLine => "V",

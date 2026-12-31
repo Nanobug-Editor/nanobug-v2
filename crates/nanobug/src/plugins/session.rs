@@ -1,6 +1,13 @@
 //! Editor-facing plugin session. Child processes and filesystem work stay off the UI thread.
 
 mod engine;
+mod panel_input;
+pub use panel_input::checkbox_cursor_callback;
+mod command_events;
+mod commands;
+mod delivery;
+pub use command_events::{CommandNotice, CommandObserver, SaveHook, SaveRequest};
+pub use commands::{CommandInvocation, CommandRequest, InstanceCommands, RegisteredCommand};
 pub use engine::{FileSubscriptions, LanguageFileSubscriptions};
 mod profile;
 mod rules;
@@ -14,7 +21,8 @@ pub use super::tools::{
     background::{BackgroundToolPhase, BackgroundToolStatus},
 };
 pub use engine::config::{
-    Config, ConfigEdit, ConfigScope, ConfigView, Formatting, PluginValues, Rule,
+    Config, ConfigEdit, ConfigScope, ConfigView, Formatting, PluginValues, Rule, SaveHookId,
+    ShortcutMigration,
 };
 pub use engine::developer::DeveloperSettings;
 pub use engine::profiles::ActiveProfile;
@@ -131,6 +139,25 @@ pub struct Surface {
     pub draft: String,
 }
 
+/// Short-lived host evidence for an actual input on the selected checkbox. This
+/// never crosses the guest protocol or keeps an undisplayed publication alive.
+pub struct DisplayedCheckbox {
+    publication: Arc<nanobug_ui_model::PublishedFrame>,
+    frame: Arc<GridSurface>,
+}
+impl Surface {
+    pub fn displayed_checkbox(&self) -> Option<DisplayedCheckbox> {
+        let publication = self
+            .publication
+            .as_ref()
+            .filter(|lease| lease.is_presented())?;
+        Some(DisplayedCheckbox {
+            publication: publication.clone(),
+            frame: self.frame.clone(),
+        })
+    }
+}
+
 /// Inexpensive counters collected while a plugin runtime is active.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeStatus {
@@ -205,6 +232,23 @@ pub struct RepositoryTool {
     pub(super) save_failure: String,
 }
 
+impl RepositoryTool {
+    /// Native save authorization expires along with the original owner and its grants.
+    pub fn is_current(&self, view: &View) -> bool {
+        view.modules.get(&self.owner) == Some(&State::Ready)
+            && view
+                .runtime_status
+                .get(&self.owner.namespace)
+                .is_some_and(|status| status.generation == self.generation)
+            && view.installed.iter().any(|record| {
+                record.enabled
+                    && record.release.manifest.identity().namespace() == self.owner.namespace
+                    && record.grants.contains(&Permission::ChangeFiles)
+                    && record.grants.contains(&Permission::RunTool)
+            })
+    }
+}
+
 /// One host-owned chooser or project-opening request; acknowledgments consume the captured owner.
 #[derive(Clone,Debug)]
 pub struct WorkspaceRequest {
@@ -213,6 +257,28 @@ pub struct WorkspaceRequest {
     pub(super) owner:Key,
     pub(super) generation:u64,
     pub(super) token:u32,
+}
+
+impl WorkspaceRequest {
+    /// Revocation, replacement or unloading also retires the authority to leave this project.
+    pub fn is_current(&self, view: &View) -> bool {
+        let opening = matches!(
+            self.request,
+            nanobug_plugin_sdk::WorkspaceRequest::OpenProject { .. }
+        );
+        self.owner.instance.project == self.project
+            && view.modules.get(&self.owner) == Some(&State::Ready)
+            && view
+                .runtime_status
+                .get(&self.owner.namespace)
+                .is_some_and(|runtime| runtime.generation == self.generation)
+            && view.installed.iter().any(|record| {
+                record.enabled
+                    && record.release.manifest.identity().namespace() == self.owner.namespace
+                    && record.grants.contains(&Permission::ReadProject)
+                    && (!opening || record.grants.contains(&Permission::ChangeFiles))
+            })
+    }
 }
 
 /// A language provider's validated result bound to one opening and revision.
@@ -396,6 +462,8 @@ fn language_server_configs<'a>(
 pub struct OpenFileIntent {
     pub key: Key,
     pub generation: u64,
+    /// Only this publication may be dismissed when navigation finishes.
+    pub surface_revision: Option<u64>,
     /// Host invocation identity; never a guest-selected acknowledgement token.
     pub token: u64,
     pub path: PathBuf,
@@ -404,6 +472,9 @@ pub struct OpenFileIntent {
 /// Read-only state published as a whole. The native renderer never waits for a reply.
 #[derive(Clone, Default)]
 pub struct View {
+    pub command_instances: Arc<BTreeMap<Key, Arc<InstanceCommands>>>,
+    /// Authenticated command requests are removed only by a one-shot response or revocation.
+    pub command_requests: BTreeMap<u64, Arc<CommandRequest>>,
     /// Live name decorations, scoped to their provider and project. No paths are opened here.
     pub file_statuses: BTreeMap<Key, Arc<std::collections::HashMap<PathBuf, nanobug_plugin_sdk::panel::FileStatus>>>,
     /// Immutable large comparison data never serialized through the plugin runtime.
@@ -486,6 +557,8 @@ pub struct View {
     pub review: Option<InstallReview>,
     pub message: String,
     pub installing: bool,
+    /// Identifies the cancellable inspection, build, or staged change shown in the manager.
+    pub installation_id: u64,
     pub waiting_for_operations: bool,
     pub draft_pending: bool,
     pub configurations: Arc<BTreeMap<ConfigScope, ConfigView>>,
@@ -517,12 +590,21 @@ impl View {
     }
 }
 
+/// An accepted native panel publication produced by this specific invocation.
+#[derive(Clone, Debug)]
+pub struct PanelPublication {
+    pub generation: u64,
+    pub revision: u64,
+    pub id: String,
+}
+
 /// Result and exact input version of an explicit editor request.
 #[derive(Debug)]
 pub struct CallResult {
     pub generation: u64,
     pub version: Option<(u64, u64)>,
     pub output: Output,
+    pub panel: Option<PanelPublication>,
 }
 
 /// One archive's outcome in a directly requested installation batch, in input order.
@@ -537,7 +619,6 @@ pub struct ZipInstallResult {
 /// Bound one direct request before its archive paths enter the supervisor queue.
 const MAX_INSTALL_ZIPS: usize = 256;
 
-/// User and editor events queued on the supervisor.
 /// Immutable host source with bounded viewport ranges; no full text is copied through plugin IPC.
 #[derive(Clone)]
 pub struct SnapshotSyntax {
@@ -548,8 +629,152 @@ pub struct SnapshotSyntax {
     pub ranges: Vec<std::ops::Range<usize>>,
 }
 
+/// The user can remove retained settings, credentials, or both after uninstall.
+#[derive(Clone, Eq, PartialEq)]
+pub struct CleanupTarget {
+    pub namespace: String,
+    pub digest: String,
+    pub local: bool,
+    pub credentials: bool,
+}
+
+/// A protected value belongs only to the release that showed this slot for review.
+#[derive(Clone, Eq, PartialEq)]
+pub struct CredentialTarget {
+    pub namespace: String,
+    pub digest: String,
+    pub slot: String,
+}
+
+impl CredentialTarget {
+    pub fn allows(&self, record: &Installed) -> bool {
+        record.release.digest == self.digest
+            && record.release.manifest.identity().namespace() == self.namespace
+            && record.allows_credential(&self.slot)
+    }
+}
+
+/// The release and draft whose values were displayed while editing a setting.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConfigTarget {
+    pub namespace: String,
+    pub digest: String,
+    pub scope: ConfigScope,
+    pub revision: u64,
+}
+
+/// Shared contract for local and interactive package changes. Each entry owns
+/// its permission. The UI still reviews a staged release before approving it.
+pub fn package_command(id: &str, title: &str) -> crate::commands::Definition {
+    use crate::commands::{Definition, History, OriginKind, Risk, TargetKind};
+
+    Definition::new(title, TargetKind::Global)
+        .permission(id)
+        .sources([OriginKind::User])
+        .risk(Risk::Medium)
+        .history(History::Irreversible)
+}
+
+/// An operation targeted at the release displayed when the user made the request.
+pub enum PackageOperation {
+    CancelPending(u64),
+    RetrySettings {
+        key: Key,
+        generation: u64,
+    },
+    RetryTool {
+        key: Key,
+        digest: String,
+        tool: String,
+    },
+    ResumePlugins,
+    Reinstall {
+        namespace: String,
+        digest: String,
+    },
+    ReloadDevelopment {
+        namespace: String,
+        digest: String,
+    },
+    CleanLocalData(CleanupTarget),
+    SampleRuntime {
+        namespace: String,
+        generation: u64,
+        enabled: bool,
+    },
+    ReviewOperations {
+        namespace: String,
+        digest: String,
+        retained: bool,
+    },
+    ResolveConfig(ConfigTarget, bool),
+    BuildDevelopment(ConfigTarget, DeveloperSettings),
+    DeveloperSettings {
+        target: ConfigTarget,
+        original: DeveloperSettings,
+        settings: DeveloperSettings,
+    },
+    DeleteCredential(CredentialTarget),
+    EditConfig(ConfigTarget, Box<ConfigEdit>),
+    ApplyConfig(ConfigTarget),
+    SetEnabled {
+        namespace: String,
+        digest: String,
+        enabled: bool,
+    },
+    Retry {
+        namespace: String,
+        digest: String,
+    },
+    Remove {
+        namespace: String,
+        digest: String,
+    },
+    InspectZip(PathBuf),
+    InspectDevelopment(PathBuf),
+    InspectCatalog(CatalogEntry),
+    Approve(u64),
+    Cancel(u64),
+}
+
+/// A manager operation can complete in the same publication as unrelated session activity.
+/// Keep the original message with its own result until the UI consumes the receipt.
+pub struct PackageReceipt {
+    pub result: crate::commands::CommandResult<()>,
+    pub message: Option<String>,
+}
+
+impl From<crate::commands::CommandResult<()>> for PackageReceipt {
+    fn from(result: crate::commands::CommandResult<()>) -> Self {
+        Self {
+            result,
+            message: None,
+        }
+    }
+}
+
+pub(crate) type PackageReply = async_channel::Sender<PackageReceipt>;
+
+pub struct PackageRequest {
+    pub operation: PackageOperation,
+    pub cancellation: crate::commands::Cancellation,
+    pub reply: PackageReply,
+}
+
+/// A publication can update the host's document, but cannot create a user gesture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PanelOrigin {
+    UserInput,
+    Publication,
+}
+
 /// User and editor events queued on the supervisor.
 pub enum Action {
+    CommandCompleted(Box<CommandNotice>),
+    BeforeSave(Box<SaveRequest>),
+    /// A registry action bound to the exact installation, project and running module.
+    InvokeCommand(Box<CommandInvocation>),
+    CommandResult(u64, crate::commands::CommandResult<serde_json::Value>),
     /// Highlight a host-owned large snapshot; receiver lifetime cancels obsolete viewport jobs.
     HighlightSnapshot { request: SnapshotSyntax, reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse> },
     OpenFileHandled { key: Key, generation: u64, token: u64 },
@@ -592,6 +817,7 @@ pub enum Action {
         document: DocumentSnapshot,
         reply: async_channel::Sender<Result<Vec<Range<usize>>, String>>,
     },
+    ManagePackage(Box<PackageRequest>),
     InspectZip(PathBuf),
     /// Install explicitly approved local archives without opening the picker or review UI.
     InstallZips {
@@ -678,12 +904,14 @@ pub enum Action {
     Resize(Key, nanobug_plugin_sdk::canvas::Viewport),
     SurfaceAction {
         key: Key,
+        generation: u64,
         revision: u64,
         action: String,
         argument: serde_json::Value,
     },
     /// A declared native-pane callback bound to its current surface and content revisions.
     PanelAction {
+        origin: PanelOrigin,
         key: Key,
         generation: u64,
         surface_revision: u64,
@@ -691,6 +919,8 @@ pub enum Action {
         panel_revision: u64,
         /// Exact host-displayed legacy menu, allowing unchanged targets across paint revisions.
         menu: Option<nanobug_plugin_sdk::panel::Menu>,
+        /// Only the native input owner may witness a focused checkbox event.
+        checkbox: Option<DisplayedCheckbox>,
         pane: String,
         action: String,
         argument: serde_json::Value,
@@ -698,6 +928,7 @@ pub enum Action {
     /// A registered callback from a particular displayed Canvas and viewport.
     CanvasAction {
         key: Key,
+        generation: u64,
         revision: u64,
         viewport: u64,
         kind: nanobug_plugin_sdk::canvas::EventKind,
@@ -709,14 +940,21 @@ pub enum Action {
     ApplyConfig(ConfigScope),
     ResolveConfig(ConfigScope, u64, bool),
     SetCredential {
-        namespace: String,
-        slot: String,
+        target: CredentialTarget,
         value: zeroize::Zeroizing<String>,
         reply: async_channel::Sender<Result<(), String>>,
     },
     DeleteCredential {
         namespace: String,
         slot: Option<String>,
+    },
+    /// Host-owned snapshot for a save or manual format, independent of later focus.
+    FormatDocument {
+        key: Key,
+        event: PluginEvent,
+        snapshot: Arc<DocumentSnapshot>,
+        reply: async_channel::Sender<Result<CallResult, String>>,
+        timeout: Duration,
     },
     Invoke {
         key: Key,
@@ -805,11 +1043,32 @@ type SharedProjects = Arc<Mutex<Arc<Projects>>>;
 type SharedView = Arc<Mutex<Arc<View>>>;
 type SharedDrafts = Arc<Mutex<BTreeMap<Key, String>>>;
 
-/// Editor-owned handle. Disconnecting it releases the session and its child workers.
+/// A list selection and its immediate keyboard action are submitted in order.
+/// A worker reply must not be applied in between the two input callbacks.
+struct Delivery {
+    selection: Option<Box<Action>>,
+    action: Action,
+    /// An unopened runtime has no generation yet. Its initial layout remains distinct
+    /// from snapshots delivered after startup or after a worker replacement.
+    layout_generation: Option<u64>,
+}
+
+impl From<Action> for Delivery {
+    fn from(action: Action) -> Self {
+        Self {
+            selection: None,
+            action,
+            layout_generation: None,
+        }
+    }
+}
+
+/// Handles share the supervisor's FIFO. Dropping the last handle disconnects its workers.
+#[derive(Clone)]
 pub struct Session {
     /// Resolve the same profile if a file is opened before the first supervisor publication.
     preview_options: Options,
-    actions: mpsc::SyncSender<Action>,
+    actions: Arc<delivery::Sender>,
     projects: SharedProjects,
     view: SharedView,
     drafts: SharedDrafts,
@@ -824,7 +1083,10 @@ impl Session {
         let doc = DocumentSnapshot { path: None, opening: request.opening, revision: request.source.revision, text: String::new() };
         let busy = SyntaxResponse::empty(&doc, SyntaxStatus::Busy);
         let on_busy = reply.clone();
-        match self.actions.try_send(Action::HighlightSnapshot { request, reply }) {
+        match self
+            .actions
+            .try_send(Action::HighlightSnapshot { request, reply }.into())
+        {
             Ok(()) => self.wake.unpark(),
             Err(mpsc::TrySendError::Full(_)) => { let _ = on_busy.try_send(busy); }
             Err(mpsc::TrySendError::Disconnected(_)) => anyhow::bail!("Plugin manager is unavailable"),
@@ -854,7 +1116,15 @@ impl Session {
         use nanobug_plugin_sdk::syntax::{SyntaxResponse, SyntaxStatus};
         let busy = SyntaxResponse::empty(&request.document, SyntaxStatus::Busy);
         let on_busy = reply.clone();
-        match self.actions.try_send(Action::HighlightSyntax { context, project, request, reply }) {
+        match self.actions.try_send(
+            Action::HighlightSyntax {
+                context,
+                project,
+                request,
+                reply,
+            }
+            .into(),
+        ) {
             Ok(()) => self.wake.unpark(),
             Err(mpsc::TrySendError::Full(_)) => { let _ = on_busy.try_send(busy); }
             Err(mpsc::TrySendError::Disconnected(_)) => anyhow::bail!("Plugin manager is unavailable"),
@@ -898,7 +1168,7 @@ impl Session {
             document,
             reply,
         };
-        match self.actions.try_send(action) {
+        match self.actions.try_send(action.into()) {
             Ok(()) => self.wake.unpark(),
             Err(mpsc::TrySendError::Full(_)) => {
                 // Queue pressure at either dispatch layer must not spend a provider-failure retry.
@@ -943,7 +1213,7 @@ impl Session {
     /// Start the supervisor for a native or headless caller; its startup thread owns all I/O.
     pub fn start(options: Options) -> (Self, async_channel::Receiver<()>) {
         let preview_options = options.clone();
-        let (actions, requests) = mpsc::sync_channel(64);
+        let (actions, requests) = delivery::channel();
         let (notify, updates) = async_channel::bounded(1);
         let projects = SharedProjects::default();
         let view = SharedView::default();
@@ -1068,10 +1338,43 @@ impl Session {
 
     /// Queue a user action. The caller can retain input if the queue is busy.
     pub fn send(&self, action: Action) -> anyhow::Result<()> {
-        self.actions.try_send(action).map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => anyhow::anyhow!("Plugin manager is busy"),
-            mpsc::TrySendError::Disconnected(_) => anyhow::anyhow!("Plugin manager is unavailable"),
-        })?;
+        let mut delivery = Delivery::from(action);
+        if let Action::Resize(key, _) = &delivery.action {
+            delivery.layout_generation = self
+                .view()
+                .runtime_status
+                .get(&key.namespace)
+                .map(|status| status.generation);
+        }
+        self.enqueue(delivery)
+    }
+
+    /// Queue the last keyboard selection immediately before a gesture on the same row.
+    /// Both actions still pass the supervisor's normal live-instance and revision checks.
+    pub fn send_after_selection(
+        &self,
+        selection: Box<Action>,
+        action: Action,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            selection.same_panel_row(&action),
+            "Different native panel targets"
+        );
+        self.enqueue(Delivery {
+            selection: Some(selection),
+            ..action.into()
+        })
+    }
+
+    fn enqueue(&self, delivery: Delivery) -> anyhow::Result<()> {
+        self.actions
+            .try_send(delivery)
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => anyhow::anyhow!("Plugin manager is busy"),
+                mpsc::TrySendError::Disconnected(_) => {
+                    anyhow::anyhow!("Plugin manager is unavailable")
+                }
+            })?;
         self.wake.unpark();
         Ok(())
     }

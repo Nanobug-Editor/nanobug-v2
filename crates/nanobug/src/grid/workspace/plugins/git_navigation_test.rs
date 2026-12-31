@@ -282,6 +282,16 @@ async fn verify_summary_double_click_collapse(app: &gpui::AsyncApp, window: gpui
 #[test]
 #[ignore = "requires Windows GPUI, matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
 fn native_git_pointer_navigation_survives_cross_pane_clicks() -> Result<()> {
+    run_git_navigation(false)
+}
+
+#[test]
+#[ignore = "requires Windows GPUI, matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
+fn native_git_file_save_binding_and_checkout_barrier() -> Result<()> {
+    run_git_navigation(true)
+}
+
+fn run_git_navigation(save_only: bool) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let project = temp.path().join("project");
     let profile = temp.path().join("profile");
@@ -296,6 +306,10 @@ fn native_git_pointer_navigation_survives_cross_pane_clicks() -> Result<()> {
         fs::write(project.join("src/nested/first.rs"),format!("fn main() {{}}\n// revision {index}\n"))?;
         fixture_git(&project,&["commit","-am",&format!("change {index}")])?;
     }
+    // Collect the independent Git expectations before the native event loop starts.
+    // Blocking it between a menu publication and Enter can leave a stale menu on screen.
+    let head = String::from_utf8(fixture_git(&project, &["rev-parse", "HEAD"])?)?;
+    let commits = String::from_utf8(fixture_git(&project, &["log", "-2", "--format=%H"])?)?;
     let store = InstallStore::new(profile.clone());
     let archive = PathBuf::from(std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("Git ZIP")?);
     let prepared = store.prepare(&archive)?;
@@ -331,7 +345,11 @@ fn native_git_pointer_navigation_survives_cross_pane_clicks() -> Result<()> {
         until(app, window, "Git references loaded", |workspace| Ok(workspace.plugins.surface.native()
             .is_some_and(|panel| panel.frame().panes.iter().any(|pane| pane.id == "remote"
                 && matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "refs/remotes/origin/main")))))).await?;
-        super::menus::verify_context_menus(app, window, &project).await?;
+            if save_only {
+                super::menus::verify_checkout_save_barrier(app, window, &project).await?;
+                return super::menus::verify_shared_local_comparison(app, window, &project).await;
+            }
+            super::menus::verify_context_menus(app, window, head.trim(), commits.trim()).await?;
         verify_pointer_focus_hops(app, window).await?;
         // Verify the same host arrows and real guest folding used for reference and file trees.
         until(app, window, "history ready for files", |workspace| Ok(workspace.plugins.surface.native()

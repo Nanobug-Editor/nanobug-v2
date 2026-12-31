@@ -100,6 +100,8 @@ fn native_file_sync_project_root_handoff_preserves_history_and_save_target() -> 
 #[ignore = "requires Windows DirectWrite and DirectX"]
 fn native_file_sync_checktime_continues_after_keeping_the_first_conflict() -> Result<()> {
     use crate::grid::windows::native_panel::Effect;
+    use nanobug::commands::{Call, Source, Status};
+    use serde_json::json;
     let temporary = tempfile::tempdir()?;
     let first = temporary.path().join("first.txt");
     let second = temporary.path().join("second.txt");
@@ -131,6 +133,7 @@ fn native_file_sync_checktime_continues_after_keeping_the_first_conflict() -> Re
                     workspace.execute_ex_input("checktime", "test", 1, false, window, cx)
                 })
             })?;
+            let mut previous = None;
             for expected in ["first draft", "second draft"] {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 loop {
@@ -158,8 +161,41 @@ fn native_file_sync_checktime_continues_after_keeping_the_first_conflict() -> Re
                         .timer(Duration::from_millis(20))
                         .await;
                 }
-                app.update(|app| {
-                    handle.update(app, |workspace, window, cx| {
+                previous = Some(app.update(|app| {
+                    handle.update(app, |workspace, window, cx| -> Result<_> {
+                        let gesture = Call::user(Source::Menu);
+                        let captured = workspace.command_registry().capture(
+                            "file.keep",
+                            &json!({}),
+                            &gesture,
+                            workspace,
+                        )?;
+                        if let Some(stale) = previous.take() {
+                            let outcome = workspace.execute_command(
+                                "file.keep",
+                                json!({}),
+                                stale,
+                                window,
+                                cx,
+                            );
+                            ensure!(
+                                outcome.status() == Status::Unavailable,
+                                "previous response applied to next conflict"
+                            );
+                            for call in [gesture.macro_playback(), gesture.held()] {
+                                let outcome = workspace.execute_command(
+                                    "file.reload",
+                                    json!({}),
+                                    call,
+                                    window,
+                                    cx,
+                                );
+                                ensure!(matches!(
+                                    outcome.status(),
+                                    Status::Unavailable | Status::Denied
+                                ));
+                            }
+                        }
                         workspace
                             .file_changes
                             .conflict
@@ -173,8 +209,9 @@ fn native_file_sync_checktime_continues_after_keeping_the_first_conflict() -> Re
                                 argument: serde_json::Value::Null,
                             });
                         workspace.flush_file_conflict_actions(window, cx);
+                        Ok(captured)
                     })
-                })?;
+                })??);
             }
             Ok(())
         },
@@ -350,6 +387,74 @@ fn native_file_sync_dirty_conflict_is_reopenable_and_rejects_stale_choice() -> R
                 })??;
             }
             Ok(())
+        },
+    )
+}
+
+#[test]
+#[ignore = "requires Windows DirectWrite and DirectX"]
+fn native_file_sync_rename_preserves_drafts_but_not_a_reloaded_buffer_number() -> Result<()> {
+    use nanobug::filesystem::changes::{FileIdentity, VerifiedMove};
+    let temp = tempfile::tempdir()?;
+    let kept = temp.path().join("kept.txt");
+    let stale = temp.path().join("stale.txt");
+    fs::write(&kept, "before")?;
+    fs::write(&stale, "old")?;
+    let options = Options::take(&mut vec!["--no-plugins".into()], temp.path())?;
+    native_test::run_async(
+        kept.clone(),
+        options,
+        |_| {},
+        async move |handle, app| {
+            handle.update(app, |ws, window, cx| -> Result<()> {
+                let number = ws
+                    .projects
+                    .active_mut()
+                    .comparison_document(&stale)?
+                    .buffer_number();
+                let targets = ws.file_change_targets();
+                let previous = targets.iter().find(|t| t.number == number).unwrap().opening;
+                let mut batch = ChangeBatch {
+                    sequence: ws.file_changes.sequence + 1,
+                    ..Default::default()
+                };
+                for path in [&kept, &stale] {
+                    let old = FileIdentity::at(path);
+                    let moved = path.with_extension("moved");
+                    fs::rename(path, &moved)?;
+                    ensure!(old.is_some() && old == FileIdentity::at(&moved));
+                    batch.moves.push(VerifiedMove {
+                        from: normalized_path(path),
+                        to: normalized_path(&moved),
+                    });
+                }
+                let project = ws.projects.active_mut();
+                project.editor.edit(|vim, _| {
+                    vim.doc.replace(0..6, "draft", true);
+                    Action::None
+                });
+                ensure!(project.unload_session_buffer(number, 0.));
+                fs::write(&stale, "replacement")?;
+                project.load_detached_buffer(number)?;
+                ensure!(project.session_buffer(number).unwrap().vim.doc.opening != previous);
+                ws.apply_file_changes(&targets, &Captures::new(), batch, Vec::new(), window, cx);
+                let project = ws.projects.active();
+                let draft = &project.editor.vim().doc;
+                ensure!(
+                    draft.text == "draft"
+                        && draft.modified()
+                        && draft.path.as_deref().map(normalized_path)
+                            == Some(normalized_path(&kept.with_extension("moved")))
+                );
+                let replacement = &project.session_buffer(number).unwrap().vim.doc;
+                ensure!(
+                    replacement.text == "replacement"
+                        && replacement.path.as_deref().map(normalized_path)
+                            == Some(normalized_path(&stale)),
+                    "old move reached a reloaded buffer"
+                );
+                Ok(())
+            })?
         },
     )
 }

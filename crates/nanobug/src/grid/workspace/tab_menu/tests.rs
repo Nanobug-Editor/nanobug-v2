@@ -116,38 +116,37 @@ fn disabled_actions_and_submenu_mnemonics() -> Result<()> {
 
 #[test]
 fn copy_uses_the_target_file_and_project_root() {
-    use super::actions::copy_text;
-    use TabAction::*;
+    use super::super::file_operations::path_text;
     let root = std::path::Path::new("project");
     let relative = std::path::Path::new("src").join("文件.rs");
     let path = root.join(&relative);
-    assert_eq!(copy_text(Name, &path, root).as_deref(), Some("文件.rs"));
-    assert_eq!(copy_text(Absolute, &path, root).as_deref(), path.to_str());
+    assert_eq!(path_text("name", &path, root).as_deref(), Some("文件.rs"));
+    assert_eq!(path_text("absolute", &path, root).as_deref(), path.to_str());
     assert_eq!(
-        copy_text(Relative, &path, root).as_deref(),
+        path_text("relative", &path, root).as_deref(),
         relative.to_str()
     );
     assert_eq!(
-        copy_text(Directory, &path, root).as_deref(),
+        path_text("directory", &path, root).as_deref(),
         root.join("src").to_str()
     );
-    assert!(copy_text(Relative, &relative, root).is_none());
+    assert!(path_text("relative", &relative, root).is_none());
 }
 
 #[cfg(windows)]
 #[test]
 fn copied_paths_use_the_same_drive_and_share_spelling_as_titles() {
-    use super::actions::copy_text;
+    use super::super::file_operations::path_text;
     use std::path::Path;
     let root = Path::new(r"\\?\C:\repo");
     let file = root.join(r"src\文件.rs");
     assert_eq!(
-        copy_text(TabAction::Absolute, &file, root).as_deref(),
+        path_text("absolute", &file, root).as_deref(),
         Some(r"C:\repo\src\文件.rs")
     );
     let remote = Path::new(r"\\?\UNC\server\share\dir\file.rs");
     assert_eq!(
-        copy_text(TabAction::Directory, remote, root).as_deref(),
+        path_text("directory", remote, root).as_deref(),
         Some(r"\\server\share\dir")
     );
 }
@@ -202,6 +201,127 @@ fn all_enabled_mnemonics_select_the_intended_action() -> Result<()> {
         assert_eq!(tabs.tabs.as_ref().unwrap().action(id), Some(action));
     }
     Ok(())
+}
+
+/// Both tabs are dirty. A menu save must not consume the other tab's input or undo history.
+#[cfg(windows)]
+#[test]
+#[ignore = "opens an offscreen Windows workspace"]
+fn native_background_tab_save_preserves_focused_draft_and_undo() -> Result<()> {
+    use crate::grid::workspace::native_test;
+    use anyhow::Context as _;
+    use gpui::{
+        AppContext, EntityInputHandler, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+        PlatformInput,
+    };
+    use nanobug::plugins::session::Options;
+    use std::fs;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("project");
+    fs::create_dir(&root)?;
+    let first = root.join("first.txt");
+    let second = root.join("second.txt");
+    fs::write(&first, "one")?;
+    fs::write(&second, "two")?;
+    let options = Options::take(&mut vec!["--no-plugins".into()], temp.path())?;
+    native_test::run_async(
+        root,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            native_test::prepare_project_layout(handle, app).await?;
+            let press = |app: &mut gpui::AsyncApp, raw| -> Result<()> {
+                let keystroke = Keystroke::parse(raw)?;
+                app.update_window(handle.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.dispatch_event(
+                        PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke,
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                })?;
+                Ok(())
+            };
+            let edit =
+                |app: &mut gpui::AsyncApp, path: &std::path::Path, text: &str| -> Result<_> {
+                    let tab = handle.update(app, |ws, window, cx| {
+                        ws.open(path.to_owned(), window, cx);
+                        ws.sync(window, cx);
+                        target(ws.projects.active())
+                    })?;
+                    press(app, "i")?;
+                    handle.update(app, |ws, window, cx| -> Result<()> {
+                        ensure!(ws.accepts_text_input(window, cx));
+                        ws.replace_and_mark_text_in_range(None, "pin", Some(3..3), window, cx);
+                        ensure!(!ws.projects.active().editor.vim().doc.modified());
+                        ws.replace_text_in_range(None, text, window, cx);
+                        ensure!(ws.marked_text_range(window, cx).is_none());
+                        Ok(())
+                    })??;
+                    press(app, "escape")?;
+                    Ok(tab)
+                };
+            let background = edit(app, &first, "中文 :q jj ")?;
+            let focused = edit(app, &second, "草稿 dd ")?;
+            ensure!(fs::read_to_string(&first)? == "one" && fs::read_to_string(&second)? == "two");
+            let position = handle.update(app, |ws, _, _| -> Result<_> {
+                let header = ws.projects.active().editor.header(
+                    ws.active_editor_area(),
+                    &ws.spacing,
+                    ws.layout.visible_cols,
+                );
+                let (x, y) = header
+                    .tab_anchor(background.buffer)
+                    .context("background tab")?;
+                Ok(ws.metrics.at(x as f32 + 1., y as f32 - 0.5))
+            })??;
+            app.update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Right,
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })?;
+            press(app, "s")?;
+            ensure!(
+                fs::read_to_string(&first)? == "中文 :q jj one",
+                "menu save missed the background tab"
+            );
+            ensure!(
+                fs::read_to_string(&second)? == "two",
+                "menu saved the focused tab"
+            );
+            handle.update(app, |ws, _, _| -> Result<()> {
+                let project = ws.projects.active();
+                ensure!(target(project) == focused && project.focus == Focus::Editor);
+                ensure!(
+                    project.editor.vim().doc.text == "草稿 dd two"
+                        && project.editor.vim().doc.modified()
+                );
+                Ok(())
+            })??;
+            press(app, "u")?;
+            ensure!(
+                handle.update(app, |ws, _, _| ws.projects.active().editor.vim().doc.text
+                    == "two")?
+            );
+            press(app, "ctrl-r")?;
+            press(app, "ctrl-s")?;
+            ensure!(fs::read_to_string(&second)? == "草稿 dd two");
+            ensure!(fs::read_to_string(&first)? == "中文 :q jj one");
+            Ok(())
+        },
+    )
 }
 
 #[cfg(windows)]
@@ -275,7 +395,10 @@ fn native_editor_tab_menu_inputs_and_actions() -> Result<()> {
                     "leader did not open the active tab menu"
                 );
                 let pane = ws.active_editor_area();
-                let active = ws.projects.active().editor
+                let active = ws
+                    .projects
+                    .active()
+                    .editor
                     .header(pane, &ws.spacing, ws.layout.visible_cols)
                     .tab_anchor(second.buffer);
                 let menu = ws.vim_menu_area().unwrap();
@@ -322,6 +445,72 @@ fn native_editor_tab_menu_inputs_and_actions() -> Result<()> {
                 key(ws, "i", window, cx)?;
                 ensure!(ws.projects.active().editor.buffers()[0].pinned());
                 ensure!(target(ws.projects.active()) == second);
+                // The same background tab must stay addressable from a direct call and a click.
+                use nanobug::commands::{Call, Source, Target};
+                let explicit = Call::user(Source::Direct).with_target(Target {
+                    project: Some(first.scope),
+                    pane: Some(first.pane),
+                    buffer: Some(first.buffer),
+                    ..Default::default()
+                });
+                let result = ws.execute_command(
+                    "buffer.pin",
+                    serde_json::json!({"pinned": false}),
+                    explicit.clone(),
+                    window,
+                    cx,
+                );
+                ensure!(result.into_ready().unwrap()? == false);
+                ensure!(!ws.projects.active().editor.buffers()[0].pinned());
+                let result = ws.execute_command(
+                    "buffer.pin",
+                    serde_json::json!({}),
+                    explicit.clone(),
+                    window,
+                    cx,
+                );
+                ensure!(result.into_ready().unwrap()? == true);
+                ensure!(ws.projects.active().editor.buffers()[0].pinned());
+                ensure!(target(ws.projects.active()) == second);
+                ws.execute_command("buffer.unpin", serde_json::json!({}), explicit, window, cx)
+                    .into_ready()
+                    .unwrap()?;
+                ws.right_mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Right,
+                        position: ws.metrics.at(x as f32 + 1., y as f32 - 0.5),
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                ensure!(hit(ws) == Some(first));
+                let popup = ws.vim_menu_area().unwrap();
+                let point = (1..popup.h - 1)
+                    .map(|row| (popup.x as f32 + 1.5, (popup.y + row) as f32 + 0.5))
+                    .find_map(|(col, row)| {
+                        let position = ws.metrics.at(col, row);
+                        ws.hover_vim_menu(position, window, cx);
+                        ws.cursor_menu()?
+                            .selected()
+                            .is_some_and(|item| item.id == "tab_menu.pin")
+                            .then_some(position)
+                    })
+                    .expect("the clicked tab has a visible pin action");
+                ws.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: point,
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                ensure!(hit(ws).is_none());
+                ensure!(ws.projects.active().editor.buffers()[0].pinned());
+                ensure!(target(ws.projects.active()) == second);
                 key(ws, "shift-f10", window, cx)?;
                 ensure!(hit(ws) == Some(second), "Shift+F10 failed");
                 key(ws, "c", window, cx)?;
@@ -348,6 +537,25 @@ fn native_editor_tab_menu_inputs_and_actions() -> Result<()> {
                         && ws.projects.active().editor.buffers().len() == 2,
                     "move into existing view failed"
                 );
+                // Reversing a move into another view keeps edits made since the move.
+                key(ws, "i", window, cx)?;
+                ws.commit_text("live", window, cx);
+                key(ws, "escape", window, cx)?;
+                let replay = |ws: &mut Workspace,
+                              id: &str,
+                              w: &mut Window,
+                              cx: &mut Context<Workspace>| {
+                    ws.execute_command(id, serde_json::json!({}), Call::user(Source::Direct), w, cx)
+                        .into_ready()
+                        .unwrap()
+                };
+                replay(ws, "workspace.undo_layout", window, cx)?;
+                ensure!(ws.projects.active().split_count() == 2);
+                ensure!(ws.projects.active().editor.vim().doc.text.contains("live"));
+                replay(ws, "workspace.redo_layout", window, cx)?;
+                ensure!(ws.projects.active().split_count() == 1);
+                ensure!(ws.projects.active().editor.vim().doc.text.contains("live"));
+                key(ws, "u", window, cx)?;
                 let reopened = target(ws.projects.active());
                 let old = ws.projects.active().root.join("b.txt");
                 let renamed = ws.projects.active().root.join("renamed.txt");
@@ -371,14 +579,34 @@ fn native_editor_tab_menu_inputs_and_actions() -> Result<()> {
                     "cancel entered close history"
                 );
                 ensure!(
-                    ws.save_tab(reopened, Some(ws.projects.active().root.join("a.txt")))
-                        .is_err()
+                    ws.save_tab(
+                        Call::user(Source::Menu).with_target(reopened.into()),
+                        Some(ws.projects.active().root.join("a.txt")),
+                        window,
+                        cx
+                    )
+                    .is_err_and(|error| error
+                        .downcast_ref::<nanobug::commands::Failure>()
+                        .is_some_and(|failure| failure.code == "file_exists"))
+                );
+                ensure!(
+                    ws.notifications
+                        .latest()
+                        .is_some_and(|toast| toast.matches_message(
+                            crate::grid::render::MessageLevel::Error,
+                            nanobug::i18n::text("ex.file_exists")
+                        ))
                 );
                 for raw in ["menu", "s"] {
                     key(ws, raw, window, cx)?;
                 }
                 ensure!(std::fs::read_to_string(&old)? == "!bbb");
-                ws.save_tab(reopened, Some(renamed.clone()))?;
+                ws.save_tab(
+                    Call::user(Source::Menu).with_target(reopened.into()),
+                    Some(renamed.clone()),
+                    window,
+                    cx,
+                )?;
                 ensure!(std::fs::read_to_string(&renamed)? == "!bbb");
                 ensure!(ws.projects.active().editor.vim().doc.path.as_ref() == Some(&renamed));
                 for raw in ["menu", "e"] {

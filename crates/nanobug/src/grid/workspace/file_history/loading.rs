@@ -8,7 +8,9 @@ use crate::grid::windows::file_history::{Comparison, Query, Snapshot};
 use anyhow::Result;
 use gpui::{Context, Window};
 use nanobug::animation::scroll::ScrollInput;
+use nanobug::commands::{Call, Completion, Failure};
 use nanobug::file_history::{HistoryEntry, HistorySource};
+use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 pub(super) enum Index {
@@ -35,6 +37,7 @@ type Reply = async_channel::Receiver<Result<Loaded>>;
 pub(super) struct Reads {
     jobs: Option<async_channel::Sender<Job>>,
     pub(super) pending: Option<Reply>,
+    pub(super) completion: Option<Completion<Value>>,
     index_generation: Option<u64>,
     received_generation: u64,
 }
@@ -42,6 +45,9 @@ pub(super) struct Reads {
 impl Reads {
     pub(super) fn cancel(&mut self) {
         self.index_generation = None;
+        if let Some(reply) = self.completion.take() {
+            reply.finish(Err(Failure::cancelled()));
+        }
         if let Some(pending) = self.pending.take() {
             pending.close();
         }
@@ -83,6 +89,30 @@ impl Reads {
 impl Workspace {
     /// Called by the existing checkpoint timer. A quiet workspace does no extra I/O.
     pub(super) fn refresh_history_list(
+        &mut self,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_history.reads.received_generation != generation
+            && self.file_history.reads.pending.is_none()
+            && self
+                .file_history
+                .window
+                .as_ref()
+                .is_some_and(HistoryWindow::browsing_list)
+        {
+            self.execute_command(
+                "history.update",
+                json!({"generation":generation}),
+                Call::background(["history.read"]),
+                window,
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn update_history_list(
         &mut self,
         generation: u64,
         window: &mut Window,
@@ -225,8 +255,12 @@ impl Workspace {
             return;
         }
         let index_generation = self.file_history.reads.index_generation;
+        let completion = self.file_history.reads.completion.take();
         self.file_history.reads.cancel();
         let Some(mut history) = self.file_history.window.take() else {
+            if let Some(reply) = completion {
+                reply.finish(Err(Failure::cancelled()));
+            }
             return;
         };
         if !self
@@ -235,17 +269,40 @@ impl Workspace {
             .is_some_and(|p| p.plugin_scope == history.owner())
         {
             self.file_history.close();
+            if let Some(reply) = completion {
+                reply.finish(Err(Failure::unavailable("inactive_target")));
+            }
             return;
         }
         if let Some(generation) = index_generation {
             if !history.loading() && !history.browsing_list() {
                 self.file_history.window = Some(history);
+                if let Some(reply) = completion {
+                    reply.finish(Err(Failure::cancelled()));
+                }
                 return;
             }
             self.file_history.reads.received_generation = generation;
         }
         history.finish_loading();
+        if completion.as_ref().is_some_and(Completion::is_cancelled) {
+            if let Some(reply) = completion {
+                reply.finish(Err(Failure::cancelled()));
+            }
+            history.action_failed();
+            self.file_history.window = Some(history);
+            self.sync(window, cx);
+            return;
+        }
         let result = result.and_then(|loaded| self.publish_history(&mut history, loaded));
+        if let Some(reply) = completion {
+            reply.finish(
+                result
+                    .as_ref()
+                    .map(|_| Value::Null)
+                    .map_err(|_| Failure::failed("history_load_failed")),
+            );
+        }
         if result.is_err() {
             history.action_failed();
         }

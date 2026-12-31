@@ -150,6 +150,8 @@ impl Workspace {
                 &self.tree_name_preview,
                 &self.language_list,
                 &self.popup_panel,
+                &self.response_hint_panel,
+                &self.palette_body,
                 &self.help.panel,
                 &self.help.body,
                 &self.help.footer,

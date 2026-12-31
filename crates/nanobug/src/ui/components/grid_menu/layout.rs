@@ -24,6 +24,21 @@ impl GridMenu {
         let mut areas: Vec<Rect> = Vec::with_capacity(self.levels.len());
         for depth in 0..self.levels.len() {
             let items = self.items(depth);
+            // A longer hint may use free space, but never displace a child
+            // that would otherwise fit next to the parent.
+            let right_edge = viewport.x + viewport.w;
+            let hint_space = if let Some(parent) = areas.last() {
+                let right = right_edge.saturating_sub(parent.x + parent.w);
+                if right >= 16 {
+                    right
+                } else {
+                    parent.x.saturating_sub(viewport.x)
+                }
+            } else if self.tree.levels.len() > 1 {
+                right_edge.saturating_sub(self.anchor.0) / 2
+            } else {
+                viewport.w
+            };
             let width = items
                 .iter()
                 .map(|entry| {
@@ -44,6 +59,7 @@ impl GridMenu {
                 .max()
                 .unwrap_or(16)
                 .max(16)
+                .max((spacing.columns(&self.hint) + 6).min(hint_space))
                 .min(viewport.w);
             let height =
                 (items.len().clamp(1, 18) + 2 + usize::from(self.has_tips(depth))).min(viewport.h);

@@ -19,6 +19,26 @@ fn check(shortcut: &GridShortcut<'_>, expected: &str, key: &str, style: LabelSty
 }
 
 #[test]
+fn command_buttons_render_assigned_and_unbound_shortcuts_without_a_fallback() {
+    let key = GridShortcut::assigned_button("✓", Some("Ctrl+F9".to_owned()));
+    check(&key, "[✓ Ctrl+F9]", "Ctrl+F9", LabelStyle::Key);
+    let empty = GridShortcut::assigned_button("✕", None);
+    assert_eq!(empty.spans().map(|s| s.0).concat(), "[✕]");
+    assert!(!empty.matches("escape"));
+    for (label, title) in [("&Yes", "Yes"), ("是(&Y)", "是")] {
+        check(
+            &GridShortcut::assigned_label(label, Some("F9")),
+            &format!("[{title} F9]"),
+            "F9",
+            LabelStyle::Key,
+        );
+        let plain = GridShortcut::assigned_label(label, None);
+        assert_eq!(plain.spans().map(|s| s.0).concat(), format!("[{title}]"));
+        assert!(!plain.matches("y"));
+    }
+}
+
+#[test]
 fn access_key_uses_one_legend_for_display_and_dispatch() {
     use LabelStyle::{Key, Superscript};
     for (caption, expected, key, style) in [

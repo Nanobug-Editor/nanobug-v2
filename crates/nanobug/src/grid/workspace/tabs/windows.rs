@@ -1,6 +1,6 @@
 //! Resolve tab clicks after Windows finishes processing a native caption press.
 
-use super::{TabPress, Workspace};
+use super::{CaptionTarget, TabPress, Workspace};
 use gpui::{AsyncWindowContext, Context, Pixels, Point, WeakEntity, Window, point, px};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{cell::Cell, rc::Rc};
@@ -30,6 +30,8 @@ struct CaptionTabs {
     window: AsyncWindowContext,
     /// Current click candidate, cleared as soon as a native move begins.
     press: Cell<Option<TabPress>>,
+    /// Right-button presses may also target the active tab.
+    context_press: Cell<Option<TabPress>>,
 }
 
 impl Workspace {
@@ -46,6 +48,7 @@ impl Workspace {
             workspace: cx.weak_entity(),
             window: window.to_async(cx),
             press: Cell::new(None),
+            context_press: Cell::new(None),
         }));
         // The subclass owns this reference until WM_NCDESTROY on the same GUI thread.
         unsafe {
@@ -139,10 +142,22 @@ unsafe extern "system" fn caption_message(
                         let Some(workspace) = workspace.upgrade() else {
                             return false;
                         };
+                        let ws = workspace.read(cx);
                         if message == WM_NCRBUTTONDOWN {
-                            return workspace.read(cx).context_project_tab(position).is_some();
+                            let press = ws.context_project_tab(position).map(|index| {
+                                ws.capture_caption_press(position, CaptionTarget::Project(index))
+                            });
+                            state.context_press.set(press);
+                            return press.is_some();
                         }
-                        workspace.update(cx, |ws, cx| ws.project_context_menu(position, window, cx))
+                        let Some(press) = state.context_press.take() else {
+                            return ws.context_project_tab(position).is_some();
+                        };
+                        if ws.caption_press_is_current(press, position) {
+                            workspace
+                                .update(cx, |ws, cx| ws.project_context_menu(position, window, cx));
+                        }
+                        true
                     })
                     .unwrap_or(false);
                 if handled {
@@ -154,6 +169,7 @@ unsafe extern "system" fn caption_message(
             // DefSubclassProc can run a nested loop that destroys the window.
             unsafe { Rc::increment_strong_count(state) };
             let state = unsafe { Rc::from_raw(state) };
+            state.context_press.set(None);
             if let Some(position) = client_position(hwnd, mouse_point(data)) {
                 state.begin(position);
             } else {
@@ -185,9 +201,14 @@ unsafe extern "system" fn caption_message(
             }
         }
         WM_LBUTTONUP => unsafe { &*state }.release(hwnd, mouse_point(data)),
+        WM_NCRBUTTONDOWN | WM_NCRBUTTONUP => {
+            unsafe { &*state }.context_press.set(None);
+        }
         WM_MOVING | WM_MOVE | WM_CANCELMODE | WM_KILLFOCUS | WM_LBUTTONDOWN
         | WM_NCLBUTTONDBLCLK => {
-            unsafe { &*state }.press.set(None);
+            let state = unsafe { &*state };
+            state.press.set(None);
+            state.context_press.set(None);
         }
         WM_NCDESTROY => unsafe {
             RemoveWindowSubclass(hwnd, Some(caption_message), id);

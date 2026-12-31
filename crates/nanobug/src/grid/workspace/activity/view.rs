@@ -287,12 +287,12 @@ impl Workspace {
                     let buttons = &tooltip_layout.buttons;
                     let shortcut = workspace.upgrade().and_then(|ws| {
                         ws.read(cx)
-                            .activity_shortcuts(buttons)
+                            .activity_shortcut_labels(buttons)
                             .into_iter()
                             .nth(i)
                             .flatten()
                     });
-                    let title = buttons[i].tooltip(shortcut.as_ref());
+                    let title = buttons[i].tooltip(shortcut.as_deref());
                     cx.new(|cx| {
                         let id = cx.entity_id();
                         cx.on_release(move |tip: &mut Label, cx| {

@@ -1,9 +1,13 @@
 //! Shared dialog bounds and the two-column plugin browser.
 
 use super::{ManagerView, ManagerWindow, Page, Prompt};
-use crate::ui::components::grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm};
 use crate::ui::components::grid_dialog::GridDialog;
 use crate::ui::components::grid_tab_bar::TitleTabs;
+use crate::ui::components::{
+    grid_button_row::GridButtonRow,
+    grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm},
+    grid_shortcut::GridShortcut,
+};
 use crate::ui::components::{
     grid_key_hints::GridKeyHints,
     grid_text_field::{BorderedField, FieldContent, FieldLayout},
@@ -12,7 +16,7 @@ use crate::{
     grid::render::{Frame, PromptRow, Rect, SEARCH_ICON},
     ui::{
         text::{TextSpacing, UNITS_PER_COLUMN},
-        theme::{ACCENT, GOLD, MUTED, SELECTION, TEXT},
+        theme::{ACCENT, MUTED, SELECTION, TEXT},
     },
 };
 use nanobug::i18n;
@@ -32,8 +36,6 @@ pub(in crate::grid) struct ListLayout {
     pub(in crate::grid) summary: Rect,
     /// Persistent filter at the top of the list, also used for development paths.
     pub(in crate::grid) filter: BorderedField,
-    /// Feedback row inside the list, or the header when the window is compact.
-    feedback: Option<usize>,
     /// Name column after the command-mode caret.
     name: Range<usize>,
     /// Independently clipped version column.
@@ -42,9 +44,31 @@ pub(in crate::grid) struct ListLayout {
     status: Range<usize>,
     /// Whether there is room for a header above the first selectable row.
     show_columns: bool,
+    sources: [Option<String>; 2],
+    prompt: [Option<String>; 2],
 }
 
 impl ManagerWindow {
+    pub(in crate::grid) fn split_browser(
+        &self,
+        view: &nanobug::plugins::session::View,
+        operations: bool,
+    ) -> bool {
+        self.commands.is_none()
+            && (self.detail.is_none() || self.detail_page.browser_tab().is_some())
+            && !self.help
+            && self.confirm_remove.is_none()
+            && view
+                .review
+                .as_ref()
+                .is_none_or(|review| self.inspector.review == Some(review.token))
+            && !operations
+            && !view.waiting_for_operations
+            && self
+                .prompt
+                .as_ref()
+                .is_none_or(|input| matches!(input.kind, Prompt::Search | Prompt::Development))
+    }
     /// Measure 80% of the whole client in cells before applying grid insets.
     /// The grid is centered horizontally, but its first row is offset by the shell.
     pub(in crate::grid) fn area(grid: Rect, cols: f32, rows: f32, grid_top: f32) -> Rect {
@@ -59,7 +83,6 @@ impl ListLayout {
     /// Keep the right-hand tabs stable across packages and detail pages.
     pub(in crate::grid) fn new(
         area: Rect,
-        has_feedback: bool,
         spacing: &TextSpacing,
         prompt: Option<&Prompt>,
     ) -> Self {
@@ -103,12 +126,11 @@ impl ListLayout {
         let show_columns = spare >= 3;
         let header_rows = filter.bounds().h + usize::from(show_columns);
         let reserved = 2 + header_rows + action_rows;
-        let feedback_rows = usize::from(has_feedback && list.h > reserved + 1);
         let entries = Rect {
             x: list.x + 1,
             y: list.y + 1 + header_rows,
             w: list.w.saturating_sub(2),
-            h: list.h.saturating_sub(reserved + feedback_rows),
+            h: list.h.saturating_sub(reserved),
         };
         let left = entries.x + 1;
         let width = entries.w.saturating_sub(2);
@@ -117,11 +139,6 @@ impl ListLayout {
         let status_start = right - (width / 4).clamp(status_width, 11).min(width * 2 / 5);
         let version_start =
             status_start - (width / 3).clamp(version_width + 1, 11).min(width * 2 / 5);
-        let feedback = if feedback_rows > 0 {
-            Some(entries.y + entries.h)
-        } else {
-            (has_feedback && show_columns).then_some(entries.y - 1)
-        };
         Self {
             list,
             detail,
@@ -130,11 +147,12 @@ impl ListLayout {
             entries,
             summary,
             filter,
-            feedback,
             name: left..version_start.saturating_sub(gap).max(left),
             version: version_start..status_start.saturating_sub(gap).max(version_start),
             status: status_start..right,
             show_columns,
+            sources: Default::default(),
+            prompt: Default::default(),
         }
     }
 
@@ -150,7 +168,12 @@ impl ListLayout {
 
     pub(in crate::grid) fn prompt_actions(&self, spacing: &TextSpacing) -> PromptRow {
         let area = self.action_area();
-        PromptRow::new(area.x, area.x + area.w, spacing)
+        PromptRow::with_buttons(
+            area.x,
+            area.x + area.w,
+            spacing,
+            GridButtonRow::new(fitting_choices(&self.prompt, area.w, spacing)),
+        )
     }
 
     /// Measure visible source titles and their adjacent click targets using `spacing`.
@@ -171,54 +194,43 @@ impl ListLayout {
                 })
             }
         });
-        TitleTabs::numbered(columns, labels, local.len() < 21, spacing, 1)
+        TitleTabs::assigned(columns, labels, local.len() < 21, spacing, &self.sources)
     }
 }
 
 impl ManagerView<'_> {
-    /// Lay out the plugin list within `area` with room for any visible feedback.
+    /// Lay out the plugin list within `area` independently of transient notices.
     pub(in crate::grid) fn plugin_list_layout(&self, area: Rect) -> ListLayout {
         // The installation review is a modal and keeps its own navigation hints.
         let mut panes = area;
         if self.reading_review() {
             panes.h = panes.h.saturating_sub(1);
         }
-        ListLayout::new(
+        let mut layout = ListLayout::new(
             panes,
-            !self.plugin_list_feedback().is_empty(),
             self.spacing,
             self.manager.prompt.as_ref().map(|input| &input.kind),
-        )
-    }
-
-    /// Return the current manager message, with local input feedback taking priority.
-    fn plugin_list_feedback(&self) -> &str {
-        self.manager
-            .feedback
-            .as_deref()
-            .unwrap_or(&self.data.view.message)
+        );
+        layout.sources = self.presentation.keys.sources.clone();
+        layout.prompt = self.presentation.keys.prompt.clone();
+        layout
     }
 
     /// Use the split layout for the plugin browser's top-level pages.
     pub(in crate::grid) fn uses_plugin_list_layout(&self) -> bool {
-        let manager = &self.manager;
-        manager.commands.is_none()
-            && (manager.detail.is_none() || manager.detail_page.browser_tab().is_some())
-            && !manager.help
-            && manager.confirm_remove.is_none()
-            && (self.data.view.review.is_none() || self.reading_review())
-            && self.presentation.rows.is_none()
-            && !self.data.view.waiting_for_operations
-            && manager
-                .prompt
-                .as_ref()
-                .is_none_or(|input| matches!(input.kind, Prompt::Search | Prompt::Development))
+        self.manager
+            .split_browser(self.data.view, self.presentation.rows.is_some())
     }
 
     /// Use the same clipped preedit and selection for the filter field and its native caret.
     pub(in crate::grid) fn plugin_list_prompt(&self, field: &BorderedField) -> FieldLayout<'_> {
         let input = self.manager.prompt.as_ref().expect("active list prompt");
         field.layout(&input.field, &input.value, self.composition, self.spacing)
+    }
+
+    /// Compact detail and review pages cover the source list and all its hit targets.
+    pub(super) fn shows_source_list(&self, layout: &ListLayout) -> bool {
+        !layout.compact || (self.manager.detail.is_none() && !self.reading_review())
     }
 
     /// Draw the package list, filter and inspector on `frame` using `layout`.
@@ -231,7 +243,7 @@ impl ManagerView<'_> {
         let spacing = self.spacing;
         let tabs = layout.tabs(manager, spacing);
         let focused = manager.detail.is_some() || self.reading_review();
-        let show_list = !layout.compact || !focused;
+        let show_list = self.shows_source_list(layout);
         if show_list {
             frame.section_border(
                 layout.list,
@@ -248,19 +260,6 @@ impl ManagerView<'_> {
 
             self.draw_filter(frame, layout);
             let header = layout.entries.y - 1;
-            let left = layout.name.start;
-            let right = layout.status.end;
-            if let Some(y) = layout.feedback {
-                let slot = if y == header {
-                    left + spacing.columns(i18n::text("plugin_manager.column_name")) + 2
-                        ..layout.name.end
-                } else {
-                    left..right
-                };
-                let message = spacing.ellipsize(self.plugin_list_feedback(), slot.len());
-                frame.label(y, slot, &message, GOLD, spacing);
-            }
-
             if layout.show_columns {
                 for (columns, key) in [
                     (layout.name.clone(), "plugin_manager.column_name"),
@@ -353,43 +352,26 @@ impl ManagerView<'_> {
 
     /// The workspace owns the status line. Keep the browser's current bindings here.
     pub(in crate::grid) fn draw_plugin_hints(&self, frame: &mut Frame, y: usize, width: usize) {
-        let mut hints = GridKeyHints::new(width.saturating_sub(2));
-        let mut push = |action, key| hints.push(i18n::text(action), key, self.spacing);
-        if self.reading_review() {
-            push("picker.hint_move", "j/k");
-            push("picker.hint_back", "q/Esc");
-        } else if self.manager.prompt.is_some() {
-            push("picker.hint_apply", "Enter");
-            push("picker.hint_cancel", "Esc");
-        } else {
-            let back = if self.manager.search.is_empty() {
-                "q/Esc"
-            } else {
-                push("picker.hint_clear_filter", "Esc");
-                "q"
-            };
-            for (action, key) in [
-                ("plugin_manager.filter", "/"),
-                ("picker.hint_move", "j/k"),
-                ("plugin_manager.switch_pane", "Tab"),
-                ("plugin_manager.hint_tabs", "1-6"),
-                ("plugin_manager.confirm_hint", "Enter"),
-                ("picker.hint_back", back),
-                ("picker.hint_help", "?"),
-            ] {
-                if !push(action, key) {
-                    break;
-                }
-            }
-        }
+        let keys = &self.presentation.keys;
+        let fit = |items: &[(&'static str, String)]| {
+            GridKeyHints::fit(
+                width.saturating_sub(2),
+                items
+                    .iter()
+                    .map(|(action, key)| (i18n::text(action), key.as_str())),
+                self.spacing,
+            )
+        };
+        let hints = (!keys.expanded_footer.is_empty())
+            .then(|| fit(&keys.expanded_footer))
+            .filter(|hints| hints.labels.len() == keys.expanded_footer.len())
+            .unwrap_or_else(|| fit(&keys.footer));
         frame.key_hints(y, 1, &hints, (TEXT, TEXT), self.spacing);
     }
 }
 
-/// First item row in a secondary dialog, below its scope, tabs, and feedback.
-pub(in crate::grid) const LIST_START: usize = 4;
-/// Columns reserved for Enter and Esc in secondary dialogs.
-pub(in crate::grid) const SEARCH_BUTTONS: usize = 23;
+/// First item row in a secondary dialog, immediately below its scope and tabs.
+pub(in crate::grid) const LIST_START: usize = 3;
 
 /// Place secondary dialog entries below the tabs and above the two-line description.
 pub(in crate::grid) fn secondary_list_entries(area: Rect) -> Rect {
@@ -411,21 +393,58 @@ pub(in crate::grid) fn secondary_description(area: Rect) -> Rect {
     }
 }
 
-/// Locate the Enter and Esc buttons from the prompt's reserved left edge.
-pub(in crate::grid) fn prompt_buttons(
-    left: usize,
-    spacing: &TextSpacing,
-) -> Vec<ConfirmButton<bool>> {
-    GridConfirm::enter_escape().slots(left..left + 18, ButtonAlign::Start, 2, spacing)
+fn choices(keys: &[Option<String>; 2]) -> [(bool, GridShortcut<'static>); 2] {
+    [
+        (true, GridShortcut::assigned_button("✓", keys[0].clone())),
+        (false, GridShortcut::assigned_button("✕", keys[1].clone())),
+    ]
 }
 
-/// Resolve local `column` in the row measured from `left` with `spacing`. True cancels.
-pub(in crate::grid) fn prompt_button_at(
-    left: usize,
-    column: usize,
+/// Reserve both action targets when a long assignment would otherwise push Cancel off-screen.
+fn fitting_choices(
+    keys: &[Option<String>; 2],
+    width: usize,
     spacing: &TextSpacing,
-) -> Option<bool> {
-    GridConfirm::hit(&prompt_buttons(left, spacing), column).map(|accept| !accept)
+) -> [(bool, GridShortcut<'static>); 2] {
+    let mut pair = choices(keys);
+    for _ in 0..2 {
+        let widths = pair.each_ref().map(|(_, caption)| caption.columns(spacing));
+        if widths[0] + widths[1] + 2 <= width {
+            break;
+        }
+        let longest = usize::from(widths[1] > widths[0]);
+        pair[longest].1 = GridShortcut::assigned_button(["✓", "✕"][longest], None);
+    }
+    pair
+}
+
+impl ManagerView<'_> {
+    pub(super) fn response_start(&self, right: usize) -> usize {
+        let width = choices(&self.presentation.keys.prompt)
+            .iter()
+            .map(|(_, caption)| caption.columns(self.spacing))
+            .sum::<usize>()
+            + 2;
+        right.saturating_sub(width.max(23)).max(2).min(right)
+    }
+
+    pub(super) fn response_buttons(&self, right: usize) -> Vec<ConfirmButton<bool>> {
+        let keys = &self.presentation.keys.prompt;
+        let left = self.response_start(right);
+        let buttons = if right - left >= 23
+            && keys.each_ref().map(Option::as_deref) == [Some("Enter"), Some("Esc")]
+        {
+            GridConfirm::enter_escape()
+        } else {
+            GridConfirm::new(fitting_choices(keys, right - left, self.spacing))
+        };
+        buttons.slots(left..right, ButtonAlign::Start, 2, self.spacing)
+    }
+
+    pub(in crate::grid) fn prompt_button_at(&self, area: Rect, column: usize) -> Option<bool> {
+        GridConfirm::hit(&self.response_buttons(area.w.saturating_sub(2)), column)
+            .map(|accept| !accept)
+    }
 }
 
 pub(in crate::grid) fn tail(text: &str, columns: usize) -> String {

@@ -372,6 +372,50 @@ fn ordinary_input_and_output_limits_remain_bounded() {
     );
 }
 
+#[test]
+fn command_callbacks_reach_only_instances_opened_with_the_command_contract() {
+    let temp = tempfile::tempdir().unwrap();
+    let wasm = temp.path().join("listener.wasm");
+    fixed_output_fixture(&wasm, &Output::default(), None);
+    let mut worker = Worker::start();
+    for (module, commands) in [("old", false), ("listener", true)] {
+        assert!(matches!(
+            worker.request(Request::Open {
+                compatibility: Some(nanobug_plugin_wire::Compatibility {
+                    commands,
+                    ..Default::default()
+                }),
+                id: 1,
+                instance: instance(module),
+                wasm: wasm.clone(),
+                input: Box::new(input(PluginEvent::Open)),
+                interactive: true,
+            }),
+            Reply::Result { .. }
+        ));
+        for event in [
+            PluginEvent::BeforeSave {
+                subscription: "gate".into(),
+            },
+            PluginEvent::CommandCompleted {
+                subscription: "saved".into(),
+                command: "file.save".into(),
+                status: nanobug_plugin_sdk::commands::Status::Success,
+                opening: None,
+            },
+        ] {
+            let reply = worker.call(module, event);
+            if commands {
+                assert!(matches!(reply, Reply::Result { .. }), "{reply:?}");
+            } else {
+                assert!(
+                    matches!(reply, Reply::Error { message, .. } if message.contains("negotiated contract"))
+                );
+            }
+        }
+    }
+}
+
 /// Only native-panel responses can cross the ordinary output limit, with a finite native ceiling.
 #[test]
 fn native_panel_output_has_its_own_finite_limit() {

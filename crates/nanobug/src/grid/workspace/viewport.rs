@@ -74,6 +74,12 @@ pub(super) enum CursorSpace {
 impl Workspace {
     /// Resolve the logical caret's position and width in visual grid columns, plus its input state.
     pub(super) fn caret(&self) -> (f32, f32, f32, bool, bool) {
+        if let Some((prompt, area)) = self.command_prompt.as_ref().zip(self.command_prompt_area()) {
+            return prompt.caret(area, &self.spacing);
+        }
+        if let Some((palette, area)) = self.palette.as_ref().zip(self.palette_area()) {
+            return palette.caret(area, &self.spacing);
+        }
         if let Some((dialog, area)) = self.manager_dialog.as_ref().zip(self.manager_dialog_area()) {
             return dialog.caret(area, &self.spacing);
         }
@@ -193,7 +199,8 @@ impl Workspace {
 
     /// Coordinate system that should move with a scrolling viewport.
     pub(super) fn cursor_space(&self) -> CursorSpace {
-        if self.manager_dialog.is_some() {
+        if self.command_prompt.is_some() || self.palette.is_some() || self.manager_dialog.is_some()
+        {
             return CursorSpace::FilePickerInput;
         }
         if self.cursor_menu().is_some() {
@@ -269,8 +276,18 @@ impl Workspace {
 
     /// Rebuild changed panel cells and retarget the independent animated cursor.
     pub(super) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_plugin_open_files(window, cx);
+        self.check_macro_focus(window, cx);
         self.sync_file_history(window, cx);
         self.apply_noswapfile_to_loaded();
+        self.sync_auxiliary_editing();
+        if let Some(project) = self.projects.active_project_mut() {
+            for editor in project.editors_mut() {
+                if editor.vim().is_plain() == self.keymap.vim_enabled {
+                    editor.set_vim_enabled(self.keymap.vim_enabled);
+                }
+            }
+        }
         self.observe_script_buffer(window, cx);
         if let Some(project) = self.projects.active_project_mut() {
             project.set_input_mappings(&self.input_mappings);
@@ -289,7 +306,7 @@ impl Workspace {
     pub(super) fn advance_scrolling(
         &mut self,
         inputs: [ScrollInput; 3],
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.file_picker.is_some() {
@@ -311,11 +328,13 @@ impl Workspace {
             self.advance_start_lists();
             return true;
         }
+        let now = self.scroll_epoch.elapsed().as_secs_f64();
+        let [tree_input, document_input, column_input] = inputs;
         let area = self.active_editor_area();
+        let committed = self.flush_text_before_scroll(area, document_input, now, window, cx);
         let Some(project) = self.projects.active_project_mut() else {
             return false;
         };
-        let [tree_input, document_input, column_input] = inputs;
         let column_input = match column_input {
             ScrollInput::Reveal if project.focus == Focus::Manager => ScrollInput::Advance,
             input => input,
@@ -324,7 +343,6 @@ impl Workspace {
             .manager
             .as_ref()
             .map_or(0, |manager| manager.scroll().first_cell());
-        let now = self.scroll_epoch.elapsed().as_secs_f64();
         let header_changed = project.editor.advance_header_scroll(now);
         let (tree_changed, tree_delta) = project.manager.as_mut().map_or((false, 0.), |manager| {
             manager.track_view(tree_input, ManagerWindow::body(self.layout.tree).h, now)
@@ -354,6 +372,14 @@ impl Workspace {
                 bound_correction.saturating_add(after as isize - before as isize)
             });
 
+        // The wheel can carry the selection to another file on a later frame,
+        // including while a different pane owns the keyboard.
+        if tree_changed
+            && self.keymap.resolver.prefix().is_some()
+            && self.shortcut_focus_for(self.shortcut_modal()) == "explorer"
+        {
+            self.cancel_registered_prefix(cx);
+        }
         let space = self.cursor_space();
         let project = self.projects.active();
         let buffer = project.editor.buffer();
@@ -414,7 +440,8 @@ impl Workspace {
                 self.follow_cursor_scroll(rows, delta, columns, cx);
             }
         }
-        let changed = tree_changed
+        let changed = committed
+            || tree_changed
             || document_changed
             || preview_source_changed
             || first_tree_row
@@ -729,7 +756,11 @@ impl Workspace {
                 Some(layout.area().pixels(metrics)),
                 None,
             )
-        } else if let Some(area) = self.manager_dialog_area() {
+        } else if let Some(area) = self
+            .command_prompt_area()
+            .or_else(|| self.palette_area())
+            .or_else(|| self.manager_dialog_area())
+        {
             (Some(self.popup_panel.clone()), Some(area.pixels(metrics)), None)
         } else if let Some(session) = &self.file_picker
             && matches!(
@@ -924,6 +955,10 @@ impl Workspace {
             };
             cursor.set_theme_component(component, cx);
             cursor.set_viewport(body, clip, head_clip, content, space_changed, cx);
+            if self.command_prompt.is_some() && !visible {
+                // A review has no input field. Its placeholder coordinates are not a destination.
+                return cursor.hide(window, cx);
+            }
             cursor.set(
                 geometry,
                 visible && !self.sleep_hides_caret(),
@@ -948,6 +983,7 @@ impl Workspace {
         // Explorer opens files through this path to preserve its own scroll position.
         self.flush_notifications(window, cx);
         self.sync_plugin_projects();
+        self.sync_plugin_bindings(window, cx);
         self.sync_readme_syntax(window, cx);
         self.sync_text_input(window, cx);
         self.resize_visible_terminals();
@@ -967,12 +1003,21 @@ impl Workspace {
                 self.corner_controls_at(window.mouse_position())
             };
         }
-        if self.settings.is_some() {
+        // A text commit normally reveals the edit. During a wheel frame that would
+        // cancel the current animation before it could move the new caret.
+        if self.committing_scroll_text && matches!(inputs[1], ScrollInput::Reveal) {
+            return;
+        }
+        if self.palette.is_some() {
+            self.advance_palette(ScrollInput::Advance, window, cx);
+        } else if self.tree_filter().is_some() {
+            self.advance_tree_filter(ScrollInput::Advance, window, cx);
+        } else if self.settings.is_some() {
             self.advance_settings(cx);
         } else if self.vim_menu.is_some() {
             self.advance_vim_menu(ScrollInput::Reveal, cx);
         } else if self.command_window.is_some() {
-            self.advance_command_window(inputs, cx);
+            self.advance_command_window(inputs, window, cx);
         } else if self.help.is_open() {
             self.advance_help_scrolling(ScrollInput::Advance, cx);
         } else {
@@ -982,6 +1027,30 @@ impl Workspace {
         self.sync_pane_translations(cx);
         #[cfg(feature = "plugin-probe")]
         self.refresh_probe(cx);
+        self.finish_scroll_frame(window, cx);
+    }
+
+    pub(super) fn repaint_tree_filter(
+        &mut self,
+        input: ScrollInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_text_input(window, cx);
+        self.advance_tree_filter(input, window, cx);
+        self.refresh_manager_dialog(cx);
+        self.finish_scroll_frame(window, cx);
+    }
+
+    pub(super) fn repaint_palette(
+        &mut self,
+        input: ScrollInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_text_input(window, cx);
+        self.advance_palette(input, window, cx);
+        self.refresh_palette(cx);
         self.finish_scroll_frame(window, cx);
     }
 
@@ -1031,7 +1100,15 @@ impl Workspace {
         self.sync_pane_translations(cx);
         self.advance_definition_hover_scroll(window, cx);
         self.advance_activity(ScrollInput::Advance);
-        if self.native_overlay().is_some() && !self.modal_open() {
+        if self.palette.is_some() {
+            if self.advance_palette(ScrollInput::Advance, window, cx) {
+                self.refresh_palette(cx);
+            }
+        } else if self.tree_filter().is_some() {
+            if self.advance_tree_filter(ScrollInput::Advance, window, cx) {
+                self.refresh_manager_dialog(cx);
+            }
+        } else if self.native_overlay().is_some() && !self.modal_open() {
             self.advance_native_plugin(ScrollInput::Advance, ScrollInput::Advance, cx);
             self.follow_history_scroll(window, cx);
         } else if self.settings.is_some() {
@@ -1041,7 +1118,7 @@ impl Workspace {
             self.advance_vim_menu(inputs[1], cx);
             self.refresh_vim_menu(cx);
         } else if self.command_window.is_some() {
-            if self.advance_command_window(inputs, cx) {
+            if self.advance_command_window(inputs, window, cx) {
                 self.refresh_panels(cx);
             }
         } else if self.help.is_open() {
@@ -1063,7 +1140,11 @@ impl Workspace {
 
     /// Animate body transforms in `window` through `cx`, retaining cells between grid steps.
     pub(super) fn schedule_scroll(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let active = if let Some(settings) = &self.settings {
+        let active = if let Some(palette) = &self.palette {
+            palette.scrolling()
+        } else if let Some(filter) = self.tree_filter() {
+            filter.scrolling()
+        } else if let Some(settings) = &self.settings {
             settings.scrolling()
         } else if let Some(menu) = &self.vim_menu {
             menu.scrolling()

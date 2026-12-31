@@ -72,6 +72,98 @@ fn tree_arrows_fold_nearest_parent_without_activating_a_file() {
     assert!(key(&mut panel, &spacing, "left").is_empty(), "collapsed root has no parent");
 }
 
+/// Preparing an explicit checkbox gesture clears the outstanding navigation request.
+/// The actual pane and selected row remain the source of truth until another focus move.
+#[test]
+fn checkbox_key_after_local_focus_keeps_the_selected_control() {
+    let frame: Panel = serde_json::from_value(json!({
+        "id":"focus", "focus":"draft", "focus_revision":1, "revision":1,
+        "layout":{"type":"split","axis":"horizontal","children":[
+            {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"files"}},
+            {"size":{"type":"flex","value":1},"node":{"type":"pane","id":"draft"}}
+        ]},
+        "panes":[
+            {"id":"files","title":"Files","on_focus":"focus-section","content":{
+                "type":"list","selected":"a","rows":[{"id":"a","text":"A","checkbox":"unchecked"}]},
+                "bindings":[{"key":"Checkbox","action":"mark"},{"key":"s","action":"mark"}]},
+            {"id":"draft","title":"Draft","content":{"type":"label","text":""}}
+        ]
+    }))
+    .unwrap();
+    frame.validate().unwrap();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect {
+        w: 50,
+        h: 20,
+        ..Default::default()
+    });
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
+    key(&mut panel, &spacing, "ctrl-h");
+    assert_eq!(panel.focus(), "files");
+    let effects = key(&mut panel, &spacing, "s");
+    let [
+        Effect::Action {
+            pane,
+            action,
+            argument,
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("one action")
+    };
+    panel.prepare_action(pane, action);
+    assert!(panel.selected_checkbox(pane, action, argument));
+    key(&mut panel, &spacing, "ctrl-l");
+    assert!(!panel.selected_checkbox(pane, action, argument));
+}
+
+/// A guest may reuse an identifier. Enter must always execute independently, even before j/k.
+#[test]
+fn checkbox_cursor_never_coalesces_an_activation_with_the_same_callback_name() {
+    let frame: Panel = serde_json::from_value(json!({
+        "id":"choices","revision":1,"focus":"rows","focus_revision":2,
+        "layout":{"type":"pane","id":"rows"},
+        "list_snapshots":{"rows":{"revision":3,"retain_rows":false}},
+        "panes":[{"id":"rows","title":"Choices","content":{
+            "type":"list","selected":"a","on_select":"select","on_activate":"select",
+            "rows":[{"id":"a","text":"A","checkbox":"unchecked"},{"id":"b","text":"B","checkbox":"unchecked"}]},
+            "bindings":[{"key":"Checkbox","action":"mark"}]}]
+    })).unwrap();
+    frame.validate().unwrap();
+    let mut panel = NativePanel::new(&frame, 1, "");
+    panel.layout(Rect {
+        w: 50,
+        h: 20,
+        ..Default::default()
+    });
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
+    let effects = key(&mut panel, &spacing, "enter");
+    let [
+        Effect::Action {
+            pane,
+            action,
+            argument,
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("one activation")
+    };
+    assert!(
+        !panel.checkbox_cursor_report(pane, action, argument),
+        "Enter must not be coalesced with the next movement"
+    );
+}
+
 /// A delayed Tab acknowledgement must not steal focus from the user's subsequent Shift-Tab.
 #[test]
 fn newer_local_focus_survives_the_previous_focus_reply() {
@@ -179,17 +271,21 @@ fn metadata_close_binding_omits_text_and_preserves_insert_input() {
     panel.frame.menu = Some(serde_json::from_value(json!({"title":"Menu","items":[
         {"label":"&Quit","action":"close"}
     ]})).unwrap());
+    panel.sync_context_menu(&panel.frame.clone());
     let effects = key(&mut panel, &spacing, "q");
     assert!(matches!(effects.as_slice(), [Effect::Action { action, argument, .. }]
         if action == "close" && argument.get("text").is_none()));
 }
 
-/// Numeric prefixes, operators and user remaps cannot turn navigation into edits.
+/// Numeric prefixes and pending operators cannot turn navigation into edits.
 #[test]
 fn native_navigation_ignores_counts_and_operators_but_keeps_insertion() {
     let (mut panel, spacing) = fixture(true);
     let original = panel.editor().unwrap().vim().doc.text.clone();
-    panel.editor_mut().unwrap().edit(|vim, register| vim.execute_ex_line("nnoremap j dd", register));
+    panel
+        .editor_mut()
+        .unwrap()
+        .edit(|vim, register| vim.key("d", register));
     for token in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "d", "d", "x", "r", "s", "g", "g", "q", "a", "v"] {
         assert!(key(&mut panel, &spacing, token).is_empty());
         let vim = panel.editor().unwrap().vim();
@@ -203,7 +299,10 @@ fn native_navigation_ignores_counts_and_operators_but_keeps_insertion() {
     }
     let vim = panel.editor().unwrap().vim();
     assert_eq!(vim.doc.location(vim.doc.cursor), (1, 0));
-    assert_eq!(vim.doc.text, original, "Normal-mode j mapping must not delete a line");
+    assert_eq!(
+        vim.doc.text, original,
+        "navigation must not apply an operator"
+    );
     key(&mut panel, &spacing, "end");
     assert!(panel.editor().unwrap().vim().doc.location(panel.editor().unwrap().vim().doc.cursor).1 > 0);
     key(&mut panel, &spacing, "home");

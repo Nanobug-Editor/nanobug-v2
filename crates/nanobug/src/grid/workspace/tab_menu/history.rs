@@ -41,7 +41,17 @@ impl Project {
 
     /// Transfer the live view, including its cursor and undo history. A matching destination
     /// keeps its own cursor and already shares the same document with the source.
+    #[cfg(test)]
     pub(super) fn move_tab_to(&mut self, target: TabTarget, destination: usize, now: f64) -> bool {
+        self.transfer_tab(target, destination, now, &mut None)
+    }
+    pub(in crate::grid::workspace) fn transfer_tab(
+        &mut self,
+        target: TabTarget,
+        destination: usize,
+        now: f64,
+        duplicate: &mut Option<Box<super::Buffer>>,
+    ) -> bool {
         let Some(index) = self.tab_index(target) else {
             return false;
         };
@@ -70,11 +80,14 @@ impl Project {
             self.close_split();
         }
         self.focus_editor_by_id(destination, now);
-        let id = existing.unwrap_or_else(|| {
+        let id = if let Some(id) = existing {
+            *duplicate = Some(Box::new(view));
+            id
+        } else {
             let id = view.id;
             self.editor.retain_buffer_view(view);
             id
-        });
+        };
         if pinned {
             self.editor.set_tab_pinned(id, true);
         }

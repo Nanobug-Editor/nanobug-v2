@@ -1,20 +1,17 @@
-//! User-defined modal key maps, language maps and text abbreviations.
+//! Shared Vim settings, menu commands, language input tables and text abbreviations.
 
 mod config;
 mod ex_verbose;
-mod terminal;
 
 pub use ex_verbose::{ExOrigin, ExOriginScope};
-pub use terminal::TerminalStroke;
 
 use super::{
     Action, Mode, Pending, Register, ScreenMotionResolver, Vim, VimOptions, replay::Stroke,
 };
 use nanobug_i18n as i18n;
-use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     ops::Range,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
@@ -23,14 +20,14 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// The maximum number of keys in a mapped sequence or its rendered replacement.
 const KEY_LIMIT: usize = 1024;
-/// The number of recursive map expansions permitted while handling one physical key.
+/// Bound nested menu actions invoked by Ex.
 const RECURSION_LIMIT: usize = 32;
 
 /// Global definitions shared by the editors in a workspace.
 #[derive(Clone, Default)]
 pub struct InputMappings(Arc<RwLock<Definitions>>);
 
-/// Printable key shared by the workspace Leader bindings and user maps.
+/// Default Leader used by the workspace and Vim text notation.
 pub const LEADER_KEY: &str = " ";
 
 /// Available mappings that extend the keys currently held by the modal parser.
@@ -51,85 +48,42 @@ pub struct MappingContinuation {
     pub replacement: String,
 }
 
-/// Active map table or abbreviation table selected by input context.
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ModeGroup {
-    Language,
-    Normal,
+/// Abbreviations expand text only in the corresponding entry field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AbbrevMode {
     Insert,
     Command,
-    Terminal,
-    Operator,
-    Visual,
-    Select,
-    NormalVisualOperator,
-    InsertCommand,
-    VisualSelect,
-    InsertAbbrev,
-    CommandAbbrev,
-    BothAbbrev,
+    Both,
 }
 
-impl ModeGroup {
+impl AbbrevMode {
     /// Concrete tables selected by a command that can configure several modes.
     fn targets(self) -> &'static [Self] {
-        use ModeGroup::*;
+        use AbbrevMode::*;
         match self {
-            Language => &[Language],
-            Normal => &[Normal],
             Insert => &[Insert],
             Command => &[Command],
-            Terminal => &[Terminal],
-            Operator => &[Operator],
-            Visual => &[Visual],
-            Select => &[Select],
-            NormalVisualOperator => &[Normal, Visual, Select, Operator],
-            InsertCommand => &[Insert, Command],
-            VisualSelect => &[Visual, Select],
-            InsertAbbrev => &[InsertAbbrev],
-            CommandAbbrev => &[CommandAbbrev],
-            BothAbbrev => &[InsertAbbrev, CommandAbbrev],
+            Both => &[Insert, Command],
         }
-    }
-
-    /// Whether this group specifies an abbreviation with a text left side.
-    fn abbreviations(self) -> bool {
-        matches!(
-            self,
-            Self::InsertAbbrev | Self::CommandAbbrev | Self::BothAbbrev
-        )
     }
 }
 
-/// Replacement and execution policy for a defined mapping or abbreviation.
+/// Replacement and source location of a text abbreviation.
 #[derive(Clone)]
 struct Rule {
     /// Unparsed replacement, kept for listing and removal.
     replacement: String,
-    /// Definition text and its original leader, available for editable mappings.
-    source: Option<RuleSource>,
-    /// Source location displayed by :verbose map or :verbose abbreviate.
+    /// Original text and <Leader> value survive configuration round trips.
+    lhs: String,
+    leader: String,
+    /// Definition displayed by :verbose abbreviate.
     defined_at: Option<ExOrigin>,
-    /// Allow key maps while treating the right side as typed keys.
+    /// Preserve the spelling of the abbreviation for Ex export.
     recursive: bool,
     /// Defer replacing the right side with the result of an expression.
     expression: bool,
-    /// Use Visual commands and restore Select at the end of a shared Visual/Select mapping.
-    restore_select: bool,
-    /// Resolve this rule immediately even when its left side prefixes another map.
-    nowait: bool,
-    /// Newer definitions take precedence over same-scope partial matches for <nowait>.
+    /// Definition order for deterministic Ex export.
     order: u64,
-}
-
-/// Capture the notation and leader at definition time so editing the global leader cannot rebind it.
-#[derive(Clone)]
-struct RuleSource {
-    /// Original left-hand side, including escapes that need to survive a round trip.
-    lhs: String,
-    /// Value of `<Leader>` when the rule was defined.
-    leader: String,
 }
 
 /// Selected keymap file and its language rules, initially shared with the editor defaults.
@@ -142,7 +96,7 @@ struct LoadedKeymap {
     /// Short status label declared by the file.
     short_name: Option<String>,
     /// Language rules from the selected file.
-    rules: Arc<BTreeMap<Vec<String>, Rule>>,
+    rules: Arc<BTreeMap<Vec<String>, String>>,
 }
 
 impl LoadedKeymap {
@@ -157,21 +111,10 @@ impl LoadedKeymap {
 
     /// Keep a table's source identity and compile its local language mappings.
     fn from_table(directory: &Path, name: &str, table: super::keymap::Table) -> Self {
-        let rules = table.rows.into_iter().map(|(left, replacement)| {
-            (
-                tokenize(&left),
-                Rule {
-                    replacement,
-                    source: None,
-                    defined_at: None,
-                    recursive: true,
-                    expression: false,
-                    restore_select: false,
-                    nowait: false,
-                    order: 0,
-                },
-            )
-        });
+        let rules = table
+            .rows
+            .into_iter()
+            .map(|(left, replacement)| (tokenize(&left), replacement));
         Self {
             name: name.to_owned(),
             directory: directory.to_owned(),
@@ -215,7 +158,7 @@ struct Definitions {
     /// Sign types available to every buffer, with styles retained by old placements.
     signs: super::signs::SignDefinitions,
     /// Mappings declared without `<buffer>`.
-    tables: MappingTables,
+    tables: Abbreviations,
     /// Recent Ex messages shared by all editor windows in the workspace.
     messages: VecDeque<super::ExMessageOutput>,
     /// Highlight group used for the workspace's next echo operation.
@@ -234,19 +177,11 @@ struct Definitions {
     spelling_replacement: Option<(String, String)>,
 }
 
-/// Concrete mappings and abbreviations in one global or buffer-local scope.
+/// Text abbreviations in one global or buffer-local scope.
 #[derive(Clone, Default)]
-struct MappingTables {
+struct Abbreviations {
     /// Definition order within this scope, shared across its modal tables.
     order: u64,
-    language: BTreeMap<Vec<String>, Rule>,
-    normal: BTreeMap<Vec<String>, Rule>,
-    insert: BTreeMap<Vec<String>, Rule>,
-    command: BTreeMap<Vec<String>, Rule>,
-    terminal: BTreeMap<Vec<String>, Rule>,
-    operator: BTreeMap<Vec<String>, Rule>,
-    visual: BTreeMap<Vec<String>, Rule>,
-    select: BTreeMap<Vec<String>, Rule>,
     insert_abbrev: BTreeMap<Vec<String>, Rule>,
     command_abbrev: BTreeMap<Vec<String>, Rule>,
 }
@@ -546,7 +481,7 @@ impl InputMappings {
     }
 
     /// List the last `count` messages, or clear the history while keeping that many messages.
-    pub(super) fn ex_messages(&self, count: Option<usize>, clear: bool) -> super::ExMessageOutput {
+    pub fn ex_messages(&self, count: Option<usize>, clear: bool) -> super::ExMessageOutput {
         if clear {
             let mut global = self.0.write().unwrap();
             let drop = global.messages.len().saturating_sub(count.unwrap_or(0));
@@ -606,37 +541,21 @@ impl InputMappings {
     }
 }
 
-impl MappingTables {
+impl Abbreviations {
     /// Borrow the concrete table for `mode`.
-    fn table(&self, mode: ModeGroup) -> &BTreeMap<Vec<String>, Rule> {
+    fn table(&self, mode: AbbrevMode) -> &BTreeMap<Vec<String>, Rule> {
         match mode {
-            ModeGroup::Language => &self.language,
-            ModeGroup::Normal => &self.normal,
-            ModeGroup::Insert => &self.insert,
-            ModeGroup::Command => &self.command,
-            ModeGroup::Terminal => &self.terminal,
-            ModeGroup::Operator => &self.operator,
-            ModeGroup::Visual => &self.visual,
-            ModeGroup::Select => &self.select,
-            ModeGroup::InsertAbbrev => &self.insert_abbrev,
-            ModeGroup::CommandAbbrev => &self.command_abbrev,
+            AbbrevMode::Insert => &self.insert_abbrev,
+            AbbrevMode::Command => &self.command_abbrev,
             _ => unreachable!("take a concrete input mapping table"),
         }
     }
 
     /// Mutate the concrete table for `mode`.
-    fn table_mut(&mut self, mode: ModeGroup) -> &mut BTreeMap<Vec<String>, Rule> {
+    fn table_mut(&mut self, mode: AbbrevMode) -> &mut BTreeMap<Vec<String>, Rule> {
         match mode {
-            ModeGroup::Language => &mut self.language,
-            ModeGroup::Normal => &mut self.normal,
-            ModeGroup::Insert => &mut self.insert,
-            ModeGroup::Command => &mut self.command,
-            ModeGroup::Terminal => &mut self.terminal,
-            ModeGroup::Operator => &mut self.operator,
-            ModeGroup::Visual => &mut self.visual,
-            ModeGroup::Select => &mut self.select,
-            ModeGroup::InsertAbbrev => &mut self.insert_abbrev,
-            ModeGroup::CommandAbbrev => &mut self.command_abbrev,
+            AbbrevMode::Insert => &mut self.insert_abbrev,
+            AbbrevMode::Command => &mut self.command_abbrev,
             _ => unreachable!("mutate a concrete input mapping table"),
         }
     }
@@ -646,7 +565,7 @@ impl MappingTables {
 #[derive(Default)]
 pub(super) struct State {
     /// Definitions declared with `<buffer>`, shared by all views of this buffer.
-    local: Arc<RwLock<MappingTables>>,
+    local: Arc<RwLock<Abbreviations>>,
     /// Buffer-local selection, absent until the buffer receives its workspace defaults.
     keymap: Option<LoadedKeymap>,
     /// Whether Insert and character arguments use language maps.
@@ -657,38 +576,14 @@ pub(super) struct State {
     command_language: bool,
     /// Prefix received while matching multi-key left sides.
     held: Vec<String>,
-    /// Terminal mode's committed input awaiting a longer custom sequence.
-    terminal_held: Vec<String>,
-    /// Whether a held prefix can still use language maps during timeout resolution.
-    held_from: InputSource,
     /// Identity of the held prefix, changing each time another key is consumed.
     serial: u64,
     /// Active recursive expansion depth.
     depth: usize,
     /// Whether keys originate from a non-remappable RHS or an abbreviation.
     suppress_abbreviation: bool,
-    /// A modal mapping already recorded its original left side in the running macro.
-    pub(super) suppress_macro_input: bool,
     /// Suppress automatically reselecting a region left by a Select mapping.
     suppress_reselect: bool,
-}
-
-/// Origin determines whether a key can use language maps or modal mappings.
-#[derive(Clone, Copy, Default)]
-enum InputSource {
-    #[default]
-    Typed,
-    Replacement,
-    Script,
-}
-
-/// Resolve a queue in its input mode, optionally waiting for additional keys.
-#[derive(Clone, Copy)]
-struct InputOptions {
-    /// Input origin, controlling translation and recording.
-    source: InputSource,
-    /// Whether an unresolved prefix should wait for another key.
-    allow_wait: bool,
 }
 
 impl State {
@@ -700,11 +595,10 @@ impl State {
     /// Reset input matching at a buffer or pane boundary.
     pub(super) fn clear_prefix(&mut self) {
         self.held.clear();
-        self.terminal_held.clear();
     }
 }
 
-/// Operation specified in a mapping or abbreviation Ex command.
+/// Operation specified by an abbreviation Ex command.
 #[derive(Clone, Copy)]
 enum Operation {
     Define(bool),
@@ -712,72 +606,31 @@ enum Operation {
     Clear,
 }
 
-/// Mapping spellings with their shortest accepted spelling, mode and operation.
-const COMMANDS: &[(&str, usize, ModeGroup, Operation)] = {
-    use ModeGroup::*;
+/// Abbreviation spellings with their shortest accepted spelling, mode and operation.
+const COMMANDS: &[(&str, usize, AbbrevMode, Operation)] = {
+    use AbbrevMode::*;
     use Operation::*;
     &[
-        ("mapclear", 4, NormalVisualOperator, Clear),
-        ("noremap", 2, NormalVisualOperator, Define(false)),
-        ("unmap", 3, NormalVisualOperator, Remove),
-        ("map", 3, NormalVisualOperator, Define(true)),
-        ("nmapclear", 5, Normal, Clear),
-        ("nnoremap", 2, Normal, Define(false)),
-        ("nunmap", 3, Normal, Remove),
-        ("nmap", 2, Normal, Define(true)),
-        ("imapclear", 5, Insert, Clear),
-        ("inoremap", 3, Insert, Define(false)),
-        ("iunmap", 2, Insert, Remove),
-        ("imap", 2, Insert, Define(true)),
-        ("cmapclear", 5, Command, Clear),
-        ("cnoremap", 3, Command, Define(false)),
-        ("cunmap", 2, Command, Remove),
-        ("cmap", 2, Command, Define(true)),
-        ("tmapclear", 5, Terminal, Clear),
-        ("tnoremap", 3, Terminal, Define(false)),
-        ("tunmap", 3, Terminal, Remove),
-        ("tmap", 3, Terminal, Define(true)),
-        ("omapclear", 5, Operator, Clear),
-        ("onoremap", 3, Operator, Define(false)),
-        ("ounmap", 2, Operator, Remove),
-        ("omap", 2, Operator, Define(true)),
-        ("lmapclear", 5, Language, Clear),
-        ("lnoremap", 2, Language, Define(false)),
-        ("lunmap", 2, Language, Remove),
-        ("lmap", 2, Language, Define(true)),
-        ("vmapclear", 5, VisualSelect, Clear),
-        ("vnoremap", 2, VisualSelect, Define(false)),
-        ("vunmap", 2, VisualSelect, Remove),
-        ("vmap", 2, VisualSelect, Define(true)),
-        ("xmapclear", 5, Visual, Clear),
-        ("xnoremap", 2, Visual, Define(false)),
-        ("xunmap", 2, Visual, Remove),
-        ("xmap", 2, Visual, Define(true)),
-        ("smapclear", 5, Select, Clear),
-        ("snoremap", 4, Select, Define(false)),
-        ("sunmap", 4, Select, Remove),
-        ("smap", 3, Select, Define(true)),
-        ("abclear", 3, BothAbbrev, Clear),
-        ("noreabbrev", 5, BothAbbrev, Define(false)),
-        ("unabbreviate", 3, BothAbbrev, Remove),
-        ("abbreviate", 2, BothAbbrev, Define(true)),
-        ("iabclear", 4, InsertAbbrev, Clear),
-        ("inoreabbrev", 6, InsertAbbrev, Define(false)),
-        ("iunabbrev", 4, InsertAbbrev, Remove),
-        ("iabbrev", 2, InsertAbbrev, Define(true)),
-        ("cabclear", 4, CommandAbbrev, Clear),
-        ("cnoreabbrev", 6, CommandAbbrev, Define(false)),
-        ("cunabbrev", 4, CommandAbbrev, Remove),
-        ("cabbrev", 2, CommandAbbrev, Define(true)),
+        ("abclear", 3, Both, Clear),
+        ("noreabbrev", 5, Both, Define(false)),
+        ("unabbreviate", 3, Both, Remove),
+        ("abbreviate", 2, Both, Define(true)),
+        ("iabclear", 4, Insert, Clear),
+        ("inoreabbrev", 6, Insert, Define(false)),
+        ("iunabbrev", 4, Insert, Remove),
+        ("iabbrev", 2, Insert, Define(true)),
+        ("cabclear", 4, Command, Clear),
+        ("cnoreabbrev", 6, Command, Define(false)),
+        ("cunabbrev", 4, Command, Remove),
+        ("cabbrev", 2, Command, Define(true)),
     ]
 };
 
-/// Return the Ex mapping command names starting with `prefix`.
+/// Return the Ex abbreviation names starting with `prefix`.
 pub(super) fn ex_candidates(prefix: &str) -> impl Iterator<Item = &'static str> + '_ {
     COMMANDS
         .iter()
         .map(|(name, ..)| *name)
-        .chain(["map!", "noremap!", "unmap!", "mapclear!"])
         .filter(move |name| name.starts_with(prefix))
 }
 
@@ -831,64 +684,36 @@ impl Vim {
     /// Return the selected keymap's status label while this buffer is taking mapped input.
     pub fn active_keymap_label(&self) -> Option<&str> {
         let preset = self.input_maps.keymap.as_ref()?;
-        (self.accepts_text() && self.use_language_map() && !preset.name.is_empty())
-            .then(|| preset.short_name.as_deref().unwrap_or(&preset.name))
+        (!self.is_plain()
+            && self.accepts_text()
+            && self.use_language_map()
+            && !preset.name.is_empty())
+        .then(|| preset.short_name.as_deref().unwrap_or(&preset.name))
     }
 
-    /// Whether the native editor should consume `key` as a mapped modifier chord.
+    /// Native modifier chords are consumed only by an active language table.
     pub fn accepts_language_chord(&self, key: &str, register: &Register) -> bool {
-        if !self.use_language_key(key, InputSource::Typed) {
+        if self.is_plain() || !self.use_language_key(key) {
             return false;
         }
-        let groups = [Some(ModeGroup::Language), None];
-        self.mapping_continues(groups, key, register)
-            || self.mapping_matches(groups, &[key.to_owned()], register)
-    }
-
-    /// Whether this native `key` starts or continues an eligible user mapping.
-    pub fn accepts_input_mapping(&self, key: &str, register: &Register) -> bool {
-        let first = self.input_maps.held.first().map_or(key, String::as_str);
-        self.mapping_continues(self.input_groups(first, InputSource::Typed), key, register)
-    }
-
-    /// Return an unresolved shell sequence when the workspace can resume its built-in routing.
-    pub fn take_unmapped_shell_prefix(&mut self, register: &Register) -> Option<Vec<String>> {
-        let keys = &self.input_maps.held;
-        let first = keys.first()?;
-        if self.mode.accepts_text()
-            || self.pending.is_some()
-            || !matches!(first.as_str(), LEADER_KEY | "\\" | "Ctrl+w")
-        {
-            return None;
-        }
-        let groups = self.input_groups(first, self.input_maps.held_from);
-        let (_, matched, _) = self.match_mapping(groups, keys, register);
-        matched
-            .is_none()
-            .then(|| std::mem::take(&mut self.input_maps.held))
-    }
-
-    /// Test a native key together with the currently held sequence.
-    fn mapping_continues(
-        &self,
-        groups: [Option<ModeGroup>; 2],
-        key: &str,
-        register: &Register,
-    ) -> bool {
+        let defaults;
+        let table = if let Some(active) = &self.input_maps.keymap {
+            &active.rules
+        } else {
+            defaults = register.input_maps.0.read().unwrap();
+            &defaults.keymap.rules
+        };
         let mut keys = self.input_maps.held.clone();
         keys.push(key.to_owned());
-        self.mapping_matches(groups, &keys, register)
-    }
-
-    /// Whether the entire sequence can match, even if resolving it requires another key.
-    fn mapping_matches(
-        &self,
-        groups: [Option<ModeGroup>; 2],
-        keys: &[String],
-        register: &Register,
-    ) -> bool {
-        let (len, _, waiting) = self.match_mapping(groups, keys, register);
-        len == keys.len() || waiting
+        let keys = canonical_input(&keys);
+        table
+            .range(keys.to_vec()..)
+            .next()
+            .is_some_and(|(lhs, _)| lhs.starts_with(&keys))
+            || table
+                .range(vec![mapping_key(key).to_owned()]..)
+                .next()
+                .is_some_and(|(lhs, _)| lhs[0] == mapping_key(key))
     }
 
     /// Query, change, or clear a keymap option in `args` through the selected Ex `command`.
@@ -942,7 +767,7 @@ impl Vim {
         true
     }
 
-    /// Consume Ex mapping/options `text`, editing the buffer or shared `register` definitions.
+    /// Consume abbreviation or language options in this buffer or shared `register`.
     pub(super) fn configure_input(&mut self, text: &str, register: &Register) -> bool {
         self.inherit_keymap(register);
         let text = text.trim_start();
@@ -977,24 +802,14 @@ impl Vim {
             }
             return true;
         }
-        let (name, bang) = name
-            .strip_suffix('!')
-            .map_or((name, false), |name| (name, true));
-        let Some(&(_, _, mut mode, op)) = COMMANDS
+        let Some(&(_, _, mode, op)) = COMMANDS
             .iter()
             .find(|(full, min, _, _)| name.len() >= *min && full.starts_with(name))
         else {
             return false;
         };
-        if bang {
-            if mode != ModeGroup::NormalVisualOperator {
-                return false;
-            }
-            mode = ModeGroup::InsertCommand;
-        }
         let mut local = false;
         let mut expression = false;
-        let mut nowait = false;
         while let Some((flag, more)) = args
             .split_once(char::is_whitespace)
             .or_else(|| args.starts_with('<').then_some((args, "")))
@@ -1002,7 +817,6 @@ impl Vim {
             match flag.to_ascii_lowercase().as_str() {
                 "<buffer>" => local = true,
                 "<expr>" => expression = true,
-                "<nowait>" => nowait = true,
                 "<silent>" => {}
                 _ => break,
             }
@@ -1012,13 +826,16 @@ impl Vim {
         let replacement = right.trim_start();
         if matches!(op, Operation::Clear) && !left.is_empty()
             || matches!(op, Operation::Remove) && left.is_empty()
-            || mode.abbreviations() && !replacement.is_empty() && abbreviation_kind(left).is_none()
+            || !replacement.is_empty() && abbreviation_kind(left).is_none()
         {
             self.message = i18n::text("vim_mapping.invalid").into();
             return true;
         }
         let leader = register.input_maps.options().mapleader;
-        let lhs = mapping_lhs(mode, left, &leader);
+        let lhs = (!left.is_empty())
+            .then(|| left.to_owned())
+            .into_iter()
+            .collect::<Vec<_>>();
         if left.len() > KEY_LIMIT
             || (!left.is_empty() && lhs.is_empty())
             || replacement.len() > KEY_LIMIT * 8
@@ -1045,29 +862,15 @@ impl Vim {
             definitions.order += 1;
         }
         let order = definitions.order;
-        let mut preset = self
-            .input_maps
-            .keymap
-            .as_mut()
-            .filter(|_| mode == ModeGroup::Language);
         for &target in mode.targets() {
             let table = definitions.table_mut(target);
             match op {
                 Operation::Clear => {
                     table.clear();
-                    if local && let Some(preset) = preset.as_deref_mut() {
-                        Arc::make_mut(&mut preset.rules).clear();
-                    }
                 }
                 Operation::Remove => {
                     if table.remove(&lhs).is_none() {
                         table.retain(|_, rule| rule.replacement != args);
-                        if local && let Some(preset) = preset.as_deref_mut() {
-                            let rules = Arc::make_mut(&mut preset.rules);
-                            if rules.remove(&lhs).is_none() {
-                                rules.retain(|_, rule| rule.replacement != args);
-                            }
-                        }
                     }
                 }
                 Operation::Define(recursive) => {
@@ -1075,18 +878,11 @@ impl Vim {
                         lhs.clone(),
                         Rule {
                             replacement: replacement.to_owned(),
-                            source: Some(RuleSource {
-                                lhs: left.to_owned(),
-                                leader: leader.clone(),
-                            }),
+                            lhs: left.to_owned(),
+                            leader: leader.clone(),
                             defined_at: defined_at.clone(),
                             recursive,
                             expression,
-                            restore_select: matches!(
-                                mode,
-                                ModeGroup::VisualSelect | ModeGroup::NormalVisualOperator
-                            ),
-                            nowait,
                             order,
                         },
                     );
@@ -1096,45 +892,10 @@ impl Vim {
         true
     }
 
-    /// Snapshot effective non-Leader key mappings for shortcut help without executing expressions.
-    pub fn shortcut_mappings(&self, register: &Register) -> Vec<(&'static str, String, String)> {
-        let global = register.input_maps.0.read().unwrap();
-        let local = self.input_maps.local.read().unwrap();
-        let shared = &global.tables;
-        let mut rows = Vec::new();
-        for (mode, local, global) in [
-            ("help.normal_map", &local.normal, &shared.normal),
-            ("help.insert_map", &local.insert, &shared.insert),
-            ("help.visual_map", &local.visual, &shared.visual),
-            ("help.select_map", &local.select, &shared.select),
-            ("help.operator_map", &local.operator, &shared.operator),
-            ("help.command_map", &local.command, &shared.command),
-            ("help.terminal_map", &local.terminal, &shared.terminal),
-        ] {
-            for (keys, rule) in local
-                .iter()
-                .chain(global.iter().filter(|(keys, _)| !local.contains_key(*keys)))
-            {
-                if keys
-                    .first()
-                    .is_none_or(|key| matches!(key.as_str(), " " | "\\"))
-                    || rule.source.as_ref().is_some_and(|source| {
-                        let lhs = source.lhs.to_ascii_lowercase();
-                        lhs.starts_with("<leader>") || lhs.starts_with("<localleader>")
-                    })
-                {
-                    continue;
-                }
-                rows.push((mode, display_mapping_keys(keys), rule.replacement.clone()));
-            }
-        }
-        rows
-    }
-
     /// List matching definitions from this buffer and, unless `local_only`, the global scope.
     fn list_mappings(
         &mut self,
-        mode: ModeGroup,
+        mode: AbbrevMode,
         local_only: bool,
         prefix: &[String],
         register: &Register,
@@ -1143,17 +904,8 @@ impl Vim {
         let verbose = register.input_maps.ex_verbose() > 0;
         let mut append = |table: &BTreeMap<Vec<String>, Rule>, scope| {
             for (keys, rule) in table {
-                let matches = if mode.abbreviations() {
-                    prefix.first().is_none_or(|text| keys[0].starts_with(text))
-                } else {
-                    keys.starts_with(prefix)
-                };
-                if matches {
-                    let lhs = if mode.abbreviations() {
-                        keys[0].clone()
-                    } else {
-                        display_mapping_keys(keys)
-                    };
+                if prefix.first().is_none_or(|text| keys[0].starts_with(text)) {
+                    let lhs = &keys[0];
                     let mut entry = format!("{lhs}  {scope}{}", rule.replacement);
                     if verbose && let Some(origin) = &rule.defined_at {
                         origin.append_inline(&mut entry);
@@ -1169,11 +921,6 @@ impl Vim {
             if !local_only {
                 append(global.tables.table(target), "");
             }
-        }
-        if mode == ModeGroup::Language
-            && let Some(preset) = &self.input_maps.keymap
-        {
-            append(&preset.rules, "@");
         }
         output.sort_unstable();
         output.dedup();
@@ -1219,38 +966,12 @@ impl Vim {
     }
 
     /// Whether typed or committed input can use language maps at the current position.
-    fn use_language_key(&self, key: &str, source: InputSource) -> bool {
-        matches!(source, InputSource::Typed)
-            && !matches!(key, "Escape" | "Ctrl+[" | "Ctrl+c" | "Ctrl+6" | "Ctrl+^")
+    fn use_language_key(&self, key: &str) -> bool {
+        !matches!(key, "Escape" | "Ctrl+[" | "Ctrl+c" | "Ctrl+6" | "Ctrl+^")
             && self.use_language_map()
             && (self.mode.accepts_text() && self.pending.is_none()
                 || self.awaits_literal_argument()
                     && !matches!(self.pending, Some(Pending::InsertArgument(_))))
-    }
-
-    /// Select eligible tables for the next key, giving language maps equal-length priority.
-    fn input_groups(&self, key: &str, source: InputSource) -> [Option<ModeGroup>; 2] {
-        if self.substitute_confirmation_active() {
-            return [None, None];
-        }
-        let modal = match self.pending {
-            // A zero after a count extends it, independent of any map for the 0 motion.
-            _ if key == "0" && self.count.is_some() => None,
-            Some(Pending::Operator(_)) => Some(ModeGroup::Operator),
-            Some(_) => None,
-            None => Some(match self.mode {
-                Mode::Normal => ModeGroup::Normal,
-                Mode::Insert | Mode::Replace => ModeGroup::Insert,
-                Mode::Command | Mode::Search => ModeGroup::Command,
-                _ if self.g.select => ModeGroup::Select,
-                _ => ModeGroup::Visual,
-            }),
-        };
-        [
-            self.use_language_key(key, source)
-                .then_some(ModeGroup::Language),
-            modal,
-        ]
     }
 
     /// Apply a `key` typed by the user, using `register` and `resolve_screen` for its effects.
@@ -1261,211 +982,92 @@ impl Vim {
         resolve_screen: &mut ScreenMotionResolver<'_>,
     ) -> Action {
         self.inherit_keymap(register);
-        self.apply_mappings(key, register, resolve_screen, InputSource::Typed)
+        if !self.input_maps.has_prefix() && !self.use_language_key(key) {
+            return self.dispatch(Stroke::Key(key.into()), register, resolve_screen);
+        }
+        let mut keys = std::mem::take(&mut self.input_maps.held);
+        keys.push(key.into());
+        self.language_input(keys, true, register, resolve_screen)
     }
 
-    /// Replay register keys through the current modal maps, after their original language translation.
-    pub(super) fn dispatch_macro_key(
-        &mut self,
-        key: &str,
-        register: &mut Register,
-        resolve_screen: &mut ScreenMotionResolver<'_>,
-    ) -> Action {
-        self.apply_mappings(key, register, resolve_screen, InputSource::Replacement)
-    }
-
-    /// Resolve a complete `:normal` key sequence within the enclosing Ex command.
-    pub(super) fn dispatch_mapped_script_keys(
-        &mut self,
-        keys: Vec<String>,
-        register: &mut Register,
-    ) -> Action {
-        self.run_input_queue(
-            keys,
-            register,
-            &mut |_, _, _, _| None,
-            InputOptions {
-                source: InputSource::Script,
-                allow_wait: false,
-            },
-        )
-    }
-
-    /// Check whether `text` needs individual keys for mappings or abbreviations.
+    /// Committed text never participates in command resolution.
     pub(super) fn map_committed_text(&mut self, text: &str, register: &Register) -> bool {
         self.inherit_keymap(register);
         let global = register.input_maps.0.read().unwrap();
         let global = &global.tables;
         let local = self.input_maps.local.read().unwrap();
         self.input_maps.has_prefix()
-            || self
-                .input_groups(text, InputSource::Typed)
-                .into_iter()
-                .flatten()
-                .any(|mode| {
-                    !global.table(mode).is_empty()
-                        || !local.table(mode).is_empty()
-                        || mode == ModeGroup::Language
-                            && self
-                                .input_maps
-                                .keymap
-                                .as_ref()
-                                .is_some_and(|preset| !preset.rules.is_empty())
-                })
+            || self.use_language_key(text)
+                && self
+                    .input_maps
+                    .keymap
+                    .as_ref()
+                    .is_some_and(|preset| !preset.rules.is_empty())
             || self.mode.is_insert()
                 && (!local.insert_abbrev.is_empty() || !global.insert_abbrev.is_empty())
             || self.mode == Mode::Command
                 && (!local.command_abbrev.is_empty() || !global.command_abbrev.is_empty())
     }
 
-    /// Add `key` to any held prefix and dispatch through the current map tables.
-    fn apply_mappings(
-        &mut self,
-        key: &str,
-        register: &mut Register,
-        resolve_screen: &mut ScreenMotionResolver<'_>,
-        source: InputSource,
-    ) -> Action {
-        let mut keys = std::mem::take(&mut self.input_maps.held);
-        keys.push(key.into());
-        self.run_input_queue(
-            keys,
-            register,
-            resolve_screen,
-            InputOptions {
-                source,
-                allow_wait: true,
-            },
-        )
-    }
-
-    /// Resolve a queued sequence again whenever a literal key or mapping changes its mode.
-    fn run_input_queue(
+    /// A language file translates input text, including dead keys. Only a leading segment
+    /// can match. Neither a translated character nor an unmatched key is translated again.
+    fn language_input(
         &mut self,
         mut keys: Vec<String>,
+        wait: bool,
         register: &mut Register,
         resolve_screen: &mut ScreenMotionResolver<'_>,
-        options: InputOptions,
     ) -> Action {
         while !keys.is_empty() {
-            let groups = self.input_groups(&keys[0], options.source);
-            let (len, matched, waiting) = self.match_mapping(groups, &keys, register);
-            if waiting && options.allow_wait {
-                self.input_maps.held = keys;
-                self.input_maps.held_from = options.source;
-                self.input_maps.serial = self.input_maps.serial.wrapping_add(1);
-                return Action::None;
-            }
-            let action = if let Some((mode, rule)) = matched {
-                let lhs = &keys[..len];
-                if mode != ModeGroup::Language && !matches!(options.source, InputSource::Script) {
-                    self.capture_macro_input(lhs.iter().cloned().map(Stroke::Key), register);
+            let mut matched = None;
+            if self.use_language_key(&keys[0])
+                && let Some(preset) = &self.input_maps.keymap
+            {
+                let canonical = canonical_input(&keys);
+                if wait
+                    && preset
+                        .rules
+                        .range((
+                            std::ops::Bound::Excluded(canonical.to_vec()),
+                            std::ops::Bound::Unbounded,
+                        ))
+                        .next()
+                        .is_some_and(|(lhs, _)| lhs.starts_with(&canonical))
+                {
+                    self.input_maps.held = keys;
+                    self.input_maps.serial = self.input_maps.serial.wrapping_add(1);
+                    return Action::None;
                 }
-                let action = self.run_mapping(&rule, mode, lhs, register, resolve_screen, options);
-                keys.drain(..len);
-                action
-            } else {
-                self.dispatch_unmapped_key(keys.remove(0), register, resolve_screen, options.source)
-            };
-            if action != Action::None {
-                return action;
+                matched = (1..=keys.len()).rev().find_map(|n| {
+                    preset
+                        .rules
+                        .get(&canonical[..n])
+                        .map(|rhs| (n, tokenize(rhs)))
+                });
             }
-            if !keys.is_empty() && self.input_maps.has_prefix() {
-                self.input_maps.held.append(&mut keys);
-                keys = std::mem::take(&mut self.input_maps.held);
+            if let Some((n, translation)) = matched {
+                keys.drain(..n);
+                for value in translation {
+                    // A language table supplies characters, never a command program.
+                    let text = match value.as_str() {
+                        "Tab" => "\t",
+                        "Enter" => "\n",
+                        ch if ch.graphemes(true).count() == 1 => ch,
+                        _ => continue,
+                    };
+                    let action = self.dispatch(Stroke::Text(text.into()), register, resolve_screen);
+                    if action != Action::None {
+                        return action;
+                    }
+                }
+            } else {
+                let action = self.dispatch(Stroke::Key(keys.remove(0)), register, resolve_screen);
+                if action != Action::None {
+                    return action;
+                }
             }
         }
         Action::None
-    }
-
-    /// Let the enclosing Ex command record and track the effects of its own fed keys.
-    fn dispatch_unmapped_key(
-        &mut self,
-        key: String,
-        register: &mut Register,
-        resolve_screen: &mut ScreenMotionResolver<'_>,
-        source: InputSource,
-    ) -> Action {
-        if matches!(source, InputSource::Script) {
-            self.handle_key(&key, register, resolve_screen)
-        } else {
-            self.dispatch(Stroke::Key(key), register, resolve_screen)
-        }
-    }
-
-    /// Resolve the longest exact left side in `keys`, or wait if the prefix can still grow.
-    fn match_mapping(
-        &self,
-        groups: [Option<ModeGroup>; 2],
-        keys: &[String],
-        register: &Register,
-    ) -> (usize, Option<(ModeGroup, Rule)>, bool) {
-        if groups.iter().all(Option::is_none) {
-            return (0, None, false);
-        }
-        let keys = canonical_input(keys);
-        let global = register.input_maps.0.read().unwrap();
-        let local = self.input_maps.local.read().unwrap();
-        let (exact, waiting) = self.match_in_tables(groups, &keys, &local, &global.tables);
-        exact.map_or((0, None, waiting), |(len, mode, rule)| {
-            (len, Some((mode, rule.clone())), waiting)
-        })
-    }
-
-    /// Iterate the eligible tables in the precedence order used for equal-length matches.
-    fn mapping_tables<'a>(
-        &'a self,
-        groups: [Option<ModeGroup>; 2],
-        local: &'a MappingTables,
-        global: &'a MappingTables,
-    ) -> impl Iterator<Item = (ModeGroup, &'a BTreeMap<Vec<String>, Rule>)> {
-        groups.into_iter().flatten().flat_map(move |mode| {
-            let preset = self
-                .input_maps
-                .keymap
-                .as_ref()
-                .filter(|_| mode == ModeGroup::Language)
-                .map(|preset| preset.rules.as_ref());
-            [Some(local.table(mode)), preset, Some(global.table(mode))]
-                .into_iter()
-                .flatten()
-                .filter(|table| !table.is_empty())
-                .map(move |table| (mode, table))
-        })
-    }
-
-    /// Resolve canonical `keys` against the current buffer and locked shared definitions.
-    fn match_in_tables<'a>(
-        &'a self,
-        groups: [Option<ModeGroup>; 2],
-        keys: &[String],
-        local: &'a MappingTables,
-        global: &'a MappingTables,
-    ) -> (Option<(usize, ModeGroup, &'a Rule)>, bool) {
-        let mut exact: Option<(usize, ModeGroup, &'a Rule)> = None;
-        let mut waiting = false;
-        let mut nowait = false;
-        for (mode, table) in self.mapping_tables(groups, local, global) {
-            let shorter = exact.map_or(0, |(len, ..)| len);
-            let partial = || {
-                table
-                    .range(keys.to_vec()..)
-                    .take_while(|(lhs, _)| lhs.starts_with(keys))
-                    .filter(|(lhs, _)| lhs.len() > keys.len())
-            };
-            if let Some((len, rule)) = (shorter + 1..=keys.len())
-                .rev()
-                .find_map(|len| table.get(&keys[..len]).map(|rule| (len, rule)))
-            {
-                exact = Some((len, mode, rule));
-                nowait = !waiting
-                    && len == keys.len()
-                    && rule.nowait
-                    && !partial().any(|(_, candidate)| candidate.order > rule.order);
-            }
-            waiting |= !nowait && partial().next().is_some();
-        }
-        (exact, waiting)
     }
 
     /// Resolve a held prefix before input leaves its current mapping context.
@@ -1475,15 +1077,7 @@ impl Vim {
         resolve_screen: &mut ScreenMotionResolver<'_>,
     ) -> Action {
         let keys = std::mem::take(&mut self.input_maps.held);
-        self.run_input_queue(
-            keys,
-            register,
-            resolve_screen,
-            InputOptions {
-                source: self.input_maps.held_from,
-                allow_wait: false,
-            },
-        )
+        self.language_input(keys, false, register, resolve_screen)
     }
 
     /// Identify a pending mapping for the workspace's asynchronous timer.
@@ -1502,74 +1096,37 @@ impl Vim {
         self.flush_input_prefix(register, resolve_screen)
     }
 
-    /// List reachable replacements for the held prefix using the current mode and `register`.
-    pub fn pending_mapping_hint(&self, register: &Register) -> Option<PendingMappingHint> {
+    /// Only language tables can hold a Vim input prefix.
+    pub fn pending_mapping_hint(&self) -> Option<PendingMappingHint> {
         let held = &self.input_maps.held;
-        let first = held.first()?;
-        // A typed continuation can enable language mappings that a mapped RHS cannot use.
-        let groups = self.input_groups(first, InputSource::Typed);
-        let timeout_groups = self.input_groups(first, self.input_maps.held_from);
-        self.build_mapping_hint(held, groups, timeout_groups, register)
-    }
-
-    /// Collect reachable matches for any supported pending input mode.
-    fn build_mapping_hint(
-        &self,
-        held: &[String],
-        groups: [Option<ModeGroup>; 2],
-        timeout_groups: [Option<ModeGroup>; 2],
-        register: &Register,
-    ) -> Option<PendingMappingHint> {
         held.first()?;
         let held = canonical_input(held);
-        let global = register.input_maps.0.read().unwrap();
-        let global = &global.tables;
-        let local = self.input_maps.local.read().unwrap();
-        let (exact, _) = self.match_in_tables(timeout_groups, &held, &local, global);
-        let timeout_replacement = exact
-            .filter(|(len, _, _)| *len == held.len())
-            .map(|(_, _, rule)| rule.replacement.clone());
-        let candidates: BTreeSet<_> = self
-            .mapping_tables(groups, &local, global)
-            .flat_map(|(_, table)| {
-                table
-                    .range(held.to_vec()..)
-                    .take_while(|(keys, _)| keys.starts_with(&held))
-                    .filter(|(keys, _)| keys.len() > held.len())
-                    .map(|(keys, _)| keys.as_slice())
+        let rules = &self.input_maps.keymap.as_ref()?.rules;
+        let timeout_replacement = rules.get(held.as_ref()).cloned();
+        let continuations = rules
+            .range(held.to_vec()..)
+            .take_while(|(keys, _)| keys.starts_with(&held))
+            .filter(|(keys, _)| keys.len() > held.len())
+            .map(|(keys, replacement)| MappingContinuation {
+                keys: display_mapping_keys(&keys[held.len()..]),
+                replacement: replacement.clone(),
             })
             .collect();
-        let mut continuations = Vec::new();
-        let mut terminal = None::<&[String]>;
-        for keys in candidates {
-            if terminal.is_some_and(|prefix| keys.starts_with(prefix)) {
-                continue;
-            }
-            let (exact, waiting) = self.match_in_tables(groups, keys, &local, global);
-            if let Some((_, _, rule)) = exact {
-                continuations.push(MappingContinuation {
-                    keys: display_mapping_keys(&keys[held.len()..]),
-                    replacement: rule.replacement.clone(),
-                });
-            }
-            // Sorted candidates keep every descendant of a completed sequence together.
-            terminal = (!waiting).then_some(keys);
-        }
-        (!continuations.is_empty() || timeout_replacement.is_some()).then(|| PendingMappingHint {
+        Some(PendingMappingHint {
             prefix: display_mapping_keys(&held),
             continuations,
             timeout_replacement,
         })
     }
 
-    /// Prevent a shared Visual/Select mapping from restoring an area that it left.
+    /// Prevent a shared Visual/Select menu from restoring an area that it left.
     pub(super) fn skip_select_restore(&mut self) {
         if self.input_maps.depth > 0 {
             self.input_maps.suppress_reselect = true;
         }
     }
 
-    /// Execute menu `replacement` with the same Select rules and `resolve_screen` as typed mappings.
+    /// Execute a Vim menu with its original Select and abbreviation policy.
     pub(super) fn run_menu_mapping(
         &mut self,
         replacement: String,
@@ -1578,70 +1135,22 @@ impl Vim {
         register: &mut Register,
         resolve_screen: &mut ScreenMotionResolver<'_>,
     ) -> Action {
-        let rule = Rule {
-            replacement,
-            source: None,
-            defined_at: None,
-            recursive,
-            expression: false,
-            restore_select,
-            nowait: false,
-            order: 0,
-        };
-        let mode = if self.g.select {
-            ModeGroup::Select
-        } else {
-            ModeGroup::Visual
-        };
-        self.run_mapping(
-            &rule,
-            mode,
-            &[],
-            register,
-            resolve_screen,
-            InputOptions {
-                source: InputSource::Replacement,
-                allow_wait: true,
-            },
-        )
-    }
-
-    /// Run `rule` in its matched table `mode`, retaining the Select area where appropriate.
-    fn run_mapping(
-        &mut self,
-        rule: &Rule,
-        mode: ModeGroup,
-        lhs: &[String],
-        register: &mut Register,
-        resolve_screen: &mut ScreenMotionResolver<'_>,
-        options: InputOptions,
-    ) -> Action {
         if self.input_maps.depth >= RECURSION_LIMIT {
             self.message = i18n::text("vim_mapping.recursive").into();
             return Action::None;
         }
-        let keys = self.mapping_replacement(rule, register);
-        // Vim runs the first key literally when a recursive RHS begins with its own LHS.
-        let mut literal_first = !lhs.is_empty()
-            && keys.len() >= lhs.len()
-            && lhs
-                .iter()
-                .zip(&keys)
-                .all(|(left, right)| mapping_key(left) == mapping_key(right));
-        let restore = (mode == ModeGroup::Select && rule.restore_select).then(|| {
+        let keys = tokenize(&replacement);
+        let restore = (self.g.select && restore_select).then(|| {
             self.g.select = false;
             (self.mode, self.anchor, self.doc.cursor, self.doc.text.len())
         });
         let mut action = Action::None;
         let previous_reselect = std::mem::take(&mut self.input_maps.suppress_reselect);
         let previous_abbr = self.input_maps.suppress_abbreviation;
-        let previous_macro = self.input_maps.suppress_macro_input;
-        self.input_maps.suppress_abbreviation |= !rule.recursive;
-        self.input_maps.suppress_macro_input |= !lhs.is_empty() && mode != ModeGroup::Language;
+        self.input_maps.suppress_abbreviation |= !recursive;
         self.input_maps.depth += 1;
-        let mut keys = keys.into_iter().peekable();
+        let mut keys = keys.into_iter();
         while let Some(key) = keys.next() {
-            let literal = std::mem::take(&mut literal_first);
             action = if key == "<Cmd>" {
                 let mut text = String::new();
                 let mut ended = false;
@@ -1665,27 +1174,8 @@ impl Vim {
                     self.message = i18n::text("vim_mapping.command_unterminated").into();
                     Action::None
                 }
-            } else if rule.recursive && !literal {
-                let mut pending = std::mem::take(&mut self.input_maps.held);
-                pending.push(key);
-                while keys.peek().is_some_and(|key| key != "<Cmd>") {
-                    pending.extend(keys.next());
-                }
-                let source = match options.source {
-                    InputSource::Typed => InputSource::Replacement,
-                    source => source,
-                };
-                self.run_input_queue(
-                    pending,
-                    register,
-                    resolve_screen,
-                    InputOptions {
-                        source,
-                        allow_wait: options.allow_wait && keys.peek().is_none(),
-                    },
-                )
             } else {
-                self.dispatch_unmapped_key(key, register, resolve_screen, options.source)
+                self.dispatch(Stroke::Key(key), register, resolve_screen)
             };
             if action != Action::None {
                 break;
@@ -1693,7 +1183,6 @@ impl Vim {
         }
         self.input_maps.depth -= 1;
         self.input_maps.suppress_abbreviation = previous_abbr;
-        self.input_maps.suppress_macro_input = previous_macro;
         let suppressed = self.input_maps.suppress_reselect;
         self.input_maps.suppress_reselect =
             previous_reselect || suppressed && restore.is_none() && self.input_maps.depth > 0;
@@ -1719,10 +1208,7 @@ impl Vim {
 
     /// Return executable right-side keys for `rule`, evaluating an expression against `register`.
     fn mapping_replacement(&mut self, rule: &Rule, register: &Register) -> Vec<String> {
-        let leader = rule
-            .source
-            .as_ref()
-            .map_or(LEADER_KEY, |source| source.leader.as_str());
+        let leader = rule.leader.as_str();
         if rule.expression {
             match self.evaluate_expression(&rule.replacement, register) {
                 Ok(value) => tokenize_with_leader(&value.display(), leader),
@@ -1750,9 +1236,9 @@ impl Vim {
             return None;
         }
         let group = if self.mode.is_insert() {
-            ModeGroup::InsertAbbrev
+            AbbrevMode::Insert
         } else if self.mode == Mode::Command && self.prompt == ':' {
-            ModeGroup::CommandAbbrev
+            AbbrevMode::Command
         } else {
             return None;
         };
@@ -1798,7 +1284,7 @@ impl Vim {
     }
 
     /// Find the longest valid abbreviation ending at the current text caret using `register`.
-    fn abbreviation(&self, mode: ModeGroup, register: &Register) -> Option<(Range<usize>, Rule)> {
+    fn abbreviation(&self, mode: AbbrevMode, register: &Register) -> Option<(Range<usize>, Rule)> {
         let (start, at, prefix) = if self.mode.is_insert() {
             let at = self.doc.cursor;
             let start =
@@ -1872,18 +1358,6 @@ fn tokenize(value: &str) -> Vec<String> {
     tokenize_with_leader(value, LEADER_KEY)
 }
 
-/// Parse `left` for `mode`, keeping an abbreviation as a single word and resolving `leader` in keys.
-fn mapping_lhs(mode: ModeGroup, left: &str, leader: &str) -> Vec<String> {
-    if left.is_empty() {
-        Vec::new()
-    } else if mode.abbreviations() {
-        vec![left.to_owned()]
-    } else {
-        tokenize_with_leader(left, leader)
-    }
-}
-
-/// Split a sequence into graphemes and resolve Vim's key notation using `leader`.
 fn tokenize_with_leader(mut value: &str, leader: &str) -> Vec<String> {
     let mut keys = Vec::new();
     while !value.is_empty() && keys.len() < KEY_LIMIT {
@@ -2099,335 +1573,54 @@ mod tests {
         vim.key("Enter", register)
     }
 
-    /// Keep a buffer-local mapping shared across views, including definitions made after split.
+    /// Old mapping commands have no effect, including abbreviations and mode variants.
     #[test]
-    fn buffer_local_mappings_follow_shared_views_and_detach_with_the_buffer() {
-        let mut original = Vim::new(Document::new("one two"));
+    fn obsolete_ex_key_maps_no_longer_install_or_complete() {
+        for command in [
+            "map", "map!", "noremap", "noremap!", "nn", "nm", "nmap", "nnoremap", "imap",
+            "inoremap", "vmap", "smap", "xmap", "omap", "cmap", "lmap", "tmap",
+        ] {
+            let mut vim = Vim::new(Document::new("one two"));
+            let mut register = Register::default();
+            ex(&mut vim, &mut register, &format!("{command} <F7> w"));
+            vim.key("F7", &mut register);
+            assert_eq!(vim.doc.cursor, 0, "{command}");
+            assert!(!vim.awaiting_key(), "{command}");
+            assert!(
+                !ex_candidates(command).any(|name| name == command),
+                "{command}"
+            );
+        }
+    }
+
+    /// A local abbreviation follows the shared buffer and survives detaching its view.
+    #[test]
+    fn buffer_local_abbreviations_follow_shared_views_and_detach_with_the_buffer() {
+        let mut original = Vim::new(Document::new(""));
         let mut view = Vim::new(original.doc.shared_view());
         view.share_buffer_options(&original);
-        let mut original_register = Register::default();
-        let mut view_register = Register::default();
-        let other = Vim::new(original.doc.fork());
-
-        ex(
-            &mut original,
-            &mut original_register,
-            "nnoremap <buffer> <F7> w",
-        );
-        view.key("F7", &mut view_register);
-        assert_eq!(view.doc.cursor, 4);
-        assert!(!other.accepts_input_mapping("F7", &view_register));
-
+        let mut register = Register::default();
+        ex(&mut original, &mut register, "iabbrev <buffer> hi hello");
         view.doc.detach_buffer();
         view.detach_buffer_options();
-        ex(
-            &mut original,
-            &mut original_register,
-            "nunmap <buffer> <F7>",
-        );
-        assert!(!original.accepts_input_mapping("F7", &original_register));
-        assert!(view.accepts_input_mapping("F7", &view_register));
+        ex(&mut original, &mut register, "iunabbrev <buffer> hi");
+        original.text("ihi ", &mut register);
+        view.text("ihi ", &mut register);
+        assert_eq!(view.doc.text, "hello ");
+        assert_eq!(original.doc.text, "hi ");
     }
 
-    /// Show only applicable mode and scope, with the exact fallback when the prefix times out.
+    /// Both script forms retain built-in grammar without installing key maps.
     #[test]
-    fn pending_mapping_hint_uses_the_same_mode_and_priority_as_input() {
-        let mut vim = Vim::new(Document::new("one two"));
-        let mut register = Register::default();
-        for command in [
-            "nnoremap za :echo 'global'<CR>",
-            "nnoremap <buffer> za :echo 'local'<CR>",
-            "nnoremap zab :write<CR>",
-            "nnoremap z<F3> :buffers<CR>",
-            "inoremap zi <Esc>",
-        ] {
-            assert_eq!(ex(&mut vim, &mut register, command), Action::None);
-        }
-
-        vim.key("z", &mut register);
-        let hint = vim.pending_mapping_hint(&register).unwrap();
-        assert_eq!(hint.prefix, "z");
-        assert!(hint.timeout_replacement.is_none());
-        let rows: Vec<_> = hint
-            .continuations
-            .iter()
-            .map(|row| (row.keys.as_str(), row.replacement.as_str()))
-            .collect();
-        assert_eq!(
-            rows,
-            [
-                ("<F3>", ":buffers<CR>"),
-                ("a", ":echo 'local'<CR>"),
-                ("ab", ":write<CR>"),
-            ]
-        );
-
-        vim.key("a", &mut register);
-        let hint = vim.pending_mapping_hint(&register).unwrap();
-        assert_eq!(hint.prefix, "za");
-        assert_eq!(
-            hint.timeout_replacement.as_deref(),
-            Some(":echo 'local'<CR>")
-        );
-        assert_eq!(hint.continuations.len(), 1);
-        assert_eq!(hint.continuations[0].keys, "b");
-        assert_eq!(hint.continuations[0].replacement, ":write<CR>");
-        vim.finish_mapping_timeout(&mut register, &mut |_, _, _, _| None);
-        assert_eq!(vim.message, "local");
-
-        vim.key("i", &mut register);
-        vim.commit_text("z", &mut register);
-        let hint = vim.pending_mapping_hint(&register).unwrap();
-        assert_eq!(hint.continuations.len(), 1);
-        assert_eq!(hint.continuations[0].keys, "i");
-        assert_eq!(hint.continuations[0].replacement, "<Esc>");
-    }
-
-    /// Omit a longer sequence that an earlier nowait rule will consume before it can be typed.
-    #[test]
-    fn pending_mapping_hint_hides_unreachable_nowait_descendants() {
-        let mut vim = Vim::new(Document::new("one two"));
-        let mut register = Register::default();
-        for command in [
-            "nnoremap <Leader>ax gg",
-            "nnoremap <nowait> <buffer> <Leader>a w",
-            "nnoremap <expr> <Leader>b 'w'",
-        ] {
-            assert_eq!(ex(&mut vim, &mut register, command), Action::None);
-        }
-        vim.key(LEADER_KEY, &mut register);
-        let hint = vim.pending_mapping_hint(&register).unwrap();
-        assert_eq!(hint.prefix, "<Space>");
-        let rows: Vec<_> = hint
-            .continuations
-            .iter()
-            .map(|row| (row.keys.as_str(), row.replacement.as_str()))
-            .collect();
-        assert_eq!(rows, [("a", "w"), ("b", "'w'")]);
-        vim.key("a", &mut register);
-        assert!(vim.pending_mapping_hint(&register).is_none());
-        assert_eq!(vim.doc.cursor, 4);
-    }
-
-    /// A typed key can use the language table after a recursive mapping leaves a prefix pending.
-    #[test]
-    fn pending_mapping_hint_follows_typed_continuations_after_recursive_mapping() {
-        let mut vim = Vim::new(Document::new(""));
-        let mut register = Register::default();
-        for command in [
-            "imap x a",
-            "inoremap a fallback",
-            "inoremap ab body",
-            "lmap a language",
-            "lnoremap ac continuation",
-            "set iminsert=1",
-        ] {
-            assert_eq!(ex(&mut vim, &mut register, command), Action::None);
-        }
-        vim.key("i", &mut register);
-        vim.key("x", &mut register);
-        let hint = vim.pending_mapping_hint(&register).unwrap();
-        assert_eq!(hint.prefix, "a");
-        assert_eq!(hint.timeout_replacement.as_deref(), Some("fallback"));
-        let rows: Vec<_> = hint
-            .continuations
-            .iter()
-            .map(|row| (row.keys.as_str(), row.replacement.as_str()))
-            .collect();
-        assert_eq!(rows, [("b", "body"), ("c", "continuation")]);
-        vim.key("c", &mut register);
-        assert_eq!(vim.doc.text, "continuation");
-    }
-
-    /// Normal, Insert, command-line/search, and operator-pending share one dispatcher.
-    #[test]
-    fn general_mappings_follow_the_active_input_mode() {
-        let mut vim = Vim::new(Document::new("one two three"));
-        let mut register = Register::default();
-        for command in [
-            "nnoremap <F6> w",
-            "onoremap <F6> iw",
-            "onoremap w e",
-            "inoremap jj <Esc>",
-            "inoremap <expr> <F6> 'λ'",
-            "cnoremap <C-S-Left> three",
-            "cnoremap <F6> echo 'mapped'<CR>",
-        ] {
-            assert_eq!(ex(&mut vim, &mut register, command), Action::None);
-        }
-        vim.key("F6", &mut register);
-        assert_eq!(vim.doc.cursor, 4);
-        vim.text("diw", &mut register);
-        assert_eq!(vim.doc.text, "one  three");
-        vim.text("0d", &mut register);
-        assert!(vim.accepts_input_mapping("F6", &register));
-        vim.key("F6", &mut register);
-        assert_eq!(vim.doc.text, "  three");
-        vim.key("i", &mut register);
-        vim.key("F6", &mut register);
-        vim.commit_text("j", &mut register);
-        assert!(vim.mapping_timeout_token().is_some());
-        vim.paste_text("jj", &mut register);
-        assert_eq!(vim.doc.text, "λjjj  three");
-        assert!(vim.mapping_timeout_token().is_none());
-        vim.commit_text("jj", &mut register);
-        assert_eq!(vim.mode, Mode::Normal);
-        vim.key("/", &mut register);
-        vim.key("Ctrl+Shift+Left", &mut register);
-        assert_eq!(vim.command, "three");
-        vim.key("Enter", &mut register);
-        assert_eq!(vim.doc.cursor, "λjjj  ".len());
-        vim.key(":", &mut register);
-        vim.key("F6", &mut register);
-        assert_eq!(vim.message, "mapped");
-        assert_eq!(vim.mode, Mode::Normal);
-    }
-
-    /// List canonical keys and preserve both workspace and buffer scopes during edits.
-    #[test]
-    fn map_commands_list_and_remove_only_the_requested_scope() {
-        let mut vim = Vim::new(Document::new("one two three"));
-        let mut other = Vim::new(Document::new("one two three"));
-        let mut register = Register::default();
-        ex(&mut vim, &mut register, "noremap <F7> w");
-        ex(&mut vim, &mut register, "nnoremap <buffer> <F7> l");
-        ex(&mut vim, &mut register, "nmap <F7>");
-        assert!(vim.message.contains("<F7>"));
-        assert!(vim.message.contains("@l"));
-        assert!(vim.message.contains("  w"));
-        ex(&mut vim, &mut register, "nmap <buffer> <F7>");
-        assert!(!vim.message.contains("  w"));
-        vim.key("F7", &mut register);
-        other.key("F7", &mut register);
-        assert_eq!((vim.doc.cursor, other.doc.cursor), (1, 4));
-        ex(&mut vim, &mut register, "nunmap <buffer> <F7>");
-        vim.key("F7", &mut register);
-        assert_eq!(vim.doc.cursor, 4);
-        ex(&mut vim, &mut register, "nmapclear");
-        assert!(!vim.accepts_input_mapping("F7", &register));
-        vim.key("y", &mut register);
-        assert!(vim.accepts_input_mapping("F7", &register));
-        vim.key("Escape", &mut register);
-        ex(&mut vim, &mut register, "noremap! <F8> z");
-        vim.key("i", &mut register);
-        vim.key("F8", &mut register);
-        assert_eq!(vim.doc.text, "one ztwo three");
-        vim.key("Escape", &mut register);
-        vim.key(":", &mut register);
-        vim.key("F8", &mut register);
-        assert_eq!(vim.command, "z");
-        vim.key("Escape", &mut register);
-        ex(&mut vim, &mut register, "mapclear!");
-        vim.key(":", &mut register);
-        assert!(!vim.accepts_input_mapping("F8", &register));
-    }
-
-    /// Resolve new mappings after literal mode changes, while honoring recursive and nowait rules.
-    #[test]
-    fn map_resolution_rechecks_the_mode_and_honors_scope_precedence() {
-        let mut vim = Vim::new(Document::new("abc def"));
-        let mut register = Register::default();
-        for command in [
-            "nnoremap <F2> w",
-            "nmap <F3> <F2>",
-            "nnoremap <F4> <F2>",
-            "nnoremap ia <Nop>",
-            "inoremap x Y",
-            "nnoremap aa 0",
-            "nnoremap <buffer> <nowait> a l",
-            "nnoremap <buffer> zx 0",
-            "nnoremap <nowait> z w",
-            "nmap qb qbcd<Esc>",
-        ] {
-            ex(&mut vim, &mut register, command);
-        }
-        vim.key("F4", &mut register);
-        assert_eq!(vim.doc.cursor, 0);
-        vim.key("F3", &mut register);
-        assert_eq!(vim.doc.cursor, 4);
-        vim.key("a", &mut register);
-        assert_eq!(vim.doc.cursor, 5);
-        assert!(vim.mapping_timeout_token().is_none());
-        vim.key("z", &mut register);
-        assert!(vim.mapping_timeout_token().is_some());
-        vim.key("x", &mut register);
-        assert_eq!(vim.doc.cursor, 0);
-        vim.text("ix", &mut register);
-        assert_eq!(vim.doc.text, "Yabc def");
-        vim.key("Escape", &mut register);
-        vim.text("qb", &mut register);
-        assert!(
-            register.is_recording_macro(),
-            "self-prefix executes the native q first"
-        );
-    }
-
-    /// Hand a partial Leader map back to the shell only when no shorter rule would run.
-    #[test]
-    fn unmatched_leader_prefix_can_return_to_the_workspace() {
-        let mut vim = Vim::new(Document::new("abc def"));
-        let mut register = Register::default();
-        ex(&mut vim, &mut register, "nnoremap <Leader>x w");
-        assert!(vim.accepts_input_mapping(LEADER_KEY, &register));
-        vim.key(LEADER_KEY, &mut register);
-        assert!(!vim.accepts_input_mapping("f", &register));
-        assert_eq!(
-            vim.take_unmapped_shell_prefix(&register),
-            Some(vec![LEADER_KEY.into()])
-        );
-        assert!(vim.mapping_timeout_token().is_none());
-        ex(&mut vim, &mut register, "nnoremap <Space> l");
-        vim.key(LEADER_KEY, &mut register);
-        assert!(vim.take_unmapped_shell_prefix(&register).is_none());
-        vim.finish_mapping_timeout(&mut register, &mut |_, _, _, _| None);
-        assert_eq!(vim.doc.cursor, 1);
-    }
-
-    /// A macro stores the typed map keys, while dot preserves the edit that already ran.
-    #[test]
-    fn mapped_macro_keys_remap_on_playback_but_dot_repeats_the_edit() {
-        let mut vim = Vim::new(Document::new("abc def\ntwo\nthree"));
-        let mut register = Register::default();
-        ex(&mut vim, &mut register, "nnoremap W x");
-        vim.text("qaWq", &mut register);
-        assert_eq!(vim.doc.text, "bc def\ntwo\nthree");
-        assert_eq!(register.macro_keys('a')[0].register_text(), "W");
-        ex(&mut vim, &mut register, "nnoremap W dd");
-        vim.key(".", &mut register);
-        assert_eq!(vim.doc.text, "c def\ntwo\nthree");
-        vim.text("@a", &mut register);
-        assert_eq!(vim.doc.text, "two\nthree");
-    }
-
-    /// :normal uses the same mappings as keyboard input and :normal! feeds original keys.
-    #[test]
-    fn ex_normal_resolves_mappings_but_its_bang_variant_is_literal() {
+    fn normal_scripts_retain_their_vim_grammar() {
         let mut vim = Vim::new(Document::new("abc def\ntwo"));
         let mut register = Register::default();
-        ex(&mut vim, &mut register, "nnoremap W x");
         ex(&mut vim, &mut register, "normal W");
-        assert_eq!(vim.doc.text, "bc def\ntwo");
-        ex(&mut vim, &mut register, "normal! W");
-        assert_eq!(vim.doc.text, "bc def\ntwo");
-        assert_eq!(vim.doc.cursor, 3);
-        ex(&mut vim, &mut register, "1,2normal W");
-        assert_eq!(vim.doc.text, "c def\nwo");
-    }
-
-    /// Cyclic recursive maps are bounded even when a longer match is waiting on a timeout.
-    #[test]
-    fn recursive_map_cannot_rearm_a_timeout_indefinitely() {
-        let mut vim = Vim::new(Document::new("abc def"));
-        let mut register = Register::default();
-        ex(&mut vim, &mut register, "nmap Q W");
-        ex(&mut vim, &mut register, "nmap W Q");
-        ex(&mut vim, &mut register, "nnoremap QQ x");
-        vim.key("Q", &mut register);
-        assert!(vim.mapping_timeout_token().is_some());
-        vim.finish_mapping_timeout(&mut register, &mut |_, _, _, _| None);
-        assert!(vim.mapping_timeout_token().is_none());
-        assert_eq!(vim.message, i18n::text("vim_mapping.recursive"));
-        assert_eq!(vim.doc.text, "abc def");
+        assert_eq!(vim.doc.cursor, 4);
+        ex(&mut vim, &mut register, "normal! x");
+        assert_eq!(vim.doc.text, "abc ef\ntwo");
+        ex(&mut vim, &mut register, "1,2normal x");
+        assert_eq!(vim.doc.text, "bc ef\nwo");
     }
 
     /// Language maps start disabled and match longer prefixes, literal arguments and toggle state.
@@ -2435,8 +1628,7 @@ mod tests {
     fn language_maps_match_sequences_and_toggle_by_mode() {
         let mut vim = Vim::new(Document::new(""));
         let mut register = Register::default();
-        ex(&mut vim, &mut register, "lmap a ä");
-        ex(&mut vim, &mut register, "lnoremap ab 中文");
+        assert!(vim.load_ex_keymap("loadkeymap\na ä\nab 中文\n"));
         vim.text("iab", &mut register);
         assert_eq!(vim.doc.text, "ab");
         vim.key("Ctrl+6", &mut register);
@@ -2518,7 +1710,7 @@ mod tests {
         vim.key("A", &mut register);
         vim.key("Ctrl+^", &mut register);
         vim.commit_text("q0", &mut register);
-        assert_eq!(vim.doc.text, "приветйq!№");
+        assert_eq!(vim.doc.text, "приветйqq0");
         fresh.commit_text("r", &mut register);
         assert_eq!(fresh.doc.text, "приветк");
     }
@@ -2543,7 +1735,7 @@ mod tests {
         vim.key("Escape", &mut register);
         ex(&mut vim, &mut register, "lunmap <buffer> a");
         vim.text("Aa", &mut register);
-        assert_eq!(vim.doc.text, "áab 中a");
+        assert_eq!(vim.doc.text, "áab 中á");
     }
 
     /// Decode escaped punctuation and modifier chords from a user-supplied layout.
@@ -2596,17 +1788,6 @@ mod tests {
 
     /// Global definitions reach another buffer, while a local abbreviation stays with its owner.
     #[test]
-    fn shortcut_mappings_respect_local_overrides_and_exclude_leader() {
-        let mut vim = Vim::new(Document::new(""));
-        let mut register = Register::default();
-        ex(&mut vim, &mut register, "nnoremap xx gg");
-        ex(&mut vim, &mut register, "nnoremap <buffer> xx G");
-        ex(&mut vim, &mut register, "nnoremap <Leader>z dd");
-        let rows = vim.shortcut_mappings(&register);
-        assert_eq!(rows, vec![("help.normal_map", "xx".into(), "G".into())]);
-    }
-
-    #[test]
     fn local_rules_shadow_but_do_not_mutate_shared_definitions() {
         let mut local = Vim::new(Document::new(""));
         let mut register = Register::default();
@@ -2621,32 +1802,39 @@ mod tests {
         assert_eq!(other.doc.text, "global ");
     }
 
-    /// Compare automatic Select restoration with the mapped gV command.
+    /// Compare automatic Select restoration with a menu containing gV.
     #[test]
-    fn gv_suppresses_reselection_after_shared_visual_mapping() {
+    fn gv_suppresses_reselection_after_shared_visual_menu() {
         let mut vim = Vim::new(Document::new("abcdef"));
         let mut register = Register::default();
-        ex(&mut vim, &mut register, "vnoremap <F2> <Esc>");
-        ex(&mut vim, &mut register, "vnoremap <F3> <Esc>gV");
-        ex(&mut vim, &mut register, "vnoremap <F4> U");
-        ex(&mut vim, &mut register, "vnoremap <F8> d");
+        ex(&mut vim, &mut register, "vnoremenu Test.Restore <Esc>");
+        ex(&mut vim, &mut register, "vnoremenu Test.Exit <Esc>gV");
+        ex(&mut vim, &mut register, "vnoremenu Test.Upper U");
+        ex(&mut vim, &mut register, "vnoremenu Test.Delete d");
+        let activate = |vim: &mut Vim, register: &mut Register, name: &str| {
+            vim.activate_menu(
+                register,
+                &["Test".into(), name.into()],
+                &mut |_, _, _, _| None,
+            );
+        };
         vim.text("gh", &mut register);
         vim.key("Ctrl+o", &mut register);
         vim.key("l", &mut register);
         assert!(vim.g.select);
-        vim.key("F2", &mut register);
+        activate(&mut vim, &mut register, "Restore");
         assert!(vim.g.select);
         assert_eq!(vim.selection(), Some(0..2));
-        vim.key("F4", &mut register);
+        activate(&mut vim, &mut register, "Upper");
         assert!(vim.g.select);
         assert_eq!(vim.doc.text, "ABcdef");
-        vim.key("F3", &mut register);
+        activate(&mut vim, &mut register, "Exit");
         assert!(!vim.g.select);
         assert_eq!(vim.mode, Mode::Normal);
         assert_eq!(vim.selection(), None);
         assert_eq!(vim.doc.cursor, 1);
         vim.text("0gh", &mut register);
-        vim.key("F8", &mut register);
+        activate(&mut vim, &mut register, "Delete");
         assert_eq!(vim.mode, Mode::Normal);
         assert_eq!(vim.doc.text, "Bcdef");
     }

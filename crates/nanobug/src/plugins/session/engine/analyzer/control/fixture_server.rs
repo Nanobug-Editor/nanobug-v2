@@ -6,6 +6,20 @@ use std::{
 };
 
 fn main() -> io::Result<()> {
+    // A second fixture role holds a real wire request until its owning worker is torn down.
+    if std::env::args().nth(1).as_deref() == Some("language-adapter") {
+        let root = std::env::current_exe()?.parent().unwrap().to_owned();
+        let lease = fs::File::create(root.join("adapter.lock"))?;
+        lease.try_lock().map_err(io::Error::from)?;
+        io::stdout().write_all(&fs::read(root.join("hello"))?)?;
+        io::stdout().flush()?;
+        let mut input = io::stdin().lock();
+        if input.read_line(&mut String::new())? > 0 {
+            fs::write(root.join("adapting"), b"")?;
+            input.read_line(&mut String::new())?;
+        }
+        return Ok(());
+    }
     let lease = OpenOptions::new()
         .read(true)
         .write(true)
@@ -27,6 +41,7 @@ fn main() -> io::Result<()> {
         "{}",
         std::process::id()
     )?;
+    let generation = fs::read_to_string("launches.txt")?.lines().count();
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     loop {
@@ -51,12 +66,13 @@ fn main() -> io::Result<()> {
         input.read_exact(&mut body)?;
         let body = String::from_utf8_lossy(&body);
         if body.contains(r#""method":"initialize""#) {
-            fs::write("last-initialize.json", body.as_bytes())?;
+            fs::write(format!("initialize-{generation}.json"), body.as_bytes())?;
             let reply = r#"{"jsonrpc":"2.0","id":0,"result":{"capabilities":{"textDocumentSync":1,"completionProvider":{}}}}"#;
             write!(output, "Content-Length: {}\r\n\r\n{reply}", reply.len())?;
             output.flush()?;
         } else if body.contains(r#""method":"textDocument/didOpen""#) {
-            fs::write("last-open.json", body.as_bytes())?;
+            fs::write("opening.tmp", body.as_bytes())?;
+            fs::rename("opening.tmp", format!("open-{generation}.json"))?;
         }
     }
 }

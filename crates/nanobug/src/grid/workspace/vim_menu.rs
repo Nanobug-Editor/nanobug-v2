@@ -1,7 +1,10 @@
 //! Route an editor's Vim menu across native keyboard, pointer and retained rendering.
 
+mod commands;
+pub(super) use commands::{default_bindings, register_commands};
+
 use super::{
-    CloseTarget, Workspace,
+    Workspace,
     layout::{FOOTER_ROWS, Focus},
     viewport::CursorSpace,
 };
@@ -10,12 +13,51 @@ use crate::grid::{
     windows::{editor::EditorWindow, vim_menu::{CaptionAction, VimMenu}},
 };
 use crate::ui::components::grid_menu::GridMenu;
-use gpui::{
-    ClipboardItem, Context, KeyDownEvent, MouseDownEvent, Pixels, Point, ScrollEvent, Window, px,
+use gpui::{ClipboardItem, Context, MouseDownEvent, Pixels, Point, ScrollEvent, Window, px};
+use nanobug::{
+    animation::scroll::ScrollInput,
+    commands::{Call, CommandResult, Execution, Failure, Source, Status, TargetKind},
+    i18n,
 };
-use nanobug::{animation::scroll::ScrollInput, i18n};
 
 impl Workspace {
+    pub(super) fn apply_menu_shortcuts(&self, menu: &mut VimMenu) {
+        if menu.manager.is_some() {
+            return self.explorer_menu_shortcuts(menu);
+        }
+        let hints = self.command_hints();
+        menu.update_shortcuts(
+            |id| hints.primary(id),
+            |action| self.tab_shortcut(&hints, action),
+        );
+    }
+
+    pub(super) fn refresh_open_menu_shortcuts(&mut self, cx: &mut Context<Self>) {
+        if self
+            .vim_menu
+            .as_ref()
+            .is_some_and(VimMenu::shows_navigation_hint)
+        {
+            self.refresh_vim_menu(cx);
+            return;
+        }
+        if !self.vim_menu.as_ref().is_some_and(|menu| {
+            menu.manager.is_some()
+                || menu.tabs.is_some()
+                || menu.trust_scope.is_some()
+                || menu.caption_recent() == Some(false)
+        }) {
+            return;
+        }
+        // Removing the menu for this read recovers the same focus owner used at opening.
+        let Some(mut menu) = self.vim_menu.take() else {
+            return;
+        };
+        self.apply_menu_shortcuts(&mut menu);
+        self.vim_menu = Some(menu);
+        self.refresh_vim_menu(cx);
+    }
+
     pub(super) fn recent_project_menu(&self) -> Option<&GridMenu> {
         self.vim_menu.as_ref()
             .filter(|menu| menu.caption_recent() == Some(true))
@@ -77,14 +119,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.modal_open() {
-            return;
-        }
-        let (x, y, _, _, _) = self.caret();
-        let anchor = (x.max(0.) as usize, y.max(0.) as usize + 1);
-        if !self.show_vim_menu(path, anchor, window, cx) {
+        let result = self.execute_command(
+            "menu.open",
+            serde_json::json!({"kind":"popup", "path":path}),
+            self.vim_call().sequence_step(TargetKind::Global),
+            window,
+            cx,
+        );
+        if result.status() == Status::Unavailable {
             self.set_status(i18n::text("vim_menu.no_entries").into());
         }
+        self.follow_ex_command(result, window, cx);
     }
 
     /// Resolve one menu level using the focused editor and show it at `anchor`.
@@ -111,7 +156,6 @@ impl Workspace {
             return false;
         };
         editor.stop_drag();
-        self.prefix = None;
         self.dismiss_completion(cx);
         self.dismiss_definition_hover(cx);
         self.dismiss_sequence_hint(cx);
@@ -145,25 +189,83 @@ impl Workspace {
         let Some(index) = self.context_project_tab(position) else {
             return false;
         };
-        if self.projects.selected != index {
-            self.activate_project_tab(index, window, cx);
-        }
-        if self.projects.selected != index || self.modal_open() {
-            return true;
-        }
-        let project = self.projects.active();
-        let anchor = (
-            self.metrics.cell(position).0,
-            self.vim_menu_viewport().y + 1,
+        let scope = self.projects.project(index).plugin_scope;
+        self.menu_request(
+            serde_json::json!({
+                "kind":"project", "project":scope, "column":self.metrics.cell(position).0,
+            }),
+            Source::Pointer,
+            window,
+            cx,
         );
-        match VimMenu::project(project.plugin_scope, project.name().into_owned(), anchor) {
-            Ok(menu) => {
-                self.vim_menu = Some(menu);
-                self.sync(window, cx);
-            }
-            Err(error) => self.warn_file_change(error, window, cx),
-        }
         true
+    }
+
+    /// Keep a project identity across the switch, even if the visible label moves.
+    fn project_menu_target(&self, scope: Option<u64>, call: &Call) -> CommandResult<(usize, u64)> {
+        if self.modal_open() || !self.show_project_caption() || self.picker_operation_pending() {
+            return Err(Failure::unavailable("menu_unavailable"));
+        }
+        let scope = scope.unwrap_or_else(|| self.projects.active().plugin_scope);
+        let (index, _) = self
+            .projects
+            .indexed()
+            .find(|(_, project)| project.plugin_scope == scope)
+            .ok_or_else(|| Failure::unavailable("stale_target"))?;
+        self.check_trust_management(scope, call)?;
+        if index != self.projects.selected {
+            self.command_registry().available(
+                "project.select",
+                &serde_json::json!({"index":index}),
+                call,
+                self,
+            )?;
+        }
+        Ok((index, scope))
+    }
+
+    fn show_project_menu(
+        &mut self,
+        scope: Option<u64>,
+        column: Option<usize>,
+        call: &Call,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> CommandResult<()> {
+        let (index, scope) = self.project_menu_target(scope, call)?;
+        if self.projects.selected != index {
+            self.execute_command(
+                "project.select",
+                serde_json::json!({"index":index}),
+                call.clone(),
+                window,
+                cx,
+            )
+            .into_ready()
+            .expect("project selection is synchronous")?;
+        }
+        let project = self
+            .projects
+            .active_project()
+            .filter(|p| p.plugin_scope == scope)
+            .ok_or_else(|| Failure::unavailable("stale_target"))?;
+        self.command_registry()
+            .available("trust.manage", &serde_json::json!({}), call, self)?;
+        let column = column.unwrap_or_else(|| {
+            self.metrics
+                .cell(gpui::point(self.project_name_left(), px(0.)))
+                .0
+        });
+        let anchor = (column, self.vim_menu_viewport().y + 1);
+        let mut menu = VimMenu::project(scope, project.name().into_owned(), anchor)
+            .map_err(|_| Failure::failed("menu_unavailable"))?;
+        self.apply_menu_shortcuts(&mut menu);
+        self.dismiss_sequence_hint(cx);
+        self.dismiss_completion(cx);
+        self.dismiss_definition_hover(cx);
+        self.vim_menu = Some(menu);
+        self.sync(window, cx);
+        Ok(())
     }
 
     /// Route a fresh right click to PopUp without changing the editor's selection.
@@ -173,12 +275,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.is_some() || self.manager_dialog.is_some() {
+        if self.command_prompt.is_some()
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.manager_dialog.is_some()
+        {
             cx.stop_propagation();
             return;
         }
         if self.vim_menu.is_some() {
-            self.close_vim_menu(window, cx);
+            self.run_user_command(
+                "menu.dismiss",
+                serde_json::json!({}),
+                Call::user(Source::Pointer),
+                window,
+                cx,
+            );
             cx.stop_propagation();
             return;
         }
@@ -200,7 +312,12 @@ impl Workspace {
                 .is_some_and(|project| project.focus == Focus::Editor)
         {
             self.activate_input_mappings();
-            if self.show_vim_menu(vec!["PopUp".into()], (x, y), window, cx) {
+            if self.menu_request(
+                serde_json::json!({"kind":"popup","column":x,"row":y}),
+                Source::Pointer,
+                window,
+                cx,
+            ) {
                 cx.stop_propagation();
                 return;
             }
@@ -215,14 +332,8 @@ impl Workspace {
         }
     }
 
-    /// Close the current Vim menu and restore its original editor's native input.
-    fn close_vim_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.vim_menu = None;
-        self.sync(window, cx);
-    }
-
     /// Enter the selected submenu or dispatch its action against the menu's original editor.
-    fn activate_vim_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn activate_vim_menu(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(menu) = &mut self.vim_menu
             && menu.manager.is_some()
             && menu.menu.open_submenu()
@@ -235,8 +346,9 @@ impl Workspace {
             let Some(item) = menu.menu.selected().filter(|item| item.enabled) else { return };
             if let Some(action) = tabs.action(&item.id) {
                 let target = tabs.target;
+                let call = call.with_target(tabs.command_target.clone());
                 self.vim_menu = None;
-                self.activate_tab_action(target, action, window, cx);
+                self.activate_tab_action(target, action, call, window, cx);
             } else if self.vim_menu.as_mut().unwrap().menu.open_submenu() {
                 self.sync(window, cx);
             }
@@ -245,21 +357,58 @@ impl Workspace {
         if let Some(manager) = &menu.manager
             && let Some(action) = menu.menu.selected().and_then(|entry| manager.action(&entry.id))
         {
-            self.activate_manager_action(action, window, cx);
+            self.activate_manager_action(action, call, window, cx);
             return;
         }
         if let Some(action) = menu.selected_caption().cloned() {
             self.vim_menu = None;
             match action {
                 CaptionAction::Current(scope) => {
-                    if self.projects.active_project().is_some_and(|p| p.plugin_scope == scope) {
-                        self.request_close(CloseTarget::Tab, window, cx);
+                    if self
+                        .projects
+                        .active_project()
+                        .is_some_and(|p| p.plugin_scope == scope)
+                    {
+                        self.run_user_command(
+                            "project.close_tab",
+                            serde_json::json!({}),
+                            call,
+                            window,
+                            cx,
+                        );
                     }
                 }
-                CaptionAction::All => self.request_close(CloseTarget::AllProjects, window, cx),
-                CaptionAction::Update => self.activate_update(window, cx),
-                CaptionAction::Quit => self.request_close(CloseTarget::Quit, window, cx),
-                CaptionAction::Open(root) => self.open_project(&root, window, cx),
+                CaptionAction::All => self.run_user_command(
+                    "project.close_all",
+                    serde_json::json!({}),
+                    call,
+                    window,
+                    cx,
+                ),
+                CaptionAction::Update(id, version) => self.run_user_command(
+                    id,
+                    serde_json::json!({"version":version}),
+                    call,
+                    window,
+                    cx,
+                ),
+                CaptionAction::Command(id) => {
+                    self.run_user_command(id, serde_json::json!({}), call, window, cx)
+                }
+                CaptionAction::Quit => {
+                    self.run_user_command("app.quit", serde_json::json!({}), call, window, cx)
+                }
+                CaptionAction::Open(root) => {
+                    if let Some(path) = root.to_str() {
+                        self.run_user_command(
+                            "project.open",
+                            serde_json::json!({"path":path}),
+                            call,
+                            window,
+                            cx,
+                        );
+                    }
+                }
             }
             if !self.main_window_removing {
                 self.sync(window, cx);
@@ -273,17 +422,16 @@ impl Workspace {
                 .active_project()
                 .is_some_and(|p| p.plugin_scope == scope)
             {
-                self.manage_project_trust(window, cx);
+                self.run_user_command("trust.manage", serde_json::json!({}), call, window, cx);
             }
             self.sync(window, cx);
             return;
         }
-        if let Some(command)=menu.selected_command().cloned() {
-            self.vim_menu=None;
-            if self.projects.active_project().is_some_and(|project|project.plugin_scope==command.key.instance.project) {
-                self.plugin_command_with_argument(command.key,command.id,command.argument,window,cx);
-            }
-            self.sync(window,cx);
+        if let Some(command) = menu.selected_command().cloned() {
+            self.vim_menu = None;
+            let execution = self.invoke_plugin_menu(command, call, window, cx);
+            self.follow_ex_command(execution, window, cx);
+            self.sync(window, cx);
             return;
         }
         let Some(entry) = menu.selected().cloned() else {
@@ -292,7 +440,9 @@ impl Workspace {
         if !self.projects.active_project().is_some_and(|project| {
             project.focus == Focus::Editor && project.editor.vim().doc.opening == menu.opening
         }) {
-            self.close_vim_menu(window, cx);
+            self.vim_menu = None;
+            self.set_vim_result(Execution::failure(Failure::unavailable("stale_target")));
+            self.sync(window, cx);
             return;
         }
         if entry.submenu {
@@ -301,106 +451,35 @@ impl Workspace {
             return;
         }
         self.vim_menu = None;
+        let execution = self.execute_command(
+            "vim.menu.execute",
+            serde_json::json!({"path": entry.path}),
+            call,
+            window,
+            cx,
+        );
+        self.follow_ex_command(execution, window, cx);
+        self.sync(window, cx);
+    }
+
+    fn execute_vim_menu_leaf(
+        &mut self,
+        path: &[String],
+        call: &Call,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let area = self.active_editor_area();
         let editor = &mut self.projects.active_mut().editor;
         let yank = editor.register().yank_revision();
-        let edit = editor.activate_vim_menu(&entry.path, area, &self.spacing);
-        if editor.register().yank_revision() != yank {
+        let edit = editor.activate_vim_menu(path, area, &self.spacing);
+        if editor.register().yank_revision() != yank && call.permits("clipboard.write") {
             cx.write_to_clipboard(ClipboardItem::new_string(editor.register().text.clone()));
         }
         self.apply_edit(edit, window, cx);
         self.sync(window, cx);
         self.track_mapping_timeout(window, cx);
         self.sync_sequence_hint_delay(cx);
-    }
-
-    /// Translate `event` into popup selection, mnemonic activation, or dismissal.
-    pub(super) fn vim_menu_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let page = self
-            .vim_menu_area()
-            .map_or(1, |area| area.h.saturating_sub(2)) as isize;
-        let menu = self.vim_menu.as_mut().expect("visible Vim menu");
-        let key = &event.keystroke;
-        let mods = key.modifiers;
-        let raw = key.key.as_str();
-        if !event.is_held && !mods.modified() && raw == "delete"
-            && menu.menu.root_active()
-            && let Some(action) = menu.manager.as_ref().and_then(|m| m.action("manager_menu.trash"))
-        {
-            self.held_close_key = Some(raw.into());
-            self.activate_manager_action(action, window, cx);
-            return;
-        }
-        if (!mods.modified() && raw == "escape") || mods.control && !mods.alt && raw == "c" {
-            self.held_close_key = Some(raw.into());
-            if raw == "escape" && menu.menu.back() {
-                self.sync(window, cx);
-            } else {
-                self.close_vim_menu(window, cx);
-            }
-            return;
-        }
-        if !event.is_held
-            && !mods.control
-            && !mods.platform
-            && !mods.function
-            && let [letter] = raw.as_bytes()
-            && letter.is_ascii_alphanumeric()
-            && menu.menu.select_mnemonic(char::from(*letter))
-        {
-            self.held_close_key = Some(raw.into());
-            if menu.menu.selected().is_some_and(|item|
-                matches!(item.kind, nanobug_ui_model::menu::MenuKind::Submenu { .. }))
-            {
-                self.advance_vim_menu(ScrollInput::Reveal, cx);
-            }
-            self.activate_vim_menu(window, cx);
-            return;
-        }
-        if !mods.modified() {
-            let delta = match raw {
-                "up" | "k" => -1,
-                "down" | "j" => 1,
-                "pageup" => -page,
-                "pagedown" => page,
-                "home" => isize::MIN,
-                "end" => isize::MAX,
-                _ => 0,
-            };
-            if delta != 0 {
-                menu.menu.move_selection(delta);
-                self.scroll_frame(
-                    [
-                        ScrollInput::Advance,
-                        ScrollInput::Reveal,
-                        ScrollInput::Advance,
-                    ],
-                    window,
-                    cx,
-                );
-                return;
-            }
-            if matches!(raw, "left" | "h" | "backspace") {
-                menu.menu.back();
-                self.sync(window, cx);
-                return;
-            }
-            if matches!(raw, "enter" | "right" | "l")
-                && !event.is_held
-                && (raw == "enter"
-                    || menu.menu.selected().is_some_and(|item| {
-                        matches!(item.kind, nanobug_ui_model::menu::MenuKind::Submenu { .. })
-                    }))
-            {
-                self.held_close_key = Some(raw.into());
-                self.activate_vim_menu(window, cx);
-            }
-        }
     }
 
     /// Select the menu item pointed at by `point` in the currently painted, scrolling rows.
@@ -434,18 +513,15 @@ impl Workspace {
         self.refresh_menu_hover(window, cx);
         if let Some(ticket) = ticket {
             let task = cx.spawn_in(window, async move |workspace, cx| {
-                cx.background_executor()
-                    .timer(
-                        ticket
-                            .deadline
-                            .saturating_duration_since(std::time::Instant::now()),
-                    )
-                    .await;
+                ticket.wait(cx.background_executor()).await;
                 let _ = cx.update(|window, cx| {
                     let _ = workspace.update(cx, |workspace, cx| {
-                        if workspace.vim_menu.as_mut().is_some_and(|menu| {
-                            menu.menu.finish_hover(ticket, std::time::Instant::now())
-                        }) {
+                        let now = std::time::Instant::now();
+                        if workspace
+                            .vim_menu
+                            .as_mut()
+                            .is_some_and(|menu| menu.menu.finish_hover(ticket, now))
+                        {
                             workspace.refresh_menu_hover(window, cx);
                         }
                     });
@@ -474,13 +550,25 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.point_at_vim_menu(point) {
-            self.activate_vim_menu(window, cx);
+            self.run_user_command(
+                "menu.activate",
+                serde_json::json!({}),
+                Call::user(Source::Pointer),
+                window,
+                cx,
+            );
         } else if self.vim_menu.as_ref().is_none_or(|menu| {
             !menu
                 .menu
                 .contains(point, self.vim_menu_viewport(), &self.spacing, self.vim_menu_metrics())
         }) {
-            self.close_vim_menu(window, cx);
+            self.run_user_command(
+                "menu.dismiss",
+                serde_json::json!({}),
+                Call::user(Source::Pointer),
+                window,
+                cx,
+            );
         }
     }
 
@@ -491,6 +579,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.shortcut_modal() != Some("menu") {
+            return;
+        }
         let viewport = self.vim_menu_viewport();
         let metrics = self.vim_menu_metrics();
         let delta = f32::from(event.delta.pixel_delta(px(self.metrics.lh)).y);
@@ -509,15 +600,16 @@ impl Workspace {
         else {
             return;
         };
-        self.scroll_frame(
-            [
-                ScrollInput::Advance,
-                ScrollInput::Wheel(rows),
-                ScrollInput::Advance,
-            ],
+        self.run_user_command(
+            "menu.move",
+            serde_json::json!({"to":if rows > 0 { "next" } else { "previous" }, "wheel_rows":rows}),
+            Call::user(Source::Pointer),
             window,
             cx,
         );
+        if let Some(menu) = &mut self.vim_menu {
+            menu.menu.finish_wheel();
+        }
     }
 
     /// Advance menu scroll from the shared frame loop with the row `input`.
@@ -527,12 +619,19 @@ impl Workspace {
             .and_then(GridMenu::cursor_viewport)
             .map(|body| body.scroll.position());
         if let Some(menu) = self.vim_menu.as_mut() {
+            let target = menu.menu.navigation_target();
             menu.menu.advance(
                 input,
                 viewport,
                 &self.spacing,
                 self.scroll_epoch.elapsed().as_secs_f64(),
             );
+            if target != menu.menu.navigation_target()
+                && self.keymap.resolver.prefix().is_some()
+                && self.shortcut_modal() == Some("menu")
+            {
+                self.cancel_registered_prefix(cx);
+            }
         }
         if self.last_cursor_space == Some(CursorSpace::Menu)
             && let Some(previous) = previous
@@ -542,11 +641,46 @@ impl Workspace {
         }
     }
 
+    /// Resolve navigation from the menu itself, including any mnemonic that owns j or k.
+    fn menu_navigation_hint(&self) -> String {
+        let hints = self.command_hints();
+        let movement = ["previous", "next"]
+            .into_iter()
+            .filter_map(|to| hints.primary_for("menu.move", &serde_json::json!({"to":to})))
+            .collect::<Vec<_>>();
+        let close = self
+            .vim_menu
+            .as_ref()
+            .filter(|menu| menu.menu.root_active())
+            .and_then(|_| hints.primary("menu.escape"))
+            .or_else(|| hints.primary("menu.dismiss"));
+        [
+            (
+                "vim_menu.move_hint",
+                (!movement.is_empty()).then(|| movement.join("/")),
+            ),
+            ("vim_menu.activate_hint", hints.primary("menu.activate")),
+            ("vim_menu.close_hint", close),
+        ]
+        .into_iter()
+        .filter_map(|(label, key)| key.map(|key| i18n::format(label, &[("key", &key)])))
+        .collect::<Vec<_>>()
+        .join(" | ")
+    }
+
     /// Redraw the retained menu frames for the current position and geometry through `cx`.
     pub(super) fn refresh_vim_menu(&mut self, cx: &mut Context<Self>) {
         let viewport = self.vim_menu_viewport();
         let metrics = self.vim_menu_metrics();
+        let hint = self
+            .vim_menu
+            .as_ref()
+            .filter(|menu| menu.shows_navigation_hint())
+            .map(|_| self.menu_navigation_hint());
         if let Some(menu) = self.vim_menu.as_mut() {
+            if let Some(hint) = hint {
+                menu.menu.set_hint(hint);
+            }
             menu.menu.refresh(viewport, &self.spacing, metrics, cx);
         }
     }
@@ -557,7 +691,7 @@ mod tests {
     use super::*;
     use crate::grid::workspace::native_test;
     use anyhow::{Context as _, Result, ensure};
-    use gpui::{AppContext, EntityInputHandler, Keystroke, MouseButton, size};
+    use gpui::{AppContext, EntityInputHandler, KeyDownEvent, Keystroke, MouseButton};
     use nanobug::{plugins::session::Options, vim::Mode};
     use std::{fs, time::Duration};
 
@@ -642,12 +776,7 @@ mod tests {
             |workspace| workspace.projects.active_mut().focus_pane(Focus::Editor),
             async move |handle, app| {
                 let _keep_temp = temp;
-                app.update_window(handle.into(), |_, window, _| {
-                    window.resize(size(px(1600.), px(800.)));
-                })?;
-                app.background_executor()
-                    .timer(Duration::from_millis(60))
-                    .await;
+                native_test::prepare_project_layout(handle, app).await?;
                 handle.update(app, |workspace, window, cx| -> Result<()> {
                     workspace.sync(window, cx);
                     ex(workspace, "nnoremenu Tools.Edit.Step l", window, cx)?;
@@ -714,12 +843,10 @@ mod tests {
             |workspace| workspace.projects.active_mut().focus_pane(Focus::Editor),
             async move |handle, app| {
                 let _keep_temp = temp;
-                app.update_window(handle.into(), |_, window, _| {
-                    window.resize(size(px(1200.), px(700.)))
+                native_test::prepare_project_layout(handle, app).await?;
+                app.update_window(handle.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
                 })?;
-                app.background_executor()
-                    .timer(Duration::from_millis(60))
-                    .await;
                 let parent = handle.update(app, |workspace, window, cx| -> Result<Rect> {
                     workspace.sync(window, cx);
                     for command in [
@@ -759,6 +886,28 @@ mod tests {
                     let position = workspace
                         .metrics
                         .at(parent.x as f32 + 2.5, parent.y as f32 + 3.5);
+                    // Check the timer boundary without depending on the native timer resolution.
+                    let viewport = workspace.vim_menu_viewport();
+                    let metrics = workspace.vim_menu_metrics();
+                    let disabled = metrics.at(parent.x as f32 + 2.5, parent.y as f32 + 1.5);
+                    let now = std::time::Instant::now();
+                    let menu = &mut workspace.vim_menu.as_mut().unwrap().menu;
+                    let old = menu
+                        .hover(position, viewport, &workspace.spacing, metrics, now)
+                        .context("right-edge submenu was not under pointer after resize")?;
+                    ensure!(!menu.finish_hover(old, old.deadline - Duration::from_micros(1)));
+                    menu.hover(disabled, viewport, &workspace.spacing, metrics, now);
+                    ensure!(
+                        !menu.finish_hover(old, old.deadline),
+                        "disabled row kept a stale timer"
+                    );
+                    let ticket = menu
+                        .hover(position, viewport, &workspace.spacing, metrics, now)
+                        .context("return to the submenu must arm a fresh timer")?;
+                    ensure!(!menu.finish_hover(old, old.deadline + Duration::from_secs(1)));
+                    ensure!(menu.finish_hover(ticket, ticket.deadline));
+                    ensure!(menu.back(), "opened submenu must return to its parent");
+                    menu.hover(disabled, viewport, &workspace.spacing, metrics, now);
                     workspace.mouse_move(
                         &gpui::MouseMoveEvent {
                             position,
@@ -774,14 +923,20 @@ mod tests {
                     );
                     Ok(parent)
                 })??;
-                app.background_executor()
-                    .timer(Duration::from_millis(260))
-                    .await;
+                let until = std::time::Instant::now() + Duration::from_secs(3);
+                while handle.update(app, |ws, _, _| ws.vim_menu_area() == Some(parent))?
+                    && std::time::Instant::now() < until
+                {
+                    app.background_executor()
+                        .timer(Duration::from_millis(20))
+                        .await;
+                }
                 handle.update(app, |workspace, window, cx| -> Result<()> {
                     let child = workspace.vim_menu_area().context("Hover submenu missing")?;
+                    ensure!(child != parent, "200 ms elapsed but the submenu is still closed at {parent:?}, viewport {:?}", workspace.vim_menu_viewport());
                     ensure!(
                         child.x + child.w <= parent.x,
-                        "Right-edge submenu must flip left"
+                        "Right-edge submenu must flip left, got {child:?} beside {parent:?}, viewport {:?}", workspace.vim_menu_viewport()
                     );
                     let viewport = workspace.vim_menu_viewport();
                     ensure!(child.y >= viewport.y && child.y + child.h <= viewport.y + viewport.h);
@@ -849,12 +1004,7 @@ mod tests {
             |workspace| workspace.projects.active_mut().focus_pane(Focus::Editor),
             async move |handle, app| {
                 let _keep_temp = temp;
-                app.update_window(handle.into(), |_, window, _| {
-                    window.resize(size(px(920.), px(580.)))
-                })?;
-                app.background_executor()
-                    .timer(Duration::from_millis(60))
-                    .await;
+                native_test::prepare_project_layout(handle, app).await?;
                 handle.update(app, |workspace, window, cx| -> Result<()> {
                     workspace.sync(window, cx);
                     for command in [

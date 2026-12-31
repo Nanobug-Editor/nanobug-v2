@@ -2,7 +2,6 @@
 
 use super::{
     Workspace,
-    editor_close::CloseTarget,
     editor_splits::{DividerHit, PaneId, SplitAxis},
     layout::Focus,
     projects::SplitDocument,
@@ -137,22 +136,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(_) = self.projects.active_project() else {
-            return;
-        };
-        let source = if let Some(file) = file {
-            let Some(path) = self.file_operand(&file) else {
-                self.set_status(nanobug::i18n::format(
-                    "editor.invalid_ex_argument",
-                    &[("argument", &file)],
-                ));
-                return;
-            };
-            SplitDocument::File(path, None)
-        } else {
-            SplitDocument::Current
-        };
-        self.open_editor_split_at(stacked, true, source, None, window, cx);
+        let args = file.map_or(
+            serde_json::json!({}),
+            |path| serde_json::json!({"source":"file","path":path}),
+        );
+        self.vim_window_action(super::window_keys::split_id(stacked), args, window, cx);
     }
 
     /// Open `file` in this page's preview split, retaining focus and its existing buffers.
@@ -163,24 +151,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(_) = self.projects.active_project() else {
-            return;
-        };
-        if self.modal_open() {
-            return;
-        }
-        let Some(path) = self.file_operand(&file) else {
-            self.set_status(nanobug::i18n::format(
-                "editor.invalid_ex_argument",
-                &[("argument", &file)],
-            ));
-            return;
-        };
+        self.vim_window_action("preview.open", serde_json::json!({"path":file}), window, cx);
+    }
+
+    pub(super) fn open_preview_path(
+        &mut self,
+        path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> nanobug::commands::CommandResult<()> {
+        use nanobug::commands::Failure;
         if !self.allow_file_open(&path) {
-            return;
+            return Err(Failure::unavailable("open_unavailable"));
         }
         let project = self.projects.active();
         if self.ex_tab_insertion().is_some() {
+            let count = project.page_count();
             self.open_editor_split_at(
                 true,
                 false,
@@ -189,7 +175,9 @@ impl Workspace {
                 window,
                 cx,
             );
-            return;
+            return (self.projects.active().page_count() > count)
+                .then_some(())
+                .ok_or_else(|| Failure::failed("open_failed"));
         }
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         if let Some(id) = project.preview_pane() {
@@ -199,53 +187,38 @@ impl Workspace {
                 .expect("retained preview split");
             if let Err(error) = preview.open(path, now) {
                 self.set_status(format!("{error:#}"));
-            } else {
-                project.status.clear();
-                self.sync(window, cx);
+                return Err(Failure::failed("open_failed"));
             }
-            return;
+            project.status.clear();
+            self.sync(window, cx);
+            return Ok(());
         }
         let original = project.active_editor_id();
         let area = self.visible_editor_region();
         let position = self.ex_split_position(SplitAxis::Rows, false);
         self.finish_editor_input(window, cx);
         let project = self.projects.active_mut();
-        match project.open_split_positioned(position, SplitDocument::File(path, None), area) {
-            Ok(true) => {
-                let preview = project.active_editor_id();
-                project.mark_preview_pane(preview);
-                project.focus_editor_by_id(original, now);
-                project.status.clear();
-                self.reset_tab_view(window, cx);
-            }
-            Ok(false) => self.set_status(i18n::text("editor.split_no_space").into()),
-            Err(error) => self.set_status(format!("{error:#}")),
-        }
+        let result =
+            match project.open_split_positioned(position, SplitDocument::File(path, None), area) {
+                Ok(true) => {
+                    let preview = project.active_editor_id();
+                    project.mark_preview_pane(preview);
+                    project.focus_editor_by_id(original, now);
+                    project.status.clear();
+                    self.reset_tab_view(window, cx);
+                    Ok(())
+                }
+                Ok(false) => {
+                    self.set_status(i18n::text("editor.split_no_space").into());
+                    Err(Failure::unavailable("split_no_space"))
+                }
+                Err(error) => {
+                    self.set_status(format!("{error:#}"));
+                    Err(Failure::failed("open_failed"))
+                }
+            };
         self.sync(window, cx);
-    }
-
-    /// Close the current page's preview via `window` and `cx`, resolving dirty buffers first.
-    pub(super) fn close_vim_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.projects.active().preview_pane() {
-            self.finish_editor_input(window, cx);
-            self.request_close(CloseTarget::Split(id), window, cx);
-        }
-    }
-
-    /// Split the focused editor below or to its right, using the LazyVim Leader placement.
-    pub(super) fn open_leader_editor_split(
-        &mut self,
-        stacked: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .projects
-            .active_project()
-            .is_some_and(|project| project.focus == Focus::Editor)
-        {
-            self.open_editor_split_at(stacked, false, SplitDocument::Current, None, window, cx);
-        }
+        result
     }
 
     /// Split above or below when `stacked`, with `new_first` choosing the top or left side.
@@ -493,50 +466,6 @@ impl Workspace {
                 .splits_mut()
                 .equalize_axis(&editors, dimension);
         }
-    }
-
-    /// Request closing the current editor or an explicit one-based editor `number`.
-    pub(super) fn close_editor_split(
-        &mut self,
-        number: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let project = self.projects.active();
-        if project.split_count() < 2 || (number.is_none() && project.focus != Focus::Editor) {
-            return false;
-        }
-        let id = if let Some(number) = number {
-            let Some(id) = project
-                .splits()
-                .ids()
-                .get(number.saturating_sub(1))
-                .copied()
-            else {
-                return true;
-            };
-            id
-        } else {
-            project.active_editor_id()
-        };
-        self.finish_editor_input(window, cx);
-        self.request_close(CloseTarget::Split(id), window, cx);
-        true
-    }
-
-    /// Guard all sibling buffers before retaining only the selected editor in this page.
-    pub(super) fn only_editor_split(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let project = self.projects.active();
-        if project.split_count() < 2 || project.focus != Focus::Editor {
-            return false;
-        }
-        self.finish_editor_input(window, cx);
-        self.request_close(CloseTarget::OtherSplits, window, cx);
-        true
     }
 
     /// Close `id` after resolving its buffers and restore the surviving editor's input route.

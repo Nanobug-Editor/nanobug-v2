@@ -123,6 +123,14 @@ impl Document {
         self.publish_content();
     }
 
+    /// Whether this view has adopted the last publication by every sibling view.
+    /// Read-only command checks must not move the caret by refreshing a stale view.
+    pub fn is_current_snapshot(&self) -> bool {
+        self.shared
+            .latest()
+            .is_none_or(|latest| Arc::ptr_eq(&self.content, &latest))
+    }
+
     /// Bring this view up to date and report whether the shared text changed.
     pub fn refresh_shared(&mut self) -> bool {
         let Some(latest) = self.shared.latest() else {

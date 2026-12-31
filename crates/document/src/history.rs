@@ -2,12 +2,27 @@
 
 mod file;
 
-use super::recovery::RecoveryFile;
+use super::{EditGroup, recovery::RecoveryFile};
 use std::{
     collections::BTreeMap,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Opaque proof of a buffer's active undo node and revision, including successful saves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryPosition {
+    change: u64,
+    revision: u64,
+    saved: u64,
+}
+
+impl HistoryPosition {
+    /// Only the revision may differ after traversing a previously checked adjacent group.
+    pub fn same_node(self, other: Self) -> bool {
+        self.change == other.change && self.saved == other.saved
+    }
+}
 
 /// Complete editable state at a history boundary.
 #[derive(Clone)]
@@ -50,6 +65,9 @@ pub(super) struct History {
     rewound: bool,
     /// The next checkpoint can extend the current undo block.
     join: bool,
+    /// Invocation that owns this live block. An ordinary write must never extend it.
+    group: Option<EditGroup>,
+    pub(super) previous: Option<HistoryPosition>,
 }
 
 impl Default for History {
@@ -67,11 +85,32 @@ impl Default for History {
             bytes: 0,
             rewound: false,
             join: false,
+            group: None,
+            previous: None,
         }
     }
 }
 
 impl History {
+    pub(super) fn position(&self, revision: u64, saved: u64) -> HistoryPosition {
+        HistoryPosition {
+            change: self.current,
+            revision,
+            saved,
+        }
+    }
+
+    pub(super) fn group_changed(&self) -> bool {
+        self.group != EditGroup::current()
+    }
+
+    pub(super) fn changed_in_group(&self, group: EditGroup, text: &str) -> bool {
+        self.group == Some(group)
+            && self.entries[&self.current]
+                .parent
+                .is_some_and(|parent| self.branch(false, text) == Some(parent))
+    }
+
     /// Whether the requested change `number` is retained and differs from the live state.
     pub(super) fn numbered_target(&self, number: u64) -> Option<bool> {
         self.entries
@@ -105,7 +144,15 @@ impl History {
     }
 
     /// Preserve the current `text` and `cursor` before assigning a new child state.
-    pub(super) fn checkpoint(&mut self, text: &str, cursor: usize) {
+    pub(super) fn checkpoint(&mut self, text: &str, cursor: usize, revision: u64, saved: u64) {
+        let group = EditGroup::current();
+        if group.is_some() && self.group == group {
+            return;
+        }
+        if group != self.group {
+            self.join = false;
+            self.group = group;
+        }
         self.rewound = false;
         if std::mem::take(&mut self.join) {
             if let Some(entry) = self.entries.get_mut(&self.current) {
@@ -113,6 +160,7 @@ impl History {
             }
             return;
         }
+        self.previous = Some(self.position(revision, saved));
         let current = self
             .entries
             .get_mut(&self.current)
@@ -134,9 +182,9 @@ impl History {
                 ..Entry::default()
             },
         );
-        self.current = self.next;
+        let previous = std::mem::replace(&mut self.current, self.next);
         self.next += 1;
-        self.trim();
+        self.trim(previous);
     }
 
     /// Clear preferred redo after a mutation changes the current text.
@@ -280,8 +328,10 @@ impl History {
             .expect("retained history entry");
         let restored = next.snapshot.take().expect("inactive history snapshot");
         self.bytes -= restored.text.len();
-        self.current = target;
+        let previous = std::mem::replace(&mut self.current, target);
         self.rewound = true;
+        self.group = None;
+        self.previous = None;
         self.join = false;
 
         // Choosing a branch also makes subsequent ordinary redo follow it.
@@ -293,20 +343,22 @@ impl History {
             entry.child = Some(id);
             id = parent;
         }
-        self.trim();
+        self.trim(previous);
         restored
     }
 
     /// Evict oldest branches within the budget, preserving the nearest active undo/redo boundary.
-    fn trim(&mut self) {
+    fn trim(&mut self, previous: u64) {
         while self.entries.len() > 2 && (self.entries.len() > 129 || self.bytes > 16 * 1024 * 1024)
         {
             // Repeated edit/undo can keep the original root as the immediate parent for years.
             // Its creation ID is old, but deleting it here would erase the latest undo operation.
             let current = &self.entries[&self.current];
+            // After undo, retaining only the parent could discard the sole redo target.
             let neighbor = current
-                .parent
-                .filter(|id| self.entries.contains_key(id))
+                .child
+                .filter(|&id| id == previous)
+                .or_else(|| current.parent.filter(|id| self.entries.contains_key(id)))
                 .or_else(|| current.child.filter(|id| self.entries.contains_key(id)));
             let oldest = self
                 .entries
@@ -331,6 +383,20 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::super::Document;
+
+    #[test]
+    fn newest_group_can_be_redone_when_the_result_exceeds_the_history_budget() {
+        let mut doc = Document::new("baseline");
+        doc.replace(0..doc.text.len(), "earlier", true);
+        let large = "x".repeat(16 * 1024 * 1024 + 1);
+        super::EditGroup::default().run(|| doc.replace(0..doc.text.len(), &large, true));
+        doc.undo(false);
+        assert_eq!(doc.text, "earlier");
+        assert!(doc.can_undo(true));
+        doc.undo(true);
+        assert_eq!(doc.text.len(), large.len());
+    }
+
     #[test]
     fn branch_eviction_keeps_the_most_recent_undo_after_repeated_rewinds() {
         let mut doc = Document::new("baseline");

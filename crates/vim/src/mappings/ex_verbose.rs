@@ -238,19 +238,30 @@ impl InputMappings {
     pub(crate) fn clear_ex_diagnostic(&self) {
         self.0.write().unwrap().verbose.last_diagnostic.clear();
     }
+}
 
+impl crate::Vim {
     /// Trace typed or sourced Ex input at the documented levels.
-    pub(crate) fn trace_ex_line(&self, command: &str) {
-        self.trace_ex_line_from(command, self.current_ex_origin().as_ref());
+    pub(crate) fn trace_ex_line(&self, command: &str, register: &crate::Register) {
+        self.trace_ex_line_from(
+            command,
+            register.input_maps.current_ex_origin().as_ref(),
+            register,
+        );
     }
 
     /// Also accept the exact location of a statement consumed by the script interpreter.
-    pub(crate) fn trace_ex_line_from(&self, command: &str, source: Option<&ExOrigin>) {
-        let level = self.ex_verbose();
+    pub(crate) fn trace_ex_line_from(
+        &self,
+        command: &str,
+        source: Option<&ExOrigin>,
+        register: &crate::Register,
+    ) {
+        let level = register.input_maps.ex_verbose();
         if level < 15 || command.is_empty() {
             return;
         }
-        if source.is_none() && level < 16 {
+        if source.is_none() && level < 16 || self.protected_ex_input(command, register) {
             return;
         }
         let end = command.floor_char_boundary(command.len().min(200));
@@ -259,7 +270,9 @@ impl InputMappings {
             || format!(":{command}"),
             |origin| format!("line {}: {command}", origin.line()),
         );
-        self.trace_ex(if source.is_some() { 15 } else { 16 }, &line);
+        register
+            .input_maps
+            .trace_ex(if source.is_some() { 15 } else { 16 }, &line);
     }
 }
 
@@ -302,7 +315,7 @@ mod tests {
         let mut register = Register::default();
         let script = concat!(
             "setlocal ts=3\n",
-            "nnoremap K <Nop>\n",
+            "iabbrev key value\n",
             "command Greet echo 'hello'\n",
             "autocmd User Test echo 'event'\n",
             "function SetIndent()\n",
@@ -319,7 +332,7 @@ mod tests {
         vim.execute_ex_line("call SetIndent()", &mut register);
         for (command, source_line) in [
             ("set ts?", 30),
-            ("map K", 31),
+            ("iabbrev key", 31),
             ("command Greet", 32),
             ("autocmd User Test", 33),
             ("function SetIndent", 34),
@@ -340,7 +353,7 @@ mod tests {
         vim.execute_ex_line("setlocal ts=8", &mut register);
         modified(&mut vim, &mut register, "verbose set tabstop?");
         assert_eq!(vim.message, "tabstop=8");
-        modified(&mut vim, &mut register, "0verbose map K");
+        modified(&mut vim, &mut register, "0verbose iabbrev key");
         assert!(!vim.message.contains("settings.vim"));
     }
 

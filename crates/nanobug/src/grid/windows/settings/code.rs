@@ -1,8 +1,8 @@
 //! Line-local layout and navigation over a JavaScript draft with one shared selection.
 
 use super::*;
+use crate::ui::components::grid_text_field::FieldEdit;
 use crate::ui::{components::grid_text_field::FieldLayout, text::TextSpacing};
-use gpui::Keystroke;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -95,35 +95,30 @@ pub(super) fn place(
 }
 
 /// Handle code-specific line movement and indentation, leaving ordinary selection editing shared.
-pub(super) fn edit(text: &mut String, field: &mut GridTextField, key: &Keystroke) {
-    if key.modifiers.alt || key.modifiers.function {
-        return;
-    }
-    if key.modifiers.control || key.modifiers.platform {
-        field.edit(text, key);
-        return;
-    }
+pub(super) fn edit(text: &mut String, field: &mut GridTextField, action: Intent) {
+    use Intent::{Line, Text};
+    use LineEdit::*;
     let caret = field.caret(text);
     let row = line_at(text, caret);
     let range = line_range(text, row);
-    match key.key.as_str() {
-        "enter" => {
+    match action {
+        Line(Newline, _) => {
             let indentation: String = text[range.start..caret]
                 .chars()
                 .take_while(|ch| matches!(ch, ' ' | '\t'))
                 .collect();
             field.insert(text, &format!("\n{indentation}"));
         }
-        "tab" => {
+        Line(Indent, _) => {
             field.insert(text, "    ");
         }
-        "home" => field.place(text, range.start, key.modifiers.shift),
-        "end" => field.place(text, range.end, key.modifiers.shift),
-        "up" | "down" | "pageup" | "pagedown" => {
-            let step = match key.key.as_str() {
-                "up" => -1,
-                "down" => 1,
-                "pageup" => -8,
+        Text(FieldEdit::Home, extend) => field.place(text, range.start, extend),
+        Text(FieldEdit::End, extend) => field.place(text, range.end, extend),
+        Line(direction, extend) => {
+            let step = match direction {
+                Previous => -1,
+                Next => 1,
+                PageUp => -8,
                 _ => 8,
             };
             let next = row
@@ -135,11 +130,12 @@ pub(super) fn edit(text: &mut String, field: &mut GridTextField, key: &Keystroke
                 .grapheme_indices(true)
                 .nth(column)
                 .map_or(target.len(), |(byte, _)| byte);
-            field.place(text, target.start + byte, key.modifiers.shift);
+            field.place(text, target.start + byte, extend);
         }
-        _ => {
-            field.edit(text, key);
+        Text(edit, extend) => {
+            field.apply(text, edit, extend);
         }
+        _ => {}
     }
 }
 
@@ -218,11 +214,11 @@ mod tests {
         let mut text = "const 中文 = 1;\nreturn 中文;\n".to_owned();
         let mut field = GridTextField::default();
         field.place(&text, "const 中".len(), false);
-        edit(&mut text, &mut field, &Keystroke::parse("down").unwrap());
+        edit(&mut text, &mut field, Intent::Line(LineEdit::Next, false));
         assert_eq!(field.caret(&text), "const 中文 = 1;\nreturn ".len());
-        edit(&mut text, &mut field, &Keystroke::parse("end").unwrap());
+        edit(&mut text, &mut field, Intent::Text(FieldEdit::End, false));
         assert_eq!(field.caret(&text), text.len() - 1);
-        edit(&mut text, &mut field, &Keystroke::parse("down").unwrap());
+        edit(&mut text, &mut field, Intent::Line(LineEdit::Next, false));
         assert_eq!(field.caret(&text), text.len());
     }
 
@@ -230,9 +226,17 @@ mod tests {
     fn code_enter_inherits_indent_and_replaces_multiline_selection() {
         let mut text = "    return true;".to_owned();
         let mut field = GridTextField::default();
-        edit(&mut text, &mut field, &Keystroke::parse("enter").unwrap());
+        edit(
+            &mut text,
+            &mut field,
+            Intent::Line(LineEdit::Newline, false),
+        );
         assert_eq!(text, "    return true;\n    ");
-        edit(&mut text, &mut field, &Keystroke::parse("ctrl-a").unwrap());
+        edit(
+            &mut text,
+            &mut field,
+            Intent::Text(FieldEdit::SelectAll, false),
+        );
         assert!(field.insert(&mut text, "return false;\n"));
         assert_eq!(text, "return false;\n");
         assert_eq!(line_range(&text, 1), text.len()..text.len());

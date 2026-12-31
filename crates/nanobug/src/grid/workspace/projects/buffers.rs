@@ -201,12 +201,17 @@ impl Project {
             .map(|entry| &entry.view.vim.doc)
     }
 
+    /// Save may clear the retained view's write protection after a successful forced write.
+    pub(super) fn detached_buffer_mut(&mut self, number: u64) -> Option<&mut Buffer> {
+        Some(&mut self.detached_buffers.get_mut(&number)?.view)
+    }
+
     /// Mutate detached text by its stable buffer number.
     pub(in crate::grid::workspace) fn detached_document_mut(
         &mut self,
         number: u64,
     ) -> Option<&mut Document> {
-        Some(&mut self.detached_buffers.get_mut(&number)?.view.vim.doc)
+        Some(&mut self.detached_buffer_mut(number)?.vim.doc)
     }
 
     /// Remove a buffer together with its file marks and window navigation references.
@@ -292,6 +297,7 @@ impl Project {
     }
 
     /// List one pane and index per buffer that has a label, in stable Ex number order.
+    #[cfg(test)]
     pub(in crate::grid::workspace) fn session_buffers(&self) -> Vec<(PaneId, usize)> {
         let mut buffers = BTreeMap::new();
         for (pane, editor) in self.editors() {

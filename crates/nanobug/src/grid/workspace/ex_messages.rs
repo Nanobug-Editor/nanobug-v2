@@ -9,9 +9,27 @@ use std::path::PathBuf;
 
 impl Workspace {
     /// Resolve one redirection filename against the current Ex directory.
-    pub(super) fn ex_redirect_file(&mut self, filename: &str, mode: RedirectMode) {
+    pub(super) fn ex_redirect_file(
+        &mut self,
+        filename: &str,
+        mode: RedirectMode,
+        ex: bool,
+    ) -> bool {
+        let path = if ex {
+            self.redirect_destination(filename)
+        } else {
+            self.ex_current_dir().join(filename)
+        };
+        let result = self
+            .input_mappings
+            .begin_redirect_file(&path, mode)
+            .with_context(|| format!("Cannot redirect Ex output to {}", display_path(&path)));
+        self.report_ex_result(result)
+    }
+
+    fn redirect_destination(&self, filename: &str) -> PathBuf {
         let name = expand_redirect_path(filename);
-        let path = if matches!(name.as_str(), "~") {
+        if matches!(name.as_str(), "~") {
             dirs::home_dir().unwrap_or_else(|| PathBuf::from(&name))
         } else if let Some(relative) = name.strip_prefix("~/").or_else(|| name.strip_prefix("~\\"))
         {
@@ -20,12 +38,7 @@ impl Workspace {
                 .unwrap_or_else(|| self.ex_current_dir().join(&name))
         } else {
             self.ex_current_dir().join(&name)
-        };
-        let result = self
-            .input_mappings
-            .begin_redirect_file(&path, mode)
-            .with_context(|| format!("Cannot redirect Ex output to {}", display_path(&path)));
-        self.report_ex_result(result);
+        }
     }
     /// Run an Ex command while preserving the containing output policy.
     pub(super) fn execute_message_modified(

@@ -3,11 +3,18 @@
 use super::Workspace;
 use crate::{
     grid::render::Rect,
-    ui::{text::UNITS_PER_COLUMN, theme::SELECTION},
+    ui::{components::grid_text_field::FieldEdit, text::UNITS_PER_COLUMN, theme::SELECTION},
 };
 use gpui::{Context, MouseMoveEvent, Pixels, Point, Window, px};
 
 impl Workspace {
+    pub(super) fn edit_plugin_field(&mut self, action: FieldEdit, extend: bool) {
+        let surface = &mut self.plugins.surface;
+        if surface.field.apply(&mut surface.draft, action, extend) {
+            self.plugins.request_draft();
+        }
+    }
+
     /// Place the host caret from the exact grid positions used to draw this field.
     pub(super) fn press_plugin_field(
         &mut self,

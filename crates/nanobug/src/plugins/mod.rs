@@ -6,6 +6,7 @@ pub mod drawing;
 pub mod edits;
 pub mod executable_setting;
 pub mod file_operations;
+pub mod keymaps;
 pub mod package;
 mod pipe;
 pub mod preview;

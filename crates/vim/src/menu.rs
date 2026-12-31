@@ -671,6 +671,9 @@ impl Vim {
 
     /// Present the children of `path` for this editor's mode using the shared `register`.
     pub fn menu_entries(&self, register: &Register, path: &[String]) -> Vec<MenuEntry> {
+        if self.is_plain() {
+            return Vec::new();
+        }
         register
             .input_maps
             .menus(|menu| menu.entries(path, self.menu_mode()))
@@ -683,6 +686,9 @@ impl Vim {
         path: &[String],
         resolve_screen: &mut ScreenMotionResolver<'_>,
     ) -> Action {
+        if self.is_plain() {
+            return Action::None;
+        }
         self.invoke_menu(path, self.menu_mode(), true, register, resolve_screen)
     }
 
@@ -933,7 +939,7 @@ impl Vim {
     }
 
     /// Restore a checked `origin` after the command line accepted a menu command.
-    fn restore_menu_origin(&mut self, origin: Origin) {
+    pub(super) fn restore_menu_origin(&mut self, origin: Origin) {
         self.mode = origin.mode;
         self.anchor = self
             .doc

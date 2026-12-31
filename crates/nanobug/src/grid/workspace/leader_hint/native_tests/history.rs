@@ -46,12 +46,16 @@ fn native_history_windows_show_delayed_sequence_hints() -> Result<()> {
                 .await;
             let source_caret = handle.update(app, |workspace, window, cx| -> Result<_> {
                 workspace.sync(window, cx);
-                for (prompt, text) in [
-                    (":", "nnoremap zx l"),
-                    (":", "echo 'history'"),
-                    ("/", "cat"),
-                    ("?", "dog"),
-                ] {
+                use nanobug::shortcuts::bindings::{Binding, Keymap, Layer};
+                let mut bindings = crate::grid::workspace::keymap::defaults();
+                bindings.push(
+                    Binding::new(Layer::User, "z x", "command_history.right")?
+                        .focus("command_history")
+                        .modal("command_history")
+                        .mode("normal"),
+                );
+                workspace.replace_keymap(Keymap::new(bindings), cx);
+                for (prompt, text) in [(":", "echo 'history'"), ("/", "cat"), ("?", "dog")] {
                     press(workspace, prompt, window, cx)?;
                     workspace.replace_text_in_range(None, text, window, cx);
                     press(workspace, "enter", window, cx)?;
@@ -104,15 +108,23 @@ fn native_history_windows_show_delayed_sequence_hints() -> Result<()> {
                     handle.update(app, |workspace, window, _| -> Result<_> {
                         let hint = workspace
                             .visible_sequence_hint()
-                            .context("history's custom mapping hint")?;
-                        ensure!(hint.rows() == [("x", "l", false)]);
+                            .context("history's custom binding hint")?;
+                        ensure!(
+                            hint.rows() == [("x", i18n::text("vim_command.motion_right"), false)],
+                            "custom history hint rows: {:?}",
+                            hint.rows()
+                        );
                         let original_locale = i18n::locale();
                         i18n::set_locale(Locale::English);
-                        let english = hint.title();
+                        let english = workspace.registered_hint().context("English hint")?.title;
                         i18n::set_locale(Locale::SimplifiedChinese);
-                        let chinese = hint.title();
+                        let chinese = workspace.registered_hint().context("Chinese hint")?.title;
                         i18n::set_locale(original_locale);
-                        ensure!(english == "z[+mapping]" && chinese == "z[+映射]");
+                        ensure!(
+                            english.starts_with('z')
+                                && chinese.starts_with('z')
+                                && english != chinese
+                        );
                         let hint_area = workspace.sequence_hint_area().context("hint area")?;
                         let history_area =
                             workspace.command_window_area().context("history area")?;
@@ -128,7 +140,9 @@ fn native_history_windows_show_delayed_sequence_hints() -> Result<()> {
                 if let Some(before) = &before {
                     // The delayed hint may be starting its entrance on this first offscreen frame.
                     app.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))?;
-                    app.background_executor().timer(Duration::from_millis(160)).await;
+                    app.background_executor()
+                        .timer(Duration::from_millis(160))
+                        .await;
                     let after = app.update_window(handle.into(), |_, window, cx| {
                         window.draw(cx).clear(cx);
                         window.render_to_image()
@@ -193,13 +207,11 @@ fn native_history_windows_show_delayed_sequence_hints() -> Result<()> {
                     let hint = workspace
                         .visible_sequence_hint()
                         .context("history's Ctrl+w hint")?;
-                    ensure!(hint.rows() == [("c q", i18n::text("vim_window.close"), false)]);
-                    workspace.apply_hint_control(HintControl::Close, cx);
-                    let history = workspace
-                        .command_window
-                        .as_ref()
-                        .context("history window")?;
-                    ensure!(!history.window_prefix);
+                    let label = i18n::text("vim_window.close");
+                    ensure!(hint.rows() == [("c", label, false), ("q", label, false)]);
+                    workspace.apply_hint_control(HintControl::Close, window, cx);
+                    ensure!(workspace.command_window.is_some());
+                    ensure!(workspace.keymap.resolver.prefix().is_none());
                     ensure!(workspace.sequence_hint_area().is_none());
                     press_hidden(workspace, "ctrl-w", window, cx)?;
                     press(workspace, "escape", window, cx)?;

@@ -9,8 +9,10 @@ use crate::{
     },
 };
 use gpui::Keystroke;
-use nanobug::shortcuts::{editor as editor_cmd, vim::normal};
-use nanobug::vim::{Action, HorizontalScroll, Mode, Register, Vim};
+use nanobug::shortcuts::vim::normal;
+use nanobug::vim::{
+    Action, EditorCommand, HorizontalScroll, Mode, PlainMotion, Register, ScreenMotionResolver, Vim,
+};
 use std::{
     ops::Range,
     path::{Path, PathBuf},
@@ -79,6 +81,8 @@ const HELP_CHORDS: &[&str] = &[
 pub(in crate::grid) struct EditResult {
     /// Filesystem or window action requested by Vim.
     pub action: Action,
+    /// Personal dictionary updates made by this exact input, including scripts.
+    pub spelling: Vec<nanobug::vim::SpellingChange>,
     /// Modified file whose manager transfer history must be invalidated.
     pub changed_path: Option<PathBuf>,
 }
@@ -110,6 +114,7 @@ impl Buffer {
         let changed_path = changed.then(|| self.vim.doc.path.clone()).flatten();
         EditResult {
             action,
+            spelling: self.vim.take_spelling_changes(),
             changed_path,
         }
     }
@@ -165,7 +170,7 @@ impl EditorWindow {
         })
     }
 
-    /// Resolve a pending user key map after the timeout using `area` and `spacing`.
+    /// Resolve a pending language table prefix after the input timeout.
     pub(in crate::grid) fn finish_mapping_timeout(
         &mut self,
         area: Rect,
@@ -255,11 +260,6 @@ impl EditorWindow {
         })
     }
 
-    /// Whether `key` is the editor's close shortcut, in any Vim mode.
-    pub(in crate::grid) fn matches_close_key(key: &Keystroke) -> bool {
-        crate::ui::keys::chord(key) == nanobug::shortcuts::editor::CLOSE
-    }
-
     /// Apply `input` to the current buffer and report any changed path without running host actions.
     pub(in crate::grid) fn edit(
         &mut self,
@@ -277,31 +277,21 @@ impl EditorWindow {
         self.buffers[index].apply_input(|buffer| input(&mut buffer.vim, &mut self.register))
     }
 
-    /// Whether the editor has a mapping for this native key before shell shortcuts run.
-    pub(in crate::grid) fn wants_native_mapping(&self, keystroke: &Keystroke) -> bool {
-        self.native_mapping_key(keystroke).is_some()
-    }
-
-    /// Release held keys that belong to the workspace's default Leader or window bindings.
-    pub(in crate::grid) fn take_unmapped_shell_prefix(&mut self) -> Option<Vec<String>> {
-        self.buffers[self.active]
-            .vim
-            .take_unmapped_shell_prefix(&self.register)
+    /// Leave modifier chords from a language input table with its owner.
+    pub(in crate::grid) fn wants_language_chord(&self, keystroke: &Keystroke) -> bool {
+        self.native_language_key(keystroke).is_some()
     }
 
     /// Match a physical chord while leaving printable text in input modes to native IME.
-    fn native_mapping_key(&self, keystroke: &Keystroke) -> Option<String> {
-        let key = Self::mapping_key_token(keystroke, self.vim().accepts_text())?;
+    fn native_language_key(&self, keystroke: &Keystroke) -> Option<String> {
+        let key = Self::language_key_token(keystroke, self.vim().accepts_text())?;
         self.vim()
-            .accepts_input_mapping(&key, &self.register)
+            .accepts_language_chord(&key, &self.register)
             .then_some(key)
     }
 
-    /// Convert a native key to Vim's mapping notation without intercepting printable IME input.
-    pub(in crate::grid) fn mapping_key_token(
-        keystroke: &Keystroke,
-        accepts_text: bool,
-    ) -> Option<String> {
+    /// Leave printable text to native IME. Only a language table can claim this chord.
+    fn language_key_token(keystroke: &Keystroke, accepts_text: bool) -> Option<String> {
         let raw = keystroke.key.as_str();
         let modifiers = keystroke.modifiers;
         if modifiers.platform || modifiers.function {
@@ -373,7 +363,7 @@ impl EditorWindow {
     /// Printable text for editing and literal arguments uses native IME.
     /// Resolve file completion relative to `directory`.
     /// The result includes explicit viewport placements.
-    /// With `help_chord`, accept saving and complete Normal-mode commands.
+    /// With `help_chord`, accept complete Normal-mode commands.
     pub(in crate::grid) fn key(
         &mut self,
         keystroke: &Keystroke,
@@ -392,7 +382,7 @@ impl EditorWindow {
         let mapped_chord = if navigation {
             None
         } else {
-            self.native_mapping_key(keystroke)
+            self.native_language_key(keystroke)
         };
         let mapped = mapped_chord.is_some();
         if help_chord && mapped {
@@ -466,14 +456,77 @@ impl EditorWindow {
             }
         };
         let vim = self.vim();
+        // A deleted host binding must not fall through to the standalone Vim key table.
+        if !mapped
+            && vim.mode == Mode::Normal
+            && !vim.awaiting_key()
+            && matches!(key.as_str(), "Ctrl+6" | "Ctrl+^" | "Ctrl+tab" | "Ctrl+Tab")
+        {
+            return None;
+        }
         if help_chord
-            && key != editor_cmd::SAVE
             && (vim.mode != Mode::Normal
                 || vim.awaiting_key()
                 || !HELP_CHORDS.contains(&key.as_str()))
         {
             return None;
         }
+        let page = (!mapped
+            && matches!(
+                key.as_str(),
+                normal::FORWARD_PAGE | normal::BACK_PAGE | normal::PAGE_UP | normal::PAGE_DOWN
+            ))
+        .then_some(key.as_str());
+        Some(
+            self.apply_editor_input(area, spacing, directory, page, |vim, register, resolve| {
+                if navigation {
+                    vim.navigation_key(&key, register, resolve)
+                } else {
+                    vim.key_with_screen_rows(&key, register, resolve)
+                }
+            }),
+        )
+    }
+
+    pub(in crate::grid) fn execute_vim_command(
+        &mut self,
+        command: EditorCommand,
+        area: Rect,
+        spacing: &TextSpacing,
+        directory: &Path,
+    ) -> NativeKeyResult {
+        self.apply_editor_input(
+            area,
+            spacing,
+            directory,
+            command.page_motion(),
+            |vim, register, resolve| vim.execute_command(command, register, resolve),
+        )
+    }
+
+    pub(in crate::grid) fn move_plain(
+        &mut self,
+        motion: PlainMotion,
+        extend: bool,
+        area: Rect,
+        spacing: &TextSpacing,
+        directory: &Path,
+    ) -> NativeKeyResult {
+        self.apply_editor_input(area, spacing, directory, None, |vim, _, resolve| {
+            vim.move_plain(motion, extend, resolve);
+            Action::None
+        })
+    }
+
+    /// Keep document change tracking and measured viewport behavior identical across input sources.
+    fn apply_editor_input(
+        &mut self,
+        area: Rect,
+        spacing: &TextSpacing,
+        directory: &Path,
+        page: Option<&str>,
+        apply: impl FnOnce(&mut Vim, &mut Register, &mut ScreenMotionResolver<'_>) -> Action,
+    ) -> NativeKeyResult {
         let body = self.text_area(area);
         let width = body.w;
         let (wrapped, has_continuations, physical_top) = {
@@ -492,15 +545,11 @@ impl EditorWindow {
         };
         // Recorded keys replay in Vim's physical viewport, so use that same path while recording.
         if has_continuations
-            && !mapped
             && !self.register.is_recording_macro()
-            && matches!(
-                key.as_str(),
-                normal::FORWARD_PAGE | normal::BACK_PAGE | normal::PAGE_UP | normal::PAGE_DOWN
-            )
-            && let Some(input) = self.page_wrapped(&key, body, spacing)
+            && let Some(key) = page
+            && let Some(input) = self.page_wrapped(key, body, spacing)
         {
-            return Some(input);
+            return input;
         }
         let alternate_path = self.alternate_path().map(std::path::Path::to_owned);
         let buffer = &mut self.buffers[self.active];
@@ -518,23 +567,9 @@ impl EditorWindow {
                     spacing,
                     &self.composition.text,
                 );
-                if navigation {
-                    buffer
-                        .vim
-                        .navigation_key(&key, &mut self.register, &mut resolve)
-                } else {
-                    buffer
-                        .vim
-                        .key_with_screen_rows(&key, &mut self.register, &mut resolve)
-                }
+                apply(&mut buffer.vim, &mut self.register, &mut resolve)
             } else {
-                if navigation {
-                    buffer
-                        .vim
-                        .navigation_key(&key, &mut self.register, &mut |_, _, _, _| None)
-                } else {
-                    buffer.vim.key(&key, &mut self.register)
-                }
+                apply(&mut buffer.vim, &mut self.register, &mut |_, _, _, _| None)
             }
         });
         let buffer = &mut self.buffers[self.active];
@@ -564,12 +599,12 @@ impl EditorWindow {
         } else {
             view_top
         };
-        Some(NativeKeyResult {
+        NativeKeyResult {
             edit,
-            clear_status: !matches!(key.as_str(), normal::PAGE_UP | normal::PAGE_DOWN),
+            clear_status: !matches!(page, Some(normal::PAGE_UP | normal::PAGE_DOWN)),
             view_top,
             view_left,
-        })
+        }
     }
 
     /// 在软折行或原生对齐投影的显示行上分页；未完成命令与输入法交给普通按键路径。
@@ -619,6 +654,7 @@ impl EditorWindow {
         }
         Some(NativeKeyResult {
             edit: EditResult {
+                spelling: Vec::new(),
                 action: Action::None,
                 changed_path: None,
             },

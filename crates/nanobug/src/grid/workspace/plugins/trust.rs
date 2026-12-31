@@ -1,11 +1,198 @@
 //! One host-owned trust confirmation shared by all plugins in the current project.
+use super::commands::PendingCommand;
 use super::*;
+use crate::grid::workspace::{command_bus::HostRegistry, keyboard};
 use crate::grid::{
     render::Rect,
     windows::project_trust::{Choice, Layout, Page},
 };
 use gpui::{MouseButton, MouseDownEvent};
-use nanobug::plugins::session::{Key, ProjectTrust, TrustChoice};
+use nanobug::{
+    commands::{
+        Call, Cancellation, CommandResult, Definition, Execution, Failure, History, Invocation,
+        NoArgs, Origin, OriginKind, Parameter, Risk, Source, TargetKind, Type,
+    },
+    shortcuts::bindings::{Binding, Layer, Variables},
+};
+use serde_json::json;
+
+#[derive(serde::Deserialize)]
+struct Answer {
+    choice: String,
+}
+
+const RESPOND: &str = "trust.respond";
+const CHOICES: [(&str, &str); 7] = [
+    ("project", "project_trust.project"),
+    ("restricted", "project_trust.restrict"),
+    ("review_parent", "project_trust.directory"),
+    ("review_remove", "project_trust.remove_directory"),
+    ("review_inherit", "project_trust.inherit"),
+    ("confirm", "project_trust.yes_parent"),
+    ("close", "project_trust.close"),
+];
+
+pub(in crate::grid::workspace) fn register_commands(
+    registry: &mut HostRegistry,
+) -> CommandResult<()> {
+    registry.register_named::<NoArgs, ()>(
+        "trust.manage",
+        Definition::new("project_trust.manage", TargetKind::Global)
+            .permission("trust.manage")
+            .risk(Risk::Low)
+            .sources([OriginKind::User]),
+        |ws, request, _| {
+            let project = ws
+                .projects
+                .active_project()
+                .filter(|_| ws.shortcut_modal().is_none())
+                .ok_or_else(|| Failure::unavailable("trust_unavailable"))?;
+            ws.check_trust_management(project.plugin_scope, &request.call)
+        },
+        |ws, ui, _, _| {
+            ws.open_project_trust(Page::Manage, ui.window, ui.cx);
+            Execution::success(())
+        },
+    )?;
+    registry.register_named::<Answer, ()>(
+        RESPOND,
+        Definition::new("project_trust.confirm", TargetKind::Global)
+            .permission(RESPOND)
+            .sources([OriginKind::User])
+            .risk(Risk::Medium)
+            .history(History::Irreversible)
+            .parameter(Parameter::new(
+                "choice",
+                Type::choices(CHOICES.map(|(id, _)| id)),
+            )),
+        |ws, req, args| {
+            if req.call.chain().count() != 1
+                || !matches!(
+                    req.call.origin(),
+                    Origin::User(Source::Pointer | Source::Keyboard)
+                )
+            {
+                return Err(Failure::denied("trust_requires_confirmation"));
+            }
+            let Some(dialog) = &ws.plugins.trust_dialog else {
+                return Err(Failure::unavailable("trust_unavailable"));
+            };
+            if ws.shortcut_modal() != Some("trust")
+                || dialog.waiting
+                || dialog
+                    .command
+                    .as_ref()
+                    .is_some_and(|cmd| cmd.token().is_cancelled())
+                || !ws
+                    .projects
+                    .active_project()
+                    .is_some_and(|p| p.plugin_scope == dialog.project)
+                || ws
+                    .trust_layout()
+                    .and_then(|layout| layout.visible_choice(&args.choice))
+                    .is_none()
+            {
+                return Err(Failure::unavailable("trust_choice_unavailable"));
+            }
+            Ok(())
+        },
+        |ws, ui, req, args| {
+            let Some(choice) = ws
+                .trust_layout()
+                .and_then(|layout| layout.visible_choice(&args.choice))
+            else {
+                return Execution::failure(Failure::unavailable("trust_choice_unavailable"));
+            };
+            ws.choose_project_trust(choice, req, ui.window, ui.cx)
+        },
+    )
+}
+
+pub(in crate::grid::workspace) fn default_bindings(keys: &mut Vec<Binding>) {
+    for (choice, label) in CHOICES {
+        let args = json!({"choice":choice});
+        for binding in keyboard::mnemonic_bindings("trust", i18n::text(label), RESPOND, args) {
+            if binding
+                .keys
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("alt+")
+            {
+                continue;
+            }
+            keys.push(binding.when(&format!("host.trust_{choice}")).unwrap());
+        }
+    }
+    for key in ["Enter", "Escape"] {
+        let binding = Binding::new(Layer::Profile, key, RESPOND)
+            .unwrap()
+            .modal("trust")
+            .args(json!({"choice":"close"}));
+        keys.push(if key == "Enter" {
+            binding.when("host.trust_safe").unwrap()
+        } else {
+            binding
+        });
+    }
+}
+
+impl Workspace {
+    /// Preflight the project menu before selecting a different tab or dismissing the menu.
+    pub(in crate::grid::workspace) fn check_trust_management(
+        &self,
+        scope: u64,
+        call: &Call,
+    ) -> CommandResult<()> {
+        if !call.permits("trust.manage") {
+            return Err(Failure::denied("permission_denied"));
+        }
+        if !self.plugins.view.project_trust.contains_key(&scope) {
+            return Err(Failure::unavailable("trust_unavailable"));
+        }
+        Ok(())
+    }
+
+    pub(in crate::grid::workspace) fn trust_variables(&self, vars: &mut Variables) {
+        let Some(dialog) = &self.plugins.trust_dialog else {
+            return;
+        };
+        let status = &dialog.status;
+        for (id, active) in [
+            (
+                "project",
+                !status.trusted && !matches!(dialog.page, Page::Confirm(_)),
+            ),
+            (
+                "restricted",
+                (!status.decided || status.trusted) && !matches!(dialog.page, Page::Confirm(_)),
+            ),
+            (
+                "review_parent",
+                dialog.page == Page::Manage
+                    && status.trusted_directory.is_none()
+                    && status.parent.is_some(),
+            ),
+            (
+                "review_remove",
+                dialog.page == Page::Manage && status.trusted_directory.is_some(),
+            ),
+            (
+                "review_inherit",
+                dialog.page == Page::Manage
+                    && status.explicit
+                    && status.trusted_directory.is_some(),
+            ),
+            ("confirm", matches!(dialog.page, Page::Confirm(_))),
+            ("close", dialog.page != Page::First),
+            ("safe", dialog.page != Page::Manage),
+        ] {
+            vars.set_host(&format!("trust_{id}"), active && !dialog.waiting)
+                .unwrap();
+        }
+    }
+}
+
+use nanobug::plugins::session::{ProjectTrust, TrustChoice};
 
 /// Prompt timing belongs to one tab opening. Only the supervisor decides whether tools can run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,19 +237,61 @@ pub(super) struct Dialog {
 
 /// Preserve the original user command and installed generation while trust is being decided.
 pub(super) struct DeferredCommand {
-    /// Original module and project address.
-    key: Key,
-    /// Manifest command identifier selected by the user.
-    id: String,
-    /// File/selection context captured before opening the confirmation.
-    argument: serde_json::Value,
-    /// Installed package identity; an update invalidates the pending command.
-    digest: String,
-    /// Running worker identity; recovery cannot silently reuse the old command.
-    generation: Option<u64>,
+    pending: PendingCommand,
+    // Dropped when the command is dispatched, rejected or superseded.
+    _stop: gpui::Task<()>,
+}
+
+impl DeferredCommand {
+    fn token(&self) -> &Cancellation {
+        self.pending.invocation.call.cancellation()
+    }
 }
 
 impl Workspace {
+    pub(in crate::grid::workspace) fn awaiting_project_trust(&self, token: &Cancellation) -> bool {
+        self.plugins
+            .trust_dialog
+            .as_ref()
+            .and_then(|dialog| dialog.command.as_ref())
+            .is_some_and(|command| command.token().same_request(token))
+    }
+
+    /// The decision, once submitted by the user, has a separate acknowledgement.
+    /// Stop the pending command without changing that decision or any other dialog.
+    pub(in crate::grid::workspace) fn cancel_trust_command(
+        &mut self,
+        token: &Cancellation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.awaiting_project_trust(token) {
+            let dialog = self.plugins.trust_dialog.as_mut().unwrap();
+            let command = dialog.command.take().unwrap();
+            command.pending.finish.finish(Err(Failure::cancelled()));
+            if !dialog.waiting {
+                let dialog = self.plugins.trust_dialog.take().unwrap();
+                if self
+                    .projects
+                    .active_project()
+                    .is_some_and(|p| p.plugin_scope == dialog.project)
+                {
+                    self.plugins.open = dialog.manager_was_open;
+                }
+                self.sync(window, cx);
+                self.plugin_refresh(window, cx);
+            }
+        } else if self
+            .plugins
+            .trust_command
+            .as_ref()
+            .is_some_and(|cmd| cmd.token().same_request(token))
+        {
+            let command = self.plugins.trust_command.take().unwrap();
+            command.pending.finish.finish(Err(Failure::cancelled()));
+        }
+    }
+
     /// A missing decision never enables native execution.
     pub(in crate::grid::workspace) fn project_restricted(&self, scope: u64) -> bool {
         self.plugins
@@ -72,24 +301,41 @@ impl Workspace {
             .is_some_and(|state| !state.trusted)
     }
 
+    /// Retire the previous tab's input owner before another key can arrive.
+    /// An already-submitted decision is acknowledged independently by the session.
+    pub(in crate::grid::workspace) fn retire_inactive_trust(&mut self) {
+        let active = self
+            .projects
+            .active_project()
+            .map(|project| project.plugin_scope);
+        let dialog = self
+            .plugins
+            .trust_dialog
+            .take_if(|dialog| Some(dialog.project) != active)
+            .and_then(|dialog| dialog.command);
+        let pending = self
+            .plugins
+            .trust_command
+            .take_if(|command| Some(command.pending.command.key().instance.project) != active);
+        for command in dialog.into_iter().chain(pending) {
+            command
+                .pending
+                .finish
+                .finish(Err(Failure::unavailable("stale_plugin_command")));
+        }
+    }
+
     /// Ask on first activation of a directory, deferring to any modal that already owns input.
     pub(in crate::grid::workspace) fn maybe_prompt_project_trust(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.retire_inactive_trust();
         let active = self
             .projects
             .active_project()
             .map(|project| project.plugin_scope);
-        if self
-            .plugins
-            .trust_dialog
-            .as_ref()
-            .is_some_and(|dialog| Some(dialog.project) != active)
-        {
-            self.plugins.trust_dialog = None;
-        }
         if self.plugins.trust_dialog.as_ref().is_some_and(|dialog| {
             !dialog.waiting
                 && dialog.page == Page::First
@@ -105,38 +351,22 @@ impl Workspace {
             self.finish_project_trust(resume, window, cx);
         }
         if let Some(command) = &self.plugins.trust_command {
-            if Some(command.key.instance.project) != active {
-                self.plugins.trust_command = None;
+            if !command.pending.command.is_current(&self.plugins.view) {
+                let command = self.plugins.trust_command.take().expect("deferred");
+                command
+                    .pending
+                    .finish
+                    .finish(Err(Failure::unavailable("stale_plugin_command")));
+                self.warn_file_change(
+                    i18n::text("project_trust.command_changed").into(),
+                    window,
+                    cx,
+                );
             } else if active
                 .is_some_and(|id| self.plugins.view.project_execution.get(&id) == Some(&true))
             {
-                let command = self.plugins.trust_command.take().unwrap();
-                let current = self.plugins.view.installed.iter().any(|record| {
-                    record.enabled
-                        && record.release.manifest.identity().namespace() == command.key.namespace
-                        && record.release.digest == command.digest
-                }) && self
-                    .plugins
-                    .view
-                    .runtime_status
-                    .get(&command.key.namespace)
-                    .map(|status| status.generation)
-                    == command.generation;
-                if current {
-                    self.plugin_command_with_argument(
-                        command.key,
-                        command.id,
-                        command.argument,
-                        window,
-                        cx,
-                    );
-                } else {
-                    self.warn_file_change(
-                        i18n::text("project_trust.command_changed").into(),
-                        window,
-                        cx,
-                    );
-                }
+                let command = self.plugins.trust_command.take().expect("deferred");
+                self.dispatch_plugin_command(command.pending, window, cx);
             }
         }
         let Some(project) = self.projects.active_project_mut() else {
@@ -155,17 +385,6 @@ impl Workspace {
         }
     }
 
-    pub(in crate::grid::workspace) fn manage_project_trust(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_project_trust(Page::Manage, window, cx);
-        if self.plugins.trust_dialog.is_none() {
-            self.warn_file_change(i18n::text("project_trust.missing").into(), window, cx);
-        }
-    }
-
     fn open_project_trust(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self
             .projects
@@ -180,6 +399,7 @@ impl Workspace {
         if self.plugins.trust_dialog.is_some() {
             return;
         }
+        self.finish_text_input(window, cx);
         self.clear_restricted_notice();
         self.plugins.trust_dialog = Some(Dialog {
             project,
@@ -190,7 +410,6 @@ impl Workspace {
             command: None,
         });
         self.plugins.open = false;
-        self.prefix = None;
         self.dismiss_sequence_hint(cx);
         self.pane_resize = None;
         self.hovered_controls = None;
@@ -204,57 +423,59 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Hold a native-capable `key`/`id` command before dispatch, preserving `argument` until granted.
-    /// A remembered refusal gives a passive notice; purely host/WASM plugins remain usable.
+    /// Keep the original command handle, host context, target and cancellation across trust review.
     pub(super) fn defer_plugin_command_for_trust(
         &mut self,
-        key: &Key,
-        id: &str,
-        argument: &serde_json::Value,
+        pending: PendingCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(record) = self.plugins.view.installed.iter().find(|record| {
-            record.release.manifest.identity().namespace() == key.namespace
-                && record
-                    .grants
-                    .contains(&nanobug_plugin_sdk::Permission::RunTool)
-        }) else {
-            return false;
-        };
+    ) -> Option<PendingCommand> {
+        let project = pending.command.key().instance.project;
+        if !pending.command.requires_trust()
+            || self.plugins.view.project_execution.get(&project) == Some(&true)
+        {
+            return Some(pending);
+        }
+        let interactive = pending.invocation.call.interactive();
         if self
             .plugins
             .view
-            .project_execution
-            .get(&key.instance.project)
-            == Some(&true)
+            .project_trust
+            .get(&project)
+            .is_none_or(|status| status.decided)
+            || !interactive
         {
-            return false;
+            if interactive {
+                self.warn_restricted(project, window, cx);
+            }
+            pending
+                .finish
+                .finish(Err(Failure::denied("project_restricted")));
+            return None;
         }
-        let Some(status) = self.plugins.view.project_trust.get(&key.instance.project) else {
-            return true;
-        };
-        if status.decided {
-            self.warn_restricted(key.instance.project, window, cx);
-            return true;
+        if self.plugins.trust_dialog.is_none() && self.plugins.trust_command.is_none() {
+            self.open_project_trust(Page::First, window, cx);
+            if let Some(dialog) = &mut self.plugins.trust_dialog
+                && dialog.project == project
+            {
+                let token = pending.invocation.call.cancellation().clone();
+                let stop = cx.spawn_in(window, async move |workspace, cx| {
+                    token.cancelled().await;
+                    let _ = cx.update(|window, cx| {
+                        workspace.update(cx, |ws, cx| ws.cancel_trust_command(&token, window, cx))
+                    });
+                });
+                dialog.command = Some(DeferredCommand {
+                    pending,
+                    _stop: stop,
+                });
+                return None;
+            }
         }
-        let command = DeferredCommand {
-            key: key.clone(),
-            id: id.into(),
-            argument: argument.clone(),
-            digest: record.release.digest.clone(),
-            generation: self
-                .plugins
-                .view
-                .runtime_status
-                .get(&key.namespace)
-                .map(|status| status.generation),
-        };
-        self.open_project_trust(Page::First, window, cx);
-        if let Some(dialog) = &mut self.plugins.trust_dialog {
-            dialog.command = Some(command);
-        }
-        true
+        pending
+            .finish
+            .finish(Err(Failure::unavailable("trust_busy")));
+        None
     }
 
     /// The same centered rectangle owns drawing, native hit testing and the backdrop.
@@ -269,11 +490,13 @@ impl Workspace {
 
     fn trust_layout(&self) -> Option<Layout> {
         let dialog = self.plugins.trust_dialog.as_ref()?;
+        let hints = self.command_hints();
         Some(Layout::new(
             self.project_trust_area()?,
             dialog.page,
             &dialog.status,
             &self.spacing,
+            |choice, _| hints.primary_for(RESPOND, &json!({"choice":choice.id()})),
         ))
     }
 
@@ -281,10 +504,18 @@ impl Workspace {
         let Some(dialog) = &self.plugins.trust_dialog else {
             return;
         };
+        let hints = self.command_hints();
+        let key = |choice: &str| {
+            hints
+                .primary_for(RESPOND, &json!({"choice":choice}))
+                .unwrap_or_else(|| "—".into())
+        };
         let frame = self.trust_layout().unwrap().draw(
             &dialog.status,
             self.plugins.view.project_trust.values(),
             dialog.waiting,
+            &key("close"),
+            &key("confirm"),
             &self.spacing,
         );
         self.popup_panel
@@ -308,30 +539,6 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(in crate::grid::workspace) fn project_trust_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(dialog) = &self.plugins.trust_dialog else {
-            return false;
-        };
-        let key = &event.keystroke;
-        if !dialog.waiting
-            && !event.is_held
-            && !key.modifiers.control
-            && !key.modifiers.alt
-            && !key.modifiers.platform
-            && !key.modifiers.function
-            && let Some(choice) = self.trust_layout().unwrap().key(&key.key)
-        {
-            self.held_close_key = Some(key.key.clone());
-            self.choose_project_trust(choice, window, cx);
-        }
-        true
-    }
-
     pub(in crate::grid::workspace) fn press_project_trust(
         &mut self,
         event: &MouseDownEvent,
@@ -344,7 +551,13 @@ impl Workspace {
         if !dialog.waiting && event.button == MouseButton::Left && event.click_count == 1 {
             let (x, y) = self.metrics.cell(event.position);
             if let Some(choice) = self.trust_layout().unwrap().hit(x, y) {
-                self.choose_project_trust(choice, window, cx);
+                self.run_user_command(
+                    RESPOND,
+                    json!({"choice":choice.id()}),
+                    Call::user(Source::Pointer),
+                    window,
+                    cx,
+                );
             }
         }
         true
@@ -353,43 +566,51 @@ impl Workspace {
     /// Leave a manual management window unchanged; a first-use dismissal persists Restricted Mode.
     pub(in crate::grid::workspace) fn cancel_project_trust(
         &mut self,
+        source: Source,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.choose_project_trust(Choice::Close, window, cx);
+        self.run_user_command(
+            RESPOND,
+            json!({"choice":"close"}),
+            Call::user(source),
+            window,
+            cx,
+        );
     }
 
     /// Commit `choice` on the supervisor and close only after the local state reaches disk.
     fn choose_project_trust(
         &mut self,
         choice: Choice,
+        req: &Invocation,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Execution<()> {
         let Some(dialog) = &mut self.plugins.trust_dialog else {
-            return;
+            return Execution::success(());
         };
         if dialog.waiting {
-            return;
+            return Execution::success(());
         }
         let choice = match choice {
             Choice::Review(choice) => {
                 dialog.page = Page::Confirm(choice);
                 self.refresh_project_trust(cx);
                 cx.notify();
-                return;
+                return Execution::success(());
             }
             Choice::Close => match dialog.page {
                 Page::First => TrustChoice::Restricted,
                 Page::Manage => {
                     self.finish_project_trust(false, window, cx);
-                    return;
+                    return Execution::success(());
                 }
                 Page::Confirm(_) => {
                     dialog.page = Page::Manage;
                     self.refresh_project_trust(cx);
                     cx.notify();
-                    return;
+                    return Execution::success(());
                 }
             },
             Choice::Save(choice) => choice,
@@ -411,10 +632,11 @@ impl Workspace {
             });
         if let Err(error) = sent {
             self.warn_file_change(error.to_string(), window, cx);
-            return;
+            return Execution::failure(Failure::failed("trust_save_failed"));
         }
         self.plugins.trust_dialog.as_mut().unwrap().waiting = true;
         self.refresh_project_trust(cx);
+        let (execution, done) = req.pending();
         cx.spawn_in(window, async move |workspace, cx| {
             let result = result
                 .recv()
@@ -428,6 +650,7 @@ impl Workspace {
                         .as_ref()
                         .is_some_and(|dialog| dialog.project == project)
                     {
+                        done.finish(Err(Failure::unavailable("stale_trust")));
                         return;
                     }
                     match result {
@@ -444,6 +667,7 @@ impl Workspace {
                                 workspace.refresh_footer(cx);
                                 cx.notify();
                             }
+                            done.finish(Ok(()));
                         }
                         Err(error) => {
                             let dialog = workspace.plugins.trust_dialog.as_mut().unwrap();
@@ -453,12 +677,14 @@ impl Workspace {
                             }
                             workspace.project_trust_changed(cx);
                             workspace.warn_file_change(error, window, cx);
+                            done.finish(Err(Failure::failed("trust_save_failed")));
                         }
                     }
                 })
             });
         })
         .detach();
+        execution
     }
 
     /// Restore the prior manager and native input ownership after a completed decision.
@@ -470,7 +696,14 @@ impl Workspace {
                 project.trust_prompt = TrustPrompt::Presented;
             }
             self.plugins.open = dialog.manager_was_open;
-            self.plugins.trust_command = dialog.command.filter(|_| resume);
+            if resume {
+                self.plugins.trust_command = dialog.command;
+            } else if let Some(command) = dialog.command {
+                command
+                    .pending
+                    .finish
+                    .finish(Err(Failure::denied("project_restricted")));
+            }
         }
         self.sync(window, cx);
         self.plugin_refresh(window, cx);

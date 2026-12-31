@@ -1,5 +1,6 @@
 //! Printable Vim command keys are handled before IME translation; text entry keeps native IME.
 use gpui::Keystroke;
+use nanobug::shortcuts::bindings::{KeyError, Modifiers as BindingModifiers, Stroke};
 
 /// Resolve a printable ASCII command from native `key`, including shifted punctuation.
 /// Letter commands use the key and held Shift because native text also reflects Caps Lock.
@@ -33,85 +34,50 @@ pub fn normal_character(key: &Keystroke) -> Option<String> {
     if key.key.len() != 1 || !key.key.is_ascii() {
         return None;
     }
-    let mut ch = key.key.as_bytes()[0] as char;
-    if modifiers.shift {
-        ch = match ch {
-            '1' => '!',
-            '2' => '@',
-            '3' => '#',
-            '4' => '$',
-            '5' => '%',
-            '6' => '^',
-            '7' => '&',
-            '8' => '*',
-            '9' => '(',
-            '0' => ')',
-            '-' => '_',
-            '=' => '+',
-            '[' => '{',
-            ']' => '}',
-            '\\' => '|',
-            ';' => ':',
-            '\'' => '"',
-            ',' => '<',
-            '.' => '>',
-            '/' => '?',
-            '`' => '~',
-            other => other,
-        };
-    }
-    (!ch.is_ascii_control()).then(|| ch.to_string())
+    stroke(key).ok().map(Stroke::into_string)
 }
 
-/// Convert a physical chord to the registry's locale-independent notation.
-/// Command letters use case, while modified keys retain explicit modifiers.
+/// Convert only physical keyboard input. Committed IME text is never parsed as a shortcut.
+pub(crate) fn stroke(key: &Keystroke) -> Result<Stroke, KeyError> {
+    let m = key.modifiers;
+    let mods = BindingModifiers {
+        control: m.control,
+        alt: m.alt,
+        shift: m.shift,
+        platform: m.platform,
+        function: m.function,
+    };
+    if m.shift
+        && !m.control
+        && !m.alt
+        && !m.function
+        && !m.platform
+        && !key
+            .key
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+        && let Some(text) = key.key_char.as_deref()
+        && text.len() == 1
+        && text.as_bytes()[0].is_ascii_punctuation()
+    {
+        return Stroke::from_platform(text, BindingModifiers::default());
+    }
+    Stroke::from_platform(&key.key, mods)
+}
+
+/// Preserve the legacy registry's system-modifier exclusion while sharing canonical names.
 pub(crate) fn chord(key: &Keystroke) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     let m = key.modifiers;
     if m.platform || m.function {
         return Cow::Borrowed("");
     }
-    let raw = match key.key.as_str() {
-        "escape" => "Escape",
-        "enter" => "Enter",
-        "tab" => "Tab",
-        "space" => "Space",
-        "up" => "Up",
-        "down" => "Down",
-        "left" => "Left",
-        "right" => "Right",
-        "pageup" => "PageUp",
-        "pagedown" => "PageDown",
-        "home" => "Home",
-        "end" => "End",
-        "backspace" => "Backspace",
-        "delete" => "Delete",
-        "insert" => "Insert",
-        "f5" => "F5",
-        "f6" => "F6",
-        "f7" => "F7",
-        raw => raw,
-    };
-    if !m.alt && !m.control {
-        if !m.shift {
-            return Cow::Borrowed(raw);
-        }
-        if let Some(ch) = normal_character(key) {
-            return Cow::Owned(ch);
-        }
+    if !m.shift && !m.alt && !m.control && matches!(key.key.as_bytes(), [b'a'..=b'z' | b'0'..=b'9'])
+    {
+        return Cow::Borrowed(&key.key);
     }
-    let mut out = String::with_capacity(raw.len() + 15);
-    if m.control {
-        out.push_str("Ctrl+");
-    }
-    if m.alt {
-        out.push_str("Alt+");
-    }
-    if m.shift {
-        out.push_str("Shift+");
-    }
-    out.push_str(raw);
-    Cow::Owned(out)
+    stroke(key).map_or(Cow::Borrowed(""), |key| Cow::Owned(key.into_string()))
 }
 
 #[cfg(test)]
@@ -131,6 +97,10 @@ mod tests {
             ("ctrl-shift-v", global::terminal::PASTE),
             ("shift-enter", vim::normal::SHIFT_ENTER),
             ("shift-f6", global::CURSOR_PREVIOUS),
+            ("f8", "F8"),
+            ("ctrl-shift-f24", "Ctrl+Shift+F24"),
+            ("ctrl-break", "Ctrl+Break"),
+            ("ctrl-+", "Ctrl++"),
         ] {
             assert_eq!(chord(&Keystroke::parse(raw).unwrap()), token, "{raw}");
         }

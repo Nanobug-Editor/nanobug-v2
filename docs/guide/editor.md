@@ -1,6 +1,8 @@
 # 编辑器与诊断
 
-使用 `i` 进入插入模式，按 `Esc` 返回普通模式。用 `/` 向前搜索，`n` 跳到下一处匹配。各窗格独立保存跳转历史，小写标记与缓冲区关联。
+默认启用 Vim。按 `i` 进入插入模式，按 `Esc` 返回普通模式。用 `/` 向前搜索，`n` 跳到下一处匹配。各窗格独立保存跳转历史，小写标记与缓冲区关联。
+
+关闭 Vim 后，直接输入文字，按 `Ctrl+F` 查找。下文的普通模式按键和 Ex 命令需要启用 Vim。切换方法和常用按键见[常规编辑](shortcuts.md#常规编辑)。
 
 目前支持 UTF-8 文本，打开大小上限为 64 MiB，保留已有 BOM、LF/CRLF 与 Tab。编辑历史由文档保存。输入法预编辑期间，先确认候选字再切换模式。
 
@@ -36,6 +38,8 @@
 ## Markdown 预览
 
 Markdown 文件在 Tabpage 中首次打开时，默认左侧编辑、右侧预览。在普通模式按 `<leader>m` 打开视图选择。默认 Leader 是空格。再按 `a` 切换到双栏，按 `e` 仅编辑，按 `p` 仅预览。编辑区会保留当前 Tabpage 中每个文件的视图选择。聚焦其他窗口或其他类型文件时，Leader 提示不显示 Markdown 分组。
+
+要[调整默认键](shortcuts.md#按键方案和项目偏好)，可在编辑区为 `markdown.view` 设置参数 `args = { view = "split" }`。将 `split` 改为 `edit` 或 `preview` 可切换到仅编辑或仅预览。只在纯预览中改动滚动键时，使用 `when = "host.markdown_preview"` 搭配 `markdown.scroll`，例如 `args = { to = "page_down" }`。在预览内容更新前按下链接，更新后才松开鼠标，编辑器会忽略这次点击。
 
 预览随缓冲区内容更新，包括未保存的编辑。内置解析支持 GitHub 风格的表格、任务列表、删除线、代码块和常用内嵌 HTML。双栏时，任一栏纵向滚动都会带动另一栏按文档内容同步。滚动预览时保留源文中的光标位置。仅预览时用 `j/k`、方向键、`PageUp/PageDown` 或 `gg/G` 浏览。
 
@@ -80,7 +84,9 @@ HTML 段落或容器的 `align` 和内联 `text-align` 可以对齐其中的文�
 | `severity=error` / `warning` / `info` / `hint` | 只导出指定级别；省略时包含全部级别，例如 `severity=warning` |
 | `title="标题"` | 自定义列表标题；包含空格时使用单引号或双引号 |
 
-这两条命令导出的是已有诊断快照。实时诊断及其现有快捷键保持不变，`:lsp`、`:checkhealth` 和 `:restart` 也继续可用。原 `:lua vim.diagnostic.*` 和 `:Trouble` 兼容入口已移除；自定义映射中的旧命令需要改用上述命令或现有按键。编号标记的 `:wshada` / `:rshada`（含 `:wsh` / `:rsh`）已移除，可使用 `:wviminfo` / `:rviminfo` 读写 Nanobug 自己的编号标记记录。
+这两条命令导出的是已有诊断快照。实时诊断及其现有快捷键保持不变，`:lsp`、`:checkhealth` 和 `:restart` 也继续可用。原 `:lua vim.diagnostic.*` 和 `:Trouble` 兼容入口已移除。要自定义导出键，在[快捷键设置](shortcuts.md#快捷键设置)中绑定 `diagnostics.export`。默认导出到 Quickfix，设为 `args = { location = true }` 可导出到当前窗格的 Location List。关闭 Vim 后也可以从命令面板运行这条命令。
+
+编号标记的 `:wshada` / `:rshada`（含 `:wsh` / `:rsh`）已移除，可使用 `:wviminfo` / `:rviminfo` 读写 Nanobug 自己的编号标记记录。
 
 | 操作 | Quickfix（项目共享） | Location List（源窗格独立） |
 | --- | --- | --- |

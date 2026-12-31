@@ -1,8 +1,11 @@
 //! Apply version-bound replacements and undo them as one checked buffer group.
 
-use super::EditorWindow;
-use nanobug::document::Document;
-use std::path::PathBuf;
+use super::{EditResult, EditorWindow};
+use nanobug::document::{Document, HistoryPosition};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 /// A prepared document replacement, before any buffer has been changed.
 pub(in crate::grid) struct TextChange {
@@ -20,19 +23,114 @@ pub(in crate::grid) enum TextTarget {
     New(Box<Document>),
 }
 
-/// Exact post-edit versions required to undo every participant together.
+/// One shared buffer has one history even when it appears in multiple panes.
+struct Member {
+    current: HistoryPosition,
+    previous: Option<HistoryPosition>,
+}
+
+/// Only changed documents participate. A no-op must never consume an older user edit.
+#[derive(Default)]
 pub(in crate::grid) struct EditReceipt {
-    documents: Vec<(u64, u64)>,
+    documents: BTreeMap<u64, Member>,
 }
 
 impl EditReceipt {
-    pub(in crate::grid) fn includes(&self, document: &Document) -> bool {
-        self.documents
-            .contains(&(document.opening, document.revision))
+    pub(in crate::grid) fn record(&mut self, document: &Document) {
+        self.documents.insert(
+            document.buffer_number(),
+            Member {
+                current: document.history_position(),
+                previous: document.previous_history_position(),
+            },
+        );
     }
 
-    pub(in crate::grid) fn grouped(&self) -> bool {
-        self.documents.len() > 1
+    fn includes(&self, document: &Document) -> bool {
+        self.documents
+            .get(&document.buffer_number())
+            .is_some_and(|member| member.current == document.history_position())
+    }
+
+    pub(in crate::grid) fn is_empty(&self) -> bool {
+        self.documents.is_empty()
+    }
+
+    pub(in crate::grid) fn refresh_saved(&mut self, doc: &Document) {
+        if let Some(member) = self.documents.get_mut(&doc.buffer_number()) {
+            member.current = doc.history_position();
+        }
+    }
+
+    /// Rebase only the exact preimage of a verified operation. A manual edit, even if
+    /// subsequently undone to identical text, leaves a different revision and cannot qualify.
+    pub(in crate::grid) fn follow(&mut self, applied: &Self, inverse: &Self) {
+        for (number, past) in &applied.documents {
+            if let Some(member) = self.documents.get_mut(number)
+                && Some(member.current) == past.previous
+                && let Some(next) = inverse.documents.get(number)
+                && next.current.same_node(member.current)
+            {
+                member.current = next.current;
+            }
+        }
+    }
+
+    /// Resolve every participant and its next branch before yielding any mutable operation.
+    pub(in crate::grid) fn ready<'a>(
+        &self,
+        editors: impl Iterator<Item = &'a EditorWindow>,
+        redo: bool,
+    ) -> bool {
+        let mut found = BTreeSet::new();
+        for buffer in editors.flat_map(EditorWindow::buffers) {
+            let doc = &buffer.vim.doc;
+            if self.includes(doc) && !buffer.vim.is_read_only() && doc.can_undo(redo) {
+                found.insert(doc.buffer_number());
+            }
+        }
+        !found.is_empty() && found.len() == self.documents.len()
+    }
+
+    /// No callbacks or file I/O between preflight and the last edit. Return the inverse receipt.
+    pub(in crate::grid) fn reverse<'a>(
+        &self,
+        editors: impl Iterator<Item = &'a mut EditorWindow>,
+        redo: bool,
+    ) -> Option<(Self, Vec<EditResult>)> {
+        let mut editors = editors.collect::<Vec<_>>();
+        for editor in &mut editors {
+            editor.refresh_shared_documents();
+        }
+        if !self.ready(editors.iter().map(|e| &**e), redo) {
+            return None;
+        }
+        let mut inverse = Self::default();
+        let mut edits = Vec::with_capacity(self.documents.len());
+        for editor in editors {
+            for index in 0..editor.buffers.len() {
+                let vim = &editor.buffers[index].vim;
+                if vim.is_read_only()
+                    || !self.includes(&vim.doc)
+                    || inverse.documents.contains_key(&vim.doc.buffer_number())
+                {
+                    continue;
+                }
+                edits.push(editor.edit_buffer(index, |vim, _| {
+                    vim.step_history(redo, 1);
+                    nanobug::vim::Action::None
+                }));
+                let doc = &editor.buffers[index].vim.doc;
+                inverse.documents.insert(
+                    doc.buffer_number(),
+                    Member {
+                        current: doc.history_position(),
+                        previous: Some(self.documents[&doc.buffer_number()].current),
+                    },
+                );
+            }
+        }
+        Some((inverse, edits))
     }
 }
 
@@ -51,7 +149,7 @@ impl EditorWindow {
     ) -> anyhow::Result<EditReceipt> {
         self.refresh_shared_documents();
         let stale = nanobug::i18n::text("file_history.stale");
-        let mut indices = std::collections::HashSet::new();
+        let mut documents = BTreeSet::new();
         let mut validated = Vec::new();
         for change in changes {
             let index = self
@@ -59,7 +157,8 @@ impl EditorWindow {
                 .ok_or_else(|| anyhow::anyhow!(stale))?;
             let buffer = &self.buffers[index];
             anyhow::ensure!(
-                indices.insert(index)
+                documents.insert(buffer.vim.doc.buffer_number())
+                    && !buffer.vim.is_read_only()
                     && buffer.supports_shared_view()
                     && buffer.vim.doc.can_restore_history(),
                 stale
@@ -69,13 +168,13 @@ impl EditorWindow {
                 validated.push((index, change.bytes));
             }
         }
-        let mut documents = Vec::new();
+        let mut receipt = EditReceipt::default();
         for (index, bytes) in validated {
             let doc = &mut self.buffers[index].vim.doc;
             doc.restore_history_bytes(bytes)?;
-            documents.push((doc.opening, doc.revision));
+            receipt.record(doc);
         }
-        Ok(EditReceipt { documents })
+        Ok(receipt)
     }
 
     /// Check every `change` before applying any replacement or retaining a new document.
@@ -86,28 +185,29 @@ impl EditorWindow {
     ) -> anyhow::Result<(EditReceipt, Vec<PathBuf>)> {
         self.refresh_shared_documents();
         let mut targets = Vec::with_capacity(changes.len());
+        let mut documents = BTreeSet::new();
         for change in &changes {
-            targets.push(match change.target {
+            let (index, doc, read_only) = match change.target {
                 TextTarget::Open { opening, revision } => {
                     let index = self.buffer_version(opening, revision).ok_or_else(|| {
                         anyhow::anyhow!("A document changed after preview. No changes applied.")
                     })?;
-                    anyhow::ensure!(
-                        !self.buffers[index].vim.doc.is_file_surface(),
-                        nanobug::i18n::text("editor.read_only_preview")
-                    );
-                    Some(index)
+                    let vim = &self.buffers[index].vim;
+                    (Some(index), &vim.doc, vim.is_read_only())
                 }
-                TextTarget::New(ref document) => {
-                    anyhow::ensure!(
-                        !document.is_file_surface(),
-                        nanobug::i18n::text("editor.read_only_preview")
-                    );
-                    None
-                }
-            });
+                TextTarget::New(ref document) => (None, document.as_ref(), false),
+            };
+            anyhow::ensure!(
+                !read_only && !doc.is_file_surface(),
+                nanobug::i18n::text("editor.read_only_preview")
+            );
+            anyhow::ensure!(
+                doc.is_current_snapshot() && documents.insert(doc.buffer_number()),
+                "Stale or repeated document in the edit group. No changes applied."
+            );
+            targets.push(index);
         }
-        let mut documents = Vec::with_capacity(changes.len());
+        let mut receipt = EditReceipt::default();
         let mut paths = Vec::new();
         let mut preimages = Vec::new();
         for (index, change) in targets.into_iter().zip(changes) {
@@ -117,11 +217,14 @@ impl EditorWindow {
                 _ => unreachable!("validated replacement target"),
             };
             let doc = &mut self.buffers[index].vim.doc;
+            if doc.text == change.text {
+                continue;
+            }
             if doc.path.is_some() {
                 preimages.push((index, doc.file_bytes()));
             }
             nanobug::plugins::edits::apply(doc, &change.text);
-            documents.push((doc.opening, doc.revision));
+            receipt.record(doc);
             paths.extend(doc.path.clone());
         }
         Document::checkpoint_batch(
@@ -129,24 +232,7 @@ impl EditorWindow {
                 .into_iter()
                 .map(|(i, bytes)| (&self.buffers[i].vim.doc, bytes)),
         );
-        Ok((EditReceipt { documents }, paths))
-    }
-
-    /// Undo `receipt` only while every participant still has its exact post-edit revision.
-    pub(in crate::grid) fn undo_text_changes(&mut self, receipt: &EditReceipt) -> bool {
-        self.refresh_shared_documents();
-        let indices: Option<Vec<_>> = receipt
-            .documents
-            .iter()
-            .map(|&(opening, revision)| self.buffer_version(opening, revision))
-            .collect();
-        let Some(indices) = indices else {
-            return false;
-        };
-        for index in indices {
-            self.buffers[index].vim.doc.undo(false);
-        }
-        true
+        Ok((receipt, paths))
     }
 
     /// Find a retained opening at the required revision without changing the active buffer.
@@ -161,6 +247,22 @@ impl EditorWindow {
 mod tests {
     use super::*;
     use nanobug::vim::Action;
+
+    #[test]
+    fn repeated_target_is_rejected_before_either_replacement() {
+        let mut editor = EditorWindow::new(Document::new("unchanged"));
+        let doc = &editor.vim().doc;
+        let changes = ["first", "second"].map(|text| TextChange {
+            target: TextTarget::Open {
+                opening: doc.opening,
+                revision: doc.revision,
+            },
+            text: text.to_owned(),
+        });
+        assert!(editor.apply_text_changes(changes.into()).is_err());
+        assert_eq!(editor.vim().doc.text, "unchanged");
+        assert!(!editor.vim().doc.can_undo(false));
+    }
 
     /// An image participant rejects the entire edit group before any text or buffer is changed.
     #[test]
@@ -307,7 +409,11 @@ mod tests {
             vim.doc.replace(0..0, "user ", true);
             Action::None
         });
-        assert!(!editor.undo_text_changes(&receipt));
+        assert!(
+            receipt
+                .reverse(std::iter::once(&mut editor), false)
+                .is_none()
+        );
         assert_eq!(editor.buffers()[0].vim.doc.text, "first changed");
         assert_eq!(editor.buffers()[1].vim.doc.text, "user second changed");
         Ok(())

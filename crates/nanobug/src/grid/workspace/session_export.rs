@@ -1,7 +1,9 @@
 //! Write sourceable configuration, view and Session files through Rust filesystem APIs.
 
+mod commands;
 use super::Workspace;
 use anyhow::{Context as _, Result, ensure};
+pub(super) use commands::register_commands;
 use gpui::{Context, Window};
 use nanobug::{
     app_data, i18n,
@@ -25,62 +27,66 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = match command {
+        match command {
             SessionExport::Save {
                 kind,
                 target,
                 force,
-            } => self.save_ex_export(kind, &target, force),
-            SessionExport::LoadView(slot) => self.view_path(slot, false).map(|path| {
-                self.source_ex(Some(&escaped_path(&path)), None, window, cx);
-            }),
-        };
-        if let Err(error) = result {
-            self.set_status(format!("{error:#}"));
+            } => {
+                let mut save = commands::Save {
+                    path: target,
+                    force,
+                };
+                match kind {
+                    ExportKind::Session => self.invoke_vim_line(commands::SAVE, save, window, cx),
+                    ExportKind::View => {
+                        let slot = view_slot(&save.path);
+                        if slot.is_some() {
+                            save.path.clear();
+                        }
+                        self.invoke_vim_line(
+                            commands::SAVE_VIEW,
+                            commands::View { save, slot },
+                            window,
+                            cx,
+                        );
+                    }
+                    ExportKind::Exrc | ExportKind::Vimrc => {
+                        let format = if kind == ExportKind::Vimrc {
+                            commands::Format::Vimrc
+                        } else {
+                            commands::Format::Exrc
+                        };
+                        self.invoke_vim_line(
+                            commands::EXPORT_CONFIG,
+                            commands::Config { save, format },
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+            SessionExport::LoadView(slot) => {
+                self.invoke_vim_line(commands::LOAD_VIEW, commands::Load { slot }, window, cx);
+            }
         }
     }
 
-    /// Intercept an exported layout before reading subsequent portable view commands.
-    pub(super) fn restore_exported_session(
+    /// Only an authorized export resolves a numbered slot and creates its directory.
+    fn save_ex_export(
         &mut self,
-        text: &str,
-        source: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(snapshot) = text
-            .trim_start_matches('\u{feff}')
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix(SESSION_PREFIX))
-        else {
-            return false;
-        };
-        self.finish_editor_input(window, cx);
-        match self.projects.restore_ex_session(snapshot) {
-            Ok(()) => self.reset_tab_view(window, cx),
-            Err(error) => self.set_status(format!("{source}: {error:#}")),
-        }
-        true
-    }
-
-    /// Resolve the default or explicit target before atomically publishing an export.
-    fn save_ex_export(&mut self, kind: ExportKind, argument: &str, force: bool) -> Result<()> {
-        let numbered =
-            kind == ExportKind::View && (argument.is_empty() || view_slot(argument).is_some());
-        let path = if numbered {
-            self.view_path(view_slot(argument), true)?
-        } else if argument.is_empty() {
-            self.ex_current_dir().join(match kind {
-                ExportKind::Session => "Session.vim",
-                ExportKind::Exrc => ".exrc",
-                ExportKind::Vimrc => ".nvimrc",
-                ExportKind::View => unreachable!("numbered view"),
-            })
-        } else {
-            self.file_operand(argument).with_context(|| {
-                i18n::format("editor.invalid_ex_argument", &[("argument", &argument)])
-            })?
+        kind: ExportKind,
+        destination: Option<PathBuf>,
+        slot: Option<u8>,
+        force: bool,
+    ) -> Result<()> {
+        let numbered = kind == ExportKind::View && destination.is_none();
+        let path = match (destination, &kind) {
+            (Some(path), _) => path,
+            (_, ExportKind::View) => self.view_path(slot, true)?,
+            (_, ExportKind::Session) => self.ex_current_dir().join("Session.vim"),
+            (_, ExportKind::Exrc) => self.ex_current_dir().join(".exrc"),
+            (_, ExportKind::Vimrc) => self.ex_current_dir().join(".nvimrc"),
         };
         let mut lines = match kind {
             ExportKind::View => self.ex_view_lines(!numbered),
@@ -143,7 +149,7 @@ impl Workspace {
             lines.push(format!("tcd {}", escaped_path(path)));
         }
         lines.extend(vim.ex_view_option_lines(editor.register()));
-        lines.extend(vim.ex_local_mapping_lines());
+        lines.extend(vim.ex_local_abbreviation_lines());
         lines.push("normal! zE".into());
         let folds = vim.doc.ex_manual_fold_ranges();
         for (range, _) in &folds {
@@ -289,19 +295,28 @@ mod tests {
                         ensure!(editor.window_options().number);
 
                         command(workspace, "set ignorecase", window, cx);
-                        command(workspace, "nnoremap <F8> w", window, cx);
+                        command(workspace, "iabbrev hello world", window, cx);
                         command(workspace, "mkvimrc local.vim", window, cx);
                         let path = workspace.ex_current_dir().join("local.vim");
                         let script = fs::read_to_string(path)?;
                         ensure!(
-                            script.contains("set ignorecase") && script.contains("nnoremap <F8> w")
+                            script.contains("set ignorecase")
+                                && script.contains("iabbrev hello world")
                         );
                         command(workspace, "set noignorecase", window, cx);
-                        command(workspace, "nunmap <F8>", window, cx);
+                        command(workspace, "iunabbrev hello", window, cx);
                         command(workspace, "source local.vim", window, cx);
                         ensure!(workspace.input_mappings.options().ignorecase);
-                        let editor = &workspace.projects.active().editor;
-                        ensure!(editor.vim().accepts_input_mapping("F8", editor.register()));
+                        command(workspace, "iabbrev hello", window, cx);
+                        ensure!(
+                            workspace
+                                .projects
+                                .active()
+                                .editor
+                                .vim()
+                                .message
+                                .contains("world")
+                        );
 
                         command(workspace, "split", window, cx);
                         command(workspace, "tabnew", window, cx);
@@ -311,6 +326,7 @@ mod tests {
                         command(workspace, "edit note.txt", window, cx);
                         let note = workspace.projects.active().editor.vim().doc.buffer_number();
                         command(workspace, "terminal pause", window, cx);
+                        crate::grid::workspace::terminal::approve_program(workspace, window, cx)?;
                         let terminal = workspace.projects.active().editor.vim().doc.buffer_number();
                         ensure!(workspace.projects.active().terminal(terminal).is_some());
                         command(workspace, &format!("buffer {note}"), window, cx);

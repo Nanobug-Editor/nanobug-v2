@@ -1,6 +1,6 @@
 //! Own local navigation and return only file or buffer work to the workspace.
 
-use super::{Comparison, Effect, HistoryWindow, Loading, Scope};
+use super::{Comparison, HistoryWindow, Loading, Scope};
 use nanobug::{file_history::HistoryEntry, i18n};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -325,50 +325,6 @@ impl HistoryWindow {
             Scope::Directory => Query::Directory(&self.directory),
             Scope::Project => Query::Project,
         }
-    }
-
-    /// Consume direct single-line prompt controls before the text editor inserts a newline.
-    pub(in crate::grid) fn prompt_key(&mut self, key: &gpui::Keystroke) -> bool {
-        if self.filter_draft.is_some() {
-            let action = match key.key.as_str() {
-                "escape" => "filter_cancel",
-                "enter" if self.panel.focus() != "filter-options" => "filter_apply",
-                "tab" => {
-                    let fields = ["filter-query", "filter-from", "filter-to", "filter-options"];
-                    let current = fields
-                        .iter()
-                        .position(|id| *id == self.panel.focus())
-                        .unwrap_or_default();
-                    let next = (current + if key.modifiers.shift { 3 } else { 1 }) % fields.len();
-                    self.rebuild(Some(fields[next]));
-                    self.focus_filter_field();
-                    return true;
-                }
-                _ => return false,
-            };
-            self.pending.push(Effect::Action {
-                pane: self.panel.focus().into(),
-                action: action.into(),
-                argument: Value::Null,
-            });
-            return true;
-        }
-        if self.label_prompt.is_none() {
-            return false;
-        }
-        let action = if key.key == "escape" {
-            "cancel"
-        } else if key.key == "enter" && self.panel.focus() == "label-input" {
-            "label_confirm"
-        } else {
-            return false;
-        };
-        self.pending.push(Effect::Action {
-            pane: "label-input".into(),
-            action: action.into(),
-            argument: Value::Null,
-        });
-        true
     }
 
     /// Keep only revision identities belonging to the current list.

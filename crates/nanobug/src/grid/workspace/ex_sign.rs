@@ -19,11 +19,13 @@ impl Workspace {
         command: SignCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.projects.active_project().is_none() {
-            return;
+            return false;
         }
-        match self.apply_sign_command(command) {
+        let outcome = self.apply_sign_command(command);
+        let success = outcome.is_ok();
+        match outcome {
             Ok(output) => {
                 self.set_status(String::new());
                 if let Some(text) = output.filter(|text| !text.is_empty()) {
@@ -33,6 +35,7 @@ impl Workspace {
             Err(error) => self.set_status(error.to_string()),
         }
         self.sync(window, cx);
+        success
     }
 
     /// Apply a sign definition, placement, removal or jump, or produce the requested listing.

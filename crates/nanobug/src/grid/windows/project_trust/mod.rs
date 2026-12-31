@@ -34,6 +34,22 @@ pub(in crate::grid) enum Choice {
     Close,
 }
 
+impl Choice {
+    pub(in crate::grid) fn id(self) -> &'static str {
+        use TrustChoice::*;
+        match self {
+            Self::Close => "close",
+            Self::Save(Project) => "project",
+            Self::Save(Restricted) => "restricted",
+            Self::Review(ParentDirectory) => "review_parent",
+            Self::Review(RemoveTrustedDirectory) => "review_remove",
+            Self::Review(InheritDirectory) => "review_inherit",
+            Self::Save(_) => "confirm",
+            Self::Review(_) => unreachable!("only directory changes need a second review"),
+        }
+    }
+}
+
 /// Every control is measured once for painting and both input methods.
 pub(in crate::grid) struct Layout {
     area: Rect,
@@ -64,6 +80,7 @@ impl Layout {
         page: Page,
         status: &ProjectTrust,
         spacing: &TextSpacing,
+        key: impl Fn(Choice, &str) -> Option<String>,
     ) -> Self {
         use Choice::*;
         use TrustChoice::*;
@@ -75,10 +92,14 @@ impl Layout {
         };
         let width = area.w.saturating_sub(4);
         let footer = area.h.saturating_sub(2);
+        let caption = |choice: Choice, label: &'static str| {
+            let label = i18n::text(label);
+            GridShortcut::assigned(label, key(choice, label)).button()
+        };
         let mut row = |y: usize, columns: Range<usize>, choices: &[(Choice, &'static str)]| {
             let captions = choices
                 .iter()
-                .map(|&(choice, key)| (choice, GridShortcut::localized_button(i18n::text(key))));
+                .map(|&(choice, key)| (choice, caption(choice, key)));
             let mut slots =
                 GridConfirm::new(captions).slots(columns, ButtonAlign::Start, 2, spacing);
             for button in &mut slots {
@@ -156,7 +177,7 @@ impl Layout {
                 };
                 if let Some(action) = rule_action {
                     let columns = inner(rule);
-                    let button = GridShortcut::localized_button(i18n::text(action.1));
+                    let button = caption(action.0, action.1);
                     row(
                         rule.y + 2,
                         columns
@@ -167,7 +188,7 @@ impl Layout {
                     );
                 }
                 let end = area.w.saturating_sub(2);
-                let close = GridShortcut::localized_button(i18n::text("project_trust.close"));
+                let close = caption(Close, "project_trust.close");
                 row(
                     footer,
                     end.saturating_sub(close.columns(spacing))..end,
@@ -202,16 +223,14 @@ impl Layout {
         layout
     }
 
-    pub(in crate::grid) fn key(&self, key: &str) -> Option<Choice> {
-        match key {
-            "escape" => Some(Choice::Close),
-            "enter" | "return" if self.page != Page::Manage => Some(Choice::Close),
-            _ => self
-                .buttons
-                .iter()
-                .find(|b| b.caption.matches(key))
-                .map(|b| b.action),
+    pub(in crate::grid) fn visible_choice(&self, id: &str) -> Option<Choice> {
+        if id == "close" {
+            return Some(Choice::Close);
         }
+        self.buttons
+            .iter()
+            .find(|button| button.action.id() == id)
+            .map(|button| button.action)
     }
 
     pub(in crate::grid) fn hit(&self, x: usize, y: usize) -> Option<Choice> {

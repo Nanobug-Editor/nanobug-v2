@@ -1,9 +1,9 @@
 //! Read-only configuration previews with the same measured text as the manager list.
 
-use nanobug::filesystem::display_path;
-use super::Detail;
+use super::{Detail, ManagerWindow};
 use crate::ui::text::{TextSpacing, UNITS_PER_COLUMN};
-use nanobug::plugins::session::{ConfigScope, ConfigView};
+use nanobug::filesystem::display_path;
+use nanobug::plugins::session::{ConfigScope, ConfigTarget, ConfigView};
 use std::{
     cell::{Ref, RefCell},
     collections::BTreeMap,
@@ -32,24 +32,78 @@ impl Source {
 
 /// Pin the compared versions so the resolution action uses the revision the user reviewed.
 pub(in crate::grid) struct Comparison {
-    pub scope: ConfigScope,
+    pub target: ConfigTarget,
     pub configurations: Arc<BTreeMap<ConfigScope, ConfigView>>,
-    pub from: (Detail, usize, usize),
+    pub(super) from: (Detail, usize, usize),
     pub preview: Option<Preview>,
+}
+
+impl ManagerWindow {
+    pub(in crate::grid) fn begin_comparison(
+        &mut self,
+        target: ConfigTarget,
+        configurations: Arc<BTreeMap<ConfigScope, ConfigView>>,
+        selected: usize,
+    ) {
+        self.comparison = Some(Comparison {
+            target,
+            configurations,
+            from: (self.detail_page, selected, self.offset),
+            preview: None,
+        });
+        self.open_detail_page(Detail::Compare);
+    }
+
+    pub(in crate::grid) fn preview_comparison(&mut self, source: Source, selected: usize) {
+        if let Some(comparison) = &mut self.comparison
+            && comparison.open(source, selected, self.offset)
+        {
+            self.selection = 0;
+            self.offset = 0;
+        }
+    }
+
+    /// A late receipt cannot restore a different comparison, even in the same package.
+    pub(in crate::grid) fn finish_comparison(&mut self, target: &ConfigTarget) -> bool {
+        if self
+            .comparison
+            .as_ref()
+            .is_some_and(|c| &c.target == target)
+        {
+            self.restore_comparison();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn leave_comparison(&mut self) {
+        if let Some(comparison) = &mut self.comparison
+            && let Some(preview) = comparison.preview.take()
+        {
+            (self.selection, self.offset) = preview.from;
+        } else {
+            self.restore_comparison();
+        }
+    }
+
+    fn restore_comparison(&mut self) {
+        if let Some(comparison) = self.comparison.take() {
+            (self.detail_page, self.selection, self.offset) = comparison.from;
+        } else {
+            self.detail_page = Detail::Rules;
+            self.selection = 0;
+        }
+    }
 }
 
 impl Comparison {
     /// The snapshot is shared with the published session view and always contains this scope.
     pub(in crate::grid) fn config(&self) -> &ConfigView {
-        &self.configurations[&self.scope]
+        &self.configurations[&self.target.scope]
     }
 
-    pub(in crate::grid) fn open(
-        &mut self,
-        source: Source,
-        selection: usize,
-        offset: usize,
-    ) -> bool {
+    fn open(&mut self, source: Source, selection: usize, offset: usize) -> bool {
         let config = self.config();
         let text = match source {
             Source::Local => {
@@ -80,7 +134,7 @@ impl Comparison {
 
 pub(in crate::grid) struct Preview {
     pub source: Source,
-    pub from: (usize, usize),
+    from: (usize, usize),
     text: String,
     lines: RefCell<Lines>,
 }

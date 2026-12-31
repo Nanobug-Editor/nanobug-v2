@@ -207,32 +207,48 @@ impl NativePanel {
         }
     }
 
-    /// Consume the declared `key` in the focused comparison, toggling all its unchanged runs together.
-    pub(super) fn comparison_fold_key(
+    /// Only the focused side of a comparison can advertise a folding command.
+    pub(in crate::grid) fn fold_shortcut(&self) -> Option<&str> {
+        if self.menu_open() || self.locked_panes.contains(&self.focus) {
+            return None;
+        }
+        let pane = self.frame.panes.iter().find(|pane| pane.id == self.focus)?;
+        let Content::Text { document } = &pane.content else {
+            return None;
+        };
+        if !document.read_only && document.binding.is_none() {
+            return None;
+        }
+        document.presentation.scroll_group.as_ref()?;
+        Some(&document.presentation.unchanged_folding.as_ref()?.key)
+    }
+
+    /// Empty/loading comparisons still own the preference for their next loaded contents.
+    pub(in crate::grid) fn toggle_comparison_fold(
         &mut self,
-        key: &str,
         spacing: &TextSpacing,
         now: f64,
     ) -> bool {
-        // Empty/loading documents still declare the shortcut and group. Their lack of ranges
-        // must not prevent changing or remembering the preference for the next loaded file.
-        let name = self.frame.panes.iter().find_map(|pane| {
+        if self.fold_shortcut().is_none() {
+            return false;
+        }
+        let Some(name) = self.frame.panes.iter().find_map(|pane| {
+            if pane.id != self.focus {
+                return None;
+            }
             let Content::Text { document } = &pane.content else {
                 return None;
             };
-            (pane.id == self.focus
-                && (document.read_only || document.binding.is_some())
-                && document
-                    .presentation
-                    .unchanged_folding
-                    .as_ref()
-                    .is_some_and(|options| options.key == key))
-            .then(|| document.presentation.scroll_group.clone())
-            .flatten()
-        });
-        let Some(name) = name else {
+            document.presentation.scroll_group.clone()
+        }) else {
             return false;
         };
+        if let Some(editor) = self.editor_mut() {
+            editor.edit(|vim, _| {
+                vim.cancel_pending();
+                nanobug::vim::Action::None
+            });
+        }
         let close = self.expanded_groups.remove(&name);
         if close {
             self.folded_groups.insert(name.clone());
@@ -243,7 +259,6 @@ impl NativePanel {
         if let Some(group) = self.fold_groups.get_mut(&name) {
             group.closed.fill(close);
         }
-        self.difference_prefix = None;
         self.apply_comparison_folding(&name, false);
         self.advance(spacing, ScrollInput::Reveal, ScrollInput::Advance, now);
         // Revealing a caret outside the expanded viewport can rebase only the focused spring.

@@ -3,12 +3,25 @@ use super::*;
 use crate::grid::render::pane_border_offsets;
 use crate::ui::{components::grid_file_row::FileRowState, theme::ThemeComponent};
 
+fn assigned_title<'a>(
+    pane: &Pane,
+    title: &'a str,
+    keys: &BTreeMap<String, Option<String>>,
+) -> Option<GridShortcut<'a>> {
+    title_shortcut(pane)?;
+    Some(match keys.get(&format!("title:{}", pane.id)) {
+        Some(key) => GridShortcut::assigned(title, key.clone()),
+        None => GridShortcut::localized(title),
+    })
+}
+
 fn paint_pane_border(
     frame: &mut Frame,
     pane: &Pane,
     selected: bool,
     modified: bool,
     spacing: &TextSpacing,
+    keys: &BTreeMap<String, Option<String>>,
 ) {
     let dirty_title;
     let title = if modified {
@@ -17,8 +30,7 @@ fn paint_pane_border(
     } else {
         &pane.title
     };
-    if let Some((shortcut, _)) = title_shortcut(pane) {
-        let shortcut = if modified { GridShortcut::localized(title) } else { shortcut };
+    if let Some(shortcut) = assigned_title(pane, title, keys) {
         frame.border_with_title(selected, false, false, |frame, slot, color| {
             shortcut.draw(frame, 0, slot, color, spacing)
         });
@@ -209,8 +221,16 @@ impl NativePanel {
             {
                 let bar = self.areas[id];
                 let start = bar.x - area.x;
-                let slots = buttons(items).trailing(start..start + bar.w, 0..1, 1, spacing);
-                let first = slots.iter().find(|slot| !slot.columns.is_empty()).map(|slot| slot.columns.start);
+                let slots = buttons(items, &self.assigned_keys).trailing(
+                    start..start + bar.w,
+                    0..1,
+                    1,
+                    spacing,
+                );
+                let first = slots
+                    .iter()
+                    .find(|slot| !slot.columns.is_empty())
+                    .map(|slot| slot.columns.start);
                 chrome.border_with_title(selected, false, false, |frame, mut columns, color| {
                     if let Some(x) = first { columns.end = x.saturating_sub(2).max(columns.start); }
                     frame.label(0, columns, &container.title, color, spacing)
@@ -297,7 +317,12 @@ impl NativePanel {
             if let Content::Buttons { items } = &pane.content {
                 // Standalone panes keep content margins; inline footers already exclude their frame.
                 let mut frame = Frame::new(content.w, content.h);
-                for slot in buttons(items).trailing(0..content.w, 0..content.h, 1, spacing) {
+                for slot in buttons(items, &self.assigned_keys).trailing(
+                    0..content.w,
+                    0..content.h,
+                    1,
+                    spacing,
+                ) {
                     frame.button_enabled(
                         slot.row,
                         &slot,
@@ -342,8 +367,16 @@ impl NativePanel {
                 frames.chrome = Frame::new(area.w, area.h);
                 // Shared documents own their dirty state; guest snapshot text cannot infer it.
                 let modified = matches!(&pane.content, Content::Text { document }
-                    if document.binding.is_some()) && editor.modified();
-                paint_pane_border(&mut frames.chrome, pane, selected, modified, spacing);
+                    if document.binding.is_some())
+                    && editor.modified();
+                paint_pane_border(
+                    &mut frames.chrome,
+                    pane,
+                    selected,
+                    modified,
+                    spacing,
+                    &self.assigned_keys,
+                );
                 let (top, bottom) = pane_border_offsets(area, &bordered_areas, metrics);
                 frames.chrome.offset_pane_borders(top, bottom);
                 layers
@@ -379,13 +412,20 @@ impl NativePanel {
                 }
             } else if !inline && area.h == 1 {
                 let ink = if selected { GOLD } else { TEXT };
-                if let Some((shortcut, _)) = title_shortcut(pane) {
+                if let Some(shortcut) = assigned_title(pane, &pane.title, &self.assigned_keys) {
                     shortcut.draw(&mut chrome, 0, 0..area.w, ink, spacing);
                 } else {
                     chrome.styled_label(0, 0..area.w, &pane.title, ink, spacing, LabelStyle::Text);
                 }
             } else if !inline {
-                paint_pane_border(&mut chrome, pane, selected, false, spacing);
+                paint_pane_border(
+                    &mut chrome,
+                    pane,
+                    selected,
+                    false,
+                    spacing,
+                    &self.assigned_keys,
+                );
             }
             if (inline || area.h > 2)
                 && content.h > 0
@@ -657,7 +697,7 @@ impl NativePanel {
                     content.tint(offset, 0, body.w, tint);
                 }
                 let row =
-                    BorrowedButtonRow::new([(index, GridShortcut::localized_button(&item.label))]);
+                    BorrowedButtonRow::new([(index, button(index, item, &self.assigned_keys))]);
                 for slot in row.slots(1..body.w.saturating_sub(1), ButtonAlign::Start, 1, spacing) {
                     content.button_enabled(
                         offset,
@@ -719,12 +759,29 @@ fn button_color(panel: &Panel, id: &str, index: usize) -> u32 {
 }
 
 /// Parse once per input or paint using the same component as ordinary native buttons.
-pub(super) fn buttons(items: &[MenuItem]) -> BorrowedButtonRow<'_, usize> {
+fn button<'a>(
+    index: usize,
+    item: &'a MenuItem,
+    keys: &'a BTreeMap<String, Option<String>>,
+) -> GridShortcut<'a> {
+    match keys
+        .get(&format!("button:{index}:{}", item.action))
+        .or_else(|| keys.get(&item.action))
+    {
+        Some(key) => GridShortcut::assigned_label(&item.label, key.as_deref()),
+        None => GridShortcut::localized_button(&item.label),
+    }
+}
+
+pub(super) fn buttons<'a>(
+    items: &'a [MenuItem],
+    keys: &'a BTreeMap<String, Option<String>>,
+) -> BorrowedButtonRow<'a, usize> {
     BorrowedButtonRow::new(
         items
             .iter()
             .enumerate()
-            .map(|(index, item)| (index, GridShortcut::localized_button(&item.label))),
+            .map(|(index, item)| (index, button(index, item, keys))),
     )
 }
 

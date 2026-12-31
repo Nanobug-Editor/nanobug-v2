@@ -17,7 +17,7 @@ impl ManagerWindow {
     }
 
     /// Closed pages keep their stable numeric binding and do not appear as titles.
-    pub(super) fn list_tab_open(&self, page: Page) -> bool {
+    pub(in crate::grid) fn list_tab_open(&self, page: Page) -> bool {
         !self.closed_list_tabs[page as usize]
     }
 
@@ -67,13 +67,67 @@ impl ManagerWindow {
         action
     }
 
+    /// Compare against the published selection after applying any package relocation.
+    pub(in crate::grid) fn select_row(&mut self, index: usize) -> bool {
+        self.reconcile_result_selection();
+        std::mem::replace(&mut self.selection, index) != index
+    }
+
+    /// Selecting a source tab leaves the inspector on the overview of the next package.
+    pub(in crate::grid) fn focus_source_overview(&mut self) {
+        self.focus_source();
+        self.detail_page = Detail::Overview;
+    }
+
+    pub(in crate::grid) fn open_settings(&mut self, namespace: String) {
+        self.focus_detail(namespace, Detail::Settings);
+        self.offset = 0;
+    }
+
+    /// A refresh on the operations page keeps the current row and scroll position.
+    pub(in crate::grid) fn open_detail_page(&mut self, page: Detail) {
+        if page == Detail::Operations && self.detail_page == page {
+            return;
+        }
+        self.detail_page = page;
+        self.selection = 0;
+        self.offset = 0;
+        if page == Detail::Cleanup {
+            self.reset_cleanup();
+        }
+    }
+
+    /// Return false when the workspace should dismiss the manager itself.
+    pub(in crate::grid) fn navigate_back(&mut self) -> bool {
+        if self.close_commands() {
+            return true;
+        }
+        match self.detail_page {
+            Detail::Settings | Detail::Cleanup | Detail::Operations => {
+                self.detail_page = Detail::Overview;
+                self.selection = 0;
+            }
+            Detail::Compare => self.leave_comparison(),
+            _ if self.detail.is_some() => {
+                self.focus_source_overview();
+                self.offset = 0;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Navigation resumes following the selected row even if Home or End selects it again.
     pub(in crate::grid) fn move_list_selection(&mut self, delta: isize, count: usize) {
         if !self.showing_commands() {
             self.source_wheel = Default::default();
         }
-        self.selection =
-            crate::ui::components::grid_list::GridList::moved(self.selection, delta, count);
+        self.selection = self.moved_list_row(delta, count);
+    }
+
+    /// A wheel target uses the same boundaries as navigation, without changing focus.
+    pub(in crate::grid) fn moved_list_row(&self, delta: isize, count: usize) -> usize {
+        crate::ui::components::grid_list::GridList::moved(self.selection, delta, count)
     }
 
     /// Keep the draft in the text field until the user confirms it.

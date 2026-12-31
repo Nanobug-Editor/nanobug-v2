@@ -36,6 +36,30 @@
 
 [监听模块测试](../architecture/file_watch.md#空闲读取验收)隔离了工作区外的写入和重叠规则。进程 I/O 计数包含缓存等逻辑传输，不能直接换算物理磁盘流量。若出现固定大小的读写，结合 `NANOBUG_IO_STATS=1`、文件大小和实际文件事件定位。仅凭字节数相同不能确定来源。
 
+### Windows 快捷键负载对照
+
+按[插件与原生窗口](testing.md#插件与原生窗口)准备宿主测试程序和相邻的同版本 Release 运行时，在 `PATH` 中提供 Git。启用插件时，将 `NANOBUG_GIT_PLUGIN_ZIP` 指向已核对来源的 Git 插件 ZIP。用例将在临时配置中安装该包并授权它在临时项目执行 Git。记录宿主构建类型、运行时和插件包的哈希。隐藏的测试窗口与实际便携版分别报告。
+
+每次从 `crates/nanobug` 运行一个独立进程。以下示例假定 `host-tests.exe` 可执行，替换末尾的用例名可运行其他组。
+
+~~~powershell
+$env:NANOBUG_TEST_SECONDS = '135'
+$env:NANOBUG_TEST_READY_FILE = Join-Path $env:TEMP ("nanobug-" + [guid]::NewGuid() + ".json")
+host-tests.exe --exact --ignored --show-output --test-threads=1 grid::workspace::plugins::shortcut_io::idle_disabled
+~~~
+
+| 负载 | 禁用插件 | Git 就绪 | 核对内容 |
+| --- | --- | --- | --- |
+| 空闲 | `idle_disabled` | `idle_git` | 原生事件循环自行运行，不主动刷新 |
+| 按键 | `keys_disabled` | `keys_git` | 交替分发 `j`、`k`，逐键核对文档身份、行列和未修改状态 |
+| 只读查询 | `query_disabled` | `query_git` | 查询编辑区上下文、保存键与命令可用性，Git 组另查 `Space g g` 和对应命令 |
+
+[用例](../../crates/nanobug/src/grid/workspace/plugins/shortcut_io.rs)在临时仓库打开两行 `moves.txt`。预热期向隐藏窗口投递一次 `WM_PAINT`，等待真实会话发布安装状态。Git 组通过 `Space g g` 核对历史列表中的当前提交，退出面板后再采样。两组都先试按并查询，确认焦点、文档和插件状态。负载用 GPUI 按键事件进入工作区，每次按键或查询后让出事件循环约 25 毫秒。计数以实际完成量为准，不含预热，也不代表物理键盘或屏幕呈现速度。
+
+就绪文件使用未占用的绝对路径。外部采样器应在看到文件后核对 `pid` 和 `scenario`，按上节方法每秒记录宿主及各子进程计数，连续至少 120 秒。按创建时刻、父子关系和可执行文件路径区分实例。`workers` 只列业务模块的 `wasm` 进程。另查同一运行时的 `rules` 等角色，退出后核对所有子进程。采样期间不要开启诊断输出。短测可不设置两个环境变量，默认驻留 1 秒且不写标记。
+
+结束文件在就绪路径后追加 `.done.json`，包含实际驻留时长 `elapsed_ms`、按键数 `keys` 和查询轮数 `queries`。核对结束标记、退出码及恰好一项通过。比较 `runtime_status` 中的实例代次、就绪模块、待处理、错误、已完成调用和服务请求。它们覆盖会话发布的调用计数，不能替代全部管道帧计数。对照同一插件状态的空闲组，区分[打开文件的定期检查](../architecture/file_watch.md#当前预算与降级)和[插件清理](../../crates/nanobug/src/plugins/session/engine/mod.rs)等后台读取。
+
 ## 大文件
 
 构造接近 64 MiB 的 UTF-8 源文件、超过上限的文件、6 万行 Markdown 及含 128 条约 32 KiB 长行的文件。验证首屏、末行、反向滚动、折行、修改保存与重新打开。超限时原缓冲区保持不变。Markdown 在文末编辑后预览应自行更新。区分按键处理、后台解析、排版和首次实际绘制。
@@ -64,6 +88,16 @@
 | 同一终端场景：输入到 1000 行输出后的 ACK | P95 101.9069 ms、P99 105.8157 ms，包含命令与 ConPTY 处理，不计作 UI 发布预算 |
 
 滚动测试覆盖频繁换向和折叠边界。对列表追加、长时滚动与多次关闭项目采样保留内存和资源回收，结合[发布语义](../architecture/ui_update.md)解释变化。
+
+## 编辑区按键分发
+
+在同一台 Windows 机器上使用相同的测试构建配置，分别对改动前后版本执行下面的命令。比较多次运行的中位数，记录机器负载。保持内置 Vim 和默认绑定，避免与其他原生测试并行运行。
+
+~~~powershell
+cargo test --locked --offline -p nanobug --bin nanobug native_editor_key_dispatch_latency -- --ignored --nocapture --test-threads=1
+~~~
+
+[原生工作区用例](../../crates/nanobug/src/grid/workspace/keyboard/tests.rs)在无插件的隐藏窗口打开两行纯文本，交替发送 `j` 和 `k`。预热 50 轮再测 500 轮，每轮两键，逐键检查光标，最后核对文本和未修改状态。`EDITOR_KEY_DISPATCH` 输出 1,000 次同步 `Workspace::key_down` 调用的总时长及单键 P50、P95、P99，单位为纳秒。按键解析为 GPUI 事件、断言、系统消息投递和后续画面呈现都在计时范围外。只按行为判定通过，耗时用于观察变化。
 
 ## 本地文件历史
 

@@ -135,19 +135,12 @@ fn native_terminal_updates_share_frames_and_stop_when_idle() -> Result<()> {
                 ensure!(input_us[28] <= 8_000, "local input exceeded the 60Hz budget");
             }
             // Reverse terminal review scrolling; background damage must not reveal the caret.
-            for delta in [-12, 6, -5] {
+            for rows in [12., -6., 5.] {
                 app.update(|app| {
                     handle.update(app, |ws, window, cx| {
-                        use nanobug::animation::scroll::ScrollInput;
-                        ws.scroll_frame(
-                            [
-                                ScrollInput::Advance,
-                                ScrollInput::Wheel(delta),
-                                ScrollInput::Advance,
-                            ],
-                            window,
-                            cx,
-                        );
+                        let pane = ws.projects.active().active_editor_id();
+                        super::wheel_tests::wheel(ws, pane, rows, window, cx);
+                        assert!(ws.terminal_input_editor().is_none());
                     })
                 })?;
                 app.background_executor()

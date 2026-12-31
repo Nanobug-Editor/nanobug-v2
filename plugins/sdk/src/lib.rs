@@ -1,6 +1,7 @@
 //! Types shared by the editor, isolated worker and WASM SDK.
 
 pub mod canvas;
+pub mod commands;
 /// Shared native two-way comparison and three-way merge composition.
 pub mod comparison;
 /// Data supplied by document language providers.
@@ -164,7 +165,10 @@ pub enum Permission {
     Network,
     Credentials,
     Collaborate,
+    ExecuteCommands,
     ReadRulePaths,
+    ObserveCommands,
+    BeforeSave,
 }
 
 impl Permission {
@@ -180,6 +184,11 @@ impl Permission {
             Self::Network => "Make network requests",
             Self::Credentials => "Access the plugin's saved login information",
             Self::Collaborate => "Call public services offered by other plugins",
+            Self::ExecuteCommands => {
+                "Request public editor commands and this plugin's own commands"
+            }
+            Self::ObserveCommands => "Observe completion status of selected public commands",
+            Self::BeforeSave => "Run read-only checks and veto document saves",
         }
     }
 }
@@ -307,6 +316,18 @@ pub enum PluginEvent {
         name: String,
         argument: Value,
     },
+    /// A filtered status notification. Arguments, result fields and errors stay in the host.
+    CommandCompleted {
+        subscription: String,
+        command: String,
+        status: commands::Status,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opening: Option<u64>,
+    },
+    /// Read-only inspection after BufWritePre. Reply with Output::save_decision.
+    BeforeSave {
+        subscription: String,
+    },
 }
 
 /// Guest input. The document is included only when the corresponding grant allows it.
@@ -360,6 +381,9 @@ impl Input {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Output {
+    /// Honored only for a live, authorized BeforeSave request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save_decision: Option<commands::SaveDecision>,
     /// Explicit user navigation, independent of a coalesced UI publication or its Busy retries.
     /// The host checks project read permission; background/control callbacks cannot issue it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -562,6 +586,10 @@ pub enum WorkspaceRequest { ChooseDirectory { initial:Option<String> }, OpenProj
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "service", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Service {
+    /// Request a command from the host. The guest cannot choose a caller or execution context.
+    Command {
+        request: commands::Request,
+    },
     /// Reuse immutable or freshly validated comparisons and prefetch adjacent versions on the host.
     PreviewComparison { request: comparison::PreviewRequest },
     /// Capture complete native-tool source text in the host and return an opaque comparison grant.
@@ -654,6 +682,7 @@ pub enum Service {
 impl std::fmt::Debug for Service {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Command { .. } => "Command",
             Self::PreviewComparison { .. } => "PreviewComparison",
             Self::CaptureComparison { .. } => "CaptureComparison",
             Self::Workspace { .. } => "Workspace",

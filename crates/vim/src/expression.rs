@@ -2,12 +2,20 @@
 
 mod parser;
 
+pub(super) use parser::protected_literal;
+
 use super::{Action, Mode, Register, ScreenMotionResolver, Vim};
 use nanobug_i18n as i18n;
 use std::{cell::Cell, collections::BTreeMap};
 
+/// Bound literal inspection by the same source size as normal evaluation.
+const SOURCE_LIMIT: usize = 64 * 1024;
+
 /// Maximum bytes of expanded text in a single expression and its intermediate values.
 const VALUE_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Evaluation errors can quote names and other parts of a guarded draft.
+pub(super) const MASKED_ERROR: &str = "••••";
 
 /// A Vim expression value with its original type.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,19 +83,29 @@ impl Value {
         }
     }
 
+    fn string_size_hint(bytes: usize) -> usize {
+        bytes.saturating_mul(2).saturating_add(2)
+    }
+
     /// Bound the rendered size before expanding lists, cloning locals, or concatenating text.
-    fn size_hint(&self) -> usize {
+    fn size_hint(&self, inspecting: bool) -> usize {
+        // Repeating a collection allocates slots even for empty strings.
+        // Live evaluation keeps its existing rendered-size limit.
+        let slot = if inspecting { size_of::<Self>() } else { 0 };
         match self {
-            Self::String(text) => text.len().saturating_mul(2).saturating_add(2),
+            Self::String(text) => Self::string_size_hint(text.len()),
             Self::List(items) => items.iter().fold(2usize, |total, item| {
-                total.saturating_add(2).saturating_add(item.size_hint())
+                total
+                    .saturating_add(2 + slot)
+                    .saturating_add(item.size_hint(inspecting))
             }),
             Self::Dictionary(items) => items.iter().fold(2usize, |total, (key, item)| {
                 total
-                    .saturating_add(6)
+                    .saturating_add(6 + slot)
                     .saturating_add(key.len().saturating_mul(2))
-                    .saturating_add(item.size_hint())
+                    .saturating_add(item.size_hint(inspecting))
             }),
+            Self::Float(_) if inspecting => self.display().len().max(32),
             _ => 32,
         }
     }
@@ -149,6 +167,7 @@ pub(super) enum Target {
 
 /// A nested expression prompt, holding the complete outer text-input state.
 pub(super) struct Prompt {
+    pub(super) opening: super::command_prompt::Opening,
     /// Consumer selected by the prefix that opened this prompt.
     target: Target,
     /// Mode to resume after submitting or canceling.
@@ -203,6 +222,7 @@ impl Vim {
         }
         let saved = self.command_prompt.take_navigation();
         self.expression_prompt = Some(Prompt {
+            opening: super::command_prompt::Opening::new(),
             target,
             mode: self.mode,
             kind: self.prompt,
@@ -239,12 +259,70 @@ impl Vim {
         self.restore_expression().is_some()
     }
 
+    pub(super) fn expression_macro_draft(&self) -> bool {
+        self.expression_prompt
+            .as_ref()
+            .is_some_and(|saved| matches!(saved.target, Target::Execute(_)))
+    }
+
+    fn protected_expression_keys(&self, keys: &str, register: &Register) -> bool {
+        keys.split(['\r', '\n']).any(|line| {
+            line.split_once(':')
+                .is_some_and(|(_, command)| self.protected_ex_input(command, register))
+        })
+    }
+
+    /// The expression prompt can fill a guarded operand even before the
+    /// outer command has any argument. Check its insertion site without
+    /// evaluating the expression or changing the draft.
+    pub(super) fn protected_ex_expression(&self, source: &str, register: &Register) -> bool {
+        let Some(saved) = &self.expression_prompt else {
+            return false;
+        };
+        if matches!(saved.target, Target::Execute(_)) {
+            return protected_literal(source, |keys| {
+                self.protected_expression_keys(keys, register)
+            });
+        }
+        if saved.mode != Mode::Command || saved.kind != ':' {
+            return false;
+        }
+        if self.protected_ex_input(&saved.command, register) {
+            return true;
+        }
+        if matches!(saved.target, Target::ReplaceLine) {
+            return protected_literal(source, |text| {
+                self.protected_ex_input(&text.replace(['\n', '\r'], " "), register)
+            });
+        }
+        let Target::Insert(modifier) = saved.target else {
+            return false;
+        };
+        let mut remaining = VALUE_LIMIT;
+        let mut projected = |text: &str| {
+            let line = text.lines().next().unwrap_or("");
+            remaining = remaining.saturating_sub(saved.command.len().saturating_add(line.len()));
+            if remaining == 0 {
+                return true;
+            }
+            let (draft, _) = saved.state.with_register_line(
+                &saved.command,
+                saved.caret,
+                line,
+                modifier.is_some(),
+            );
+            self.protected_ex_input(&draft, register)
+        };
+        projected("_") || protected_literal(source, projected)
+    }
+
     /// Evaluate the expression and deliver its value to the prefix that opened the prompt.
     pub(super) fn submit_expression(
         &mut self,
         register: &mut Register,
         resolve_screen: &mut ScreenMotionResolver<'_>,
     ) -> Action {
+        let protected = self.protected_ex_expression(&self.command, register);
         let mut source = std::mem::take(&mut self.command);
         let Some(target) = self.restore_expression() else {
             return Action::None;
@@ -256,21 +334,43 @@ impl Vim {
         if source.is_empty() {
             return Action::None;
         }
-        register.command_history.remember('=', &source);
-        if !replace {
-            register.expression_source.clone_from(&source);
-        }
+        let remember = |register: &mut Register| {
+            register.command_history.remember('=', &source);
+            if !replace {
+                register.expression_source.clone_from(&source);
+            }
+        };
         let command_pos = Cell::new(None);
-        let value = match parser::evaluate(
+        let result = parser::evaluate(
             self,
             &source,
             register,
             &[],
             replace.then_some(&command_pos),
-        ) {
+        );
+        if matches!(target, Target::Execute(_)) {
+            let protected = protected
+                || matches!(&result, Ok(Value::String(keys)) if self.protected_expression_keys(keys, register));
+            register.finish_ex_recording(protected);
+            if protected {
+                // Even an incomplete guarded draft must stop @@ at this step.
+                register.last_played = None;
+                register.played_expression.clear();
+                register.expression_source.clear();
+                let action = self.reject_macro_step(register);
+                if result.is_err() {
+                    self.expression_error(MASKED_ERROR);
+                }
+                return action;
+            }
+        }
+        let value = match result {
             Ok(value) => value,
             Err(error) => {
-                self.expression_error(&error);
+                if !protected {
+                    remember(register);
+                }
+                self.expression_error(if protected { MASKED_ERROR } else { &error });
                 return Action::None;
             }
         };
@@ -300,6 +400,7 @@ impl Vim {
                 self.preview_search(0);
             }
             Target::Execute(count) => {
+                remember(register);
                 register.played_expression = source;
                 return self.play_expression_value(value, count, register, resolve_screen);
             }
@@ -308,6 +409,9 @@ impl Vim {
                 self.selected_register = Some('=');
                 self.count = count;
             }
+        }
+        if !protected && !self.protected_ex_draft(register) {
+            remember(register);
         }
         Action::None
     }

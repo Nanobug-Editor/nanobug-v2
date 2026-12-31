@@ -1,4 +1,5 @@
 //! Windows release discovery and verified staging. Never download from a project-supplied URL.
+#[cfg(any(test, windows))]
 mod portable;
 #[cfg(windows)]
 mod windows;
@@ -6,6 +7,8 @@ mod windows;
 pub(crate) use windows::{ready, report, run_helper};
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+pub(crate) use tests::{staged_offer, unpackaged_offer};
 
 use anyhow::{Context, Result, ensure};
 use semver::Version;
@@ -74,6 +77,7 @@ struct Asset {
 /// payload in staging. Only the installer/swap step can change the live tree.
 trait PackageStrategy {
     fn asset_name(&self, kind: Distribution, from: &Version) -> String;
+    #[cfg(any(test, windows))]
     fn prepare(
         &self,
         kind: Distribution,
@@ -89,6 +93,7 @@ impl PackageStrategy for FullPackage {
         kind.package().into()
     }
 
+    #[cfg(any(test, windows))]
     fn prepare(
         &self,
         kind: Distribution,
@@ -195,8 +200,13 @@ pub(crate) fn check() -> Result<Check> {
 
 pub(crate) struct Prepared {
     pub version: Version,
+    #[cfg(windows)]
     dir: tempfile::TempDir,
+    #[cfg(windows)]
     sha256: String,
+    // Keep staged files alive until the offer is abandoned, even without a Windows handoff.
+    #[cfg(not(windows))]
+    _staging: tempfile::TempDir,
 }
 
 fn verify(file: &mut File, expected: &str) -> Result<()> {
@@ -247,8 +257,12 @@ impl Offer {
         fs::copy(editor, dir.path().join(HELPER))?;
         Ok(Prepared {
             version: self.version,
+            #[cfg(windows)]
             dir,
+            #[cfg(windows)]
             sha256: self.sha256,
+            #[cfg(not(windows))]
+            _staging: dir,
         })
     }
 }

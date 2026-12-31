@@ -77,18 +77,40 @@ impl LineSource<'_> {
     }
 }
 
+/// The document operation underneath a rendered pointer position.
+pub(in crate::grid) enum PointerHit {
+    Fold(usize),
+    Caret(usize),
+}
+
 impl EditorWindow {
-    /// Open one fold depth when `position` hits the arrow or dots in the clipped editor `area`.
-    /// Use `metrics` and `spacing` to match the currently displayed scroll offsets and text.
-    pub(in crate::grid) fn open_fold_at_position(
+    #[cfg(test)]
+    pub(super) fn open_fold_at_position(
         &mut self,
         position: Point<Pixels>,
         area: Rect,
         metrics: Metrics,
         spacing: &TextSpacing,
     ) -> bool {
+        self.fold_header_at(position, area, metrics, spacing)
+            .is_some_and(|row| self.open_header(row))
+    }
+
+    pub(in crate::grid) fn open_header(&mut self, row: usize) -> bool {
+        self.buffers[self.active].vim.open_fold_at_header(row)
+    }
+
+    /// Identify the folded header when `position` hits the arrow or dots in the clipped editor `area`.
+    /// Use `metrics` and `spacing` to match the currently displayed scroll offsets and text.
+    fn fold_header_at(
+        &self,
+        position: Point<Pixels>,
+        area: Rect,
+        metrics: Metrics,
+        spacing: &TextSpacing,
+    ) -> Option<usize> {
         if self.native_presentation.is_some() {
-            return false;
+            return None;
         }
         let text = self.text_area(area);
         let body = self.source_body(area);
@@ -97,34 +119,33 @@ impl EditorWindow {
         let x = f32::from(position.x - origin.x) / metrics.cw;
         let y = f32::from(position.y - origin.y) / metrics.lh;
         if !(0.0..(gutter + text.w) as f32).contains(&x) || !(0.0..text.h as f32).contains(&y) {
-            return false;
+            return None;
         }
         let buffer = self.buffer();
         let display_row =
             buffer.scroll.y().first_cell() + (y + buffer.scroll.y().fraction()).floor() as usize;
-        let Some(visual) = self.visual_rows(text.w, spacing).row(display_row) else {
-            return false;
-        };
+        let visual = self.visual_rows(text.w, spacing).row(display_row)?;
         let row = visual.line;
         let segment = visual.segment.as_ref();
         let inset = self.inset_source_body(area).x - body.x;
         let arrow = segment.is_none_or(|segment| segment.bytes.start == 0)
-            && Self::fold_arrow_column(gutter.saturating_sub(self.annotation_width(body.w))) == Some((x + inset as f32 * 0.5).floor() as usize);
+            && Self::fold_arrow_column(gutter.saturating_sub(self.annotation_width(body.w)))
+                == Some((x + inset as f32 * 0.5).floor() as usize);
         if !arrow {
             if x < gutter as f32 || buffer.folded_brace(row).is_none() {
-                return false;
+                return None;
             }
             let (line, _) = buffer.displayed_line(row, &self.composition.text);
             let dots = buffer.fold_ellipsis_span(row, &line, spacing);
             let local_units = f64::from(x - gutter as f32) * UNITS_PER_COLUMN as f64;
             let units = if let Some(segment) = segment {
                 if local_units < segment.indent_units as f64 {
-                    return false;
+                    return None;
                 }
                 let units = segment.start_units as f64 + local_units - segment.indent_units as f64;
                 // Space after a wrapped segment cannot hit a suffix on its continuation.
                 if units >= segment.end_units as f64 {
-                    return false;
+                    return None;
                 }
                 units
             } else {
@@ -133,10 +154,10 @@ impl EditorWindow {
                 visual_x * UNITS_PER_COLUMN as f64
             };
             if !(dots.start as f64..dots.end as f64).contains(&units) {
-                return false;
+                return None;
             }
         }
-        self.buffers[self.active].vim.open_fold_at_header(row)
+        buffer.vim.doc.folded_end_row(row).map(|_| row)
     }
 
     /// Hit-test the actually displayed fractional viewport at native `position`.
@@ -168,9 +189,7 @@ impl EditorWindow {
         buffer.offset_in_visual_row(visual, visual_x, spacing, &self.composition.text)
     }
 
-    /// Handle a fold click or place the caret at `position` in `area` and arm selection.
-    /// A click outside the current Visual range ends it before moving the caret.
-    /// `metrics` and `spacing` match the displayed fractional viewport.
+    /// Local editors have no workspace document command target.
     pub(in crate::grid) fn press(
         &mut self,
         position: Point<Pixels>,
@@ -178,37 +197,75 @@ impl EditorWindow {
         metrics: Metrics,
         spacing: &TextSpacing,
     ) {
+        match self.press_target(position, area, metrics, spacing) {
+            Some(PointerHit::Caret(offset)) => {
+                self.select_bytes(None, offset);
+                self.arm_selection(position);
+            }
+            Some(PointerHit::Fold(row)) => {
+                self.open_header(row);
+            }
+            None => {}
+        }
+    }
+
+    /// Hit-test once against the displayed fractional viewport.
+    pub(in crate::grid) fn press_target(
+        &mut self,
+        position: Point<Pixels>,
+        area: Rect,
+        metrics: Metrics,
+        spacing: &TextSpacing,
+    ) -> Option<PointerHit> {
+        self.dragging = None;
         let (x, y) = metrics.cell(position);
         if self
             .markdown_view_mode()
             .is_some_and(|mode| mode != super::MarkdownViewMode::Edit)
         {
             let text = self.text_area(area);
-            // The split's empty strip can focus the editor but has no text hit target.
             if !self.source_body(area).contains(x, y) || x >= text.x + text.w {
-                self.dragging = None;
-                return;
+                return None;
             }
         }
         self.markdown_source_takes_scroll();
-        if self.open_fold_at_position(position, area, metrics, spacing) {
-            self.dragging = None;
-            return;
+        if let Some(row) = self.fold_header_at(position, area, metrics, spacing) {
+            return Some(PointerHit::Fold(row));
         }
-        let offset = self.offset(position, area, metrics, spacing);
-        let vim = self.vim();
-        if vim.mode.is_visual()
-            && vim
-                .selection_on_line(vim.doc.location(offset).0)
-                .is_none_or(|selection| !selection.contains(&offset))
-        {
-            // Save the old endpoints for gv before the click places the new caret.
-            self.end_window_selection();
-        }
-        self.buffers[self.active].vim.set_cursor(offset);
+        Some(PointerHit::Caret(
+            self.offset(position, area, metrics, spacing),
+        ))
+    }
+
+    pub(in crate::grid) fn arm_selection(&mut self, position: Point<Pixels>) {
         self.dragging = Some((self.vim().doc.cursor, position));
     }
 
+    /// `anchor` is the fixed end of a drag. Omit it for click semantics:
+    /// retain a Visual selection when clicking inside it, and remember it
+    /// for gv when clicking outside it.
+    pub(in crate::grid) fn select_bytes(&mut self, anchor: Option<usize>, cursor: usize) {
+        if let Some(anchor) = anchor {
+            let vim = &mut self.buffers[self.active].vim;
+            if vim.is_plain() {
+                vim.select_plain(anchor, cursor);
+            } else if cursor != anchor {
+                vim.mode = Mode::Visual;
+                vim.anchor = anchor;
+                vim.set_cursor(cursor);
+            }
+            return;
+        }
+        let vim = self.vim();
+        if vim.mode.is_visual()
+            && vim
+                .selection_on_line(vim.doc.location(cursor).0)
+                .is_none_or(|selection| !selection.contains(&cursor))
+        {
+            self.end_window_selection();
+        }
+        self.buffers[self.active].vim.set_cursor(cursor);
+    }
     /// Extend selection at `position` inside `area`; return false while movement is still click jitter.
     /// `metrics` and `spacing` match the displayed fractional viewport.
     pub(in crate::grid) fn drag(
@@ -218,28 +275,35 @@ impl EditorWindow {
         metrics: Metrics,
         spacing: &TextSpacing,
     ) -> bool {
-        let Some((anchor, origin)) = self.dragging else {
+        let Some((anchor, cursor)) = self.drag_offsets(position, area, metrics, spacing) else {
             return false;
         };
+        self.select_bytes(Some(anchor), cursor);
+        true
+    }
+
+    /// Ignore click jitter and stop a source drag at a split preview's edge.
+    pub(in crate::grid) fn drag_offsets(
+        &self,
+        position: Point<Pixels>,
+        area: Rect,
+        metrics: Metrics,
+        spacing: &TextSpacing,
+    ) -> Option<(usize, usize)> {
+        let (anchor, origin) = self.dragging?;
         if f32::from(position.x - origin.x)
             .abs()
             .max(f32::from(position.y - origin.y).abs())
             < 4.
         {
-            return false;
+            return None;
         }
         let mut position = position;
         if self.markdown_view_mode() == Some(super::MarkdownViewMode::Split) {
             position.x = position.x.min(self.text_area(area).pixels(metrics).right());
         }
         let at = self.offset(position, area, metrics, spacing);
-        let vim = &mut self.buffers[self.active].vim;
-        if at != anchor {
-            vim.mode = Mode::Visual;
-            vim.anchor = anchor;
-            vim.set_cursor(at);
-        }
-        true
+        Some((anchor, at))
     }
 }
 
@@ -300,14 +364,31 @@ mod tests {
         assert_eq!(editor.vim().doc.text, "abcdEFGHijkl\nlast");
     }
 
+    #[test]
+    fn plain_drag_across_wrapped_rows_retains_direction_and_exclusive_end() {
+        let (mut editor, area, metrics, spacing) = narrow_markdown("abcdEFGHijkl\nlast");
+        editor.set_vim_enabled(false);
+        let text = editor.text_area(area);
+        let x = text.x as f32;
+        let y = text.y as f32;
+        editor.press(metrics.at(x + 2.5, y + 2.5), area, metrics, &spacing);
+        assert!(editor.drag(metrics.at(x + 1.5, y + 1.5), area, metrics, &spacing));
+        assert_eq!(editor.vim().mode, Mode::Plain);
+        assert_eq!(editor.vim().selection_text().as_deref(), Some("FGHij"));
+        editor.set_vim_enabled(true);
+        assert_eq!(editor.vim().mode, Mode::Visual);
+        assert_eq!((editor.vim().anchor, editor.vim().doc.cursor), (9, 5));
+        assert_eq!(editor.vim().selection_text().as_deref(), Some("FGHij"));
+    }
+
     /// An outside click clears either drag direction without losing the old range for gv.
     #[test]
     fn mouse_click_outside_drag_selection_returns_to_normal() {
         let source = "abcdEFGHijkl\nlast";
         for reverse in [false, true] {
             let (mut editor, area, metrics, spacing) = narrow_markdown(source);
-            // An outside mouse click must not invoke even a destructive Escape mapping.
-            editor.edit(|vim, register| vim.execute_ex_line("xnoremap <Esc> d", register));
+            // A pointer interaction owns its selection, even after an incomplete delete.
+            editor.edit(|vim, register| vim.key("d", register));
             let text = editor.text_area(area);
             let at = |column, row| metrics.at(text.x as f32 + column, text.y as f32 + row);
             let (start, end) = if reverse {
@@ -323,6 +404,7 @@ mod tests {
             editor.press(at(0.5, 0.5), area, metrics, &spacing);
             assert!(editor.stop_drag());
             assert_eq!(editor.vim().mode, Mode::Normal);
+            assert!(!editor.vim().awaiting_key());
             assert_eq!(editor.vim().doc.cursor, 0);
             assert_eq!(editor.vim().selection(), None);
             for key in ["g", "v"] {

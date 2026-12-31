@@ -406,26 +406,57 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             observe_leader_labels(app, window, &["g", "Git"]).await?;
             step(app, window, |workspace, native, cx| {
                 native_key(workspace, "escape", native, cx)?;
-                ensure!(workspace.prefix.is_none() && workspace.sequence_hint_area().is_none());
+                ensure!(
+                    workspace.keymap.resolver.prefix().is_none()
+                        && workspace.sequence_hint_area().is_none()
+                );
                 ensure!(
                     workspace.plugins.surface.native().is_none(),
                     "cancel must not open Git"
                 );
-                // A clicked leaf must release the same prefix as keyboard execution.
-                let focus = workspace.projects.active().focus;
-                for _ in 0..2 {
-                    let root = crate::grid::workspace::keyboard::LeaderPrefix::ROOT;
-                    workspace.show_leader_hint(root, cx);
-                    workspace.activate_leader_entry(root, "e", native, cx);
-                    ensure!(
-                        workspace.prefix.is_none() && workspace.sequence_hint_area().is_none(),
-                        "clicked Leader action must consume its prefix"
-                    );
-                }
-                workspace.projects.active_mut().focus = focus;
-                workspace.sync(native, cx);
                 Ok(())
             })?;
+            // Use the visible row twice. Each click must toggle Files exactly once and release
+            // the original prefix before another shortcut can target the new active pane.
+            for hidden in [true, false] {
+                step(app, window, |workspace, native, cx| {
+                    native_key(workspace, "space", native, cx)
+                })?;
+                observe_leader_labels(app, window, &["e"]).await?;
+                let position = step(app, window, |workspace, _, cx| {
+                    let area = workspace
+                        .sequence_hint_area()
+                        .context("visible Leader popup")?;
+                    let row = (1..area.h - 3)
+                        .find(|&row| {
+                            workspace
+                                .popup_panel
+                                .read(cx)
+                                .row_labels(row)
+                                .first()
+                                .is_some_and(|label| label == "e")
+                        })
+                        .context("visible Files shortcut")?;
+                    Ok(workspace
+                        .metrics
+                        .at(area.x as f32 + 2.5, (area.y + row) as f32 + 0.5))
+                })?;
+                native_test::click(window, app, position)?;
+                step(app, window, |workspace, _, _| {
+                    ensure!(
+                        workspace.keymap.resolver.prefix().is_none()
+                            && workspace.sequence_hint_area().is_none(),
+                        "clicked Leader action must consume its prefix"
+                    );
+                    ensure!(
+                        (workspace.projects.active().hidden_pane
+                            == Some(crate::grid::workspace::layout::Focus::Manager))
+                            == hidden,
+                        "clicking the visible Files shortcut did not toggle Explorer"
+                    );
+                    Ok(())
+                })?;
+            }
             step(app, window, |workspace, native, cx| {
                 for key in ["space", "g", "g"] {
                     workspace.key_down(
@@ -594,6 +625,17 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
             .await?;
             observe_list_selection(app, window, "history", &first_commit).await?;
             observe_native_cursor(app, window, "history", false).await?;
+            // History scope switches can briefly publish a title qualified by a branch.
+            // Wait for the real frame without advancing the worker or drawing a replacement.
+            observe_publication(app, window, "settled outer history window", |ws| {
+                ws.plugins.surface.native().is_some_and(|panel| {
+                    panel
+                        .frame_areas()
+                        .iter()
+                        .any(|(title, _)| title == "提交历史")
+                })
+            })
+            .await?;
             let history_before = step(app, window, |workspace, _, _| {
                 let panel = workspace
                     .plugins
@@ -1482,7 +1524,7 @@ fn native_git_panel_opens_from_leader_without_changing_head() -> Result<()> {
 }
 
 /// Fixture setup remains isolated from interactive consoles and from the user's repositories.
-fn fixture_git(project: &std::path::Path, args: &[&str]) -> Result<()> {
+pub(super) fn fixture_git(project: &std::path::Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut command = Command::new("git");
     command.args(args).current_dir(project);
     #[cfg(windows)]
@@ -1496,7 +1538,7 @@ fn fixture_git(project: &std::path::Path, args: &[&str]) -> Result<()> {
         "Fixture Git {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    Ok(())
+    Ok(output.stdout)
 }
 
 /// An explicitly requested inspection keeps real native windows visible in an isolated profile.
@@ -1806,7 +1848,7 @@ async fn observe_publication(
                 } else {
                     let plugins = &workspace.plugins;
                     eprintln!("no panel for {what}, pending={:?}, feedback={:?}, message={}, runtime={:?}, logs={:?}",
-                        plugins.pending_native_open, plugins.manager.feedback, plugins.view.message,
+                        plugins.pending_native_open, workspace.notifications.latest().map(|toast| toast.message()), plugins.view.message,
                         plugins.view.runtime_status, plugins.view.logs);
                 }
             }))?;
@@ -2320,7 +2362,7 @@ fn activate_menu_matching(
     native_key(workspace, "enter", native, cx)
 }
 
-/// Use the ordinary native key route, including mode changes and first-key IME synchronization.
+/// Exercise the same clipboard and native key dispatch as every other window.
 fn native_clipboard(
     workspace: &mut Workspace,
     text: &str,
@@ -2328,17 +2370,12 @@ fn native_clipboard(
     window: &mut gpui::Window,
     cx: &mut gpui::Context<Workspace>,
 ) -> Result<()> {
-    let previous = cx.read_from_clipboard();
     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
-    let result = native_key(workspace, key, window, cx);
-    cx.write_to_clipboard(
-        previous.unwrap_or_else(|| gpui::ClipboardItem::new_string(String::new())),
-    );
-    result
+    native_key(workspace, key, window, cx)
 }
 
 /// Use the ordinary native key route, including mode changes and first-key IME synchronization.
-fn native_key(
+pub(super) fn native_key(
     workspace: &mut Workspace,
     key: &'static str,
     window: &mut gpui::Window,

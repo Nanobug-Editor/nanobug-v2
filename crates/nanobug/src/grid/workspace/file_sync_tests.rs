@@ -288,11 +288,38 @@ fn native_file_sync_updates_directory_without_resetting_selection() -> Result<()
                         .manager
                         .as_mut()
                         .expect("directory project");
-                    manager.key("j", None);
+                    manager.move_row(false, 1);
                     let tree = manager.tree();
                     tree.entries[tree.selected].path.clone()
                 })
             })?;
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                use nanobug::commands::{Call, Source, Status};
+                let command = "files.observe_directory";
+                let denied = ws.execute_command(
+                    command,
+                    serde_json::json!({}),
+                    Call::user(Source::Direct),
+                    w,
+                    cx,
+                );
+                ensure!(
+                    denied.status() == Status::Denied,
+                    "only the monitor may publish a directory"
+                );
+                let stale = ws.execute_command(
+                    command,
+                    serde_json::json!({}),
+                    Call::background([command]),
+                    w,
+                    cx,
+                );
+                ensure!(
+                    stale.status() == Status::Unavailable,
+                    "no directory snapshot is pending"
+                );
+                Ok(())
+            })??;
             fs::write(&added, "new entry")?;
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {

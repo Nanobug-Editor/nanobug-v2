@@ -1212,8 +1212,19 @@ default = 'original'
         let (reply, answer) = async_channel::bounded(1);
         let secret = "temporary-credential-retention-fixture";
         host.send(Action::SetCredential {
-            namespace: owner.clone(),
-            slot: "login".into(),
+            target: crate::plugins::session::CredentialTarget {
+                namespace: owner.clone(),
+                digest: host
+                    .view()
+                    .installed
+                    .iter()
+                    .find(|record| record.release.manifest.identity().namespace() == owner)
+                    .unwrap()
+                    .release
+                    .digest
+                    .clone(),
+                slot: "login".into(),
+            },
             value: Zeroizing::new(secret.into()),
             reply,
         })?;
@@ -1404,8 +1415,19 @@ secret = true
         let save = |secret: &str| -> Result<()> {
             let (reply, answer) = async_channel::bounded(1);
             host.send(Action::SetCredential {
-                namespace: owner.clone(),
-                slot: "login".into(),
+                target: crate::plugins::session::CredentialTarget {
+                    namespace: owner.clone(),
+                    digest: host
+                        .view()
+                        .installed
+                        .iter()
+                        .find(|record| record.release.manifest.identity().namespace() == owner)
+                        .unwrap()
+                        .release
+                        .digest
+                        .clone(),
+                    slot: "login".into(),
+                },
                 value: Zeroizing::new(secret.into()),
                 reply,
             })?;

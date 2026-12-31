@@ -1446,7 +1446,7 @@ fn native_keys_route_text_and_page_movement_without_duplicate_input() {
     assert_eq!(editor.vim().doc.location(editor.vim().doc.cursor).0, 2);
 }
 
-/// A help chord can edit or save, while operations needing follow-up leave the buffer untouched.
+/// Only complete local edits are help chords. The workspace owns save bindings.
 #[test]
 fn help_chords_keep_editor_mode_and_pending_input_intact() {
     let mut editor = EditorWindow::new(Document::new("one\ntwo"));
@@ -1468,14 +1468,13 @@ fn help_chords_keep_editor_mode_and_pending_input_intact() {
         .test_key(&Keystroke::parse("shift-j").unwrap(), 8, true)
         .unwrap();
     assert_eq!(editor.vim().doc.text, "one two");
-    assert_eq!(
+    assert!(
         editor
             .test_key(&Keystroke::parse("ctrl-s").unwrap(), 8, true)
-            .unwrap()
-            .edit
-            .action,
-        nanobug::vim::Action::Save(None),
+            .is_none()
     );
+    assert!(editor.vim().doc.modified());
+    assert_eq!(editor.vim().doc.save_generation(), 0);
     editor
         .test_key(&Keystroke::parse("shift-a").unwrap(), 8, false)
         .unwrap();

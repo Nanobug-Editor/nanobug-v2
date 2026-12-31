@@ -1,5 +1,6 @@
 //! Bounded plugin-owned checkpoints, committed by an atomic manifest over immutable values.
 
+use crate::filesystem::ExclusiveFileLock;
 use crate::plugins::package::{hash_bytes, read_json, read_limited, write_bytes};
 use anyhow::{Context, Result, ensure};
 use nanobug_plugin_sdk::ui_state::{MAX_BYTES, MAX_KEYS, Snapshot, validate_patch};
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     path::{Path, PathBuf},
 };
 
@@ -315,7 +316,7 @@ fn snapshot_bytes(sizes: &BTreeMap<String, usize>) -> usize {
 }
 
 /// Never wait behind another process on the supervisor thread or the editor's exit path.
-fn lock(directory: &Path) -> Result<File> {
+fn lock(directory: &Path) -> Result<ExclusiveFileLock> {
     fs::create_dir_all(directory)?;
     let file = OpenOptions::new()
         .read(true)
@@ -323,9 +324,7 @@ fn lock(directory: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(directory.join("state.lock"))?;
-    file.try_lock()
-        .context("Plugin checkpoint is busy in another editor")?;
-    Ok(file)
+    ExclusiveFileLock::try_lock(file).context("Plugin checkpoint is busy in another editor")
 }
 
 #[cfg(test)]
@@ -338,6 +337,25 @@ mod tests {
             project: project.into(),
             module: "ui".into(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_profile_restores_a_checkpoint_after_an_update() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("窗口状态".repeat(24));
+        let mut state = UiState::new(root.clone());
+        for row in [2, 7] {
+            state.record(slot("one"), BTreeMap::from([("row".into(), json!(row))]))?;
+            state.flush();
+            let warnings = state.take_warnings();
+            assert!(warnings.is_empty(), "{warnings:?}");
+        }
+        assert_eq!(
+            UiState::new(root).snapshot(slot("one")).values["row"],
+            json!(7)
+        );
+        Ok(())
     }
 
     #[test]
@@ -424,13 +442,20 @@ mod tests {
         let root = tempfile::tempdir()?;
         let mut state = UiState::new(root.path().into());
         state.record(slot("one"), BTreeMap::from([("view".into(), json!(1))]))?;
-        let held = lock(&state.directory(&slot("one")))?;
+        let directory = state.directory(&slot("one"));
+        let held = lock(&directory)?;
+        // A child can still have a copy of the outgoing writer's file description.
+        let duplicate = held.as_file().try_clone()?;
         state.flush();
         assert_eq!(state.take_warnings().len(), 1);
         state.flush();
         assert!(state.take_warnings().is_empty());
         drop(held);
         state.flush();
+        let successor = lock(&directory)?;
+        drop(duplicate);
+        assert!(lock(&directory).is_err());
+        drop(successor);
         assert_eq!(
             UiState::new(root.path().into())
                 .snapshot(slot("one"))

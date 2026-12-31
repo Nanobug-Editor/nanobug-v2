@@ -391,6 +391,15 @@ impl<H: TransferHistory> FileTransfers<H> {
         Ok(changes)
     }
 
+    /// Read the requested stack without touching the filesystem. Replay rechecks disk state.
+    pub fn can_replay(&self, redo: bool) -> bool {
+        if redo {
+            !self.redo.is_empty()
+        } else {
+            !self.undo.is_empty()
+        }
+    }
+
     /// Replay the last paste backward or, when `redo` is set, forward. Protect `dirty` buffers.
     pub fn replay(&mut self, redo: bool, dirty: &[PathBuf]) -> Result<Vec<PathChange>> {
         let (from, to) = if redo {

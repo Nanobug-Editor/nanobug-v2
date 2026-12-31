@@ -1,5 +1,9 @@
 //! Project Quickfix lists, per-window location lists and live diagnostic result windows.
 
+mod actions;
+mod commands;
+mod navigation;
+pub(super) use commands::{default_bindings, register_commands};
 mod filter;
 mod history;
 mod model;

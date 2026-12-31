@@ -221,6 +221,9 @@ fn configure(session: &Session, values: &[(&Identity, &str)]) {
 }
 
 fn label(session: &Session, key: &Key) -> Value {
+    // A profile can be configured before opening any project. Wait only when invoking
+    // the instance that should have adopted those settings, in its actual project.
+    wait(session, |view| view.modules.get(key) == Some(&State::Ready));
     call(session, key).unwrap().output.service_value.unwrap()["settings"]["label"].clone()
 }
 
@@ -363,6 +366,59 @@ fn admit_plan(
 }
 
 #[test]
+fn committing_settings_does_not_authorize_writes_from_the_previous_configuration() {
+    use nanobug::plugins::session::{SettingPatch, SettingsWrite};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let archive = fixture.path().join("adopting.zip");
+    bundle(
+        &archive,
+        "Adopting",
+        &["change_files"],
+        false,
+        "",
+        json!({}),
+    );
+    let host = session(&fixture.path().join("profile"), false);
+    let identity = install(&host, &archive);
+    let owner = key(&identity, 1);
+    host.projects(Some(1), vec![project(fixture.path(), 1)]);
+    let initial = wait(&host, |view| {
+        view.modules.get(&owner) == Some(&State::Ready)
+    });
+    let digest = initial.installed[0].release.digest.clone();
+    let generation = initial.runtime_status[&owner.namespace].generation;
+    let scope = ConfigScope::AllProjects;
+    let (reply, applied) = async_channel::bounded(1);
+    let write = SettingsWrite::Manifest {
+        namespace: owner.namespace.clone(),
+        digest: digest.clone(),
+        scope,
+        owner_was_absent: true,
+        fields: vec![SettingPatch {
+            restore_snapshot: false,
+            id: "label".into(),
+            before: Default::default(),
+            after: [("label".into(), json!("new"))].into(),
+        }],
+    };
+    // A previously prepared file plan can arrive immediately behind a settings edit.
+    host.send(Action::WriteSettings(write, reply)).unwrap();
+    let prior = admit_plan(&host, owner.clone(), digest.clone(), generation);
+    answer(&applied).unwrap();
+    assert!(prior.is_err(), "the old guest has not adopted the change");
+    wait(&host, |view| {
+        view.configurations[&scope]
+            .applied
+            .plugin(&owner.namespace)
+            .is_some_and(|plugin| plugin.settings.get("label") == Some(&json!("new")))
+            && view.modules.get(&owner) == Some(&State::Ready)
+    });
+    assert_eq!(label(&host, &owner), "new");
+    admit_plan(&host, owner, digest, generation).unwrap();
+}
+
+#[test]
 fn ordinary_runtimes_keep_their_own_settings_and_reject_stale_plan_authority() {
     let fixture = tempfile::tempdir().unwrap();
     let ordinary = fixture.path().join("regular");
@@ -496,6 +552,7 @@ fn interactive_input_requires_the_active_project_and_current_frame() {
         editor
             .send(Action::SurfaceAction {
                 key: owner.clone(),
+                generation: ready.surfaces[owner].generation,
                 revision,
                 action: "submit".into(),
                 argument: Value::Null,
@@ -574,7 +631,9 @@ fn permission_review_cancels_cleanly_and_approved_reads_keep_their_limits_after_
     assert!(editor.view().workers.is_empty());
 
     editor.send(Action::CancelInstall).unwrap();
-    let cancelled = wait(&editor, |view| view.message == "Cancelled");
+    let cancelled = wait(&editor, |view| {
+        view.review.is_none() && view.message == nanobug::i18n::text("plugin_feedback.cancelled")
+    });
     assert!(cancelled.review.is_none());
     assert!(cancelled.installed.is_empty());
     assert!(cancelled.workers.is_empty());

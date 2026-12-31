@@ -3,11 +3,12 @@
 use crate::ui::components::grid_view::GridView;
 
 use super::*;
+use crate::ui::components::grid_list::GridList;
 use crate::{
     grid::render::{Metrics, Rect},
     ui::text::TextSpacing,
 };
-use gpui::{KeyDownEvent, Pixels, Point};
+use gpui::{Pixels, Point};
 use nanobug::animation::scroll::ScrollInput;
 use serde_json::json;
 
@@ -89,128 +90,128 @@ impl Settings {
             .unwrap_or_default();
     }
 
-    /// Dispatch one modal key. Printable text goes through the workspace native input handler.
-    pub(in crate::grid) fn key(&mut self, event: &KeyDownEvent, area: Rect) -> Option<Action> {
-        let key = &event.keystroke;
-        let raw = key.key.as_str();
+    pub(in crate::grid) fn mode(&self) -> &'static str {
         if self.cleanup.is_some() {
-            return self.confirmation_key(event);
+            return "cleanup";
         }
-        if matches!(self.editor, Some(Editor::Code { .. })) {
-            if raw == "escape" {
-                self.clear_editor();
-            } else if raw == "enter" && (key.modifiers.control || key.modifiers.platform) {
-                self.finish_editor();
-            } else if let Some(Editor::Code { text, field }) = &mut self.editor {
-                code::edit(text, field, key);
+        match self.editor {
+            Some(Editor::List { .. }) => "list",
+            Some(Editor::Code { .. }) => "code",
+            Some(Editor::Input { .. }) => "input",
+            None => "browse",
+        }
+    }
+
+    /// The shortcut context already tracks the editor mode. Within it only the
+    /// focused control or choice matters, independent of scroll and caret position.
+    pub(in crate::grid) fn shortcut_target(&self) -> impl Eq + use<> {
+        let choice = match self.editor {
+            Some(Editor::List { cursor, .. }) => Some(cursor),
+            _ => None,
+        };
+        (self.pane, self.tree_row, self.row, choice)
+    }
+
+    fn editable(&self, index: usize) -> bool {
+        self.forms[self.page]
+            .page
+            .fields
+            .get(index)
+            .is_some_and(|field| match &field.kind {
+                Kind::Notice | Kind::Info => false,
+                Kind::Select(items) | Kind::Multi(items) => !items.is_empty(),
+                _ => true,
+            })
+    }
+
+    /// Reject stale selection, hidden choices and controls that do not own this editor.
+    pub(in crate::grid) fn available(&self, intent: Intent, area: Rect) -> bool {
+        if self.cleanup.is_some() {
+            return matches!(
+                intent,
+                Intent::Host(Action::AcceptCleanup | Action::DismissCleanup)
+            );
+        }
+        match intent {
+            Intent::Host(Action::DismissCleanup | Action::AcceptCleanup) => false,
+            Intent::Host(Action::BrowseExecutable | Action::DetectExecutable) => {
+                self.executable_field().is_some()
             }
-            self.reveal = true;
-            return None;
-        }
-        if self.accepts_text() {
-            if (key.modifiers.control
-                || key.modifiers.platform
-                || key.modifiers.alt
-                || key.modifiers.function)
-                && let Some(Editor::Input { text, field }) = &mut self.editor
-            {
-                field.edit(text, key);
-                return None;
+            Intent::Host(Action::Shortcuts) => !self.has_draft(),
+            Intent::Host(_) => false,
+            Intent::Button(_) => true,
+            Intent::Move(_) => !self.accepts_text(),
+            Intent::Activate => {
+                self.editor.is_none() && (self.pane == Pane::Tree || self.editable(self.row))
             }
-            match raw {
-                "escape" => self.clear_editor(),
-                "enter" | "tab" => {
-                    self.finish_editor();
-                }
-                _ => {
-                    if let Some(Editor::Input { text, field }) = &mut self.editor
-                        && field.edit(text, key) == Some(true)
-                    {
-                        self.validate_input();
-                    }
-                }
+            Intent::SwapPane => self.editor.is_none(),
+            Intent::Expand | Intent::Collapse => self.editor.is_none() && self.pane == Pane::Tree,
+            Intent::Choose(index) => {
+                matches!(self.editor, Some(Editor::List { .. }))
+                    && index.is_none_or(|i| i < self.choices().len())
             }
-            return None;
-        }
-        if key.modifiers.control
-            || key.modifiers.alt
-            || key.modifiers.platform
-            || key.modifiers.function
-        {
-            return None;
-        }
-        if self.editor.is_some() {
-            let count = self.choices().len();
-            let step = self
-                .selector_layout(self.split.pane_bounds(area).1)
-                .map_or(1, |menu| menu.rows.h);
-            if let Some(Editor::List { cursor, .. }) = &mut self.editor {
-                match raw {
-                    "up" | "k" | "down" | "j" | "pageup" | "pagedown" => {
-                        let delta = match raw {
-                            "up" | "k" => -1,
-                            "down" | "j" => 1,
-                            "pageup" => -(step as isize),
-                            _ => step as isize,
-                        };
-                        *cursor = crate::ui::components::grid_list::GridList::moved(
-                            *cursor, delta, count,
-                        );
-                    }
-                    "home" => *cursor = 0,
-                    "end" => *cursor = count.saturating_sub(1),
-                    "escape" => self.clear_editor(),
-                    "enter" | "tab" if !event.is_held => {
-                        self.finish_editor();
-                    }
-                    "space" if !event.is_held => self.choose(),
-                    _ => {}
-                }
+            Intent::Discard | Intent::Finish => self.editor.is_some(),
+            Intent::Text(..) | Intent::Paste => self.accepts_text() && self.composition.is_empty(),
+            Intent::Copy | Intent::Cut => {
+                self.selected_text().is_some() && self.composition.is_empty()
             }
-            self.reveal = true;
-            return None;
+            Intent::Line(..) => {
+                matches!(self.editor, Some(Editor::Code { .. })) && self.composition.is_empty()
+            }
+            Intent::Node(index) => self.visible.position(index).is_some(),
+            Intent::Field(index, edit) => {
+                self.forms[self.page].page.fields.get(index).is_some()
+                    && (!edit || self.editable(index))
+            }
+            Intent::Executable(index, _) => self.forms[self.page]
+                .page
+                .fields
+                .get(index)
+                .is_some_and(|field| matches!(field.kind, Kind::Executable(_))),
+            Intent::Caret(index, Some(_), x) => {
+                x.is_finite() && self.code_window(area).is_some_and(|(i, _)| i == index)
+            }
+            Intent::Caret(index, None, x) => {
+                x.is_finite() && index == self.row && self.accepts_text()
+            }
+            Intent::Scroll(region, rows) => {
+                rows.is_finite() && self.scroll_extent(region, area).is_some()
+            }
         }
-        if event.is_held
-            && !matches!(
-                raw,
-                "up" | "down" | "left" | "right" | "j" | "k" | "h" | "l" | "pageup" | "pagedown"
-            )
-        {
-            return None;
-        }
-        if let Some(button) = buttons().key(raw) {
-            return self.press(button);
-        }
-        if self.executable_field().is_some()
-            && let Some(action) = executable_buttons().key(raw)
-        {
-            return Some(action);
-        }
+    }
+
+    /// Both pointer and keyboard enter here after matching the live control.
+    pub(in crate::grid) fn operate(
+        &mut self,
+        intent: Intent,
+        area: Rect,
+        spacing: &TextSpacing,
+        now: f64,
+    ) -> Option<Action> {
         self.reveal = true;
-        match raw {
-            "escape" => return Some(Action::Cancel),
-            "tab" => {
+        match intent {
+            Intent::Button(button) => return self.press(button),
+            Intent::Host(action) => return Some(action),
+            Intent::SwapPane => {
                 self.pane = if self.pane == Pane::Tree {
                     Pane::Form
                 } else {
                     Pane::Tree
-                };
-            }
-            "up" | "k" => self.move_row(-1),
-            "down" | "j" => self.move_row(1),
-            "pageup" => self.move_row(-5),
-            "pagedown" => self.move_row(5),
-            "home" => self.move_row(isize::MIN),
-            "end" => self.move_row(isize::MAX),
-            "left" | "h" if self.pane == Pane::Tree => {
-                if !self.set_expanded(self.tree_row, false)
-                    && let Some(parent) = self.nodes.get(self.tree_row).and_then(|n| n.parent)
-                {
-                    self.select_node(parent);
                 }
             }
-            "right" | "l" if self.pane == Pane::Tree => {
-                if self.nodes.get(self.tree_row).is_some_and(|n| n.branch) {
+            Intent::Activate => {
+                if self.pane == Pane::Tree {
+                    self.activate_node(self.tree_row);
+                } else {
+                    self.start_editor();
+                }
+            }
+            Intent::Expand => {
+                if self
+                    .nodes
+                    .get(self.tree_row)
+                    .is_some_and(|node| node.branch)
+                {
                     if !self.set_expanded(self.tree_row, true) {
                         self.move_row(1);
                     }
@@ -218,14 +219,105 @@ impl Settings {
                     self.pane = Pane::Form;
                 }
             }
-            "enter" | "space" => {
-                if self.pane == Pane::Tree {
-                    self.activate_node(self.tree_row);
-                } else {
-                    self.start_editor();
+            Intent::Collapse => {
+                if !self.set_expanded(self.tree_row, false)
+                    && let Some(parent) = self.nodes.get(self.tree_row).and_then(|node| node.parent)
+                {
+                    self.select_node(parent);
                 }
             }
-            _ => {}
+            Intent::Move(direction) => {
+                if matches!(self.editor, Some(Editor::List { .. })) {
+                    let count = self.choices().len();
+                    let step = self
+                        .selector_layout(self.split.pane_bounds(area).1)
+                        .map_or(1, |menu| menu.rows.h);
+                    if let Some(Editor::List { cursor, .. }) = &mut self.editor {
+                        *cursor = GridList::moved(*cursor, direction.delta(step as isize), count);
+                    }
+                } else {
+                    self.move_row(direction.delta(5));
+                }
+            }
+            Intent::Choose(index) => {
+                if let Some(index) = index
+                    && let Some(Editor::List { cursor, .. }) = &mut self.editor
+                {
+                    *cursor = index;
+                }
+                self.choose();
+            }
+            Intent::Discard => self.clear_editor(),
+            Intent::Finish => {
+                self.finish_editor();
+            }
+            Intent::Text(..) | Intent::Line(..) => match &mut self.editor {
+                Some(Editor::Code { text, field }) => code::edit(text, field, intent),
+                Some(Editor::Input { text, field }) => {
+                    if let Intent::Text(edit, extend) = intent
+                        && field.apply(text, edit, extend)
+                    {
+                        self.validate_input();
+                    }
+                }
+                _ => {}
+            },
+            Intent::Node(index) => {
+                if self.finish_editor() {
+                    self.pane = Pane::Tree;
+                    if self.nodes[index].branch {
+                        self.activate_node(index);
+                    } else {
+                        self.select_node(index);
+                    }
+                }
+            }
+            Intent::Field(index, edit) => {
+                if self.row == index && self.editor.is_some() {
+                    self.finish_editor();
+                } else if self.finish_editor() {
+                    self.row = index;
+                    self.pane = Pane::Form;
+                    if edit {
+                        self.start_editor();
+                    }
+                }
+            }
+            Intent::Executable(index, action) => {
+                if self.finish_editor() {
+                    self.pane = Pane::Form;
+                    self.row = index;
+                    return Some(action);
+                }
+            }
+            Intent::Caret(index, line, x) => {
+                if let Some(line) = line {
+                    let (_, window) = self.code_window(area)?;
+                    if self.row != index || !matches!(self.editor, Some(Editor::Code { .. })) {
+                        if !self.finish_editor() {
+                            return None;
+                        }
+                        self.pane = Pane::Form;
+                        self.row = index;
+                        self.start_editor();
+                    }
+                    if self.composition.is_empty()
+                        && let Some(Editor::Code { text, field }) = &mut self.editor
+                    {
+                        code::place(text, field, line, x, window.body().w, spacing);
+                    }
+                } else if self.composition.is_empty()
+                    && let Some(Editor::Input { text, field }) = &mut self.editor
+                {
+                    let width = view::input_width(self.split.pane_bounds(area).1.w);
+                    let byte = field
+                        .layout(text, &self.composition, width, spacing)
+                        .byte_at(x, spacing);
+                    field.place(text, byte, false);
+                }
+            }
+            Intent::Scroll(region, rows) => self.scroll(region, rows, area, now),
+            Intent::Copy | Intent::Cut | Intent::Paste => {}
         }
         None
     }
@@ -404,6 +496,10 @@ impl Settings {
     }
 
     /// Commit the active control into the page draft. Invalid numeric input keeps focus.
+    pub(in crate::grid) fn invalid_input(&self) -> bool {
+        self.editing_value().is_some_and(|value| value.is_err())
+    }
+
     fn finish_editor(&mut self) -> bool {
         let next = match self.editing_value() {
             Some(Ok(value)) => value,
@@ -448,56 +544,54 @@ impl Settings {
         }
     }
 
-    /// Hit-test the same measured rows and footer slots used to draw the settings panes.
-    pub(in crate::grid) fn click(
-        &mut self,
+    /// Resolve visible buttons and rows without changing the form.
+    pub(in crate::grid) fn hit(
+        &self,
         point: Point<Pixels>,
         area: Rect,
         metrics: Metrics,
         spacing: &TextSpacing,
-    ) -> Option<Action> {
+        key: &Legend,
+    ) -> Option<Intent> {
         let (col, row) = metrics.cell(point);
         if self.cleanup.is_some() {
-            return self.confirmation_click(area, col, row, spacing);
+            return self
+                .confirmation_click(area, col, row, spacing, key)
+                .map(Intent::Host);
         }
         if !area.contains(col, row) {
             return None;
         }
-        let layout = self.split.layout(area, spacing);
+        let layout = self.split.layout(area, spacing, key);
         if let Some(menu) = self.selector_layout(layout.body)
             && menu.contains(point, metrics)
         {
-            if let Some(item) = menu.hit(point, metrics, self.selector_scroll.y().position())
-                && let Some(Editor::List { cursor, .. }) = &mut self.editor
-            {
-                *cursor = item;
-                self.choose();
-            }
-            return None;
+            return menu
+                .hit(point, metrics, self.selector_scroll.y().position())
+                .map(|index| Intent::Choose(Some(index)));
         }
-        if layout.form.contains(col, row)
-            && let Some(button) = GridButtonRow::hit_at(&layout.buttons, col - layout.form.x, row - layout.form.y)
-        {
-            return self.press(button);
+        if layout.form.contains(col, row) {
+            if let Some(action) =
+                GridButtonRow::hit_at(&layout.navigation, col - layout.form.x, row - layout.form.y)
+            {
+                return Some(Intent::Host(action));
+            }
+            if let Some(button) =
+                GridButtonRow::hit_at(&layout.buttons, col - layout.form.x, row - layout.form.y)
+            {
+                return Some(Intent::Button(button));
+            }
         }
         if layout.tree.contains(col, row) {
-            if !self.finish_editor() {
-                return None;
-            }
-            if let Some(hit) = self.visible.hit(
-                layout.tree.pixels(metrics),
-                point,
-                metrics.lh,
-                self.tree_scroll.y().position(),
-            ) {
-                self.pane = Pane::Tree;
-                if self.nodes[hit.id].branch {
-                    self.activate_node(hit.id);
-                } else {
-                    self.select_node(hit.id);
-                }
-            }
-            return None;
+            return self
+                .visible
+                .hit(
+                    layout.tree.pixels(metrics),
+                    point,
+                    metrics.lh,
+                    self.tree_scroll.y().position(),
+                )
+                .map(|hit| Intent::Node(hit.id));
         }
         if !layout.body.contains(col, row) {
             return None;
@@ -506,103 +600,85 @@ impl Settings {
             && window.bounds().contains(col, row)
         {
             let body = window.body();
-            if self.row != index || !matches!(self.editor, Some(Editor::Code { .. })) {
-                if !self.finish_editor() {
-                    return None;
-                }
-                self.row = index;
-                self.pane = Pane::Form;
-                if body.contains(col, row) {
-                    self.start_editor();
-                }
+            if !body.contains(col, row) {
+                return Some(Intent::Field(index, false));
             }
-            if body.contains(col, row)
-                && self.composition.is_empty()
-                && let Some(Editor::Code { text, field }) = &mut self.editor
-            {
-                let line = view::hit_row(point, body, metrics, &self.code_scroll);
-                let x = f32::from(point.x - body.pixels(metrics).origin.x) / metrics.cw;
-                code::place(text, field, line, x, body.w, spacing);
-            }
-            self.reveal = true;
-            return None;
+            let line = view::hit_row(point, body, metrics, &self.code_scroll);
+            let x = f32::from(point.x - body.pixels(metrics).origin.x) / metrics.cw;
+            return Some(Intent::Caret(index, Some(line), x));
         }
         let index = view::hit_row(point, layout.body, metrics, &self.form_scroll);
-        let rows = self.body_rows();
         let value_start = layout.body.x + view::value_column(layout.body.w);
-        match rows.get(index) {
+        match self.body_rows().get(index) {
             Some(view::BodyRow::ExecutableActions(field)) => {
-                if self.finish_editor() {
-                    self.pane = Pane::Form;
-                    self.row = *field;
-                    let buttons = view::executable_slots(layout.body.w, spacing);
-                    return GridButtonRow::hit(&buttons, col - layout.body.x);
-                }
+                let slots = view::executable_slots(layout.body.w, spacing, key);
+                Some(
+                    GridButtonRow::hit(&slots, col - layout.body.x)
+                        .map(|action| Intent::Executable(*field, action))
+                        .unwrap_or(Intent::Field(*field, false)),
+                )
             }
             Some(view::BodyRow::Field(field)) => {
-                if self.row == *field && self.accepts_text() {
-                    if col > value_start
-                        && let Some(Editor::Input { text, field }) = &mut self.editor
-                    {
-                        let x = f32::from(point.x - metrics.at((value_start + 1) as f32, 0.).x)
-                            / metrics.cw;
-                        let byte = field
-                            .layout(
-                                text,
-                                &self.composition,
-                                view::input_width(layout.body.w),
-                                spacing,
-                            )
-                            .byte_at(x, spacing);
-                        if self.composition.is_empty() {
-                            field.place(text, byte, false);
-                        }
+                if *field == self.row && self.accepts_text() {
+                    if col <= value_start {
+                        return None;
                     }
-                } else if self.row == *field && self.editor.is_some() {
-                    self.finish_editor();
-                } else if self.finish_editor() {
-                    self.pane = Pane::Form;
-                    self.row = *field;
-                    if col >= value_start {
-                        self.start_editor();
-                    }
-                    self.reveal = true;
+                    let x = f32::from(point.x - metrics.at((value_start + 1) as f32, 0.).x)
+                        / metrics.cw;
+                    Some(Intent::Caret(*field, None, x))
+                } else {
+                    Some(Intent::Field(
+                        *field,
+                        col >= value_start && self.editable(*field),
+                    ))
                 }
             }
-            _ => {
-                self.finish_editor();
-            }
+            _ => self.editor.is_some().then_some(Intent::Finish),
         }
-        None
     }
 
-    /// A wheel gesture scrolls only its own viewport and retains partial touchpad rows.
-    pub(in crate::grid) fn wheel(
-        &mut self,
+    pub(in crate::grid) fn wheel_target(
+        &self,
         point: Point<Pixels>,
-        rows: f32,
         area: Rect,
         metrics: Metrics,
-        now: f64,
-    ) {
-        if self.cleanup.is_some() {
-            return;
-        }
+    ) -> Option<Region> {
         let (col, row) = metrics.cell(point);
         let (tree, body) = self.split.pane_bounds(area);
-        let (side, height, count) = if let Some(menu) = self.selector_layout(body)
-            && menu.contains(point, metrics)
+        if self
+            .selector_layout(body)
+            .is_some_and(|menu| menu.contains(point, metrics))
         {
-            (2, menu.rows.h, self.choices().len())
+            Some(Region::Selector)
         } else if tree.contains(col, row) {
-            (0, tree.h, self.visible.len())
-        } else if let Some((index, window)) = self.code_window(area)
-            && window.bounds().contains(col, row)
+            Some(Region::Tree)
+        } else if self
+            .code_window(area)
+            .is_some_and(|(_, window)| window.bounds().contains(col, row))
         {
-            (3, window.body().h, self.code_line_count(index))
+            Some(Region::Code)
         } else if body.contains(col, row) {
-            (1, body.h, self.body_rows().len())
+            Some(Region::Form)
         } else {
+            None
+        }
+    }
+
+    fn scroll_extent(&self, region: Region, area: Rect) -> Option<(usize, usize, usize)> {
+        let (tree, body) = self.split.pane_bounds(area);
+        Some(match region {
+            Region::Tree => (0, tree.h, self.visible.len()),
+            Region::Form => (1, body.h, self.body_rows().len()),
+            Region::Selector => (2, self.selector_layout(body)?.rows.h, self.choices().len()),
+            Region::Code => {
+                let (index, window) = self.code_window(area)?;
+                (3, window.body().h, self.code_line_count(index))
+            }
+        })
+    }
+
+    fn scroll(&mut self, region: Region, rows: f32, area: Rect, now: f64) {
+        let Some((side, height, count)) = self.scroll_extent(region, area) else {
             return;
         };
         self.wheel_remainder[side] += rows;

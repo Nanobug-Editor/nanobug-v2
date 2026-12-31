@@ -1,5 +1,6 @@
 //! Drafts and committed targets for shared project configuration and local defaults.
 
+use crate::filesystem::ExclusiveFileLock;
 use crate::plugins::{
     package::{Identity, Installed, Manifest, SettingDecl, hash_bytes, read_limited, write_bytes},
     query::{project_key, project_path},
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -105,6 +106,27 @@ pub struct Config {
     pub formatters: BTreeMap<String, Formatting>,
     /// User mappings are local to the profile and shared by all projects.
     pub shortcuts: BTreeMap<String, BTreeMap<String, String>>,
+    /// Local policy. A checked-out project and plugin-provided settings cannot change it.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_save_hooks: BTreeSet<SaveHookId>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveHookId {
+    pub namespace: String,
+    pub module: String,
+    pub subscription: String,
+}
+
+impl SaveHookId {
+    pub(in crate::plugins::session) fn new(key: &Key, id: &str) -> Self {
+        Self {
+            namespace: key.namespace.clone(),
+            module: key.instance.module.clone(),
+            subscription: id.into(),
+        }
+    }
 }
 
 /// Independent overrides for one file extension. Inheritance is represented by absence.
@@ -139,6 +161,10 @@ pub enum ConfigEdit {
         provider: Identity,
     },
     ToggleFormatOnSave(String),
+    SetSaveHook {
+        hook: SaveHookId,
+        enabled: bool,
+    },
     Restore {
         owner: Identity,
         rules: bool,
@@ -398,7 +424,7 @@ impl Scope {
         self.recover_locked(&lock)
     }
 
-    fn recover_locked(&mut self, lock: &File) -> Result<bool> {
+    fn recover_locked(&mut self, lock: &ExclusiveFileLock) -> Result<bool> {
         self.verify_journal()?;
         let prior = self.data.clone();
         let Some(target) = &prior.pending else {
@@ -466,7 +492,7 @@ impl Scope {
         Ok(published)
     }
 
-    fn journal_lock(&self) -> Result<File> {
+    fn journal_lock(&self) -> Result<ExclusiveFileLock> {
         ensure!(
             !self.unreadable,
             "Existing local configuration is unreadable and was kept"
@@ -482,9 +508,7 @@ impl Scope {
             .create(true)
             .truncate(false)
             .open(self.local.with_extension("lock"))?;
-        lock.try_lock()
-            .context("Local configuration is busy in another editor")?;
-        Ok(lock)
+        ExclusiveFileLock::try_lock(lock).context("Local configuration is busy in another editor")
     }
 
     fn save(&mut self) -> Result<()> {
@@ -493,7 +517,7 @@ impl Scope {
     }
 
     /// The same lock covers the pending record, project publication and final journal update.
-    fn save_locked(&mut self, _lock: &File) -> Result<()> {
+    fn save_locked(&mut self, _lock: &ExclusiveFileLock) -> Result<()> {
         let bytes = serde_json::to_vec(&self.data)?;
         ensure!(
             bytes.len() as u64 <= JOURNAL_LIMIT,
@@ -650,6 +674,11 @@ impl Scope {
             .chain(next.draft.iter_mut())
             .chain(next.previous.iter_mut())
         {
+            let count = config.disabled_save_hooks.len();
+            config
+                .disabled_save_hooks
+                .retain(|hook| hook.namespace != namespace);
+            changed |= config.disabled_save_hooks.len() != count;
             if let Some(plugin) = config
                 .plugins
                 .iter_mut()
@@ -681,6 +710,19 @@ pub(super) struct Configurations {
 }
 
 impl Configurations {
+    pub(super) fn revision(&self, scope: ConfigScope) -> Option<u64> {
+        self.scopes.get(&scope).map(|state| state.revision)
+    }
+
+    pub(super) fn save_hook_enabled(&self, key: &Key, id: &str) -> bool {
+        self.config_at(ConfigScope::AllProjects, None)
+            .is_none_or(|config| {
+                !config
+                    .disabled_save_hooks
+                    .contains(&SaveHookId::new(key, id))
+            })
+    }
+
     /// Snapshot applied values without exposing an unrelated manager draft.
     pub(super) fn committed_settings(&self) -> BTreeMap<ConfigScope, Config> {
         self.scopes
@@ -1116,6 +1158,10 @@ impl Configurations {
             "Shortcut settings are global"
         );
         ensure!(
+            key == ConfigScope::AllProjects || value.disabled_save_hooks.is_empty(),
+            "Save check settings are global"
+        );
+        ensure!(
             !matches!(key, ConfigScope::ProjectLocal(_))
                 || value.plugins.iter().all(|plugin| plugin.rules.is_empty())
                     && value.formatters.is_empty(),
@@ -1194,6 +1240,17 @@ impl Configurations {
             ConfigEdit::ToggleFormatOnSave(extension) => {
                 let setting = &mut config.formatters.entry(extension).or_default().on_save;
                 *setting = Some(!setting.unwrap_or(false));
+            }
+            ConfigEdit::SetSaveHook { hook, enabled } => {
+                ensure!(
+                    key == ConfigScope::AllProjects,
+                    "Save check settings are global"
+                );
+                if enabled {
+                    config.disabled_save_hooks.remove(&hook);
+                } else {
+                    config.disabled_save_hooks.insert(hook);
+                }
             }
             ConfigEdit::Restore {
                 owner,
@@ -1412,6 +1469,70 @@ impl Configurations {
     }
 }
 
+/// Back up the entire original journal before publishing only its applied shortcuts.
+/// The final backup doubles as the receipt. A failed publication leaves a recoverable
+/// pending copy, including draft and previous settings, and never edits the journal.
+pub struct ShortcutMigration {
+    scope: Scope,
+    backup: PathBuf,
+}
+
+impl ShortcutMigration {
+    pub fn load(journal: &Path) -> Result<Option<Self>> {
+        let backup = journal.with_extension("shortcuts-v1.json");
+        if backup.try_exists()? || !journal.try_exists()? {
+            return Ok(None);
+        }
+        let scope = Scope::load(journal.to_owned(), None);
+        ensure!(!scope.unreadable, "Invalid plugin journal");
+        let applied = &scope.data.applied;
+        if applied.shortcuts.values().all(BTreeMap::is_empty) {
+            return Ok(None);
+        }
+        check_identities(applied)?;
+        ensure!(
+            applied.shortcuts.values().all(|commands| commands
+                .keys()
+                .all(|name| name.len() <= 96 && crate::plugins::package::valid_id(name))),
+            "Invalid command name"
+        );
+        Ok(Some(Self { scope, backup }))
+    }
+
+    pub fn applied(&self) -> &BTreeMap<String, BTreeMap<String, String>> {
+        &self.scope.data.applied.shortcuts
+    }
+
+    pub fn commit(self, publish: impl FnOnce() -> Result<()>) -> Result<()> {
+        let _lock = self.scope.journal_lock()?;
+        if self.backup.try_exists()? {
+            return Ok(());
+        }
+        let journal = &self.scope.local;
+        let bytes = read_limited(journal, JOURNAL_LIMIT)?;
+        ensure!(
+            Some(hash_bytes(&bytes)) == self.scope.journal_digest,
+            "Changed plugin journal"
+        );
+        let pending = journal.with_extension("shortcuts-v1.pending");
+        if let Some(previous) = read_optional(&pending, JOURNAL_LIMIT)? {
+            // The plugin manager may have saved unrelated preferences between attempts.
+            if previous != bytes {
+                let prior = Scope::load(pending.clone(), None);
+                ensure!(
+                    !prior.unreadable && prior.data.applied.shortcuts == *self.applied(),
+                    "A different migration is pending"
+                );
+            }
+        } else {
+            write_bytes(&pending, &bytes)?;
+        }
+        publish()?;
+        fs::rename(pending, self.backup)?;
+        Ok(())
+    }
+}
+
 fn read_optional(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
     match read_limited(path, limit) {
         Ok(bytes) => Ok(Some(bytes)),
@@ -1433,6 +1554,10 @@ fn read_project(path: &Path) -> Result<(Option<String>, Config)> {
     let value: Config =
         serde_json::from_slice(&bytes).context("Invalid project plugin configuration")?;
     check_identities(&value)?;
+    ensure!(
+        value.disabled_save_hooks.is_empty(),
+        "Save check settings are global"
+    );
     Ok((Some(hash_bytes(&bytes)), value))
 }
 
@@ -1460,6 +1585,16 @@ fn encode_project(config: &Config) -> Result<Vec<u8>> {
 }
 
 fn check_identities(config: &Config) -> Result<()> {
+    for hook in &config.disabled_save_hooks {
+        ensure!(
+            hook.namespace.len() == 64
+                && hook.namespace.bytes().all(|b| b.is_ascii_hexdigit())
+                && crate::plugins::package::valid_id(&hook.module)
+                && hook.subscription.len() <= 64
+                && crate::plugins::package::valid_id(&hook.subscription),
+            "Invalid save check name"
+        );
+    }
     let mut known = BTreeSet::new();
     for plugin in &config.plugins {
         let identity = Identity::new(plugin.identity.name.clone(), plugin.identity.id.clone())?;
@@ -1646,6 +1781,30 @@ mod tests {
         assert_eq!(view[&scope].applied, target);
         assert!(view[&scope].draft.is_none());
         assert!(view[&scope].error.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn settings_publish_after_another_writer_finishes_with_a_duplicate_handle_open() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let key = ConfigScope::AllProjects;
+        let first = Configurations::new(temp.path().into());
+        let mut second = Configurations::new(temp.path().into());
+        let owner = first.scopes[&key].journal_lock()?;
+        // Retain the same open file description as a child between fork and exec.
+        let duplicate = owner.as_file().try_clone()?;
+        let target = config(Rule::Always);
+        assert!(second.stage(key, target.clone()).is_err());
+        let mut reader = Configurations::new(temp.path().into());
+        assert!(reader.take_view().unwrap()[&key].draft.is_none());
+
+        drop(owner);
+        second.stage(key, target.clone())?;
+        let (revision, _) = second.prepare(key, &BTreeMap::new())?;
+        second.commit(key, revision)?;
+        drop(duplicate);
+        let reopened = Configurations::new(temp.path().into());
+        assert_eq!(reopened.committed_settings()[&key], target);
         Ok(())
     }
 

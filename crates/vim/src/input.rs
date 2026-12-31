@@ -8,16 +8,83 @@ use nanobug_shortcuts::vim::escape;
 use nanobug_shortcuts::vim::prompt;
 use nanobug_shortcuts::{
     editor as editor_cmd,
-    vim::{force, insert, normal, visual},
+    vim::{force, insert, normal},
 };
 
 /// Operator key for a block yank that omits trailing whitespace.
 pub(super) const TRIM_YANK_OPERATOR: char = '\u{1}';
 use unicode_segmentation::UnicodeSegmentation;
 
+/// A count following an operator may still belong to a longer host binding.
+/// Keep its digits separate until the host commits to the Vim branch.
+#[derive(Clone, Copy, Default)]
+pub struct OperatorCount(Option<usize>);
+
+impl OperatorCount {
+    pub fn edit(&mut self, key: &str) -> bool {
+        edit_count(&mut self.0, key)
+    }
+
+    pub fn active(self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Only an existing count has priority over the next key binding.
+    /// Probe a copy so the editor still applies the edit exactly once.
+    pub fn consumes(mut self, key: &str) -> bool {
+        self.active() && self.edit(key)
+    }
+}
+
+fn edit_count(count: &mut Option<usize>, key: &str) -> bool {
+    if key == "Delete"
+        && let Some(n) = *count
+    {
+        *count = (n >= 10).then_some(n / 10);
+    } else if let [digit @ b'0'..=b'9'] = key.as_bytes()
+        && (*digit != b'0' || count.is_some())
+    {
+        *count = Some((count.unwrap_or(0) * 10 + usize::from(digit - b'0')).min(9999));
+    } else {
+        return false;
+    }
+    true
+}
+
 impl Vim {
+    /// Delete shortens an active count and digits extend it, including zero.
+    pub fn consumes_count_key(&self, key: &str) -> bool {
+        matches!(self.pending, None | Some(Pending::Operator(_)))
+            && OperatorCount(self.count).consumes(key)
+    }
+
+    /// Restore a parsed motion count without injecting keys into the host.
+    /// Only the original operator may receive it, once. Dot repeat uses the effective count.
+    pub fn resume_operator_count(
+        &mut self,
+        id: &str,
+        count: OperatorCount,
+    ) -> Option<&'static str> {
+        if let Some(value) = count.0
+            && self.count.is_none()
+            && matches!(self.pending, Some(Pending::Operator(_)))
+            && let Some(operator) = self.pending_operator().filter(|op| op.id == id)
+        {
+            self.count = Some(value);
+            self.replay.sequence.extend(
+                value
+                    .to_string()
+                    .chars()
+                    .map(|digit| Stroke::Key(digit.to_string())),
+            );
+            return Some(operator.id);
+        }
+        None
+    }
+
     /// End a host-dismissed Visual/Select range, retaining gv and marks without running key maps.
     pub fn end_selection(&mut self) {
+        self.clear_plain_selection();
         if !self.mode.is_visual() {
             return;
         }
@@ -57,6 +124,9 @@ impl Vim {
         register: &mut Register,
         resolve_screen: &mut ScreenMotionResolver<'_>,
     ) -> Action {
+        if self.is_plain() {
+            return Action::None;
+        }
         self.set_input_options(&register.input_maps);
         if self.substitute_confirmation_active() {
             return self.dispatch(Stroke::Key(key.to_owned()), register, resolve_screen);
@@ -112,6 +182,9 @@ impl Vim {
     /// Commit native `text` to the active field or pass one grapheme to a pending command.
     /// Leave the command pending for another attempt if a commit contains multiple graphemes.
     pub fn commit_text(&mut self, text: &str, register: &mut Register) -> Action {
+        if self.is_plain() {
+            return self.plain_input(text, true);
+        }
         if self.accepts_text() && !text.is_empty() && self.map_committed_text(text, register) {
             if self.awaits_literal_argument()
                 && (text.graphemes(true).count() != 1 || text.contains(['\r', '\n', '\0']))
@@ -132,6 +205,9 @@ impl Vim {
 
     /// Commit `text` literally using `register`, bypassing typed language maps and abbreviations.
     pub fn paste_text(&mut self, text: &str, register: &mut Register) -> Action {
+        if self.is_plain() {
+            return self.plain_input(text, false);
+        }
         if !self.accepts_text() || text.is_empty() {
             return Action::None;
         }
@@ -251,53 +327,17 @@ impl Vim {
             key
         };
         if matches!(key, normal::ESCAPE | normal::CANCEL | normal::INTERRUPT) {
-            if self.mode == Mode::Command {
-                Self::cancel_function_definition(register);
-            }
-            if self.cancel_expression() {
-                return Action::None;
-            }
-            self.g.select = false;
-            if self.mode.is_insert() {
-                self.pending = None;
-                let events = self.finish_insert();
-                if !events.is_empty() {
-                    register.last_insert = events;
-                }
-            } else {
-                self.end_prompt_search();
-                self.mode = Mode::Normal;
-                self.cancel_pending();
-                self.command.clear();
-                self.command_pos = 0;
-                self.command_selection = None;
-                self.filter_range = None;
-                self.clamp_normal();
-            }
-            return Action::None;
+            return self.leave_mode(register);
         }
         self.clear_ex_message();
         if self.expression_prompt.is_some() && matches!(key, "Enter" | "Ctrl+j" | "Ctrl+m") {
             return self.submit_expression(register, resolve_screen);
         }
         if self.g.select {
-            match key {
-                visual::ONE_VISUAL => {
-                    self.g.select = false;
-                    self.select_resume = true;
-                }
-                visual::SELECT => self.g.select = false,
-                "Delete" | "Backspace" => {
-                    self.g.select = false;
-                    self.visual_operator('d', register);
-                }
-                "Left" | "Right" | "Up" | "Down" | "Home" | "End" => {
-                    if let Some(motion) = self.cursor_motion(key, None) {
-                        self.apply_motion(motion);
-                    }
-                }
-                _ if key.graphemes(true).count() == 1 => self.replace_select(key, register),
-                _ => {}
+            if let Some(action) = super::editor_command::SelectAction::parse(key, self.mode) {
+                self.apply_select_action(action, register);
+            } else if key.graphemes(true).count() == 1 {
+                self.replace_select(key, register);
             }
             return Action::None;
         }
@@ -307,58 +347,24 @@ impl Vim {
         if self.mode.is_insert() {
             if matches!(self.pending, Some(Pending::InsertCompletion)) {
                 self.pending = None;
-                match key {
-                    "Ctrl+o" | "Ctrl+u" => return Action::PluginComplete,
-                    "Ctrl+d" | "Ctrl+f" | "Ctrl+i" | "Tab" | "Ctrl+k" | "Ctrl+l" | "Ctrl+n"
-                    | "Ctrl+p" | "Ctrl+q" | "Ctrl+r" | "Ctrl+s" | "s" | "Ctrl+t" | "Ctrl+v" => {
-                        let key = if key == "Tab" { "Ctrl+i" } else { key };
-                        return self.insert_candidates(key, register);
-                    }
-                    "Ctrl+e" | "Ctrl+y" => {
-                        self.scroll(key, None);
-                        return Action::None;
-                    }
-                    "Ctrl+z" => return Action::None,
-                    _ => {}
+                if let Some(action) = super::editor_command::CompletionAction::parse(key, self.mode)
+                {
+                    return self.apply_completion_action(action, register);
                 }
             }
             if matches!(self.pending, Some(Pending::InsertControlG)) {
                 self.pending = None;
-                self.insert_control_g(key);
-                return Action::None;
-            }
-            if key == insert::CONTROL_G {
-                self.pending = Some(Pending::InsertControlG);
+                if let Some(action) = super::editor_command::ControlAction::parse(key, self.mode) {
+                    self.insert_control_g(action.name());
+                }
                 return Action::None;
             }
             if matches!(self.pending, Some(Pending::RegisterInput { .. })) {
                 self.register_input_key(key, register);
                 return Action::None;
             }
-            if key == insert::REGISTER {
-                self.pending = Some(Pending::RegisterInput { modifier: None });
-                return Action::None;
-            }
-            if key == insert::COMPLETION {
-                self.pending = Some(Pending::InsertCompletion);
-                return Action::None;
-            }
-            if key == insert::ONCE {
-                self.insert_resume = Some(self.suspend_insert());
-                return Action::None;
-            }
-            if matches!(
-                key,
-                insert::REPEAT_INSERT | insert::REPEAT_EXIT | insert::REPEAT_SPACE
-            ) {
-                self.replay_insert(&register.last_insert);
-                if key != insert::REPEAT_INSERT && !register.last_insert.is_empty() {
-                    self.finish_insert();
-                }
-                return Action::None;
-            }
-            if matches!(key, insert::NEXT | insert::PREVIOUS) {
-                return self.insert_candidates(key, register);
+            if let Some(action) = super::editor_command::InsertAction::parse(key, self.mode) {
+                return self.apply_insert_action(action, register);
             }
             if matches!(
                 key,
@@ -377,18 +383,9 @@ impl Vim {
             self.insert_key(key);
             return Action::None;
         }
-        if key == "Delete"
-            && matches!(self.pending, None | Some(Pending::Operator(_)))
-            && let Some(count) = self.count
-        {
-            self.count = (count >= 10).then_some(count / 10);
-            return Action::None;
-        }
         if matches!(self.pending, None | Some(Pending::Operator(_)))
-            && let [digit @ b'0'..=b'9'] = key.as_bytes()
-            && (*digit != b'0' || self.count.is_some())
+            && edit_count(&mut self.count, key)
         {
-            self.count = Some((self.count.unwrap_or(0) * 10 + usize::from(digit - b'0')).min(9999));
             return Action::None;
         }
         let count = self.count.take();
@@ -400,7 +397,11 @@ impl Vim {
                 Action::None
             }
             Some(Pending::Prefix(prefix, operator, count)) => {
-                self.prefix_key(prefix, key, operator, count, register, resolve_screen)
+                let command = match (prefix, key) {
+                    ('z', "Ctrl+j" | "Ctrl+m") => "zEnter".to_owned(),
+                    _ => format!("{prefix}{key}"),
+                };
+                self.grouped_action(&command, operator, count, register, resolve_screen)
             }
             Some(Pending::GArgument(argument)) => self.g_argument(argument, key, register),
             Some(
@@ -447,38 +448,48 @@ impl Vim {
                 around,
                 operator,
                 count,
-            }) => {
-                if key == "n" {
-                    use super::syntax_selection::Direction;
-                    let direction = if around {
-                        Direction::Parent
-                    } else {
-                        Direction::Child
-                    };
-                    self.select_syntax(direction, count, operator, register)
-                } else if let Some((range, kind)) = self.object(key, around, count) {
-                    if let Some(operator) = operator {
-                        self.operate_object(operator, range, kind, register);
-                    } else {
-                        self.mode = if kind == super::motions::Kind::Line {
-                            Mode::VisualLine
-                        } else {
-                            Mode::Visual
-                        };
-                        self.anchor = range.start;
-                        self.set_cursor(self.doc.previous(range.end).max(range.start));
-                    }
-                    Action::None
-                } else {
-                    Action::None
-                }
-            }
+            }) => self.apply_text_object(key, around, operator, count, register),
             None => self.normal_key(key, count, register, resolve_screen),
         };
         if !selecting_register && self.pending.is_none() && !self.mode.accepts_text() {
             self.selected_register = None;
         }
         action
+    }
+
+    /// Execute an object already selected by a command or by the i/a grammar.
+    pub(super) fn apply_text_object(
+        &mut self,
+        key: &str,
+        around: bool,
+        operator: Option<Operator>,
+        count: usize,
+        register: &mut Register,
+    ) -> Action {
+        if key == "n" {
+            use super::syntax_selection::Direction;
+            let direction = if around {
+                Direction::Parent
+            } else {
+                Direction::Child
+            };
+            self.select_syntax(direction, count, operator, register)
+        } else if let Some((range, kind)) = self.object(key, around, count) {
+            if let Some(operator) = operator {
+                self.operate_object(operator, range, kind, register);
+            } else {
+                self.mode = if kind == super::motions::Kind::Line {
+                    Mode::VisualLine
+                } else {
+                    Mode::Visual
+                };
+                self.anchor = range.start;
+                self.set_cursor(self.doc.previous(range.end).max(range.start));
+            }
+            Action::None
+        } else {
+            Action::None
+        }
     }
 
     /// Insert the register or object requested by `key` into the current text input.
@@ -546,22 +557,16 @@ impl Vim {
         modifier: Option<char>,
     ) {
         if !self.mode.is_insert() {
-            if modifier.is_some() {
-                self.command_insert(text.lines().next().unwrap_or(""));
-            } else {
-                for grapheme in text.lines().next().unwrap_or("").graphemes(true) {
-                    if grapheme == "\u{8}" {
-                        let pos = self.command_cursor();
-                        let previous = self.command[..pos]
-                            .grapheme_indices(true)
-                            .next_back()
-                            .map_or(pos, |(index, _)| index);
-                        self.command.replace_range(previous..pos, "");
-                        self.command_pos = previous;
-                    } else {
-                        self.command_insert(grapheme);
-                    }
-                }
+            let line = text.lines().next().unwrap_or("");
+            if !line.is_empty() || modifier.is_some() {
+                (self.command, self.command_pos) = self.command_prompt.with_register_line(
+                    &self.command,
+                    self.command_pos,
+                    line,
+                    modifier.is_some(),
+                );
+                self.command_prompt.reset();
+                self.preview_search(0);
             }
         } else if matches!(modifier, Some('o' | 'p')) {
             self.insert_literal_register(text, linewise, modifier == Some('p'));
@@ -678,21 +683,18 @@ impl Vim {
         }
     }
 
-    /// Complete `prefix` and `key`, optionally inside `operator` and with `count`, using `register`
-    /// and the measured vertical motion resolver `resolve_screen`.
-    fn prefix_key(
+    /// Apply a complete, canonical Vim group operation. Only native Vim input
+    /// parses physical prefix and suffix keys into this representation.
+    pub(super) fn grouped_action(
         &mut self,
-        prefix: char,
-        key: &str,
+        command: &str,
         operator: Option<Operator>,
         count: Option<usize>,
         register: &mut Register,
         resolve_screen: &mut ScreenMotionResolver<'_>,
     ) -> Action {
-        let command = match (prefix, key) {
-            ('z', "Ctrl+j" | "Ctrl+m") => "zEnter".to_owned(),
-            _ => format!("{prefix}{key}"),
-        };
+        let prefix = first(command);
+        let key = &command[prefix.len_utf8()..];
         if prefix == 'z' && operator.is_none() {
             if let [digit @ b'0'..=b'9'] = key.as_bytes() {
                 self.pending = Some(Pending::ZHeight {
@@ -701,11 +703,11 @@ impl Vim {
                 });
                 return Action::None;
             }
-            if self.scroll(&command, count) || self.fold_key(&command, count) {
+            if self.scroll(command, count) || self.fold_key(command, count) {
                 return Action::None;
             }
         }
-        match command.as_str() {
+        match command {
             "[n" | "]n" if self.mode.is_visual() && operator.is_none() => {
                 use super::syntax_selection::Direction;
                 let direction = if prefix == '[' {
@@ -762,21 +764,21 @@ impl Vim {
         }
         if matches!(prefix, '[' | ']')
             && operator.is_none()
-            && let Some(action) = self.bracket_action(&command, count, register)
+            && let Some(action) = self.bracket_action(command, count, register)
         {
             return action;
         }
         if let Some(operator) = operator
             && operator.key == FOLD_OPERATOR
-            && matches!(command.as_str(), "zf" | "zF")
+            && matches!(command, "zf" | "zF")
         {
             self.line_operator(operator.key, count.unwrap_or(1), register);
             return Action::None;
         }
         if let Some(motion) = self
-            .fold_motion(&command, count)
-            .or_else(|| self.bracket_motion(&command, count, operator.is_some()))
-            .or_else(|| self.motion(&command, count))
+            .fold_motion(command, count)
+            .or_else(|| self.bracket_motion(command, count, operator.is_some()))
+            .or_else(|| self.motion(command, count))
         {
             if let Some(operator) = operator {
                 self.operate_motion(operator, motion, register);
@@ -867,6 +869,7 @@ impl Vim {
                 if let Some(name) = name.filter(|name| name.is_ascii_alphanumeric() || *name == '"')
                 {
                     register.recording = Some((name, Vec::new()));
+                    register.host_recording = false;
                 }
                 None
             }
@@ -893,6 +896,37 @@ impl Vim {
             } else {
                 self.apply_motion(motion);
             }
+        }
+        Action::None
+    }
+
+    pub(super) fn leave_mode(&mut self, register: &mut Register) -> Action {
+        if self.collecting_ex_lines() {
+            self.finish_ex_input();
+            return Action::None;
+        }
+        if self.mode == Mode::Command {
+            Self::cancel_function_definition(register);
+        }
+        if self.cancel_expression() {
+            return Action::None;
+        }
+        self.g.select = false;
+        if self.mode.is_insert() {
+            self.pending = None;
+            let events = self.finish_insert();
+            if !events.is_empty() {
+                register.last_insert = events;
+            }
+        } else {
+            self.end_prompt_search();
+            self.mode = Mode::Normal;
+            self.cancel_pending();
+            self.command.clear();
+            self.command_pos = 0;
+            self.command_selection = None;
+            self.filter_range = None;
+            self.clamp_normal();
         }
         Action::None
     }
@@ -926,189 +960,44 @@ impl Vim {
         }
         if self.mode == Mode::Normal
             && key == "Enter"
-            && let Some(action) = self.ex_options_enter()
+            && let Some(action) = self.activate_current_line()
         {
             return action;
-        }
-        if self.mode == Mode::Normal
-            && key == "Enter"
-            && self.open_fold_at_header(self.doc.location(self.doc.cursor).0)
-        {
-            return Action::None;
         }
         if self.move_on_fold_preview(key, n) {
             return Action::None;
         }
+        if let Some(action) = super::editor_command::PrimaryAction::parse(key, self.mode) {
+            return self.apply_primary(action, count, register, resolve_screen);
+        }
         if self.read_only
-            && (matches!(
+            && matches!(
                 key,
-                normal::INSERT_START
-                    | normal::APPEND_END
-                    | normal::OVERWRITE
-                    | normal::REPLACE
-                    | normal::DELETE
+                normal::DELETE
                     | normal::CHANGE
                     | normal::OUTDENT
                     | normal::INDENT
                     | normal::REINDENT
                     | normal::FILTER
-                    | normal::REPEAT
-                    | normal::DELETE_CHAR
-                    | normal::DELETE_PREV
-                    | normal::DELETE_KEY
-                    | normal::SUBSTITUTE
-                    | normal::SUBSTITUTE_LINE
-                    | normal::DELETE_TAIL
-                    | normal::CHANGE_TAIL
-                    | normal::PUT_AFTER
-                    | normal::PUT_BEFORE
                     | normal::UNDO
-                    | normal::UNDO_LINE
                     | normal::REDO
-                    | normal::JOIN
-                    | normal::TOGGLE_CASE
-                    | normal::REPEAT_SUBSTITUTION
-                    | normal::INCREMENT
-                    | normal::DECREMENT
-            ) || !visual
-                && matches!(
-                    key,
-                    normal::INSERT
-                        | normal::INSERT_KEY
-                        | normal::APPEND
-                        | normal::OPEN_BELOW
-                        | normal::OPEN_ABOVE
-                ))
+            )
         {
             return self.reject_edit();
         }
         if matches!(
             key,
-            normal::INSERT
-                | normal::INSERT_KEY
-                | normal::APPEND
-                | normal::INSERT_START
-                | normal::APPEND_END
-                | normal::OPEN_BELOW
-                | normal::OPEN_ABOVE
-                | normal::OVERWRITE
-                | normal::REPLACE
-                | normal::DELETE
-                | normal::CHANGE
-                | normal::DELETE_CHAR
-                | normal::DELETE_PREV
-                | normal::DELETE_KEY
-                | normal::SUBSTITUTE
-                | normal::SUBSTITUTE_LINE
-                | normal::DELETE_TAIL
-                | normal::CHANGE_TAIL
-                | normal::PUT_AFTER
-                | normal::PUT_BEFORE
-                | normal::JOIN
-                | normal::TOGGLE_CASE
-                | normal::INDENT
-                | normal::OUTDENT
-                | normal::REINDENT
+            normal::DELETE | normal::CHANGE | normal::OUTDENT | normal::INDENT | normal::REINDENT
         ) {
             self.edit_fold_closing_brace();
         }
-        if visual {
-            match key {
-                visual::SELECT if !self.read_only => {
-                    self.g.select = true;
-                    return Action::None;
-                }
-                normal::DELETE_CHAR
-                | normal::DELETE_KEY
-                | normal::SUBSTITUTE
-                | normal::DELETE
-                | normal::CHANGE
-                | normal::YANK
-                | normal::OUTDENT
-                | normal::INDENT
-                | normal::REINDENT
-                | normal::FILTER => {
-                    let op = match key {
-                        normal::DELETE_CHAR | normal::DELETE_KEY => 'd',
-                        normal::SUBSTITUTE => 'c',
-                        _ => first(key),
-                    };
-                    self.visual_operator(op, register);
-                    return Action::None;
-                }
-                normal::INSERT | normal::APPEND => {
-                    self.pending = Some(Pending::Object {
-                        around: key == normal::APPEND,
-                        operator: None,
-                        count: n,
-                    });
-                    return Action::None;
-                }
-                visual::INSERT_BLOCK | visual::APPEND_BLOCK if self.mode == Mode::VisualBlock => {
-                    let (rows, columns) = self.block_bounds();
-                    self.begin_insert(Mode::Insert, false, 1, false);
-                    self.set_block_insert(
-                        *rows.start(),
-                        *rows.end(),
-                        if key == visual::INSERT_BLOCK {
-                            columns.start
-                        } else {
-                            columns.end
-                        },
-                    );
-                    return Action::None;
-                }
-                visual::SWITCH_END | visual::SWITCH_CORNER => {
-                    if self.mode == Mode::VisualBlock && key == visual::SWITCH_CORNER {
-                        let (anchor_row, anchor_column) = self.doc.location(self.anchor);
-                        let (row, column) = self.doc.location(self.doc.cursor);
-                        self.anchor = self.doc.offset(anchor_row, column);
-                        self.set_cursor(self.doc.offset(row, anchor_column));
-                        self.desired_column = Some(anchor_column);
-                    } else {
-                        std::mem::swap(&mut self.anchor, &mut self.doc.cursor);
-                        self.desired_column = None;
-                        self.clamp_normal();
-                    }
-                    return Action::None;
-                }
-                visual::LOWER | visual::UPPER | normal::TOGGLE_CASE => {
-                    self.case_selection(first(key));
-                    return Action::None;
-                }
-                normal::INCREMENT | normal::DECREMENT => {
-                    self.adjust_visual_numbers(key == normal::INCREMENT, n, false);
-                    return Action::None;
-                }
-                _ => {}
-            }
-        }
         match key {
-            normal::INSERT | normal::INSERT_KEY if !visual => {
-                self.begin_insert(Mode::Insert, false, n, false)
-            }
-            normal::APPEND | normal::INSERT_START | normal::APPEND_END | normal::OVERWRITE => {
-                let row = self.doc.location(self.doc.cursor).0;
-                let line = self.doc.line_range(row);
-                self.doc.cursor = match key {
-                    normal::APPEND => self.doc.next(self.doc.cursor).min(line.end),
-                    normal::INSERT_START => self.first_nonblank(row),
-                    normal::APPEND_END => line.end,
-                    _ => self.doc.cursor,
-                };
-                self.begin_insert(
-                    if key == normal::OVERWRITE {
-                        Mode::Replace
-                    } else {
-                        Mode::Insert
-                    },
-                    false,
-                    n,
-                    false,
-                );
-            }
-            normal::OPEN_BELOW | normal::OPEN_ABOVE if !visual => {
-                self.open_line(key == normal::OPEN_ABOVE, n)
+            normal::INSERT | normal::APPEND if visual => {
+                self.pending = Some(Pending::Object {
+                    around: key == normal::APPEND,
+                    operator: None,
+                    count: n,
+                });
             }
             normal::VISUAL | normal::VISUAL_LINE | normal::VISUAL_BLOCK => {
                 let mode = match key {
@@ -1116,15 +1005,7 @@ impl Vim {
                     normal::VISUAL_LINE => Mode::VisualLine,
                     _ => Mode::VisualBlock,
                 };
-                if !visual {
-                    self.anchor = self.doc.cursor;
-                }
-                self.mode = if self.mode == mode {
-                    Mode::Normal
-                } else {
-                    mode
-                };
-                self.clamp_normal();
+                self.toggle_selection(mode);
             }
             normal::DELETE
             | normal::CHANGE
@@ -1133,7 +1014,11 @@ impl Vim {
             | normal::INDENT
             | normal::REINDENT
             | normal::FILTER => {
-                self.pending = Some(Pending::Operator(Operator::new(first(key), count)))
+                if visual {
+                    self.visual_operator(first(key), register);
+                } else {
+                    self.pending = Some(Pending::Operator(Operator::new(first(key), count)));
+                }
             }
             normal::GOTO
             | normal::VIEW
@@ -1144,11 +1029,8 @@ impl Vim {
             | normal::FIND_BACK
             | normal::TILL
             | normal::TILL_BACK
-            | normal::REPLACE
-            | normal::MARK
             | normal::MARK_LINE
             | normal::MARK_POSITION
-            | normal::REGISTER
             | normal::PLAY => {
                 self.pending = Some(Pending::Argument(first(key), None, count));
             }
@@ -1164,48 +1046,10 @@ impl Vim {
                     return self.play_macro(name, n, register, resolve_screen);
                 }
             }
-            normal::REPEAT => return self.repeat_change(count, register, resolve_screen),
-            normal::DELETE_CHAR | normal::DELETE_PREV | normal::DELETE_KEY | normal::SUBSTITUTE => {
-                self.delete_chars(first(key), n, register)
-            }
-            normal::SUBSTITUTE_LINE => self.line_operator('c', n, register),
-            normal::DELETE_TAIL | normal::CHANGE_TAIL | normal::YANK_TAIL => {
-                let op = match key {
-                    normal::DELETE_TAIL => 'd',
-                    normal::CHANGE_TAIL => 'c',
-                    _ => 'y',
-                };
-                if let Some(motion) = self.motion(normal::LINE_END, count) {
-                    self.operate_motion(Operator::new(op, count), motion, register);
-                }
-            }
-            normal::PUT_AFTER | normal::PUT_BEFORE => {
-                self.put(register, key == normal::PUT_BEFORE, n, false)
-            }
-            normal::UNDO | normal::REDO => {
-                for _ in 0..n {
-                    self.doc.undo(key == normal::REDO);
-                }
-                self.replay.reset_macro_undo(self.doc.revision);
-                self.desired_column = None;
-                self.clamp_normal();
-            }
-            normal::UNDO_LINE => self.undo_line(),
-            normal::JOIN => self.join_lines(n),
-            normal::TOGGLE_CASE => self.toggle_case(n),
-            normal::EX | normal::SEARCH | normal::SEARCH_BACK => self.open_prompt(first(key), n),
+            normal::UNDO | normal::REDO => self.step_history(key == normal::REDO, n),
+            normal::SEARCH | normal::SEARCH_BACK => self.open_prompt(first(key), n),
             normal::REPEAT_SEARCH | normal::REVERSE_SEARCH => {
                 self.search(key == normal::REVERSE_SEARCH, n)
-            }
-            normal::SEARCH_WORD | normal::SEARCH_WORD_BACK => {
-                self.search_word(key == normal::SEARCH_WORD_BACK, n)
-            }
-            normal::REPEAT_SUBSTITUTION => self.repeat_substitution(),
-            normal::INCREMENT | normal::DECREMENT => {
-                self.adjust_number(key == normal::INCREMENT, n)
-            }
-            normal::OLDER | normal::NEWER | normal::NEWER_TAB => {
-                return self.jump_history(key != normal::OLDER, n);
             }
             normal::MATCH_PAIR if count.is_none() && self.move_between_fold_braces() => {}
             _ => {
@@ -1219,8 +1063,27 @@ impl Vim {
         Action::None
     }
 
+    pub(super) fn activate_current_line(&mut self) -> Option<Action> {
+        self.ex_options_enter().or_else(|| {
+            self.open_fold_at_header(self.doc.location(self.doc.cursor).0)
+                .then_some(Action::None)
+        })
+    }
+
+    pub(super) fn toggle_selection(&mut self, mode: Mode) {
+        if !self.mode.is_visual() {
+            self.anchor = self.doc.cursor;
+        }
+        self.mode = if self.mode == mode {
+            Mode::Normal
+        } else {
+            mode
+        };
+        self.clamp_normal();
+    }
+
     /// Change selected graphemes' case, then return to Normal mode.
-    fn case_selection(&mut self, key: char) {
+    pub(super) fn case_selection(&mut self, key: char) {
         let ranges: Vec<_> = if self.mode == Mode::VisualBlock {
             let (rows, columns) = self.block_bounds();
             rows.map(|row| self.block_range(row, &columns)).collect()
@@ -1253,6 +1116,6 @@ fn first(key: &str) -> char {
 }
 
 /// Combine the operator and motion counts without exceeding the key sequence work bound.
-fn combine_count(a: Option<usize>, b: Option<usize>) -> usize {
+pub(super) fn combine_count(a: Option<usize>, b: Option<usize>) -> usize {
     a.unwrap_or(1).saturating_mul(b.unwrap_or(1)).min(10_000)
 }

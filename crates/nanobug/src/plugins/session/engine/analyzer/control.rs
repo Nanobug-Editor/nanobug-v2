@@ -478,6 +478,15 @@ mod tests {
     /// Run the actual host with a fake server on the child's private PATH.
     #[test]
     fn language_server_commands_cycle_real_processes_without_overlap() -> anyhow::Result<()> {
+        run_server_fixture(false)
+    }
+
+    #[test]
+    fn language_server_stops_while_adapter_reply_is_outstanding() -> anyhow::Result<()> {
+        run_server_fixture(true)
+    }
+
+    fn run_server_fixture(block_adapter: bool) -> anyhow::Result<()> {
         use std::{env, fs, process::Command};
 
         let directory = tempfile::tempdir()?;
@@ -504,7 +513,25 @@ mod tests {
         let paths =
             env::join_paths(std::iter::once(root.clone()).chain(env::split_paths(&inherited)))?;
         let module = module_path!().split_once("::").expect("crate path").1;
-        let result = Command::new(env::current_exe()?)
+        let mut host = env::current_exe()?;
+        if block_adapter {
+            // Install only beside the isolated copy. Never replace a real runtime.
+            let copy = root.join(format!("host{}", env::consts::EXE_SUFFIX));
+            if fs::hard_link(&host, &copy).is_err() {
+                fs::copy(&host, &copy)?;
+            }
+            host = copy;
+            fs::copy(
+                &executable,
+                root.join(format!("nanobug-plugin-runtime{}", env::consts::EXE_SUFFIX)),
+            )?;
+            use nanobug_plugin_wire::{Reply, WIRE, send};
+            send(
+                &mut fs::File::create(root.join("hello"))?,
+                &Reply::Hello { wire: WIRE },
+            )?;
+        }
+        let result = Command::new(host)
             .arg("--exact")
             .arg(format!("{module}::language_server_process_child"))
             .arg("--ignored")
@@ -527,7 +554,7 @@ mod tests {
 
     /// Process fixture entry point. The enclosing test creates its temporary registry and PATH.
     #[test]
-    #[ignore = "executed with an isolated mock server by language_server_commands_cycle_real_processes_without_overlap"]
+    #[ignore = "executed by the two isolated language-server process fixtures"]
     fn language_server_process_child() -> anyhow::Result<()> {
         use LanguageServerOperation::*;
         use std::{env, fs};
@@ -552,7 +579,11 @@ mod tests {
                 ..Runtime::default()
             },
         );
+        let block_adapter = root.join("hello").exists();
         for key in [&first, &second] {
+            if block_adapter && key == &second {
+                continue;
+            }
             let id = key.instance.project;
             let mut project = project(id, &root);
             fs::create_dir_all(&project.root)?;
@@ -581,11 +612,23 @@ mod tests {
             ..unnamed.clone()
         };
 
-        drive(&mut engine, |host| {
-            ready(host, &first)
-                && ready(host, &second)
-                && test_root.join("last-open.json").is_file()
-        })?;
+        opened(&mut engine, &first, 1)?;
+        if block_adapter {
+            drive(&mut engine, "first adaptation", |_| {
+                root.join("adapting").exists()
+            })?;
+            control(&mut engine, Stop, &unnamed)?;
+            // Stop must reap both processes before it acknowledges this generation.
+            fs::File::open(root.join("adapter.lock"))?.try_lock()?;
+            fs::File::open(test_root.join("server.lock"))?.try_lock()?;
+            ensure!(engine.view.analyzer_errors.is_empty());
+            control(&mut engine, Restart, &unnamed)?;
+            opened(&mut engine, &first, 2)?;
+            control(&mut engine, Stop, &named)?;
+            ensure!(!test_root.join("overlapping-server").exists());
+            return Ok(());
+        }
+        opened(&mut engine, &second, 1)?;
         let peer_id = engine.analyzers[&second].server_id;
         control(&mut engine, Stop, &unnamed)?;
         ensure!(!engine.analyzers.contains_key(&first));
@@ -593,10 +636,10 @@ mod tests {
         ensure!(!engine.analyzers.contains_key(&first));
 
         control(&mut engine, Restart, &unnamed)?;
-        drive(&mut engine, |host| ready(host, &first))?;
+        opened(&mut engine, &first, 2)?;
         let restored_id = engine.analyzers[&first].server_id;
         control(&mut engine, Restart, &named)?;
-        drive(&mut engine, |host| ready(host, &first))?;
+        opened(&mut engine, &first, 3)?;
         ensure!(engine.analyzers[&first].server_id != restored_id);
 
         control(&mut engine, Disable, &unnamed)?;
@@ -608,12 +651,8 @@ mod tests {
         );
         ensure!(!engine.analyzers.contains_key(&first));
         control(&mut engine, Enable, &unnamed)?;
-        drive(&mut engine, |host| ready(host, &first))?;
-        ensure!(engine.analyzers[&second].server_id == peer_id);
-
-        let receipt = fs::read_to_string(test_root.join("last-open.json"))?;
-        let notification: serde_json::Value = serde_json::from_str(&receipt)?;
-        ensure!(notification["params"]["textDocument"]["text"] == "let unsaved = 2;\n");
+        opened(&mut engine, &first, 4)?;
+        ensure!(ready(&engine, &second) && engine.analyzers[&second].server_id == peer_id);
         ensure!(fs::read_to_string(source)? == "let disk = 1;\n");
         ensure!(
             fs::read_to_string(test_root.join("launches.txt"))?
@@ -627,9 +666,9 @@ mod tests {
         use crate::plugins::session::{ScanOverride, SettingsWrite};
         let opening = ScanOverride::read(&test_root, "ts")?;
         let changed = ScanOverride::Direct(vec!["generated".into()]);
-        for (before, after, excluded) in [
-            (opening.clone(), changed.clone(), true),
-            (changed, opening, false),
+        for (before, after, excluded, generation) in [
+            (opening.clone(), changed.clone(), true, 5),
+            (changed, opening, false, 6),
         ] {
             let prior = engine.analyzers[&first].server_id;
             engine.write_settings_page(&SettingsWrite::Scan {
@@ -639,16 +678,24 @@ mod tests {
                 before,
                 after,
             })?;
-            drive(&mut engine, |host| {
-                ready(host, &first) && host.analyzers[&first].server_id != prior
-            })?;
-            let initialize = fs::read_to_string(test_root.join("last-initialize.json"))?;
+            opened(&mut engine, &first, generation)?;
+            ensure!(engine.analyzers[&first].server_id != prior);
+            let initialize =
+                fs::read_to_string(test_root.join(format!("initialize-{generation}.json")))?;
             ensure!(initialize.contains("generated") == excluded);
-            ensure!(engine.analyzers[&second].server_id == peer_id);
+            ensure!(ready(&engine, &second) && engine.analyzers[&second].server_id == peer_id);
         }
         ensure!(!test_root.join("overlapping-server").exists());
 
         control(&mut engine, Stop, &named)?;
+        let peer_root = engine.projects[&2].root.clone();
+        ensure!(
+            fs::read_to_string(peer_root.join("launches.txt"))?
+                .lines()
+                .count()
+                == 1
+        );
+        ensure!(!peer_root.join("overlapping-server").exists());
         control(
             &mut engine,
             Stop,
@@ -661,8 +708,28 @@ mod tests {
         Ok(())
     }
 
-    /// Advance the fixture's real server events without launching any WASM plugin runtime.
-    fn drive(engine: &mut Engine, mut complete: impl FnMut(&Engine) -> bool) -> anyhow::Result<()> {
+    /// A Ready handshake can precede didOpen. Only trust this launch's atomic receipt.
+    fn opened(engine: &mut Engine, key: &Key, generation: u32) -> anyhow::Result<()> {
+        let project = key.instance.project;
+        let receipt = engine.projects[&project]
+            .root
+            .join(format!("open-{generation}.json"));
+        drive(
+            engine,
+            &format!("open project {project} launch {generation}"),
+            |host| ready(host, key) && receipt.is_file(),
+        )?;
+        let notification: serde_json::Value = serde_json::from_slice(&std::fs::read(receipt)?)?;
+        ensure!(notification["params"]["textDocument"]["text"] == "let unsaved = 2;\n");
+        Ok(())
+    }
+
+    /// Advance the fixture's real server events, including lazy adapter startup.
+    fn drive(
+        engine: &mut Engine,
+        step: &str,
+        mut complete: impl FnMut(&Engine) -> bool,
+    ) -> anyhow::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             while let Ok(event) = engine.events.try_recv() {
@@ -674,8 +741,20 @@ mod tests {
             }
             ensure!(
                 Instant::now() < deadline,
-                "Language server fixture timed out: {:?}",
-                engine.view.analyzer_errors
+                "Language server fixture timed out at {step}: active={:?}, retiring={:?}, pending={}, errors={:?}",
+                engine
+                    .analyzers
+                    .iter()
+                    .map(|(key, b)| (key.instance.project, b.server_id, b.phase, b.reached_ready))
+                    .collect::<Vec<_>>(),
+                engine
+                    .server_controls
+                    .retiring
+                    .iter()
+                    .map(|(key, r)| (key.instance.project, r.server.has_stopped()))
+                    .collect::<Vec<_>>(),
+                engine.server_controls.pending.len(),
+                engine.view.analyzer_errors,
             );
             thread::sleep(Duration::from_millis(5));
         }
@@ -698,9 +777,24 @@ mod tests {
         let (reply, answer) = async_channel::bounded(1);
         engine.control_language_server(operation, target.clone(), reply);
         let mut result = None;
-        drive(engine, |_| {
-            result = answer.try_recv().ok();
-            result.is_some()
+        let step = format!(
+            "{operation:?} project {} ({})",
+            target.project,
+            if target.name.is_some() {
+                "named"
+            } else {
+                "document"
+            }
+        );
+        drive(engine, &step, |_| {
+            result = Some(match answer.try_recv() {
+                Ok(reply) => reply,
+                Err(async_channel::TryRecvError::Closed) => {
+                    Err(format!("{step}: reply channel closed"))
+                }
+                Err(async_channel::TryRecvError::Empty) => return false,
+            });
+            true
         })?;
         result
             .expect("completed transition")

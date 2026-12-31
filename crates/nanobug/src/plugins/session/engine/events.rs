@@ -33,9 +33,11 @@ pub(super) enum ResultEvent {
         String,
         Option<String>,
         anyhow::Result<crate::plugins::credentials::DeleteOutcome>,
+        Option<crate::plugins::session::PackageReply>,
     ),
     CredentialChanged(String, String),
     CredentialAccess(credential_control::AccessResult),
+    Command(u64, crate::commands::CommandResult<serde_json::Value>),
     Service(Key, u64, ServiceResult),
     /// A rejected request has no reservation and cannot consume a later request's authority.
     ServiceDenied(Key, u64, ServiceResult),
@@ -96,6 +98,10 @@ impl Engine {
                     Err(error) => {
                         self.message(crate::i18n::format("plugin_feedback.install_rejected", &[("error", &format!("{error:#}"))]));
                         self.finish_direct_install(Err(format!("{error:#}")));
+                        self.installation
+                            .finish_change(Err(crate::commands::Failure::failed(
+                                "package_inspection_failed",
+                            )));
                     }
                 }
             }
@@ -103,6 +109,12 @@ impl Engine {
                 self.installation.mutating = None;
                 self.view.installing = false;
                 let development = self.development.developer_install.take().is_some();
+                self.installation.finish_change(
+                    result
+                        .as_ref()
+                        .map(|_| ())
+                        .map_err(|_| crate::commands::Failure::failed("package_install_failed")),
+                );
                 let receipt = self.installation.direct_active().then(|| {
                     result
                         .as_ref()
@@ -203,25 +215,23 @@ impl Engine {
             ResultEvent::SettingsChecked(request, reply, checked) => {
                 self.finish_settings_write(request, reply, checked);
             }
-            ResultEvent::Config(scope, revision, result) => match result {
-                Ok(()) => {
-                    if self.config_writes_pending(scope, revision) {
-                        self.message(crate::i18n::text("plugin_feedback.apply_waiting"));
-                    }
-                    let pending = self.config_applies.entry(scope).or_insert(revision);
-                    *pending = (*pending).max(revision);
-                }
-                Err(error) => {
-                    if self.config.note_apply_issue(
-                        scope,
-                        Some(revision),
-                        config::ApplyIssue::Validation,
+            ResultEvent::Config(scope, revision, result) => {
+                self.config_checked(scope, revision, result)
+            }
+            ResultEvent::Credential(namespace, slot, result, reply) => {
+                if let Some(reply) = reply {
+                    let status = if matches!(
+                        result,
+                        Ok(crate::plugins::credentials::DeleteOutcome::Removed)
                     ) {
-                        self.message(crate::i18n::format("plugin_feedback.apply_failed", &[("error", &format!("{error:#}"))]));
-                    }
+                        Ok(())
+                    } else {
+                        Err(crate::commands::Failure::failed(
+                            "credential_removal_failed",
+                        ))
+                    };
+                    self.installation.queue_receipt(reply, status);
                 }
-            },
-            ResultEvent::Credential(namespace, slot, result) => {
                 self.credential_removal_finished(&namespace, slot, result);
             }
             ResultEvent::CredentialChanged(namespace, slot) => {
@@ -254,6 +264,7 @@ impl Engine {
                     self.invoke_with_kind(key,PluginEvent::ServiceResult{result},None,Duration::from_secs(2),CallKind::RejectedService,None);
                 }
             }
+            ResultEvent::Command(id, result) => self.command_result(id, result),
             ResultEvent::Service(key, generation, result) => {
                 self.finish_service(&key.namespace);
                 let authority = self.requests.continuations.remove(&(key.clone(), generation, result.token)).flatten();
@@ -288,10 +299,10 @@ impl Engine {
                 let reviewed = self
                     .tool_review
                     .as_ref()
-                    .map(|(_, owner)| owner)
+                    .map(|review| &review.namespace)
                     .or_else(|| self.view.tool_operations.as_ref().map(|(owner, _)| owner));
                 if reviewed == Some(&key.namespace) {
-                    self.review_tool_operations(key.namespace.clone());
+                    self.request_operation_review(key.namespace.clone(), None);
                 }
                 self.event(ResultEvent::Service(key, generation, result));
             }
@@ -337,8 +348,25 @@ impl Engine {
                 ));
             }
             ResultEvent::ToolOperations(id, namespace, result) => {
-                if self.tool_review.as_ref() == Some(&(id, namespace.clone())) {
-                    self.tool_review = None;
+                if let Some(review) = self
+                    .tool_review
+                    .take_if(|r| r.id == id && r.namespace == namespace)
+                {
+                    if let Some(request) = review.request {
+                        if let Err(error) = self.validate_operation_review(&request) {
+                            self.installation.queue_receipt(request.reply, Err(error));
+                            self.changed = true;
+                            return;
+                        }
+                        let outcome = if result.tools.is_ok() && result.files.is_ok() {
+                            Ok(())
+                        } else {
+                            Err(crate::commands::Failure::failed(
+                                "operation_history_unavailable",
+                            ))
+                        };
+                        self.installation.queue_receipt(request.reply, outcome);
+                    }
                     match result.tools {
                         Ok(operations) => {
                             self.view.tool_operations = Some((namespace.clone(), operations));
@@ -363,6 +391,11 @@ impl Engine {
                 let Some((job, cancelled)) = self.development.developer_job.take() else {
                     return;
                 };
+                let managed = self
+                    .installation
+                    .building
+                    .as_ref()
+                    .is_some_and(|token| Arc::ptr_eq(&cancelled, token));
                 if job != namespace
                     || cancelled.load(Ordering::Acquire)
                     || self
@@ -370,8 +403,17 @@ impl Engine {
                         .get(&namespace)
                         .is_none_or(|release| release.digest != digest)
                 {
+                    if managed {
+                        self.installation
+                            .finish_change(Err(crate::commands::Failure::cancelled()));
+                        self.view.installing = false;
+                        self.changed = true;
+                    }
                     return;
                 }
+                let succeeded = result
+                    .as_ref()
+                    .is_ok_and(|outcome| outcome.prepared.as_ref().is_some_and(Result::is_ok));
                 match result {
                     Ok(outcome) => {
                         self.development
@@ -405,6 +447,15 @@ impl Engine {
                         self.log(&namespace, &format!("Development source: {error:#}"));
                         self.development.developer_due = Instant::now() + Duration::from_secs(3);
                     }
+                }
+                if managed && self.development.developer_ready.is_none() {
+                    self.installation.finish_change(if succeeded {
+                        Ok(())
+                    } else {
+                        Err(crate::commands::Failure::failed("development_build_failed"))
+                    });
+                    self.view.installing = false;
+                    self.changed = true;
                 }
             }
             _ => {}

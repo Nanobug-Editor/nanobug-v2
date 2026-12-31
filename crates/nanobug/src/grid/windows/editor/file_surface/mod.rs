@@ -320,11 +320,11 @@ impl FileSurface {
                 .unwrap_or_else(|e| e.into_inner())
                 .is_none()
     }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn queued(&self) -> &[Event] {
         &self.events
     }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn preview_state(&self) -> &str {
         &self.state
     }

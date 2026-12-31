@@ -226,11 +226,14 @@ impl Engine {
         runtime.calls.insert(
             id,
             Call {
+                command: None,
+                ui_session: None,
                 instance: key.instance,
                 version: Some((document.opening, document.revision)),
                 profile_generation: None,
                 documents: Vec::new(),
                 format_path: None,
+                format_document: None,
                 deadline: Instant::now() + Duration::from_secs(5),
                 started: Instant::now(),
                 kind: CallKind::Preview,
@@ -249,6 +252,7 @@ impl Engine {
             Err("File preview request timed out".into())
         } else if let Reply::Result { output, .. } = response {
             Ok(CallResult {
+                panel: None,
                 generation: runtime.generation,
                 version: call.version,
                 output: Output {

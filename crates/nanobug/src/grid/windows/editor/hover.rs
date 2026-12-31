@@ -1,7 +1,7 @@
 //! Fit rendered Markdown documentation next to the editor caret.
 
 mod navigation;
-pub(in crate::grid) use navigation::HoverNavigation;
+pub(in crate::grid) use navigation::{HoverMotion, HoverNavigation};
 
 use crate::ui::components::grid_view::GridView;
 
@@ -21,7 +21,7 @@ use gpui::{
     AnyElement, App, Bounds, IntoElement, Pixels, Point, Styled, Window, canvas, fill, point, px,
     rgb, rgba, size,
 };
-use nanobug::{i18n, vim::Mode};
+use nanobug::vim::Mode;
 use std::{cell::Cell, sync::Arc};
 
 /// Reserve space for the outline and below the footer.
@@ -42,9 +42,16 @@ fn body_columns(preferred: usize, available: usize) -> usize {
         .min(available.saturating_sub(2))
 }
 
+/// Short and scrolling legends share a stable geometry across reader focus changes.
+pub(in crate::grid) struct HoverHints {
+    pub short: Arc<str>,
+    pub long: Arc<str>,
+    pub read: Arc<str>,
+}
+
 /// One server reply with its retained Markdown layout and preferred popup width.
 pub(in crate::grid) struct DefinitionHoverContent {
-    definition: bool,
+    pub hints: HoverHints,
     /// Parsed documentation and the layouts reused by the popup.
     markdown: MarkdownSnippet,
     /// Keep the initial measurement when the final layout needs a wider footer.
@@ -66,19 +73,19 @@ struct WidthKey {
 
 impl DefinitionHoverContent {
     /// Render diagnostic messages as plain text, preserving literal markup and embedded newlines.
-    pub(in crate::grid) fn plain(text: String) -> Self {
+    pub(in crate::grid) fn plain(text: String, hints: HoverHints) -> Self {
         Self {
             markdown: MarkdownSnippet::plain(text),
-            definition: false,
+            hints,
             preferred: Cell::new(None),
         }
     }
 
     /// Retain the server's `text` as Markdown and defer measuring it until layout.
-    pub(in crate::grid) fn new(text: String) -> Self {
+    pub(in crate::grid) fn new(text: String, hints: HoverHints) -> Self {
         Self {
             markdown: MarkdownSnippet::definition(text),
-            definition: true,
+            hints,
             preferred: Cell::new(None),
         }
     }
@@ -143,7 +150,8 @@ pub(in crate::grid) struct DefinitionHoverPopup {
     /// Width of the frame in grid columns, including its side rules.
     columns: usize,
     /// Keyboard hint selected according to whether the content overflows.
-    hint: &'static str,
+    hint: Arc<str>,
+    reader_hint: Arc<str>,
 }
 
 impl EditorWindow {
@@ -190,11 +198,12 @@ impl EditorWindow {
             cx,
         );
         let max_height = row_height * content_rows as f32;
-        let hint_for = |height: Pixels| match (details.definition, height > max_height) {
-            (true, true) => i18n::text("editor.hover_browse_hint"),
-            (true, false) => i18n::text("editor.hover_focus_hint"),
-            (false, true) => i18n::text("editor.hover_scroll_hint"),
-            (false, false) => i18n::text("editor.hover_close_hint"),
+        let hint_for = |height: Pixels| {
+            if height > max_height {
+                &details.hints.long
+            } else {
+                &details.hints.short
+            }
         };
         let digits = (initial_height / row_height).ceil().to_string().len();
         let footer_columns = spacing.columns(hint_for(initial_height)) + 3 * digits + 9;
@@ -225,7 +234,8 @@ impl EditorWindow {
             position: scroll.y().position().min(last_first_row as f32),
             target: scroll.y().target().min(last_first_row),
             columns,
-            hint,
+            hint: hint.clone(),
+            reader_hint: details.hints.read.clone(),
         })
     }
 }
@@ -358,9 +368,9 @@ impl DefinitionHoverPopup {
             end -= width + 1;
         }
         let hint = if nav.is_some() {
-            i18n::text("editor.hover_read_hint")
+            &self.reader_hint
         } else {
-            self.hint
+            &self.hint
         };
         let hint = spacing.ellipsize(hint, end - 1);
         frame.styled_label(0, 1..end, &hint, TEXT, spacing, LabelStyle::Dimmed);

@@ -3,7 +3,7 @@
 use super::split_word;
 use crate::{Action, ExOrigin, Register, Vim};
 use regex::Regex;
-use std::{collections::BTreeSet, fmt::Write as _, path::Path};
+use std::{collections::BTreeSet, fmt::Write as _, path::Path, sync::Arc};
 
 /// Events emitted by the current native editing and save paths.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,7 +58,7 @@ pub struct ScriptAutocmd {
 pub(super) struct Registry {
     groups: BTreeSet<String>,
     current: Option<String>,
-    entries: Vec<Entry>,
+    entries: Vec<Arc<Entry>>,
 }
 
 struct Entry {
@@ -156,7 +156,25 @@ impl Pattern {
 }
 
 impl crate::InputMappings {
-    /// Take applicable actions in registration order, removing each ++once definition.
+    /// The host only needs to preserve the source of viewport transitions when a
+    /// buffer event has listeners. User and write events already carry their caller.
+    pub fn observes_script_buffers(&self) -> bool {
+        self.shared_scripts()
+            .read()
+            .unwrap()
+            .autocmds
+            .entries
+            .iter()
+            .any(|entry| {
+                matches!(
+                    entry.event,
+                    ScriptEvent::BufReadPost | ScriptEvent::BufNewFile | ScriptEvent::BufEnter
+                )
+            })
+    }
+
+    /// Snapshot matching handlers in registration order. Consume ++once only as the
+    /// caller reaches it, before nesting is possible. No lock spans a callback.
     pub fn script_autocmds(
         &self,
         event: ScriptEvent,
@@ -164,7 +182,7 @@ impl crate::InputMappings {
         number: u64,
         path: Option<&Path>,
         explicit: Option<&str>,
-    ) -> Vec<ScriptAutocmd> {
+    ) -> impl Iterator<Item = ScriptAutocmd> + use<> {
         let full = explicit.map(str::to_owned).unwrap_or_else(|| {
             path.map_or(String::new(), |path| {
                 path.to_string_lossy().replace('\\', "/")
@@ -172,25 +190,37 @@ impl crate::InputMappings {
         });
         let base = full.rsplit('/').next().unwrap_or(&full);
         let state = self.shared_scripts();
-        let mut state = state.write().unwrap();
-        let mut matched = Vec::new();
-        state.autocmds.entries.retain(|entry| {
-            if entry.event != event
-                || group.is_some_and(|group| entry.group.as_deref() != Some(group))
-                || !entry.pattern.matches(number, &full, base)
-            {
-                return true;
+        let matched = state
+            .read()
+            .unwrap()
+            .autocmds
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.event == event
+                    && group.is_none_or(|group| entry.group.as_deref() == Some(group))
+                    && entry.pattern.matches(number, &full, base)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        matched.into_iter().filter_map(move |entry| {
+            let mut state = state.write().unwrap();
+            let entries = &mut state.autocmds.entries;
+            let index = entries
+                .iter()
+                .position(|current| Arc::ptr_eq(current, &entry))?;
+            if entry.once {
+                entries.remove(index);
             }
+            drop(state);
             let text = expand(&entry.text, number, &full);
-            matched.push(ScriptAutocmd {
+            Some(ScriptAutocmd {
                 text,
                 source: entry.source.clone(),
                 source_line: entry.defined_at.as_ref().map_or(1, ExOrigin::line),
                 nested: entry.nested,
-            });
-            !entry.once
-        });
-        matched
+            })
+        })
     }
 }
 
@@ -344,7 +374,7 @@ impl Registry {
         }
         for event in events {
             for pattern in &patterns {
-                self.entries.push(Entry {
+                self.entries.push(Arc::new(Entry {
                     group: group_key.clone(),
                     event,
                     pattern: Pattern::compile(&pattern.name, number)?,
@@ -353,7 +383,7 @@ impl Registry {
                     defined_at: defined_at.clone(),
                     nested,
                     once,
-                });
+                }));
             }
         }
         Ok(Action::None)
@@ -470,13 +500,16 @@ mod tests {
         }
         let number = vim.doc.buffer_number();
         let collect = || {
-            register.input_maps.script_autocmds(
-                ScriptEvent::BufReadPost,
-                Some("Scope"),
-                number,
-                Some(Path::new("dir/data.txt")),
-                None,
-            )
+            register
+                .input_maps
+                .script_autocmds(
+                    ScriptEvent::BufReadPost,
+                    Some("Scope"),
+                    number,
+                    Some(Path::new("dir/data.txt")),
+                    None,
+                )
+                .collect::<Vec<_>>()
         };
         let handlers = collect();
         assert_eq!(handlers.len(), 2);
@@ -494,7 +527,8 @@ mod tests {
                     None,
                     Some("file.md")
                 )
-                .is_empty()
+                .next()
+                .is_none()
         );
     }
 }

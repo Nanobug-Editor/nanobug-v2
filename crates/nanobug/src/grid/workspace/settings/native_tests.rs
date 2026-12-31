@@ -84,7 +84,10 @@ fn native_settings_tree_clicks_follow_late_pages() -> Result<()> {
                     let point = ws
                         .metrics
                         .at((area.x + 2) as f32, (area.y + 1 + row) as f32 + 0.5);
-                    settings.click(point, area, ws.metrics, &ws.spacing);
+                    let action = settings
+                        .hit(point, area, ws.metrics, &ws.spacing, &|_| None)
+                        .unwrap();
+                    settings.operate(action, area, &ws.spacing, 0.);
                 };
                 click(&mut settings, 0);
                 ensure!(
@@ -142,9 +145,9 @@ fn native_settings_divider_and_status_bar() -> Result<()> {
                 let footer = |ws: &Workspace, cx: &Context<Workspace>| {
                     ws.footer_panel.read(cx).row_labels(0).join("")
                 };
-                ensure!(footer(ws, cx).contains(i18n::text("settings.hint")));
+                ensure!(footer(ws, cx).contains(&ws.settings_hint(ws.settings.as_ref().unwrap())));
                 keys(ws, &["tab", "j", "enter"], win, cx)?;
-                ensure!(footer(ws, cx).contains(i18n::text("settings.hint_text")));
+                ensure!(footer(ws, cx).contains(&ws.settings_hint(ws.settings.as_ref().unwrap())));
                 let press = band.center() + point(px(2.), px(0.));
                 ws.mouse_down(
                     &MouseDownEvent {
@@ -191,7 +194,7 @@ fn native_settings_divider_and_status_bar() -> Result<()> {
                 ensure!(ws.settings.is_none() && ws.layout.tree == explorer);
                 ws.open_settings(win, cx);
                 ensure!(ws.settings_divider().context("reopen")?.0 == initial + 10);
-                ensure!(footer(ws, cx).contains(i18n::text("settings.hint")));
+                ensure!(footer(ws, cx).contains(&ws.settings_hint(ws.settings.as_ref().unwrap())));
                 Ok(())
             })??;
             capture(handle, app, output.as_deref(), "settings-resized.png").await
@@ -739,7 +742,7 @@ fn native_settings_five_actions_edit_real_pages() -> Result<()> {
                 keys(ws, &["c"], win, cx)?;
                 ensure!(ws.settings.is_some(), "launcher c must open settings");
                 let hints = ws.footer_panel.read(cx).row_labels(0).join("");
-                ensure!(hints.contains(i18n::text("settings.hint")));
+                ensure!(hints.contains(&ws.settings_hint(ws.settings.as_ref().unwrap())));
                 click_button(ws, "settings.cancel", win, cx)?;
                 ensure!(ws.settings.is_none(), "mouse cancel failed");
                 ws.projects.select(0);
@@ -1500,6 +1503,122 @@ async fn wait_for_write(handle: WindowHandle<Workspace>, app: &mut AsyncApp) -> 
     Ok(())
 }
 
+async fn wait_history_page(handle: WindowHandle<Workspace>, app: &mut AsyncApp) -> Result<()> {
+    for _ in 0..100 {
+        if handle.update(app, |ws, _, _| {
+            ws.settings
+                .as_ref()
+                .is_some_and(|s| s.pages().any(|p| p.id == "core.file_history"))
+        })? {
+            return Ok(());
+        }
+        app.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
+    anyhow::bail!("history page did not load")
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_settings_prefix_stays_with_the_original_field() -> Result<()> {
+    use crate::grid::windows::settings::Intent;
+    use nanobug::{
+        commands::{Call, Source},
+        file_history::HistoryStore,
+    };
+    use std::sync::Arc;
+
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("project");
+    fs::create_dir(&project)?;
+    let store = Arc::new(HistoryStore::open(temp.path().join("store"))?);
+    let options = Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async(
+        project,
+        options,
+        |_| {},
+        async move |handle, app| {
+            let _temp = temp;
+            native_test::prepare_project_layout(handle, app).await?;
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                ws.file_history.store = Some(store);
+                ws.execute_command(
+                    "keymap.edit",
+                    json!({"scope":"session","bindings":[
+                        {"keys":"F8","modal":"settings","mode":"input","command":"settings.discard_edit"},
+                        {"keys":"F8 F9","modal":"settings","mode":"input","command":"settings.discard_edit"}
+                    ]}),
+                    Call::user(Source::Menu),
+                    w,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
+                ws.open_settings(w, cx);
+                Ok(())
+            })??;
+            wait_history_page(handle, app).await?;
+            handle.update(app, |ws, w, cx| -> Result<()> {
+                browse_to(ws, "core.file_history", w, cx)?;
+                keys(ws, &["tab", "j", "enter"], w, cx)?;
+                ensure!(ws.settings.as_ref().unwrap().selected_field_id() == Some("days"));
+                Ok(())
+            })??;
+            for (index, field, timeout, editing) in [
+                (2, "hours", false, true),
+                (1, "days", true, true),
+                (1, "days", false, false),
+            ] {
+                let point = handle.update(app, |ws, w, cx| -> Result<_> {
+                    keys(ws, &["f8"], w, cx)?;
+                    ensure!(ws.keymap.resolver.prefix().is_some());
+                    let form = ws.settings.as_ref().context("settings")?;
+                    let area = ws.settings_area();
+                    (area.y..area.y + area.h)
+                        .map(|row| ws.metrics.at((area.x + area.w - 5) as f32, row as f32 + 0.5))
+                        .find(|&point| matches!(
+                            form.hit(point, area, ws.metrics, &ws.spacing, &|_| None),
+                            Some(Intent::Field(i, true) | Intent::Caret(i, None, _)) if i == index
+                        ))
+                        .context("visible history value")
+                })??;
+                native_test::click(handle, app, point)?;
+                handle.update(app, |ws, w, cx| -> Result<()> {
+                    ensure!(ws.settings.as_ref().unwrap().selected_field_id() == Some(field));
+                    ensure!(ws.accepts_native_text());
+                    if timeout {
+                        ws.expire_registered_prefix(
+                            std::time::Instant::now() + Duration::from_secs(5),
+                            w,
+                            cx,
+                        );
+                    } else {
+                        keys(ws, &["f9"], w, cx)?;
+                    }
+                    ensure!(
+                        ws.accepts_native_text() == editing,
+                        "unexpected discard state after clicking {field} (timeout={timeout})"
+                    );
+                    ensure!(
+                        ws.keymap.resolver.prefix().is_none() && ws.sequence_hint_area().is_none()
+                    );
+                    ensure!(!w.is_window_active());
+                    Ok(())
+                })??;
+            }
+            Ok(())
+        },
+    )
+}
+
 #[test]
 #[ignore = "requires Windows DirectWrite and DirectX"]
 fn native_file_history_settings_require_a_fresh_capacity_decision() -> Result<()> {
@@ -1536,21 +1655,6 @@ fn native_file_history_settings_require_a_fresh_capacity_decision() -> Result<()
                     app.background_executor()
                         .timer(Duration::from_millis(90))
                         .await;
-                    let wait_page = async |app: &mut AsyncApp| -> Result<()> {
-                        for _ in 0..100 {
-                            if handle.update(app, |ws, _, _| {
-                                ws.settings
-                                    .as_ref()
-                                    .is_some_and(|s| s.pages().any(|p| p.id == "core.file_history"))
-                            })? {
-                                return Ok(());
-                            }
-                            app.background_executor()
-                                .timer(Duration::from_millis(10))
-                                .await;
-                        }
-                        anyhow::bail!("history page did not load")
-                    };
                     let edit = |ws: &mut Workspace,
                                 w: &mut Window,
                                 cx: &mut Context<Workspace>,
@@ -1566,7 +1670,7 @@ fn native_file_history_settings_require_a_fresh_capacity_decision() -> Result<()
                         ws.file_history.store = Some(store.clone());
                         ws.open_settings(w, cx);
                     })?;
-                    wait_page(app).await?;
+                    wait_history_page(handle, app).await?;
                     handle.update(app, |ws, w, cx| -> Result<()> {
                         let form = ws.settings.as_ref().context("settings")?;
                         let page = form
@@ -1724,7 +1828,7 @@ fn native_file_history_settings_require_a_fresh_capacity_decision() -> Result<()
                         ws.open_settings(w, cx);
                         Ok(())
                     })??;
-                    wait_page(app).await?;
+                    wait_history_page(handle, app).await?;
                     handle.update(app, |ws, w, cx| -> Result<()> {
                         browse_to(ws, "core.file_history", w, cx)?;
                         keys(ws, &["tab"], w, cx)?;

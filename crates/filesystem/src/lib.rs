@@ -3,10 +3,12 @@
 pub mod changes;
 mod history;
 mod listing;
+mod lock;
 mod transfer;
 
 pub use history::{HistoryOperation, TransferHistory};
 pub use listing::{DirectoryEntry, DirectoryOptions, read_directory};
+pub use lock::ExclusiveFileLock;
 /// Durable raw-byte shelves shared with native helpers; restore decisions remain with each caller.
 pub use nanobug_change_store as shelf;
 pub use nanobug_ui_model::display_path;

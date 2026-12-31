@@ -1,7 +1,7 @@
 //! Literal native text, insert undo units and Replace-mode restoration.
 
+use super::editor_command::InsertAction;
 use super::{Action, Mode, Register, Vim, command_prompt::path_candidates, replay::Stroke};
-use nanobug_shortcuts::vim::insert;
 use std::{
     collections::HashSet,
     fs::File,
@@ -61,6 +61,8 @@ pub(super) struct Resume {
     caret: usize,
     /// Document version at the start of the Normal-mode command.
     revision: u64,
+    /// The enclosing change survives even if Normal input is cancelled.
+    change: super::replay::SuspendedChange,
 }
 
 impl Vim {
@@ -234,6 +236,9 @@ impl Vim {
             match stroke {
                 Stroke::Key(key) => self.insert_key(key),
                 Stroke::Text(text) => self.insert_text(text),
+                Stroke::Command(_) | Stroke::Host(_) | Stroke::ResumeInsert => {
+                    unreachable!("insert events contain only text and insert keys")
+                }
             }
         }
     }
@@ -256,6 +261,7 @@ impl Vim {
             insertion,
             caret: self.doc.cursor,
             revision: self.doc.revision,
+            change: self.replay.suspend_change(),
         }
     }
 
@@ -271,6 +277,7 @@ impl Vim {
         if self.doc.cursor == resume.caret && self.doc.revision == resume.revision {
             self.doc.cursor = resume.insertion;
         }
+        self.replay.resume_change(resume.change);
         self.mode = resume.mode;
         self.insert.overwritten.clear();
         self.insert.virtual_history.clear();
@@ -464,6 +471,39 @@ impl Vim {
         });
     }
 
+    /// A physical keystroke takes over a paused insertion at its current caret.
+    /// Start a separate undo unit without copying the macro's count or block.
+    pub fn take_over_macro_input(&mut self, register: &mut Register) -> Action {
+        if !self.mode.is_insert() {
+            return self.interrupt_macro(register);
+        }
+        self.cancel_pending();
+        self.interrupt_sleep();
+        if !self.insert.events.is_empty() {
+            register.last_insert = std::mem::take(&mut self.insert.events);
+        }
+        let virtual_replace = self.insert.virtual_replace;
+        self.begin_insert(self.mode, false, 1, false);
+        self.insert.virtual_replace = virtual_replace;
+        Action::None
+    }
+
+    /// An interrupted macro keeps the text already entered, without expanding the
+    /// remainder of an Insert count or replicating a partial block.
+    pub fn interrupt_macro(&mut self, register: &mut Register) -> Action {
+        self.cancel_pending();
+        self.interrupt_sleep();
+        if self.mode.is_insert() {
+            self.insert.count = 1;
+            self.insert.block = None;
+        }
+        if self.mode.accepts_text() {
+            self.leave_mode(register)
+        } else {
+            Action::None
+        }
+    }
+
     /// Finish the insertion, replicate its count or block, and return the segment strokes.
     pub(super) fn finish_insert(&mut self) -> Vec<Stroke> {
         let count = self.insert.count;
@@ -548,10 +588,20 @@ impl Vim {
 
     /// Apply an insert-mode semantic `key`, keeping literal IME text on its own path.
     pub(super) fn insert_key(&mut self, key: &str) {
+        if let Some(action) = InsertAction::parse(key, self.mode) {
+            self.insert_edit(action);
+        } else if key.graphemes(true).count() == 1 {
+            self.insert_text(key);
+        }
+    }
+
+    pub(super) fn insert_edit(&mut self, action: InsertAction) {
+        use InsertAction::*;
+        let key = action.name();
         let cursor = self.doc.cursor;
         let row = self.doc.location(cursor).0;
-        let range = match key {
-            "Insert" => {
+        let range = match action {
+            ToggleReplace => {
                 self.record_insert(Stroke::Key(key.to_owned()));
                 self.mode = if self.mode == Mode::Replace {
                     Mode::Insert
@@ -560,7 +610,7 @@ impl Vim {
                 };
                 return;
             }
-            insert::BACKSPACE | insert::ERASE => {
+            Backspace => {
                 if self.mode == Mode::Replace {
                     self.record_insert(Stroke::Key(key.to_owned()));
                     self.replace_backspace();
@@ -568,12 +618,12 @@ impl Vim {
                 }
                 self.doc.previous(cursor)..cursor
             }
-            insert::DELETE => cursor..self.doc.next(cursor),
-            insert::DELETE_WORD | insert::DELETE_START => {
+            Delete => cursor..self.doc.next(cursor),
+            DeleteWord | DeleteStart => {
                 let line = self.doc.starts[row];
                 let start = if cursor == line {
                     self.doc.previous(cursor)
-                } else if key == insert::DELETE_WORD {
+                } else if action == DeleteWord {
                     self.word_backward(cursor, false).max(line)
                 } else if self.insert.start < cursor {
                     self.insert.start.max(line)
@@ -584,13 +634,11 @@ impl Vim {
                 self.insert.checkpointed = false;
                 start..cursor
             }
-            insert::NEWLINE | insert::BREAK_LINE | insert::RETURN_LINE
-                if self.insert.virtual_replace && self.mode == Mode::Replace =>
-            {
+            Newline if self.insert.virtual_replace && self.mode == Mode::Replace => {
                 self.insert_text("\n");
                 return;
             }
-            insert::NEWLINE | insert::BREAK_LINE | insert::RETURN_LINE => {
+            Newline => {
                 let indent = if self.autoindent() {
                     self.doc.text[self.doc.starts[row]..self.first_nonblank(row).min(cursor)]
                         .to_owned()
@@ -602,7 +650,7 @@ impl Vim {
                 self.remember_autoindent(indent.len());
                 return;
             }
-            insert::TAB | insert::INDENT_TAB => {
+            Tab => {
                 if self.expandtab() {
                     let tabstop = self.doc.tabstop();
                     let column = self.doc.location(cursor).1;
@@ -612,12 +660,12 @@ impl Vim {
                 }
                 return;
             }
-            insert::OUTDENT | insert::INDENT => {
-                self.shift_insert_indent(row, key == insert::INDENT);
+            Outdent | Indent => {
+                self.shift_insert_indent(row, action == Indent);
                 return;
             }
-            insert::COPY_BELOW | insert::COPY_ABOVE => {
-                let direction = if key == insert::COPY_BELOW { 1 } else { -1 };
+            CopyBelow | CopyAbove => {
+                let direction = if action == CopyBelow { 1 } else { -1 };
                 if let Some(target) = row.checked_add_signed(direction)
                     && target < self.line_count()
                 {
@@ -630,9 +678,9 @@ impl Vim {
                 }
                 return;
             }
-            "Left" | "Right" | "Up" | "Down" | "Home" | "End" => {
+            Left | Right | Up | Down | Start | End => {
                 let keep = std::mem::take(&mut self.insert.keep_undo_on_move)
-                    && matches!(key, "Left" | "Right");
+                    && matches!(action, Left | Right);
                 self.trim_autoindent();
                 if let Some(motion) = self.cursor_motion(key, None) {
                     self.apply_motion(motion);
@@ -647,14 +695,10 @@ impl Vim {
                 self.insert.count = 1;
                 return;
             }
-            _ if key.graphemes(true).count() == 1 => {
-                self.insert_text(key);
-                return;
-            }
             _ => return,
         };
         self.record_insert(Stroke::Key(key.to_owned()));
-        if self.mode == Mode::Replace && matches!(key, insert::DELETE_WORD | insert::DELETE_START) {
+        if self.mode == Mode::Replace && matches!(action, DeleteWord | DeleteStart) {
             let count = self.doc.text[range].graphemes(true).count();
             for _ in 0..count {
                 self.replace_backspace();

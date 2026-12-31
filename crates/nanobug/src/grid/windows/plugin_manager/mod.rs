@@ -16,16 +16,14 @@ mod list;
 pub(in crate::grid) use controls::Cleanup;
 
 pub(in crate::grid) use input::ListTabClose;
-pub(in crate::grid) use layout::{
-    SEARCH_BUTTONS, prompt_button_at, secondary_description,
-};
+pub(in crate::grid) use layout::secondary_description;
 use nanobug::{
     i18n,
     plugins::{package::Identity, session::ConfigScope},
 };
 use serde::{Deserialize, Serialize};
 pub(in crate::grid) use session::ManagerSnapshot;
-pub(in crate::grid) use view::{ManagerView, Presentation};
+pub(in crate::grid) use view::{ManagerKeys, ManagerView, Presentation};
 use zeroize::Zeroizing;
 
 /// Top-level package source selected in the manager.
@@ -62,31 +60,26 @@ pub(in crate::grid) enum Prompt {
     Search,
     Development,
     DevSource {
-        namespace: String,
+        target: nanobug::plugins::session::ConfigTarget,
         settings: nanobug::plugins::session::DeveloperSettings,
     },
     Rule {
-        scope: ConfigScope,
+        target: nanobug::plugins::session::ConfigTarget,
         owner: Identity,
         module: String,
     },
     Setting {
-        scope: ConfigScope,
+        target: nanobug::plugins::session::ConfigTarget,
         owner: Identity,
         id: String,
         renamed_from: Vec<String>,
         original: Option<serde_json::Value>,
     },
     Credential {
-        namespace: String,
-        slot: String,
+        target: nanobug::plugins::session::CredentialTarget,
         value: Zeroizing<String>,
     },
     ExportDraft,
-    Shortcut {
-        namespace: String,
-        command: String,
-    },
 }
 
 /// Plain prompt text; credential prompts retain their secret separately in zeroizing storage.
@@ -106,6 +99,13 @@ impl Input {
             field: Default::default(),
         }
     }
+}
+
+#[derive(Eq, PartialEq)]
+pub(in crate::grid) enum RemovalTarget {
+    Package { namespace: String, digest: String },
+    Credential(nanobug::plugins::session::CredentialTarget),
+    Cleanup(nanobug::plugins::session::CleanupTarget),
 }
 
 /// Local navigation and review state, separate from the session's published package data.
@@ -130,10 +130,10 @@ pub(in crate::grid) struct ManagerWindow {
     pub(in crate::grid) search: String,
     pub(in crate::grid) prompt: Option<Input>,
     pub(in crate::grid) help: bool,
+    pub(in crate::grid) command_keys: std::collections::BTreeMap<String, String>,
     pub(in crate::grid) all_projects: bool,
     pub(in crate::grid) local_project: bool,
-    pub(in crate::grid) feedback: Option<String>,
-    pub(in crate::grid) confirm_remove: Option<String>,
+    pub(in crate::grid) confirm_remove: Option<RemovalTarget>,
     pub(in crate::grid) retained_open: bool,
     controls: controls::Controls,
     list:list::ListCache,
@@ -159,7 +159,7 @@ impl ManagerWindow {
         match self
             .comparison
             .as_ref()
-            .map(|comparison| comparison.scope)
+            .map(|comparison| comparison.target.scope)
             .or_else(|| self.scope(active))
         {
             Some(ConfigScope::AllProjects) => i18n::text("plugin_manager.all_projects"),

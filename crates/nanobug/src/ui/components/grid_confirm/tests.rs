@@ -14,10 +14,13 @@ fn localized_and_physical_buttons_share_their_visible_hit_targets() {
                 .zip(captions.map(GridShortcut::localized_button)),
         );
         let slots = choices.slots(4..40, ButtonAlign::Center, 2, &spacing);
-        for (button, key) in slots.iter().zip(["y", "N"]) {
+        for (button, (key, expected)) in slots.iter().zip([("y", true), ("N", false)]) {
+            assert_eq!(button.action, expected);
             assert_eq!(choices.key(key), Some(button.action));
+            assert!(button.caption.matches(key));
+            assert_eq!(slots.iter().filter(|b| b.caption.matches(key)).count(), 1);
             for col in button.columns.clone() {
-                assert_eq!(GridConfirm::hit(&slots, col), choices.key(key));
+                assert_eq!(GridConfirm::hit(&slots, col), Some(expected));
             }
             assert_eq!(GridConfirm::hit(&slots, button.columns.end), None);
         }
@@ -28,7 +31,15 @@ fn localized_and_physical_buttons_share_their_visible_hit_targets() {
     }
     let confirm = GridConfirm::enter_escape();
     let buttons = confirm.slots(10..28, ButtonAlign::Start, 2, &spacing);
-    assert_eq!(confirm.key("escape"), GridConfirm::hit(&buttons, 27));
-    assert_eq!(confirm.key("enter"), GridConfirm::hit(&buttons, 10));
+    for (button, (key, col, expected)) in buttons
+        .iter()
+        .zip([("enter", 10, true), ("escape", 27, false)])
+    {
+        assert_eq!(button.action, expected);
+        assert_eq!(confirm.key(key), GridConfirm::hit(&buttons, col));
+        assert!(button.caption.matches(key));
+        assert_eq!(buttons.iter().filter(|b| b.caption.matches(key)).count(), 1);
+        assert_eq!(GridConfirm::hit(&buttons, col), Some(expected));
+    }
     assert_eq!(GridConfirm::hit(&buttons, 19), None);
 }

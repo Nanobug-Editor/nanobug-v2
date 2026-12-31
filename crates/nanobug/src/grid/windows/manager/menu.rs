@@ -2,7 +2,7 @@
 
 use super::{ManagerWindow, TransferKind};
 use crate::ui::components::grid_shortcut::GridShortcut;
-use nanobug::i18n;
+use nanobug::{filesystem::changes::FileIdentity, i18n};
 use nanobug_ui_model::menu::{MenuEntry, MenuKind, MenuLevel, MenuTree};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -21,6 +21,7 @@ pub(in crate::grid) enum ManagerAction {
     Relative,
     Reveal,
     Terminal,
+    Filter,
     Refresh,
 }
 
@@ -28,11 +29,31 @@ pub(in crate::grid) struct ManagerMenu {
     pub scope: u64,
     pub directory: PathBuf,
     pub paths: Vec<PathBuf>,
+    pub selected: Option<PathBuf>,
     pub folder: bool,
+    identities: Vec<Option<FileIdentity>>,
     actions: BTreeMap<&'static str, ManagerAction>,
 }
 
 impl ManagerMenu {
+    fn identities(&self) -> impl Iterator<Item = Option<FileIdentity>> + '_ {
+        self.paths
+            .iter()
+            .chain(std::iter::once(&self.directory))
+            .map(|path| FileIdentity::at(path))
+    }
+
+    pub(in crate::grid) fn capture_identities(&mut self) {
+        self.identities = self.identities().collect();
+    }
+
+    pub(in crate::grid) fn identities_match(&self) -> bool {
+        self.identities.iter().cloned().eq(self.identities())
+    }
+    pub(in crate::grid) fn allows(&self, action: ManagerAction) -> bool {
+        self.actions.values().any(|item| *item == action)
+    }
+
     pub(in crate::grid) fn action(&self, id: &str) -> Option<ManagerAction> {
         self.actions.get(id).copied()
     }
@@ -114,7 +135,6 @@ impl ManagerWindow {
                 },
             );
             entry.enabled = enabled;
-            entry.shortcut = (action == Trash).then(|| "Delete".into());
             entry
         };
         let mut menu = MenuTree {
@@ -164,6 +184,7 @@ impl ManagerWindow {
             items.push(row(Reveal, "manager_menu.reveal"));
         }
         items.push(row(Terminal, "manager_menu.terminal"));
+        items.push(row(Filter, "manager_menu.filter"));
         items.push(row(Refresh, "manager_menu.refresh"));
         menu.levels.insert(
             menu.root.clone(),
@@ -178,6 +199,8 @@ impl ManagerWindow {
                 directory,
                 paths,
                 folder,
+                selected: entry.map(|entry| entry.path.clone()),
+                identities: Vec::new(),
                 actions,
             },
             menu,
@@ -270,7 +293,7 @@ mod tests {
             .map(|key| key.to_ascii_lowercase())
             .collect();
         keys.sort_unstable();
-        assert_eq!(keys.into_iter().collect::<String>(), "cdefnprstvxy");
+        assert_eq!(keys.into_iter().collect::<String>(), "cdefinprstvxy");
         Ok(())
     }
 

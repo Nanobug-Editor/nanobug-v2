@@ -223,6 +223,14 @@ impl Guest {
 
     /// Copy a complete request and response through the guest's checked memory.
     fn call(&mut self, input: &Input, fuel: u64) -> Result<nanobug_plugin_sdk::Output> {
+        ensure!(
+            self.compatibility.commands
+                || !matches!(
+                    input.event,
+                    PluginEvent::CommandCompleted { .. } | PluginEvent::BeforeSave { .. }
+                ),
+            "Command callbacks require the negotiated contract"
+        );
         let bytes = guest_input(input, &self.compatibility)?;
         let native = input.has_native_panel_budget();
         let file_changes =
@@ -283,6 +291,19 @@ impl Guest {
                 serde_json::from_value(old).context("invalid archived WASM response JSON")?
             }
         };
+        for request in &decoded.services {
+            if let nanobug_plugin_sdk::Service::Command { request } = &request.operation {
+                ensure!(
+                    self.compatibility.commands,
+                    "Commands require the negotiated contract"
+                );
+                ensure!(
+                    serde_json::to_vec(request)?.len()
+                        <= nanobug_plugin_sdk::commands::MAX_REQUEST_BYTES,
+                    "Command request exceeds its budget"
+                );
+            }
+        }
         if let Some(archive) = self.compatibility.query.as_deref()
         {
             const PREVIOUS: &[(&str, &str, &str)] =
@@ -592,6 +613,7 @@ mod budget_tests {
             "archive_offline":"untrusted", "document_profile":"first"
         })).unwrap();
         let mut policy = Compatibility {
+            commands: true,
             profile_alias: Some("old_profile".into()), query: Some("private".into()),
             formatter: Some("private".into()), offline: Some("private".into()),
         };

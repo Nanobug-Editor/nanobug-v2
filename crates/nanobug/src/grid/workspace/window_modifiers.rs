@@ -175,7 +175,11 @@ mod tests {
                             cx,
                         );
                         ensure!(workspace.editor_close.is_some());
-                        workspace.cancel_editor_close(window, cx);
+                        workspace.cancel_editor_close(
+                            nanobug::commands::Source::Keyboard,
+                            window,
+                            cx,
+                        );
                         ensure!(workspace.projects.active().editor.vim().doc.text == "dirty\n");
                         ensure!(fs::read_to_string(file)? == "selected\n");
                         Ok(())

@@ -1,8 +1,11 @@
 //! Contextual key sequence hints on the shared workspace material.
 
+mod candidate;
+mod controls;
+mod passive;
 use super::{
     Workspace,
-    keyboard::{LeaderMenu, LeaderPrefix, PendingPrefix},
+    keymap::Hints,
     layout::{FOOTER_ROWS, Focus, pane_border_offsets},
 };
 use crate::ui::components::grid_popup::GridPopup;
@@ -16,14 +19,18 @@ use crate::{
         theme::{ACCENT, MUTED, TEXT},
     },
 };
+use candidate::Candidate;
+pub(super) use candidate::CandidatePress;
+pub(super) use controls::{Controls, default_bindings, register_commands};
 use gpui::{
-    Context, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
-    ParentElement, Pixels, StatefulInteractiveElement, StyleRefinement, Styled, Task, div, px,
+    Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    StatefulInteractiveElement, StyleRefinement, Styled, Task, div, px,
 };
 use nanobug::{
     i18n,
-    vim::{PendingMappingHint, SPELL_SUGGESTION_KEYS, SequenceHint, VIEW_CONTINUATIONS},
+    vim::{PendingMappingHint, SequenceHint},
 };
+pub(super) use passive::PassiveHint;
 use std::{borrow::Cow, time::Duration};
 
 /// Keep the hint at the same width when switching between short groups.
@@ -38,10 +45,9 @@ const MAPPING_GROUP: &str = "vim_mapping.group";
 /// The pending prefix that owns a delayed popup.
 #[derive(PartialEq, Eq)]
 pub(super) enum HintPrefix {
-    /// Workspace leader group, including its current suffix.
-    Leader(LeaderPrefix),
     /// Current pane command and its group translation key.
     Pane(String, &'static str),
+    Response(std::time::Instant),
 }
 
 /// Opening cycle for the continuation popup.
@@ -58,8 +64,10 @@ pub(super) enum HintDelay {
 
 /// A sequence in the shell or in the currently focused command surface.
 enum ActiveHint<'a> {
-    /// The workspace's Space sequence and its available shell targets.
-    Leader(LeaderMenu),
+    /// Human responses during a prompt or an async wait have no pointer controls.
+    Response(PassiveHint),
+    /// Dynamic commands resolved from the same pending keymap snapshot as dispatch.
+    Shortcut(super::keymap::Hint),
     /// A command sequence in Explorer or a Vim editor.
     Pane(SequenceHint),
     /// The effective mappings still reachable from a pending Vim prefix.
@@ -74,17 +82,15 @@ impl<'a> ActiveHint<'a> {
         let vim = editor.vim();
         vim.spelling_suggestions()
             .map(Self::Spelling)
-            .or_else(|| {
-                vim.pending_mapping_hint(editor.register())
-                    .map(Self::Mapping)
-            })
+            .or_else(|| vim.pending_mapping_hint().map(Self::Mapping))
             .or_else(|| vim.sequence_hint().map(Self::Pane))
     }
 
     /// Return a prefix identity for continuations. A spelling result already needs a choice.
     fn delay_prefix(self) -> Option<HintPrefix> {
         match self {
-            Self::Leader(menu) => Some(HintPrefix::Leader(menu.prefix)),
+            Self::Response(hint) => Some(HintPrefix::Response(hint.deadline)),
+            Self::Shortcut(hint) => Some(HintPrefix::Pane(hint.prefix, "shortcut_feedback.group")),
             Self::Pane(hint) => Some(HintPrefix::Pane(hint.prefix, hint.group)),
             Self::Mapping(hint) => Some(HintPrefix::Pane(hint.prefix, MAPPING_GROUP)),
             Self::Spelling(_) => None,
@@ -94,7 +100,8 @@ impl<'a> ActiveHint<'a> {
     /// Count the rows without collecting the shell bindings for positioning.
     fn len(&self) -> usize {
         match self {
-            Self::Leader(menu) => menu.rows.len(),
+            Self::Response(hint) => hint.rows.len(),
+            Self::Shortcut(hint) => hint.rows.len(),
             Self::Pane(hint) => hint.continuations.len(),
             Self::Mapping(hint) => {
                 hint.continuations.len() + usize::from(hint.timeout_replacement.is_some())
@@ -106,26 +113,29 @@ impl<'a> ActiveHint<'a> {
     /// Show the localized group, including the typed prefix for custom mappings.
     fn title(&self) -> Cow<'static, str> {
         let group = match self {
-            Self::Leader(menu) => return Cow::Owned(menu.title.clone()),
-            Self::Pane(hint) => Some(hint.group),
+            Self::Response(hint) => return Cow::Owned(hint.title.clone()),
+            Self::Shortcut(hint) => return Cow::Owned(hint.title.clone()),
+            Self::Pane(hint) => hint.group,
             Self::Mapping(hint) => {
                 return Cow::Owned(format!("{}[+{}]", hint.prefix, i18n::text(MAPPING_GROUP)));
             }
-            Self::Spelling(_) => Some("vim_hint.spelling_group"),
+            Self::Spelling(_) => "vim_hint.spelling_group",
         };
-        match group {
-            Some(group) => Cow::Owned(format!("+{}", i18n::text(group))),
-            None => Cow::Borrowed(i18n::text("leader.space")),
-        }
+        Cow::Owned(format!("+{}", i18n::text(group)))
     }
 
     /// Resolve captions for the rows, retaining candidate text verbatim.
     fn rows(&self) -> Vec<(&str, &str, bool)> {
         match self {
-            Self::Leader(menu) => menu
+            Self::Response(hint) => hint
                 .rows
                 .iter()
-                .map(|row| (leader_key_label(&row.key), row.caption.as_str(), row.group))
+                .map(|(label, name)| (label.as_str(), name.as_str(), false))
+                .collect(),
+            Self::Shortcut(hint) => hint
+                .rows
+                .iter()
+                .map(|row| (row.label.as_str(), row.name.as_str(), row.is_group()))
                 .collect(),
             Self::Pane(hint) => hint
                 .continuations
@@ -142,14 +152,10 @@ impl<'a> ActiveHint<'a> {
                         .map(|replacement| (i18n::text("vim_mapping.timeout"), replacement, false)),
                 )
                 .collect(),
-            Self::Spelling(suggestions) => SPELL_SUGGESTION_KEYS
+            // Candidate labels depend on the focused editor's effective bindings.
+            Self::Spelling(suggestions) => suggestions
                 .iter()
-                .zip(*suggestions)
-                .map(|(key, candidate)| {
-                    let key = std::str::from_utf8(std::slice::from_ref(key))
-                        .expect("ASCII candidate key");
-                    (key, candidate.as_str(), false)
-                })
+                .map(|candidate| ("", candidate.as_str(), false))
                 .collect(),
         }
     }
@@ -167,6 +173,28 @@ struct HintLayout {
     page_size: usize,
 }
 
+/// Continuing a shortcut or returning to its parent keeps the original text owner.
+pub(super) struct ShortcutRows {
+    area: Rect,
+    back: Option<Rect>,
+    deadline: std::time::Instant,
+    page: usize,
+    owner: super::ui_updates::ShellStamp,
+}
+
+impl ShortcutRows {
+    pub(super) fn retains_text(&self, ws: &Workspace, event: &gpui::MouseDownEvent) -> bool {
+        let (x, y) = ws.metrics.cell(event.position);
+        event.button == MouseButton::Left
+            && (self.area.contains(x, y) || self.back.is_some_and(|back| back.contains(x, y)))
+            && self.page == ws.hint_page
+            && ws.hint_deadline_is_current(Some(self.deadline))
+            && !ws.passive_hint_owner()
+            && ws.shell_action_is_current(&self.owner)
+            && ws.pending_prefix_text_is_current()
+    }
+}
+
 /// An action available in the hint's footer.
 #[derive(Clone, Copy)]
 enum HintControl {
@@ -182,42 +210,49 @@ const HINT_CONTROLS: [(HintControl, KeyIcon, &str); 2] = [
     (HintControl::Back, KeyIcon::BACKSPACE, "leader.back"),
 ];
 
-/// Give the leader's internal Tab token a printable label in the menu.
-fn leader_key_label(key: &str) -> &str {
-    if key == "\t" { "Tab" } else { key }
-}
-
 /// Resolve the active locale's captions for the leader footer.
 fn hint_captions() -> [(KeyIcon, &'static str); 2] {
     HINT_CONTROLS.map(|(_, icon, caption)| (icon, i18n::text(caption)))
 }
 
 impl Workspace {
-    /// Clear a leader sequence and remove its hint through `cx`.
-    pub(super) fn dismiss_leader_hint(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.prefix, Some(PendingPrefix::Leader(_))) {
-            self.prefix = None;
-            self.hint_delay = HintDelay::Idle;
-            cx.notify();
+    fn passive_hint_owner(&self) -> bool {
+        self.command_prompt.is_some()
+            || self.plugins.protects_input()
+            || self.keymap.interrupt.is_some() && self.editor_sleep.is_none()
+    }
+
+    pub(super) fn sequence_hint_panel(&self) -> &gpui::Entity<crate::grid::render::Panel> {
+        if self.passive_hint_owner() {
+            &self.response_hint_panel
+        } else {
+            &self.popup_panel
         }
     }
 
-    /// Set the pending `prefix` and its retained hint together before scheduling a render through `cx`.
-    pub(super) fn show_leader_hint(&mut self, prefix: LeaderPrefix, cx: &mut Context<Self>) {
-        self.prefix = Some(PendingPrefix::Leader(prefix));
-        self.refresh_sequence_hint(cx);
-        cx.notify();
+    /// Passive response hints use the normal delay and drawing, never the sequence toolbar.
+    fn display_sequence_hint(&self) -> Option<ActiveHint<'_>> {
+        if self.command_prompt.is_some() || self.plugins.protects_input() {
+            self.response_hint().map(ActiveHint::Response)
+        } else if self.passive_hint_owner() {
+            self.interrupt_hint().map(ActiveHint::Response)
+        } else {
+            self.active_sequence_hint()
+        }
     }
 
     /// Read pending keys from the shell or the pane that currently owns keyboard input.
     fn active_sequence_hint(&self) -> Option<ActiveHint<'_>> {
+        if self.passive_hint_owner() {
+            return None;
+        }
+        if let Some(hint) = self.registered_hint() {
+            return Some(ActiveHint::Shortcut(hint));
+        }
         if self.help.is_open() || self.plugins.owns_input() || self.builtin_native_open() {
             return None;
         }
         if let Some(history) = &self.command_window {
-            if let Some(window_hint) = self.command_window_sequence_hint() {
-                return Some(ActiveHint::Pane(window_hint));
-            }
             let mut hint = ActiveHint::for_editor(&history.editor)?;
             if let ActiveHint::Pane(pane) = &mut hint
                 && pane.group == "vim_hint.record_group"
@@ -235,16 +270,6 @@ impl Workspace {
         if self.small_modal_open() {
             return None;
         }
-        if let Some(PendingPrefix::Leader(prefix)) = self.prefix {
-            let menu = self.leader_menu(prefix);
-            return (!menu.rows.is_empty()).then_some(ActiveHint::Leader(menu));
-        }
-        if let Some(PendingPrefix::Window(sequence)) = self.prefix {
-            return self.window_sequence_hint(sequence).map(ActiveHint::Pane);
-        }
-        if let Some(PendingPrefix::MarkdownNavigation(prefix)) = self.prefix {
-            return super::keyboard::markdown_navigation_hint(prefix).map(ActiveHint::Pane);
-        }
         if let Some(session) = &self.file_picker {
             if session.state.busy {
                 return None;
@@ -253,36 +278,23 @@ impl Workspace {
         }
         let project = self.projects.active_project()?;
         match project.focus {
-            Focus::Editor => self
-                .terminal_mapping_hint()
-                .map(ActiveHint::Mapping)
-                .or_else(|| self.terminal_hint().map(ActiveHint::Pane))
-                .or_else(|| ActiveHint::for_editor(&project.editor)),
-            Focus::Manager => {
-                let Some(PendingPrefix::Manager(key)) = self.prefix else {
-                    return None;
-                };
-                let (group, continuations) = match key {
-                    'g' => (
-                        "vim_hint.goto_group",
-                        vec![("g", "vim_hint.first_entry", false)],
-                    ),
-                    'z' => ("vim_hint.scroll_group", VIEW_CONTINUATIONS.to_vec()),
-                    _ => return None,
-                };
-                Some(ActiveHint::Pane(SequenceHint {
-                    prefix: key.to_string(),
-                    group,
-                    continuations,
-                }))
+            Focus::Editor
+                if self.keymap.vim_enabled
+                    && super::vim_commands::awaits_suffix(
+                        project.editor.vim().command_position(),
+                    ) =>
+            {
+                self.vim_grammar_hint().map(ActiveHint::Shortcut)
             }
+            Focus::Editor => ActiveHint::for_editor(&project.editor),
+            Focus::Manager => None,
         }
     }
 
     /// Start or cancel the opening timer as prefixes change through `cx`.
     pub(super) fn sync_sequence_hint_delay(&mut self, cx: &mut Context<Self>) {
         let Some(prefix) = self
-            .active_sequence_hint()
+            .display_sequence_hint()
             .and_then(ActiveHint::delay_prefix)
         else {
             self.hint_delay = HintDelay::Idle;
@@ -295,7 +307,8 @@ impl Workspace {
             } if *pending == prefix => return,
             _ => {}
         }
-        let timer = cx.background_executor().timer(SEQUENCE_HINT_DELAY);
+        let deadline = std::time::Instant::now() + SEQUENCE_HINT_DELAY;
+        let timer = super::deadline::timeout(cx.background_executor(), deadline);
         let task = cx.spawn(async move |view, cx| {
             timer.await;
             let _ = view.update(cx, |workspace, cx| {
@@ -303,7 +316,7 @@ impl Workspace {
                     return;
                 };
                 let current = workspace
-                    .active_sequence_hint()
+                    .display_sequence_hint()
                     .and_then(ActiveHint::delay_prefix);
                 if current.as_ref() == Some(prefix) {
                     workspace.hint_delay = HintDelay::Visible;
@@ -322,13 +335,19 @@ impl Workspace {
 
     /// Read the popup only after its delay, or immediately for spelling candidates.
     fn visible_sequence_hint(&self) -> Option<ActiveHint<'_>> {
-        let viewport = self.sequence_hint_viewport();
-        if viewport.w < 4 || viewport.h < 5 {
+        let hint = self.display_sequence_hint()?;
+        if !matches!(self.hint_delay, HintDelay::Visible)
+            && !matches!(hint, ActiveHint::Spelling(_))
+        {
             return None;
         }
-        self.active_sequence_hint().filter(|hint| {
-            matches!(self.hint_delay, HintDelay::Visible) || matches!(hint, ActiveHint::Spelling(_))
-        })
+        let viewport = self.sequence_hint_viewport();
+        let (width, height) = if matches!(hint, ActiveHint::Response(_)) {
+            (16, 3)
+        } else {
+            (4, 5)
+        };
+        (viewport.w >= width && viewport.h >= height).then_some(hint)
     }
 
     /// Synchronize the opening delay and refresh the visible popup through `cx`.
@@ -337,13 +356,67 @@ impl Workspace {
         self.draw_sequence_hint(cx);
     }
 
+    fn spelling_choice_command(&self) -> &'static str {
+        if self.command_window.is_some() {
+            "command_history.spell"
+        } else {
+            "vim.spell.choose"
+        }
+    }
+
+    /// Replace only the action rows. The last q row still describes literal register names.
+    fn effective_hint_keys(&self, hint: &ActiveHint<'_>) -> Vec<String> {
+        match hint {
+            ActiveHint::Spelling(words) => {
+                let routes = self.command_hints();
+                let command = self.spelling_choice_command();
+                (1..=words.len())
+                    .map(|index| {
+                        routes
+                            .primary_for(command, &serde_json::json!({"index":index}))
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            }
+            ActiveHint::Pane(pane)
+                if pane.group == "vim_hint.record_group"
+                    && self.command_window.is_none()
+                    && self.file_picker.is_none() =>
+            {
+                let routes = self.command_hints();
+                let keys = |prompts: &[&str]| {
+                    let labels = prompts
+                        .iter()
+                        .flat_map(|prompt| {
+                            routes.keys(
+                                "command_history.open",
+                                &serde_json::json!({"prompt":prompt}),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    if labels.is_empty() {
+                        "—".to_owned()
+                    } else {
+                        labels.join(" ")
+                    }
+                };
+                vec![keys(&[":"]), keys(&["/", "?"])]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Rebuild the retained cells of the visible hint through `cx`.
     fn draw_sequence_hint(&self, cx: &mut Context<Self>) {
         let Some(hint) = self.visible_sequence_hint() else {
             return;
         };
         let layout = self.sequence_hint_layout(&hint);
-        let bindings = hint.rows();
+        let keys = self.effective_hint_keys(&hint);
+        let mut bindings = hint.rows();
+        for (row, key) in bindings.iter_mut().zip(&keys) {
+            row.0 = key;
+        }
         let pages = bindings.len().div_ceil(layout.page_size).max(1);
         let page = self.hint_page.min(pages - 1);
         let rows =
@@ -353,9 +426,17 @@ impl Workspace {
             h: height,
             ..
         } = layout.area;
-        let mut frame = Frame::titled(layout.area, &hint.title(), &self.spacing);
+        let response = matches!(hint, ActiveHint::Response(_));
+        let mut title = hint.title();
+        if response && pages > 1 {
+            title
+                .to_mut()
+                .push_str(&format!("   … +{}", bindings.len() - rows.len()));
+        }
+        let mut frame = Frame::titled(layout.area, &title, &self.spacing);
         frame.offset_pane_borders(px(0.), layout.bottom_offset);
-        let custom_mapping = matches!(hint, ActiveHint::Mapping(_));
+        let custom_mapping =
+            response || matches!(hint, ActiveHint::Mapping(_) | ActiveHint::Shortcut(_));
         let column_width = columns / rows.len().div_ceil(layout.rows).max(1);
         for (column, bindings) in rows.chunks(layout.rows).enumerate() {
             let left = column * column_width;
@@ -388,38 +469,42 @@ impl Workspace {
                 } else {
                     TEXT
                 };
-                let caption = if !matches!(hint, ActiveHint::Leader(..)) {
-                    self.spacing
-                        .ellipsize(description, end.saturating_sub(start))
-                } else {
-                    Cow::Borrowed(description)
-                };
+                let caption = self
+                    .spacing
+                    .ellipsize(description, end.saturating_sub(start));
                 frame.label(row, start..end, &caption, color, &self.spacing);
             }
         }
-        if matches!(hint, ActiveHint::Leader(..)) {
-            frame.icon_key_hints(height - 2, self.metrics.cw, &self.spacing, hint_captions());
-        } else {
-            frame.icon_key_hints(height - 2, self.metrics.cw, &self.spacing, cancel_hint());
+        if !response {
+            let hints = self.control_hints();
+            self.hint_control_slots(&hints, columns, Some((&mut frame, height - 2)));
+            if pages > 1 {
+                // The row between the bindings and Cancel is reserved for the page count.
+                // Sharing the control row would clip PgDn and the current page on narrow panes.
+                let page = format!("{}/{}", page + 1, pages);
+                let keys = ["sequence.page_up", "sequence.page_down"]
+                    .into_iter()
+                    .filter_map(|id| hints.primary(id))
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let label = i18n::text("sequence_controls.page");
+                let status = [format!("{label}: {keys} {page}"), format!("{keys} {page}")]
+                    .into_iter()
+                    .find(|text| {
+                        !keys.is_empty() && self.spacing.columns(text) <= columns.saturating_sub(2)
+                    })
+                    .unwrap_or(page);
+                frame.styled_label(
+                    height.saturating_sub(3),
+                    1..columns.saturating_sub(1),
+                    &status,
+                    TEXT,
+                    &self.spacing,
+                    LabelStyle::Dimmed,
+                );
+            }
         }
-        if pages > 1 {
-            let status = format!(
-                "{} {}/{}",
-                i18n::text("vim_hint.page_keys"),
-                page + 1,
-                pages
-            );
-            let [cancel] = key_hint_slots(columns, self.metrics.cw, &self.spacing, cancel_hint());
-            frame.styled_label(
-                height - 2,
-                1..cancel.start.saturating_sub(1),
-                &status,
-                TEXT,
-                &self.spacing,
-                LabelStyle::Dimmed,
-            );
-        }
-        self.popup_panel
+        self.sequence_hint_panel()
             .update(cx, |panel, cx| panel.set(frame, cx));
     }
 
@@ -432,12 +517,46 @@ impl Workspace {
         let bottom = self
             .command_window_area()
             .map_or(bottom, |history| history.y.min(bottom));
-        Rect {
+        let viewport = Rect {
             x: 0,
             y: 1,
             w: self.layout.visible_cols,
             h: bottom.saturating_sub(1),
+        };
+        if let Some(dialog) = self.command_prompt_area() {
+            let y = dialog.y + dialog.h;
+            let below = bottom.saturating_sub(y);
+            let above = dialog.y.saturating_sub(viewport.y);
+            return if below >= above {
+                Rect {
+                    y,
+                    h: below,
+                    ..viewport
+                }
+            } else {
+                Rect {
+                    h: above,
+                    ..viewport
+                }
+            };
         }
+        if self.plugins.protects_input() {
+            let dialog = self.plugin_manager_area();
+            let view = self.plugin_manager_view();
+            let entries = view.entries_area(dialog);
+            let occupied = if self.accepts_native_text() {
+                0
+            } else {
+                view.plugin_row_count(dialog)
+            };
+            return Rect {
+                x: dialog.x + entries.x,
+                y: dialog.y + entries.y + occupied,
+                w: entries.w,
+                h: entries.h.saturating_sub(occupied),
+            };
+        }
+        viewport
     }
 
     /// Set the Leader's lower-right anchor from the visible docked panes within `viewport`.
@@ -481,19 +600,18 @@ impl Workspace {
     /// Position `hint` with its right edge anchored and wrap longer lists.
     fn sequence_hint_layout(&self, hint: &ActiveHint<'_>) -> HintLayout {
         let viewport = self.sequence_hint_viewport();
-        let (viewport, bottom_offset) = if matches!(hint, ActiveHint::Leader(..)) {
+        let response = matches!(hint, ActiveHint::Response(_));
+        let (viewport, bottom_offset) = if !response && self.leader_controls() {
             self.corner_hint_viewport()
         } else {
             (viewport, px(0.))
         };
-        let available = viewport.h.saturating_sub(4).max(1);
+        let chrome = if response { 2 } else { 4 };
+        let available = viewport.h.saturating_sub(chrome).max(1);
         let mut rows = hint.len().max(1);
         let mut columns = HINT_COLUMNS;
         let page_size;
-        if matches!(hint, ActiveHint::Mapping(_)) {
-            // Give command text one wide column and page vertically when the list grows.
-            rows = rows.min(available);
-            page_size = rows;
+        if response || matches!(hint, ActiveHint::Mapping(_) | ActiveHint::Shortcut(_)) {
             let (key_width, command_width) = hint.rows().into_iter().fold(
                 (0, 0),
                 |(key_width, command_width), (key, command, _)| {
@@ -503,10 +621,19 @@ impl Workspace {
                     )
                 },
             );
+            // A passive hint has no paging controls. Use the free width beside the question.
+            let width = (key_width + command_width + 8).max(16);
+            let column_count = if response {
+                rows.div_ceil(available).min((viewport.w / width).max(1))
+            } else {
+                1
+            };
+            rows = rows.div_ceil(column_count).min(available);
+            page_size = rows * column_count;
             columns = columns
-                .max(key_width + command_width + 8)
+                .max(width * column_count)
                 .max(self.spacing.columns(&hint.title()) + 5);
-        } else if !matches!(hint, ActiveHint::Leader(..)) {
+        } else {
             // Balance the bindings when the viewport cannot fit a single column.
             let max_columns = (viewport.w / 12).max(1);
             let column_count = rows.div_ceil(available).min(max_columns);
@@ -519,12 +646,9 @@ impl Workspace {
             } else {
                 HINT_COLUMNS
             };
-        } else {
-            rows = rows.min(available);
-            page_size = rows;
         }
         // Leave a blank row between the bindings and the footer.
-        let height = rows + 4;
+        let height = rows + chrome;
         HintLayout {
             area: GridPopup::new(viewport).bottom_right(columns, height),
             bottom_offset,
@@ -543,7 +667,11 @@ impl Workspace {
         if pages <= 1 {
             return false;
         }
-        self.hint_page = self.hint_page.saturating_add_signed(delta).min(pages - 1);
+        let next = self.hint_page.saturating_add_signed(delta).min(pages - 1);
+        if next != self.hint_page {
+            self.keymap.invalidate_hint_press();
+            self.hint_page = next;
+        }
         self.draw_sequence_hint(cx);
         cx.notify();
         true
@@ -555,36 +683,25 @@ impl Workspace {
         Some(self.sequence_hint_layout(&hint).area)
     }
 
+    fn has_active_prefix(&self) -> bool {
+        self.keymap.resolver.prefix().is_some() && !self.passive_hint_owner()
+    }
+
     /// Cancel the incomplete sequence and remove its hint through `cx`.
     pub(super) fn dismiss_sequence_hint(&mut self, cx: &mut Context<Self>) {
+        self.keymap.pressed_hint = None;
         self.hint_page = 0;
         self.hint_delay = HintDelay::Idle;
-        if self.command_window.is_some() && self.active_sequence_hint().is_some() {
-            self.cancel_command_window_sequence();
-            cx.notify();
-        } else if matches!(self.prefix, Some(PendingPrefix::Leader(_))) {
-            self.dismiss_leader_hint(cx);
-        } else if matches!(
-            self.prefix,
-            Some(PendingPrefix::Window(_) | PendingPrefix::MarkdownNavigation(_))
-        ) {
-            self.prefix = None;
-            cx.notify();
-        } else if matches!(self.prefix, Some(PendingPrefix::Manager(_))) {
-            self.prefix = None;
-            if let Some(manager) = self
-                .projects
-                .active_project_mut()
-                .and_then(|project| project.manager.as_mut())
-            {
-                manager.clear_count();
-            }
-            cx.notify();
-        } else if matches!(
-            self.active_sequence_hint(),
-            Some(ActiveHint::Pane(_) | ActiveHint::Mapping(_) | ActiveHint::Spelling(_))
-        ) {
-            if let Some(session) = &mut self.file_picker {
+        self.keymap.hint_controls = Controls::default();
+        // An operator can own a shortcut even when all its motion aliases are hidden.
+        // A standalone count, on the other hand, survives dismissing that shortcut.
+        let pending_motion = self.has_active_prefix()
+            && super::keymap::editor_awaits_suffix(&self.shortcut_context());
+        self.cancel_registered_prefix(cx);
+        if pending_motion || self.active_sequence_hint().is_some() {
+            if self.command_window.is_some() {
+                self.cancel_command_window_sequence();
+            } else if let Some(session) = &mut self.file_picker {
                 if let Some(editor) = session.focused_editor_mut() {
                     editor.cancel_pending();
                 }
@@ -592,126 +709,203 @@ impl Workspace {
                 self.cancel_pending_pane_input();
             }
             cx.notify();
+        } else if self
+            .projects
+            .active_project()
+            .is_none_or(|project| project.focus == Focus::Manager)
+            && !self.modal_open()
+        {
+            // A recent-project or Explorer count has no hint of its own once the prefix is gone.
+            self.cancel_pending_pane_input();
         }
     }
 
+    /// Keep the original pictograms for default keys. For custom assignments paint and hit-test
+    /// the same measured caption, retaining the clickable action when no key is assigned.
+    fn hint_control_slots(
+        &self,
+        hints: &Hints<'_>,
+        columns: usize,
+        mut paint: Option<(&mut Frame, usize)>,
+    ) -> Vec<(HintControl, std::ops::Range<usize>)> {
+        let close = hints.primary("sequence.cancel");
+        let back = hints.primary("sequence.back");
+        let leader = self.leader_controls();
+        if close.as_deref() == Some("Escape") && (!leader || back.as_deref() == Some("Backspace")) {
+            if leader {
+                if let Some((frame, row)) = paint {
+                    frame.icon_key_hints(row, self.metrics.cw, &self.spacing, hint_captions());
+                }
+                let slots =
+                    key_hint_slots(columns, self.metrics.cw, &self.spacing, hint_captions());
+                return HINT_CONTROLS
+                    .map(|(control, _, _)| control)
+                    .into_iter()
+                    .zip(slots)
+                    .collect();
+            }
+            if let Some((frame, row)) = paint {
+                frame.icon_key_hints(row, self.metrics.cw, &self.spacing, cancel_hint());
+            }
+            let [slot] = key_hint_slots(columns, self.metrics.cw, &self.spacing, cancel_hint());
+            return vec![(HintControl::Close, slot)];
+        }
+        let mut items = vec![(
+            HintControl::Close,
+            if leader {
+                "leader.close"
+            } else {
+                "vim_hint.cancel"
+            },
+            close,
+        )];
+        if leader {
+            items.push((HintControl::Back, "leader.back", back));
+        }
+        let width = columns.saturating_sub(2) / items.len();
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(index, (action, label, key))| {
+                let label = i18n::text(label);
+                let text = key.map_or_else(|| label.to_owned(), |key| format!("{label}: {key}"));
+                let text = self.spacing.ellipsize(&text, width.saturating_sub(1));
+                let count = self.spacing.columns(&text);
+                let start = 1 + index * width + width.saturating_sub(count) / 2;
+                let slot = start..start + count;
+                if let Some((frame, row)) = &mut paint {
+                    frame.styled_label(
+                        *row,
+                        slot.clone(),
+                        &text,
+                        TEXT,
+                        &self.spacing,
+                        LabelStyle::Dimmed,
+                    );
+                }
+                (action, slot)
+            })
+            .collect()
+    }
+
     /// Paint the hint in `area`, attaching footer hit targets through `cx`.
-    pub(super) fn sequence_hint_element(&self, area: Rect, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn sequence_hint_element(
+        &self,
+        area: Rect,
+        cx: &Context<Self>,
+    ) -> (impl IntoElement, Option<ShortcutRows>) {
         let bounds = area.pixels(self.metrics);
         let scope = self.shell_stamp();
+        let generation = self.keymap.hint_generation;
         let mut hint = div()
-            .id("sequence-hint")
+            .id(("sequence-hint", generation))
             .absolute()
             .left(bounds.origin.x)
             .top(bounds.origin.y)
             .w(bounds.size.width)
             .h(bounds.size.height)
             .child(
-                self.popup_panel
+                self.sequence_hint_panel()
                     .clone()
                     .cached(StyleRefinement::default().size_full()),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|workspace, _, window, cx| {
-                    workspace.dismiss_sequence_hint(cx);
-                    workspace.sync_text_input(window, cx);
-                    cx.stop_propagation();
-                }),
             );
-        // Leader rows select the same current catalog entry as keyboard continuations.
-        if let Some(leader @ ActiveHint::Leader(_)) = self.visible_sequence_hint() {
-            let layout = self.sequence_hint_layout(&leader);
-            let ActiveHint::Leader(menu) = leader else {
+        if self.passive_hint_owner() {
+            return (
+                hint.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation()),
+                None,
+            );
+        }
+        hint = hint.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|workspace, _, window, cx| {
+                workspace.dismiss_sequence_hint(cx);
+                workspace.sync_text_input(window, cx);
+                cx.stop_propagation();
+            }),
+        );
+        let mut shortcut_rows = None;
+        if let Some(current @ ActiveHint::Shortcut(_)) = self.visible_sequence_hint() {
+            let layout = self.sequence_hint_layout(&current);
+            let ActiveHint::Shortcut(candidates) = current else {
                 unreachable!()
             };
-            let pages = menu.rows.len().div_ceil(layout.page_size).max(1);
+            let pages = candidates.rows.len().div_ceil(layout.page_size).max(1);
             let start = self.hint_page.min(pages - 1) * layout.page_size;
-            let count = (menu.rows.len() - start).min(layout.page_size);
-            let column_width = area.w / count.div_ceil(layout.rows).max(1);
-            for (index, entry) in menu.rows.into_iter().skip(start).take(count).enumerate() {
-                let col = index / layout.rows * column_width;
-                let row = index % layout.rows + 1;
+            let rows = Rect {
+                x: area.x + 1,
+                y: area.y + 1,
+                w: area.w.saturating_sub(2),
+                h: (candidates.rows.len() - start).min(layout.page_size),
+            };
+            if let Some(deadline) = candidates.deadline
+                && self.pending_text_opening().is_some()
+            {
+                shortcut_rows = Some(ShortcutRows {
+                    area: rows,
+                    back: None,
+                    deadline,
+                    page: self.hint_page,
+                    owner: scope,
+                });
+            }
+            for (index, entry) in candidates
+                .rows
+                .into_iter()
+                .skip(start)
+                .take(rows.h)
+                .enumerate()
+            {
                 hint = hint.child(
-                    div()
-                        .id(("leader-continuation", index))
-                        .absolute()
-                        .left(px((col + 1) as f32 * self.metrics.cw))
-                        .top(px(row as f32 * self.metrics.lh))
-                        .w(px(column_width.saturating_sub(2) as f32 * self.metrics.cw))
-                        .h(px(self.metrics.lh))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |workspace, _, window, cx| {
-                            if workspace.shell_action_is_current(&scope) {
-                                workspace.activate_leader_entry(menu.prefix, &entry.key, window, cx);
-                            }
-                            cx.stop_propagation();
-                        })),
+                    self.candidate_element(
+                        scope,
+                        start + index,
+                        Candidate::Shortcut(candidates.deadline, entry),
+                        cx,
+                    )
+                    .left(px(self.metrics.cw))
+                    .top(px((index + 1) as f32 * self.metrics.lh))
+                    .w(px(rows.w as f32 * self.metrics.cw))
+                    .h(px(self.metrics.lh)),
                 );
             }
         }
-        if let Some(ActiveHint::Spelling(suggestions)) = self.visible_sequence_hint() {
+        if let Some(ActiveHint::Spelling(suggestions)) = self.visible_sequence_hint()
+            && let Some(target) = self.spelling_target()
+        {
             let layout = self.sequence_hint_layout(&ActiveHint::Spelling(suggestions));
             let pages = suggestions.len().div_ceil(layout.page_size).max(1);
             let start = self.hint_page.min(pages - 1) * layout.page_size;
             let count = (suggestions.len() - start).min(layout.page_size);
             let rows = layout.rows;
             let column_width = area.w / count.div_ceil(rows).max(1);
-            for (index, &key) in SPELL_SUGGESTION_KEYS
-                .iter()
-                .skip(start)
-                .take(count)
-                .enumerate()
-            {
+            for index in 0..count {
                 let col = index / rows * column_width;
                 let row = index % rows + 1;
                 hint = hint.child(
-                    div()
-                        .id(("spelling-suggestion", index))
-                        .absolute()
+                    self.candidate_element(scope, start + index, Candidate::Spelling(target), cx)
                         .left(px((col + 1) as f32 * self.metrics.cw))
                         .top(px(row as f32 * self.metrics.lh))
                         .w(px(column_width.saturating_sub(2) as f32 * self.metrics.cw))
-                        .h(px(self.metrics.lh))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |workspace, _, window, cx| {
-                            if !workspace.shell_action_is_current(&scope) { cx.stop_propagation(); return; }
-                            let key = char::from(key).to_string();
-                            workspace.key_down(
-                                &KeyDownEvent {
-                                    keystroke: Keystroke {
-                                        modifiers: Default::default(),
-                                        key_char: Some(key.clone()),
-                                        key,
-                                    },
-                                    is_held: false,
-                                    prefer_character_input: false,
-                                },
-                                window,
-                                cx,
-                            );
-                            cx.stop_propagation();
-                        })),
+                        .h(px(self.metrics.lh)),
                 );
             }
         }
-        let controls = if matches!(self.prefix, Some(PendingPrefix::Leader(_))) {
-            let slots = key_hint_slots(area.w, self.metrics.cw, &self.spacing, hint_captions());
-            HINT_CONTROLS
-                .map(|(control, _, _)| control)
-                .into_iter()
-                .zip(slots)
-                .collect()
-        } else {
-            let [slot] = key_hint_slots(area.w, self.metrics.cw, &self.spacing, cancel_hint());
-            vec![(HintControl::Close, slot)]
-        };
-        for (control, slot) in controls {
+        let deadline = self.keymap.resolver.deadline();
+        for (control, slot) in self.hint_control_slots(&self.control_hints(), area.w, None) {
             let slot = slot.start..slot.end.min(area.w);
             if slot.is_empty() {
                 continue;
+            }
+            if matches!(control, HintControl::Back)
+                && let Some(rows) = &mut shortcut_rows
+            {
+                rows.back = Some(Rect {
+                    x: area.x + slot.start,
+                    y: area.y + area.h - 2,
+                    w: slot.len(),
+                    h: 1,
+                });
             }
             hint = hint.child(
                 div()
@@ -724,26 +918,20 @@ impl Workspace {
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |workspace, _, window, cx| {
-                        if !workspace.shell_action_is_current(&scope) { cx.stop_propagation(); return; }
-                        workspace.apply_hint_control(control, cx);
+                        if workspace.keymap.hint_generation != generation
+                            || !workspace.shell_action_is_current(&scope)
+                            || !workspace.sync_hint_target(deadline, window, cx)
+                        {
+                            cx.stop_propagation();
+                            return;
+                        }
+                        workspace.apply_hint_control(control, window, cx);
                         workspace.sync_text_input(window, cx);
                         cx.stop_propagation();
                     })),
             );
         }
-        hint
-    }
-
-    /// Apply the clicked `control` to the active group through `cx`.
-    fn apply_hint_control(&mut self, control: HintControl, cx: &mut Context<Self>) {
-        if let HintControl::Back = control
-            && let Some(PendingPrefix::Leader(prefix)) = self.prefix
-            && let Some(parent) = prefix.parent()
-        {
-            self.show_leader_hint(parent, cx);
-        } else {
-            self.dismiss_sequence_hint(cx);
-        }
+        (hint, shortcut_rows)
     }
 }
 
@@ -756,12 +944,9 @@ fn cancel_hint() -> [(KeyIcon, &'static str); 1] {
 mod tests {
     use super::*;
 
-    /// Title text contains only Space or the current localized group name.
+    /// Vim and spelling titles show the current localized group name.
     #[test]
     fn hint_title_describes_the_current_group() {
-        let leader =
-            ActiveHint::Leader(LeaderMenu::builtin(LeaderPrefix::ROOT, Default::default()));
-        assert_eq!(leader.title(), i18n::text("leader.space"));
         let vim = ActiveHint::Pane(SequenceHint {
             prefix: "Ctrl+w 2 g".into(),
             group: "vim_window.tabs",
@@ -773,7 +958,6 @@ mod tests {
             format!("+{}", i18n::text("vim_hint.spelling_group"))
         );
     }
-
 }
 
 #[cfg(all(test, windows))]

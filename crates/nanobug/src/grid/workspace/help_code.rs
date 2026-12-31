@@ -15,19 +15,24 @@ impl Workspace {
     pub(super) fn open_vim_help(
         &mut self,
         topic: &str,
+        ex: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.projects.active_project().is_none() {
-            return;
+            return false;
         }
-        let path = self.vim_file_path(topic);
+        let path = if ex {
+            self.vim_file_path(topic)
+        } else {
+            self.ex_current_dir().join(topic)
+        };
         let doc = if !topic.is_empty() && path.is_file() {
             match Document::open(&path) {
                 Ok(doc) => doc,
                 Err(error) => {
                     self.set_status(format!("{error:#}"));
-                    return;
+                    return false;
                 }
             }
         } else {
@@ -43,12 +48,13 @@ impl Workspace {
                         "vim_g.help_unknown_topic",
                         &[("topic", &topic)],
                     ));
-                    return;
+                    return false;
                 }
             }
             doc
         };
         self.open_editor_split_at(true, true, SplitDocument::Help(doc), None, window, cx);
+        true
     }
 }
 

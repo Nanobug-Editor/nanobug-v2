@@ -1,4 +1,4 @@
-//! Route the manager's filename and recycle dialogs through the workspace input and file workers.
+//! Route Explorer dialogs to local navigation or the separate file mutation worker.
 
 use super::Workspace;
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
     },
     ui::components::grid_dialog::GridDialog,
 };
-use gpui::{Context, KeyDownEvent, MouseDownEvent, Window};
+use gpui::{Context, MouseDownEvent, Window};
 use nanobug::{
     filesystem::{FileTransfers, OperationHistory},
     i18n,
@@ -19,51 +19,12 @@ impl Workspace {
     pub(in crate::grid::workspace) fn manager_dialog_area(&self) -> Option<Rect> {
         self.manager_dialog.as_ref()?;
         let area = self.layout.visible_region(self.layout.pane_area());
-        Some(GridDialog::new(area).centered(60, 5))
-    }
-
-    pub(in crate::grid::workspace) fn manager_dialog_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let dialog = self.manager_dialog.as_mut().expect("visible file action");
-        if dialog.busy {
-            return true;
-        }
-        if !dialog.composition.is_empty() {
-            return false;
-        }
-        let key = &event.keystroke;
-        let mods = key.modifiers;
-        let raw = key.key.as_str();
-        if !mods.modified() {
-            let choice = match raw {
-                "escape" => Some(false),
-                "enter" => Some(true),
-                _ => dialog.buttons().key(raw),
-            };
-            if let Some(confirm) = choice {
-                if !event.is_held {
-                    self.held_close_key = Some(raw.into());
-                    self.finish_manager_dialog(confirm, window, cx);
-                }
-                return true;
-            }
-        }
-        if !dialog.accepts_text() {
-            return true;
-        }
-        if (mods.control || mods.platform) && !mods.alt && raw == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                dialog.insert(&text);
-            }
-        } else if !dialog.edit(key) {
-            return false;
-        }
-        self.sync(window, cx);
-        true
+        let dialog = GridDialog::new(area);
+        Some(if let Some(filter) = self.tree_filter() {
+            dialog.centered(68, filter.height())
+        } else {
+            dialog.centered(60, 5)
+        })
     }
 
     pub(in crate::grid::workspace) fn press_manager_dialog(
@@ -75,39 +36,65 @@ impl Workspace {
         let Some(area) = self.manager_dialog_area() else {
             return;
         };
+        if let Some(filter) = self.tree_filter() {
+            use serde_json::json;
+            if let Some(row) = filter.hit(event, area, self.metrics) {
+                if event.click_count == 2 {
+                    self.filter_click("explorer.filter_accept", json!({}), window, cx);
+                } else {
+                    self.filter_click("explorer.filter_select", json!({"row":row}), window, cx);
+                }
+                return;
+            }
+            let (buttons, _) = self.filter_controls();
+            let dialog = self.manager_dialog.as_mut().unwrap();
+            if let Some(confirm) = dialog.press(event, area, self.metrics, &self.spacing, &buttons)
+            {
+                self.filter_click(
+                    if confirm {
+                        "explorer.filter_accept"
+                    } else {
+                        "explorer.filter_cancel"
+                    },
+                    json!({}),
+                    window,
+                    cx,
+                );
+            } else {
+                self.repaint_tree_filter(
+                    nanobug::animation::scroll::ScrollInput::Advance,
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        let buttons = self
+            .command_hints()
+            .file_responses(!self.manager_dialog.as_ref().unwrap().accepts_text());
         let dialog = self.manager_dialog.as_mut().unwrap();
-        if let Some(confirm) = dialog.press(event, area, self.metrics, &self.spacing) {
-            self.finish_manager_dialog(confirm, window, cx);
+        if let Some(confirm) = dialog.press(event, area, self.metrics, &self.spacing, &buttons) {
+            self.press_file_response(confirm, window, cx);
         } else {
             self.sync(window, cx);
         }
     }
 
-    fn finish_manager_dialog(
+    pub(in crate::grid::workspace) fn run_manager_mutation(
         &mut self,
-        confirm: bool,
+        mut dialog: crate::grid::windows::manager::ManagerDialog,
+        completion: nanobug::commands::Completion<serde_json::Value>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(dialog) = self.manager_dialog.as_mut() else {
-            return;
-        };
-        if dialog.busy {
-            return;
-        }
+        use nanobug::commands::Failure;
         let scope = dialog.scope;
-        if !confirm
-            || !self
-                .projects
-                .active_project()
-                .is_some_and(|p| p.plugin_scope == scope)
-        {
-            self.manager_dialog = None;
-            self.sync(window, cx);
-            return;
-        }
         let directory = dialog.directory.clone();
         let operation = match &dialog.request {
+            FileRequest::Filter(_) => {
+                completion.finish(Err(Failure::unavailable("inactive_focus")));
+                return;
+            }
             FileRequest::NewFile if dialog.value.ends_with(['/', '\\']) => {
                 self.manager_notice(
                     scope,
@@ -116,6 +103,7 @@ impl Workspace {
                     window,
                     cx,
                 );
+                completion.finish(Err(Failure::failed("invalid_name")));
                 return;
             }
             FileRequest::NewFile => Operation::Create(dialog.value.clone()),
@@ -128,6 +116,7 @@ impl Workspace {
         };
         dialog.composition.clear();
         dialog.busy = true;
+        self.manager_dialog = Some(dialog);
         let dirty = self.projects.dirty_paths().collect::<Vec<_>>();
         let roots = self.file_operation_roots();
         let mut transfers = FileTransfers::default();
@@ -135,26 +124,52 @@ impl Workspace {
             OperationHistory::new(store.clone(), self.projects.active().root.clone())
                 .with_roots(roots.clone())
         }));
-        let worker = cx
-            .background_executor()
-            .spawn(async move { operation.run(Some(&directory), &mut transfers, &dirty, &roots) });
+        let cancellation = completion.invocation().call.cancellation().clone();
+        let worker = cx.background_executor().spawn(async move {
+            (!cancellation.is_cancelled()).then(|| {
+                operation.run(
+                    Some(&directory),
+                    &mut transfers,
+                    &dirty,
+                    &roots,
+                    &cancellation,
+                )
+            })
+        });
         cx.spawn_in(window, async move |workspace, cx| {
             let outcome = worker.await;
             let _ = cx.update(|window, cx| {
                 let _ = workspace.update(cx, |ws, cx| {
-                    ws.reconcile_file_operations(&outcome.changes);
-                    let mut level = outcome.level;
-                    let mut message = outcome.status;
-                    // Keep an invalid name editable. Never offer a partially completed batch again.
-                    if outcome.level == MessageLevel::Error
-                        && outcome.changes.is_empty()
-                        && let Some(dialog) = &mut ws.manager_dialog
-                        && !matches!(dialog.request, FileRequest::Trash(_))
-                    {
-                        dialog.busy = false;
-                    } else {
+                    let owned = ws
+                        .manager_dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.scope == scope && dialog.busy);
+                    if owned {
                         ws.manager_dialog = None;
                     }
+                    let Some(outcome) = outcome else {
+                        completion.finish(Err(Failure::cancelled()));
+                        ws.sync(window, cx);
+                        return;
+                    };
+                    ws.reconcile_file_operations(&outcome.changes);
+                    if !owned
+                        || !ws
+                            .projects
+                            .active_project()
+                            .is_some_and(|p| p.plugin_scope == scope)
+                    {
+                        completion.finish(Err(Failure::unavailable("inactive_target")));
+                        ws.sync(window, cx);
+                        return;
+                    }
+                    completion.finish(if outcome.level == MessageLevel::Error {
+                        Err(Failure::failed("file_mutation_failed"))
+                    } else {
+                        Ok(serde_json::Value::Null)
+                    });
+                    let mut level = outcome.level;
+                    let mut message = outcome.status;
                     if let Some(path) = outcome.select
                         && let Some(project) = ws
                             .projects

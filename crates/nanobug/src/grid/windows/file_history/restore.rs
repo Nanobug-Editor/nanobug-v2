@@ -5,7 +5,7 @@ use nanobug::{
     i18n,
 };
 use nanobug_plugin_sdk::panel::{
-    Axis, Content, KeyBinding, Layout, LayoutItem, ListColumn, Pane, Panel, Row, Size,
+    Axis, Content, Layout, LayoutItem, ListColumn, Pane, Panel, Row, Size,
 };
 
 #[derive(Default, Clone, Copy)]
@@ -162,25 +162,6 @@ impl HistoryWindow {
             })
             .collect();
         let items = self.restore_buttons();
-        let bindings = items
-            .iter()
-            .map(|button| {
-                let key = match button.action.as_str() {
-                    "confirm" => "y",
-                    "confirm_save" => "w",
-                    "skip" => "s",
-                    "skip_save" => "v",
-                    "restore_paths" => "p",
-                    "restore_remove" => "d",
-                    _ => "c",
-                };
-                KeyBinding {
-                    key: key.into(),
-                    action: button.action.clone(),
-                    argument: serde_json::Value::Null,
-                }
-            })
-            .collect();
         Panel {
             id: "builtin-file-history-review".into(),
             revision: self.revision,
@@ -217,7 +198,7 @@ impl HistoryWindow {
                         on_reach_end: None,
                     },
                     on_focus: None,
-                    bindings,
+                    bindings: vec![],
                 },
                 Pane {
                     id: "restore-buttons".into(),
@@ -229,7 +210,6 @@ impl HistoryWindow {
             ],
             focus: focus.map(str::to_owned),
             focus_revision: self.revision,
-            hints: i18n::text("file_history.restore_hints").into(),
             on_escape: Some("cancel".into()),
             ..Default::default()
         }

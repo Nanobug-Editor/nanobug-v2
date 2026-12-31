@@ -103,7 +103,9 @@ impl Workspace {
             .map(|project| project.plugin_windows.clone())
             .unwrap_or_default();
         self.remember_project_plugin_windows();
+        self.plugins.pending_selection = None;
         self.plugins.project_windows_scope = scope;
+        self.plugins.manager_opening = self.plugins.manager_opening.wrapping_add(1);
         self.plugins.closing_project_windows = None;
         self.plugins.manager = ManagerWindow::default();
         self.plugins

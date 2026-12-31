@@ -125,9 +125,10 @@ impl ExecutableSetting {
     /// 仅在用户触发时搜索 PATH 和常见安装位置；第一个通过版本检查的候选胜出。
     pub fn detect(&self) -> Result<(PathBuf, String)> {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let mut directories: Vec<_> = std::env::split_paths(&path).take(256).collect();
+        let directories = std::env::split_paths(&path).take(256);
         #[cfg(windows)]
-        {
+        let directories = {
+            let mut directories: Vec<_> = directories.collect();
             self.check_declaration()?;
             if let Some(search) = self.windows_search.as_ref() {
                 for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
@@ -139,7 +140,8 @@ impl ExecutableSetting {
                     }
                 }
             }
-        }
+            directories
+        };
         self.detect_in(directories)
     }
 

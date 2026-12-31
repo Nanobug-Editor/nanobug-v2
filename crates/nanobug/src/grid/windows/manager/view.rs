@@ -9,9 +9,11 @@ use crate::{
     ui::{
         components::{
             grid_file_row::{FileRowState, GridFileRow},
+            grid_shortcut::GridShortcut,
             grid_tree::TreeViewport,
             grid_window::GridWindow,
         },
+        text::TextSpacing,
         theme::{GOLD, ThemeComponent},
     },
 };
@@ -31,9 +33,49 @@ pub(in crate::grid) struct ManagerFrames {
 }
 
 impl ManagerWindow {
+    /// Use the same measured slot for painting and left-click activation.
+    pub(in crate::grid) fn filter_button(
+        area: Rect,
+        spacing: &TextSpacing,
+        key: Option<&str>,
+    ) -> Option<(GridShortcut<'static>, std::ops::Range<usize>)> {
+        let slot = area.border_title_columns(None);
+        let start = slot.start + spacing.columns(i18n::text("manager.title")) + 1;
+        let caption = i18n::text("manager.filter");
+        let mut button = GridShortcut::assigned_label(caption, key);
+        if start + button.columns(spacing) > slot.end {
+            button = GridShortcut::assigned_label(caption, None);
+        }
+        let end = start + button.columns(spacing);
+        (end <= slot.end).then_some((button, start..end))
+    }
+
     /// Lay out Explorer in `area`; GridTree divides its body into fixed and scrolling rows.
     pub(in crate::grid) fn grid_window(area: Rect) -> GridWindow {
         GridWindow::new(area, 0, 0)
+    }
+
+    pub(in crate::grid) fn chrome(
+        area: Rect,
+        selected: bool,
+        spacing: &TextSpacing,
+        filter_key: Option<&str>,
+    ) -> Frame {
+        Frame::grid_window(
+            Self::grid_window(area),
+            ThemeComponent::Explorer,
+            selected,
+            |frame, slot, ink| {
+                let title = frame.label(0, slot, i18n::text("manager.title"), ink, spacing);
+                Some(
+                    if let Some((button, slot)) = Self::filter_button(area, spacing, filter_key) {
+                        button.draw(frame, 0, slot, ink, spacing)
+                    } else {
+                        title
+                    },
+                )
+            },
+        )
     }
 
     /// Return the tree viewport inside `area`, excluding the title and pane border.
@@ -68,20 +110,14 @@ impl ManagerWindow {
         context: WindowFrame<'_>,
         cols: usize,
         active_file: Option<&Path>,
+        filter_key: Option<&str>,
         status: impl Fn(&Path) -> Option<nanobug_plugin_sdk::panel::FileStatus>,
     ) -> ManagerFrames {
         let project_name = crate::ui::components::grid_file_row::file_name(&self.tree.root);
         let modal_open = context.modal_open;
         let window = Self::grid_window(context.area);
         let tree_rect = window.body();
-        let tree = Frame::grid_window(
-            window,
-            ThemeComponent::Explorer,
-            context.selected,
-            |frame, slot, ink| {
-                Some(frame.label(0, slot, i18n::text("manager.title"), ink, context.spacing))
-            },
-        );
+        let tree = Self::chrome(context.area, context.selected, context.spacing, filter_key);
         let first = self.scroll.y().first_cell();
         let mut tree_body = Frame::viewport(tree_rect.w, tree_rect.h + 1, first);
         tree_body.set_theme_component(ThemeComponent::ExplorerTree);
@@ -200,7 +236,7 @@ mod tests {
             controls_hovered: false,
             spacing: &spacing,
         };
-        let frames = manager.frames(context, 80, None, |_| {
+        let frames = manager.frames(context, 80, None, None, |_| {
             Some(nanobug_plugin_sdk::panel::FileStatus::Modified)
         });
         let (area, preview) = frames

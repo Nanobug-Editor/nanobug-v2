@@ -2,13 +2,13 @@
 
 use nanobug::filesystem::display_path;
 use super::{
-    Detail, ManagerWindow, Prompt, comparison,
+    Detail, ManagerWindow, Prompt, RemovalTarget, comparison,
     layout::*,
     rows::{self, Row, RowContext},
 };
 use crate::ui::components::grid_list::GridList;
 use crate::{
-    grid::render::{Frame, LabelStyle, OutlineStyle, Rect},
+    grid::render::{Frame, OutlineStyle, Rect},
     ui::{
         components::grid_tab_bar::TitleTabs,
         ime::Composition,
@@ -29,12 +29,30 @@ pub(in crate::grid) struct Presentation {
     pub title: Option<String>,
     /// Prepared operation rows, or ordinary package rows when absent.
     pub rows: Option<Vec<Row>>,
-    /// Footer status for the document targeted by an operation.
-    pub document_hint: Option<&'static str>,
+    /// Document results reserve the description frame and have no package tabs.
+    pub document_list: bool,
     /// Feedback shown when a browser or operation has no visible rows.
     pub empty_label: &'static str,
     /// Resolved command bindings shown in the shortcuts page.
     pub bindings: Vec<String>,
+    pub keys: ManagerKeys,
+}
+
+#[derive(Default)]
+pub(in crate::grid) struct ManagerKeys {
+    pub actions: [Option<(super::BrowserAction, String)>; super::BrowserAction::ALL.len()],
+    pub sources: [Option<String>; 2],
+    pub details: [Option<String>; 4],
+    pub prompt: [Option<String>; 2],
+    pub activate: Option<String>,
+    pub footer: Vec<(&'static str, String)>,
+    /// Show alternate completion keys only when every action still fits.
+    pub expanded_footer: Vec<(&'static str, String)>,
+    /// Secondary dialogs have a hint row of their own below the two description lines.
+    pub show_dialog_hints: bool,
+    pub help: Vec<(&'static str, String)>,
+    pub readme: Option<String>,
+    pub pages: [Option<String>; 2],
 }
 
 /// One source for drawing, caret placement, scrolling and pointer hit testing.
@@ -104,17 +122,17 @@ impl ManagerView<'_> {
     fn detail_tabs(&self, area: Rect) -> Option<TitleTabs<4>> {
         if self.manager.detail.is_none()
             || self.manager.commands.is_some()
-            || self.presentation.document_hint.is_some()
+            || self.presentation.document_list
             || area.h <= DETAIL_TABS_ROW
         {
             return None;
         }
-        Some(TitleTabs::numbered(
+        Some(TitleTabs::assigned(
             2..area.w.saturating_sub(2),
             Detail::titles(),
             false,
             self.spacing,
-            1,
+            &self.presentation.keys.details,
         ))
     }
 
@@ -126,7 +144,7 @@ impl ManagerView<'_> {
     ) -> Option<usize> {
         if self.uses_plugin_list_layout() {
             let layout = self.plugin_list_layout(area);
-            if row == layout.list.y && layout.list.h >= 2 {
+            if self.shows_source_list(&layout) && row == layout.list.y && layout.list.h >= 2 {
                 return layout.tabs(self.manager, self.spacing).tab_at(column);
             }
             return None;
@@ -189,7 +207,6 @@ impl ManagerView<'_> {
             Prompt::Setting { .. } => i18n::text("plugin_manager.prompt_value"),
             Prompt::Credential { .. } => i18n::text("plugin_manager.prompt_credential"),
             Prompt::ExportDraft => i18n::text("plugin_manager.prompt_export"),
-            Prompt::Shortcut { .. } => i18n::text("plugin_manager.prompt_shortcut"),
         };
         if let Prompt::Credential { value, .. } = &input.kind {
             let count = value
@@ -217,7 +234,7 @@ impl ManagerView<'_> {
             let body = self.draw_plugin_list(&mut frame, &layout);
             return (
                 frame,
-                (!(layout.compact && (manager.detail.is_some() || self.reading_review())))
+                self.shows_source_list(&layout)
                     .then_some((layout.entries, body)),
             );
         }
@@ -228,8 +245,13 @@ impl ManagerView<'_> {
             i18n::text("plugin_manager.shortcuts").into()
         } else if self.data.view.review.is_some() {
             i18n::text("plugin_manager.install").into()
-        } else if manager.confirm_remove.is_some() {
-            i18n::text("plugin_manager.uninstall").into()
+        } else if let Some(target) = &manager.confirm_remove {
+            i18n::text(match target {
+                RemovalTarget::Package { .. } => "plugin_manager.uninstall",
+                RemovalTarget::Credential(_) => "plugin_manager.remove_credential",
+                RemovalTarget::Cleanup(_) => "plugin_manager.cleanup_apply",
+            })
+            .into()
         } else if manager.showing_commands() {
             i18n::text("plugin_manager.commands").into()
         } else if let Some(preview) = self.comparison_preview() {
@@ -249,20 +271,29 @@ impl ManagerView<'_> {
             frame.label(0, columns, &title, ink, self.spacing)
         });
         let right = area.w.saturating_sub(2);
-        let document_list = self.presentation.document_hint.is_some();
+        let document_list = self.presentation.document_list;
         if manager.help {
-            for (index, line) in rows::HELP.iter().enumerate() {
-                frame.label(index + 1, 2..right, i18n::text(line), TEXT, self.spacing);
+            let help = &self.presentation.keys.help;
+            for (index, (line, key)) in help.iter().take(area.h.saturating_sub(2)).enumerate() {
+                let slot = right.min(2 + self.spacing.columns(key).max(15));
+                frame.label(index + 1, 2..slot, key, GOLD, self.spacing);
+                frame.label(
+                    index + 1,
+                    (slot + 1).min(right)..right,
+                    i18n::text(line),
+                    TEXT,
+                    self.spacing,
+                );
             }
             for (index, binding) in self
                 .presentation
                 .bindings
                 .iter()
                 .enumerate()
-                .take(area.h.saturating_sub(rows::HELP.len() + 2))
+                .take(area.h.saturating_sub(help.len() + 2))
             {
                 frame.label(
-                    rows::HELP.len() + index + 1,
+                    help.len() + index + 1,
                     2..right,
                     binding,
                     TEXT,
@@ -296,10 +327,12 @@ impl ManagerView<'_> {
                 self.spacing,
             );
             let (pages, page) = self.install_review_page(review, area);
-            if !review.readmes.documents().is_empty() {
+            if !review.readmes.documents().is_empty()
+                && let Some(key) = self.presentation.keys.readme.as_deref()
+            {
                 let hint = crate::ui::components::grid_key_hints::GridKeyHints::fit(
                     right.saturating_sub(2),
-                    [(i18n::text("plugin_manager.review_readme"), "3")],
+                    [(i18n::text("plugin_manager.review_readme"), key)],
                     self.spacing,
                 );
                 frame.key_hints(2, 2, &hint, (TEXT, TEXT), self.spacing);
@@ -313,33 +346,63 @@ impl ManagerView<'_> {
                     2..right,
                     &i18n::format(
                         "plugin_manager.review_pages",
-                        &[("page", &(page + 1)), ("total", &(pages.len()))],
+                        &[
+                            ("page", &(page + 1)),
+                            ("total", &(pages.len())),
+                            (
+                                "previous",
+                                &self.presentation.keys.pages[0].as_deref().unwrap_or(""),
+                            ),
+                            (
+                                "next",
+                                &self.presentation.keys.pages[1].as_deref().unwrap_or(""),
+                            ),
+                        ],
                     ),
                     MUTED,
                     self.spacing,
                 );
             }
-            self.prompt_buttons(&mut frame, area.h - 2, right.saturating_sub(SEARCH_BUTTONS));
+            self.prompt_buttons(&mut frame, area.h - 2, right);
             if page + 1 < pages.len() {
                 frame.label(
                     area.h - 2,
-                    2..right.saturating_sub(SEARCH_BUTTONS),
-                    i18n::text("plugin_manager.review_continue"),
+                    2..self.response_start(right),
+                    &i18n::format(
+                        "plugin_manager.review_continue",
+                        &[(
+                            "key",
+                            &self.presentation.keys.prompt[0].as_deref().unwrap_or(""),
+                        )],
+                    ),
                     MUTED,
                     self.spacing,
                 );
             }
             return (frame, None);
         }
-        if manager.confirm_remove.is_some() {
-            frame.label(
-                2,
-                2..right,
-                i18n::text("plugin_manager.remove_confirm"),
-                TEXT,
-                self.spacing,
-            );
-            self.prompt_buttons(&mut frame, area.h - 2, right.saturating_sub(SEARCH_BUTTONS));
+        if let Some(target) = &manager.confirm_remove {
+            let message = match target {
+                RemovalTarget::Package { .. } => {
+                    i18n::text("plugin_manager.remove_confirm").to_owned()
+                }
+                RemovalTarget::Credential(slot) => i18n::format(
+                    "plugin_manager.remove_slot_confirm",
+                    &[("slot", &slot.slot)],
+                ),
+                RemovalTarget::Cleanup(target) => {
+                    let key = if !target.credentials {
+                        "plugin_manager.cleanup_local_confirm"
+                    } else if target.local {
+                        "plugin_manager.cleanup_all_confirm"
+                    } else {
+                        "plugin_manager.cleanup_credentials_confirm"
+                    };
+                    i18n::format(key, &[("plugin", &target.namespace)])
+                }
+            };
+            frame.label(2, 2..right, &message, TEXT, self.spacing);
+            self.prompt_buttons(&mut frame, area.h - 2, right);
             return (frame, None);
         }
         if self.presentation.rows.is_none() && let Some(menu) = &manager.commands {
@@ -347,7 +410,10 @@ impl ManagerView<'_> {
             return (frame, Some(layer));
         }
         if manager.prompt.is_some() {
-            let (label, text) = self.plugin_prompt_text(area.w.saturating_sub(SEARCH_BUTTONS + 5));
+            let (label, text) = self.plugin_prompt_text(
+                self.response_start(area.w.saturating_sub(2))
+                    .saturating_sub(3),
+            );
             let preedit = if manager
                 .prompt
                 .as_ref()
@@ -360,12 +426,12 @@ impl ManagerView<'_> {
             let displayed = label + &text + &preedit;
             frame.label(
                 1,
-                2..right.saturating_sub(SEARCH_BUTTONS),
+                2..self.response_start(right),
                 &displayed,
                 TEXT,
                 self.spacing,
             );
-            self.prompt_buttons(&mut frame, 1, right.saturating_sub(SEARCH_BUTTONS));
+            self.prompt_buttons(&mut frame, 1, right);
         } else if !document_list
             && matches!(
                 manager.detail_page,
@@ -435,19 +501,6 @@ impl ManagerView<'_> {
                 self.spacing,
             );
         }
-        let status = manager
-            .feedback
-            .as_deref()
-            .unwrap_or(&self.data.view.message);
-        if !document_list && !status.is_empty() {
-            frame.label(
-                3,
-                2..right,
-                status.lines().next().unwrap_or(""),
-                GOLD,
-                self.spacing,
-            );
-        }
         let position = preview.map(|_| {
             i18n::format(
                 "plugin_manager.compare_position",
@@ -474,16 +527,8 @@ impl ManagerView<'_> {
                 self.spacing,
             );
         }
-        if document_list {
-            let hint = self.presentation.document_hint.expect("document results");
-            frame.styled_label(
-                area.h - 2,
-                2..right,
-                i18n::text(hint),
-                TEXT,
-                self.spacing,
-                LabelStyle::Dimmed,
-            );
+        if self.presentation.keys.show_dialog_hints && area.h >= 6 {
+            self.draw_plugin_hints(&mut frame, area.h - 2, area.w);
         }
         (frame, Some((entries, body)))
     }
@@ -528,9 +573,9 @@ impl ManagerView<'_> {
         GridList::scrolled(count, capacity, self.manager.list_scroll.y().position())
     }
 
-    /// Draw the prompt actions on `row`, starting at the same column used for mouse input.
-    pub(in crate::grid) fn prompt_buttons(&self, frame: &mut Frame, row: usize, start: usize) {
-        for button in prompt_buttons(start, self.spacing) {
+    /// Draw the prompt actions on `row` using the same boundary as mouse input.
+    fn prompt_buttons(&self, frame: &mut Frame, row: usize, right: usize) {
+        for button in self.response_buttons(right) {
             frame.button(row, &button, TEXT, self.spacing);
         }
     }
@@ -604,8 +649,10 @@ impl ManagerView<'_> {
                 let units = self.plugin_list_prompt(&layout.filter).caret;
                 (text.x, text.y, units, text.h > 0 && text.w > 0)
             } else {
-                let (label, text) =
-                    self.plugin_prompt_text(area.w.saturating_sub(SEARCH_BUTTONS + 5));
+                let (label, text) = self.plugin_prompt_text(
+                    self.response_start(area.w.saturating_sub(2))
+                        .saturating_sub(3),
+                );
                 let units = self
                     .spacing
                     .cells(&(label + &text))

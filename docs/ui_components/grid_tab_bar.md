@@ -1,8 +1,10 @@
 # GridTabBar
 
-## 带数字上标的边框标题
+## 显示有效按键的边框标题
 
-用 `TitleTabs::numbered(columns, captions, compact, spacing, first)` 为每个非空标题保留一列数字上标。`first` 是起始数字，隐藏标题不改变后续编号。调用方遍历 `visible()`，通过 `shortcut(index)` 取得 [GridShortcut](grid_shortcut.md) 并绘制到对应列。用 `tab_at(column)` 处理点击，首尾空白可点，分隔符保持无操作。普通标题仍用 `TitleTabs::new`。
+用 `TitleTabs::assigned(columns, captions, compact, spacing, &keys)` 为每个标题传入当前上下文的有效按键。`keys` 和标题数组按相同索引排列，空标题不占列，隐藏标题不改变后续索引。单个数字显示为上标，改绑后按实际键名测量。解绑传 `None`，保留标题和点击范围。调用方遍历 `visible()`，通过 `shortcut(index)` 取得 [GridShortcut](grid_shortcut.md) 并绘制到对应列。用 `tab_at(column)` 处理点击，首尾空白可点，分隔符保持无操作。普通标题仍用 `TitleTabs::new`。
+
+例如插件管理器用 `TitleTabs::assigned(1..30, ["Installed", "Market"], false, spacing, &[Some("1".into()), Some("F8".into())])` 绘制来源选择栏。调用方负责根据当前焦点重新取得按键，并把点击命中的索引和按键都交给同一个命令。
 
 ## 连续标签栏
 

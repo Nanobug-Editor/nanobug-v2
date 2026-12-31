@@ -1,6 +1,5 @@
 //! Coordinate native Ex commands that require the workspace's files and windows.
 
-use nanobug::filesystem::display_path;
 use super::{
     Workspace,
     editor_close::CloseTarget,
@@ -8,13 +7,14 @@ use super::{
     projects::{Project, SplitDocument},
 };
 use gpui::{Context, Window};
+use nanobug::filesystem::display_path;
 use nanobug::{
+    commands::{Execution, Failure},
     document::Document,
     i18n,
-    vim::{Action, ScriptEvent, WindowModifiers, without_ex_keep_jumps},
+    vim::{Action, WindowModifiers, without_ex_keep_jumps},
 };
 use std::{
-    collections::HashSet,
     fmt::Write as _,
     ops::Range,
     path::{Path, PathBuf},
@@ -34,9 +34,9 @@ struct ExProgramFrame {
     verbose: Option<u32>,
 }
 
-/// Work resumed by an asynchronous Ex command in its originating window.
-pub(super) type ExContinuation =
-    Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>, Option<String>)>;
+mod continuation;
+pub(super) use continuation::ExPending;
+
 impl Workspace {
     /// Execute an expanded user command using the source context of its definition.
     pub(super) fn execute_user_ex(
@@ -47,6 +47,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.keymap.vim_enabled {
+            return;
+        }
         let Some(project) = self.projects.active_project() else {
             return;
         };
@@ -67,179 +70,11 @@ impl Workspace {
                 window,
                 cx,
             ),
-            Err((line, error)) => self.set_status(format!("{display}:{line}: {error}")),
-        }
-    }
-
-    /// Write the active buffer to `name`. `rename` selects :saveas semantics.
-    pub(super) fn write_ex_buffer(
-        &mut self,
-        name: Option<&str>,
-        rename: bool,
-        force: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let path = if let Some(name) = name {
-            let Some(path) = self.file_operand(name) else {
-                self.set_status(i18n::format(
-                    "editor.invalid_ex_argument",
-                    &[("argument", &name)],
-                ));
-                return false;
-            };
-            Some(path)
-        } else {
-            None
-        };
-        let destination = path
-            .as_ref()
-            .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()));
-        if !self.script_write_event(ScriptEvent::BufWritePre, destination.as_deref(), window, cx) {
-            if self
-                .projects
-                .active_project()
-                .is_some_and(|project| project.status.is_empty())
-            {
-                self.set_status(i18n::text("ex.write_buffer_changed").into());
-            }
-            return false;
-        }
-        let tab = self.projects.selected;
-        let project = self.projects.active();
-        let pane = project.active_editor_id();
-        let editor = &project.editor;
-        let index = editor.active_index();
-        let doc = &editor.vim().doc;
-        let different = destination
-            .as_ref()
-            .is_some_and(|target| doc.path.as_ref() != Some(target));
-        let overwrite = force || self.input_mappings.options().writeany;
-        let result = if let Some(path) = path.filter(|_| different) {
-            if !overwrite && std::fs::symlink_metadata(&path).is_ok() {
-                Err(anyhow::anyhow!(i18n::text("ex.file_exists")))
-            } else if !rename && doc.path.is_some() {
-                let result = doc.write_copy(&path, overwrite);
-                if result.is_ok() {
-                    let path = path.canonicalize().unwrap_or(path);
-                    for manager in self
-                        .projects
-                        .iter_mut()
-                        .filter_map(|project| project.manager.as_mut())
-                    {
-                        manager.invalidate_history(&path);
-                    }
-                }
-                result
-            } else if overwrite {
-                self.projects
-                    .save_editor_buffer_forced(tab, pane, index, Some(path))
-            } else {
-                self.projects.save_new_editor_buffer(tab, pane, index, path)
-            }
-        } else if force {
-            self.projects
-                .save_editor_buffer_forced(tab, pane, index, destination.clone())
-        } else {
-            self.projects
-                .save_editor_buffer(tab, pane, index, destination.clone())
-        };
-        if !self.report_ex_result(result) {
-            return false;
-        }
-        self.prune_resolved_drafts();
-        self.script_write_event(
-            ScriptEvent::BufWritePost,
-            destination.as_deref(),
-            window,
-            cx,
-        )
-    }
-
-    /// Write every dirty buffer in the active Session or every open tab when `all` is true.
-    pub(super) fn write_ex_buffers(
-        &mut self,
-        all: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        for project in self.projects.iter_mut() {
-            project.refresh_shared_documents();
-        }
-        let mut seen = HashSet::new();
-        let mut pending = Vec::new();
-        for (_, project) in self
-            .projects
-            .indexed()
-            .filter(|(tab, _)| all || *tab == self.projects.selected)
-        {
-            for (_, editor) in project.editors() {
-                for buffer in editor.buffers() {
-                    let doc = &buffer.vim.doc;
-                    if doc.modified() && seen.insert(doc.buffer_number()) {
-                        pending.push((project.plugin_scope, doc.buffer_number(), doc.path.clone()));
-                    }
-                }
-            }
-            for doc in project.detached_documents().filter(|doc| doc.modified()) {
-                if seen.insert(doc.buffer_number()) {
-                    pending.push((project.plugin_scope, doc.buffer_number(), doc.path.clone()));
-                }
+            Err((line, error)) => {
+                self.set_status(format!("{display}:{line}: {error}"));
+                self.set_vim_result(Execution::failure(Failure::failed("ex_failed")));
             }
         }
-        let mut failures = Vec::new();
-        for (scope, number, path) in pending {
-            let Some((tab, project)) = self
-                .projects
-                .indexed()
-                .find(|(_, project)| project.plugin_scope == scope)
-            else {
-                failures.push(i18n::text("ex.write_buffer_changed").to_owned());
-                continue;
-            };
-            let target = project.editors().find_map(|(pane, editor)| {
-                editor
-                    .buffers()
-                    .iter()
-                    .position(|buffer| buffer.vim.doc.buffer_number() == number)
-                    .map(|index| (pane, index))
-            });
-            let visible = tab == self.projects.selected
-                && self
-                    .projects
-                    .active_project()
-                    .is_some_and(|project| project.editor.vim().doc.buffer_number() == number);
-            if visible {
-                if !self.write_ex_buffer(None, false, false, window, cx) {
-                    let failure = self
-                        .projects
-                        .active_project()
-                        .map_or_else(String::new, |project| project.status.clone());
-                    failures.push(if failure.is_empty() {
-                        i18n::text("ex.write_buffer_changed").into()
-                    } else {
-                        failure
-                    });
-                }
-                continue;
-            }
-            let result = if let Some((pane, index)) = target {
-                self.projects.save_editor_buffer(tab, pane, index, None)
-            } else {
-                self.projects.save_detached_buffer(tab, number, None)
-            };
-            if let Err(error) = result {
-                let name = path
-                    .as_deref()
-                    .and_then(Path::to_str)
-                    .unwrap_or("[No Name]");
-                failures.push(format!("{name}: {error:#}"));
-            }
-        }
-        let ok = failures.is_empty();
-        self.prune_resolved_drafts();
-        self.set_status(failures.join(" | "));
-        ok
     }
 
     /// Insert the contents of `path` below one-based line `after`, or prepend on zero.
@@ -304,22 +139,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let project = self.projects.active();
-        let target = if project.split_count() > 1 {
-            CloseTarget::Split(project.active_editor_id())
-        } else if !quit {
-            self.set_status(i18n::text("ex.last_window").into());
-            return;
-        } else if project.page_count() > 1 {
-            CloseTarget::Page
-        } else {
-            CloseTarget::Tab
-        };
-        if force {
-            self.force_ex_close(target, window, cx);
-        } else {
-            self.request_close(target, window, cx);
-        }
+        self.vim_window_action(
+            "workspace.close_window",
+            serde_json::json!({"target":"ex","force":force,"quit":quit}),
+            window,
+            cx,
+        );
     }
 
     /// Apply :qall and :qall!, guarding modified buffers before requesting app shutdown.
@@ -328,14 +153,14 @@ impl Workspace {
             project.refresh_shared_documents();
         }
         if force {
-            self.force_ex_close(CloseTarget::Quit, window, cx);
+            self.exit_from_ex("app.quit", serde_json::json!({"force":true}), window, cx);
         } else if self.projects.ordered().any(|project| {
             project.detached_documents().any(Document::modified)
                 || project.editors().any(|(_, editor)| editor.modified())
         }) {
             self.set_status(i18n::text("ex.unsaved_buffers").into());
         } else {
-            self.request_close(CloseTarget::Quit, window, cx);
+            self.exit_from_ex("app.quit", serde_json::json!({}), window, cx);
         }
     }
 
@@ -509,26 +334,24 @@ impl Workspace {
             self.set_status(i18n::text("ex.batch_range").into());
             return;
         };
-        self.projects.active_mut().move_active_page(destination);
-        self.reset_tab_view(window, cx);
+        self.vim_window_action(
+            "tabpage.move",
+            serde_json::json!({"index":destination}),
+            window,
+            cx,
+        );
     }
 
     /// Evaluate the selected `lines` of the current buffer or Ex statements from `file`.
     pub(super) fn source_ex(
         &mut self,
-        file: Option<&str>,
+        file: Option<PathBuf>,
         lines: Option<Range<usize>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (text, source, first) = if let Some(file) = file {
-            let Some(path) = self.file_operand(file) else {
-                self.set_status(i18n::format(
-                    "editor.invalid_ex_argument",
-                    &[("argument", &file)],
-                ));
-                return;
-            };
+        let from_file = file.is_some();
+        let (text, source, first) = if let Some(path) = file {
             match std::fs::read(&path).and_then(|bytes| nanobug::vim::decode_ex_source(&bytes)) {
                 Ok(text) => {
                     let path = path.canonicalize().unwrap_or(path);
@@ -539,6 +362,7 @@ impl Workspace {
                 }
                 Err(error) => {
                     self.set_status(format!("{}: {error}", display_path(&path)));
+                    self.set_vim_result(Execution::failure(Failure::failed("source_read_failed")));
                     return;
                 }
             }
@@ -557,7 +381,7 @@ impl Workspace {
                 .unwrap_or("[No Name]");
             (text, name.to_owned(), first)
         };
-        if file.is_some() && self.restore_exported_session(&text, &source, window, cx) {
+        if from_file && self.restore_exported_session(&text, &source, window, cx) {
             return;
         }
         if self.input_mappings.ex_verbose() >= 2 {
@@ -577,6 +401,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.keymap.vim_enabled {
+            return;
+        }
         let Some(project) = self.projects.active_project() else {
             return;
         };
@@ -609,11 +436,14 @@ impl Workspace {
                 window,
                 cx,
             ),
-            Err((line, error)) => self.set_status(format!("{source}:{line}: {error}")),
+            Err((line, error)) => {
+                self.set_status(format!("{source}:{line}: {error}"));
+                self.set_vim_result(Execution::failure(Failure::failed("ex_failed")));
+            }
         }
     }
 
-    /// Run a source frame and retain it unchanged while a shell command or timer is pending.
+    /// Run a source frame and retain it across shell commands, writes and timers.
     fn execute_ex_program(
         &mut self,
         frame: ExProgramFrame,
@@ -634,6 +464,7 @@ impl Workspace {
                 }
             });
         });
+        self.await_ex_command(window, cx);
     }
 
     /// Dispatch the remaining statements of `frame` within its current Ex context.
@@ -643,14 +474,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.main_window_removing {
+        if self.main_window_removing || !self.keymap.vim_enabled {
             return;
         }
         if self.ex_source_depth >= 16 {
             self.set_status(i18n::text("ex.source_depth").into());
+            self.set_vim_result(Execution::failure(Failure::failed("source_depth")));
             return;
         }
         self.ex_source_depth += 1;
+        self.track_ex_document();
         let target = self
             .projects
             .active_project()
@@ -717,6 +550,7 @@ impl Workspace {
             let line = match yielded {
                 Err((line, error)) => {
                     self.set_status(format!("{}:{line}: {error}", frame.source));
+                    self.set_vim_result(Execution::failure(Failure::failed("ex_failed")));
                     break;
                 }
                 Ok(None) => {
@@ -736,58 +570,6 @@ impl Workspace {
                     self.set_status(format!("{}:{line}: {error}", frame.source));
                 }
                 break;
-            }
-            if let Action::WindowExtras(nanobug::vim::WindowCommand::Sleep {
-                duration,
-                hide_caret,
-            }) = &edit.action
-            {
-                self.sleep_with_ex_continuation(
-                    *duration,
-                    *hide_caret,
-                    move |workspace, window, cx| {
-                        workspace.execute_ex_program(frame, window, cx);
-                    },
-                    window,
-                    cx,
-                );
-                self.ex_source_depth -= 1;
-                return;
-            }
-            if let Action::LanguageServer { command, target } = edit.action {
-                let resume: ExContinuation = Box::new(move |workspace, window, cx, failure| {
-                    frame.failure = failure;
-                    workspace.execute_ex_program(frame, window, cx);
-                });
-                self.ex_source_depth -= 1;
-                self.control_ex_language_server(command, target, Some(resume), window, cx);
-                return;
-            }
-            if matches!(edit.action, Action::Shell(_) | Action::Filter { .. }) {
-                let resume: ExContinuation = Box::new(move |workspace, window, cx, failure| {
-                    frame.failure = failure;
-                    workspace.execute_ex_program(frame, window, cx);
-                });
-                let modifiers = self.active_ex_window_modifiers.overlay(modifiers);
-                self.with_ex_window_modifiers(modifiers, |workspace| {
-                    for message in &messages {
-                        mappings.begin_ex_message_modifier(message.clone());
-                    }
-                    match edit.action {
-                        Action::Shell(command) => {
-                            workspace.run_shell_command(command, Some(resume), window, cx)
-                        }
-                        Action::Filter { range, command } => {
-                            workspace.filter_lines(range, command, Some(resume), window, cx)
-                        }
-                        _ => unreachable!("matched shell and filter"),
-                    }
-                    for _ in messages {
-                        mappings.end_ex_message_modifier();
-                    }
-                });
-                self.ex_source_depth -= 1;
-                return;
             }
             if frame.source_file && matches!(edit.action, Action::FinishSource) {
                 break;
@@ -822,15 +604,17 @@ impl Workspace {
                 if command.operation == nanobug::vim::FileOperation::WorkingDirectory);
             let failure = if editor_error.is_some() {
                 editor_error
-            } else if matches!(edit.action, Action::SaveVimConfig) && self.save_vim_config() {
-                None
             } else {
-                if !matches!(edit.action, Action::SaveVimConfig) {
-                    let modifiers = self.active_ex_window_modifiers.overlay(modifiers);
-                    self.with_ex_window_modifiers(modifiers, |workspace| {
-                        workspace.apply_edit(edit, window, cx);
-                    });
-                }
+                let modifiers = self.active_ex_window_modifiers.overlay(modifiers);
+                self.with_ex_window_modifiers(modifiers, |workspace| {
+                    for message in &messages {
+                        mappings.begin_ex_message_modifier(message.clone());
+                    }
+                    workspace.apply_edit(edit, window, cx);
+                    for _ in messages {
+                        mappings.end_ex_message_modifier();
+                    }
+                });
                 self.projects.active_project().and_then(|project| {
                     if nested && project.editor.vim().ex_failed() {
                         Some(project.editor.vim().message.clone())
@@ -841,14 +625,27 @@ impl Workspace {
                     }
                 })
             };
-            frame.failure = failure;
-            if nested && self.ex_sleep_is_pending() {
-                self.then_ex_sleep(move |workspace, window, cx| {
-                    workspace.execute_ex_program(frame, window, cx);
-                });
+            if let Some(pending) = self.pending_ex.as_mut() {
+                if !exits_app {
+                    pending
+                        .then
+                        .push_back(Box::new(move |ws, window, cx, failure| {
+                            frame.failure = failure;
+                            ws.execute_ex_program(frame, window, cx);
+                        }));
+                }
                 self.ex_source_depth -= 1;
                 return;
             }
+            if self.vim_stopped()
+                || (!exits_app && !self.modal_open() && !self.advance_ex_document())
+            {
+                break;
+            }
+            frame.failure = match self.take_script_failure() {
+                Some(error) => failure.or(Some(error.code)),
+                None => failure,
+            };
             if exits_app {
                 break;
             }
@@ -874,33 +671,6 @@ impl Workspace {
         }
         if !listing.is_empty() {
             self.action(Action::ShowListing(listing), window, cx);
-        }
-    }
-
-    /// Open the requested script filename or its one-based registered address.
-    pub(super) fn open_sourced_script(
-        &mut self,
-        address: Option<usize>,
-        path: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let path = if let Some(address) = address {
-            address
-                .checked_sub(1)
-                .and_then(|index| self.ex_sourced_files.get(index))
-                .cloned()
-        } else {
-            path.and_then(|name| self.file_operand(&name))
-        };
-        if let Some(path) = path {
-            self.action(
-                Action::Open(path.to_string_lossy().into_owned()),
-                window,
-                cx,
-            );
-        } else {
-            self.set_status(i18n::text("ex.invalid_script").into());
         }
     }
 
@@ -1007,6 +777,31 @@ mod tests {
     use anyhow::{Result, ensure};
     use nanobug::plugins::session::Options;
     use std::fs;
+
+    fn approve_shell(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Result<()> {
+        ensure!(
+            workspace.command_prompt.is_some(),
+            "expected the shell risk prompt"
+        );
+        workspace.key_down(
+            &gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("y")?,
+                is_held: false,
+                prefer_character_input: false,
+            },
+            window,
+            cx,
+        );
+        ensure!(
+            workspace.command_prompt.is_none(),
+            "risk prompt did not accept the answer"
+        );
+        Ok(())
+    }
 
     /// Exercise the same host action dispatch as submission of a typed Ex command.
     fn command(
@@ -1215,13 +1010,17 @@ mod tests {
         native_test::run_async(
             root,
             options,
-            |_| {},
+            |ws| {
+                ws.projects
+                    .active_mut()
+                    .focus_pane(super::super::layout::Focus::Editor)
+            },
             async move |handle, app| {
-                app.update(|app| {
-                    handle.update(app, |workspace, window, cx| {
-                        command(workspace, "source ordered.vim", window, cx);
-                    })
-                })?;
+                native_test::prepare_project_layout(handle, app).await?;
+                handle.update(app, |workspace, window, cx| {
+                    command(workspace, "source ordered.vim", window, cx);
+                    approve_shell(workspace, window, cx)
+                })??;
                 for _ in 0..40 {
                     app.background_executor()
                         .timer(Duration::from_millis(25))
@@ -1278,25 +1077,37 @@ mod tests {
         native_test::run_async(
             root,
             options,
-            |_| {},
+            |ws| {
+                ws.projects
+                    .active_mut()
+                    .focus_pane(super::super::layout::Focus::Editor)
+            },
             async move |handle, app| {
                 let _temporary = temporary;
-                app.update(|app| {
-                    handle.update(app, |workspace, window, cx| {
-                        command(workspace, "edit second.txt", window, cx);
-                        command(workspace, "source state.vim", window, cx);
-                    })
-                })?;
+                native_test::prepare_project_layout(handle, app).await?;
+                handle.update(app, |workspace, window, cx| {
+                    command(workspace, "edit second.txt", window, cx);
+                    command(workspace, "source state.vim", window, cx);
+                    approve_shell(workspace, window, cx)
+                })??;
+                let mut approved_second = false;
                 for _ in 0..80 {
                     app.background_executor()
                         .timer(Duration::from_millis(25))
                         .await;
+                    if !approved_second
+                        && handle.update(app, |ws, _, _| ws.command_prompt.is_some())?
+                    {
+                        handle.update(app, approve_shell)??;
+                        approved_second = true;
+                    }
                     if fs::read_to_string(&output).is_ok_and(|text| text.contains("after-shell")) {
                         break;
                     }
                 }
                 app.update(|app| {
                     handle.update(app, |workspace, window, cx| -> Result<()> {
+                        ensure!(approved_second);
                         let project = workspace.projects.active();
                         ensure!(
                             project.editor.vim().doc.text == "filtered\ntail\n",

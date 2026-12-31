@@ -1,6 +1,9 @@
 //! Supervisor boundary checks exercise the same admission and preparation paths as worker output.
 use super::*;
 
+mod checkbox;
+mod stale;
+
 fn fixture() -> (tempfile::TempDir, Engine, Key, SurfaceHandle) {
     let dir = tempfile::tempdir().unwrap();
     let mut engine = Engine::new(InstallStore::new(dir.path().join("plugins")), false);
@@ -34,6 +37,7 @@ fn fixture() -> (tempfile::TempDir, Engine, Key, SurfaceHandle) {
             canvas: None,
             canvas_pending: None,
             canvas_retained: vec![],
+            checks: Default::default(),
         },
     );
     (dir, engine, key, handle)

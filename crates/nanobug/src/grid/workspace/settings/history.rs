@@ -161,10 +161,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use nanobug::commands::Failure;
         let Some(store) = self.file_history.store.clone() else {
+            self.finish_settings_request(Err(Failure::unavailable("no_history")));
             return;
         };
         let Some(usage) = &self.history_settings.usage else {
+            self.finish_settings_request(Err(Failure::unavailable("no_history")));
             return;
         };
         let policy = usage.policy.clone();
@@ -172,6 +175,7 @@ impl Workspace {
             Ok(next) => next,
             Err(error) => {
                 self.show_notice(MessageLevel::Warning, format!("{error:#}"), window, cx);
+                self.finish_settings_request(Err(Failure::failed("history_preview_invalid")));
                 return;
             }
         };
@@ -188,6 +192,11 @@ impl Workspace {
                         return;
                     }
                     ws.settings_writing = false;
+                    if ws.settings_requests.iter().any(|done| done.is_cancelled()) {
+                        ws.finish_settings_request(Err(Failure::cancelled()));
+                        ws.close_after_settings = false;
+                        return;
+                    }
                     let Some(form) = &mut ws.settings else {
                         return;
                     };
@@ -198,6 +207,9 @@ impl Workspace {
                             form.refresh_saved_page(page(&refreshed));
                             ws.history_settings.usage = Some(refreshed);
                             ws.repaint_settings(window, cx);
+                            ws.finish_settings_request(Err(Failure::failed(
+                                "history_preview_stale",
+                            )));
                             ws.show_notice(
                                 MessageLevel::Warning,
                                 i18n::text("file_history.settings_stale").into(),
@@ -228,6 +240,9 @@ impl Workspace {
                         Ok(preview) => ws.submit_settings(action, Some(preview), window, cx),
                         Err(error) => {
                             ws.close_after_settings = false;
+                            ws.finish_settings_request(Err(Failure::failed(
+                                "history_preview_failed",
+                            )));
                             ws.show_notice(MessageLevel::Warning, format!("{error:#}"), window, cx);
                         }
                     }

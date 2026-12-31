@@ -138,6 +138,7 @@ impl Vim {
 
     /// Restore the search source caret and return the last preview destination, if present.
     pub(super) fn end_prompt_search(&mut self) -> Option<usize> {
+        self.command_prompt.search_opening = None;
         let origin = self.command_prompt.search_origin.take()?;
         let preview = self.command_prompt.search_preview.take()?;
         self.doc
@@ -937,6 +938,15 @@ pub(super) fn regexp_delimited(text: &str) -> Option<(&str, &str)> {
     None
 }
 
+const NORMAL_MAGIC: &str = ".^$*[";
+
+/// A default-mode separator with no pattern syntax needs no regex compiler.
+pub(super) fn literal_pattern(input: &str) -> bool {
+    !input
+        .chars()
+        .any(|ch| ch == '\\' || NORMAL_MAGIC.contains(ch))
+}
+
 /// Translate Vim grouping, quantifiers, word boundaries and magic/case switches into regex.
 pub(super) fn compile(input: &str, case: Option<bool>) -> Result<Regex, String> {
     compile_with_magic(input, case, true)
@@ -1013,7 +1023,7 @@ fn compile_with_magic(
             true
         } else {
             match magic {
-                Syntax::Normal => ".^$*[".contains(ch),
+                Syntax::Normal => NORMAL_MAGIC.contains(ch),
                 Syntax::NoMagic => "^$".contains(ch),
                 Syntax::VeryMagic => ".^$*[]()+?{}|".contains(ch),
                 Syntax::Literal => false,

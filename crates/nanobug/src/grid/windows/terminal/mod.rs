@@ -138,6 +138,8 @@ pub(in crate::grid) struct Terminal {
     viewport: Size,
     /// Animated viewport measured from the start of scrollback.
     scroll: GridView,
+    /// Partial wheel rows belong to this view, even when another view shares the PTY.
+    wheel_rows: f32,
     /// Top row measured from the start of scrollback, or `None` to follow the tail.
     top: Option<usize>,
     /// Whether this view sends printable input to the PTY.
@@ -156,12 +158,8 @@ pub(in crate::grid) struct Terminal {
     screen_columns: usize,
     /// Whether this view was last synchronized with the alternate screen.
     alternate_screen: bool,
-    /// Initial Ctrl+backslash consumes itself while waiting for the next key.
-    escape: bool,
     /// Resume Terminal input once the next Normal command finishes.
     once: bool,
-    /// Pending g command in Terminal-Normal mode.
-    goto: bool,
     /// Accumulated Normal command count.
     count: Option<usize>,
     /// While `y` awaits a motion, retain its optional leading count separately from the motion count.
@@ -197,7 +195,8 @@ impl Terminal {
                 ("COLORTERM".into(), "truecolor".into()),
             ]
             .into(),
-            ..Options::default()
+            #[cfg(windows)]
+            escape_args: Options::default().escape_args,
         };
         let pty = tty::new(&config, size.window(), 0)?;
         #[cfg(windows)]
@@ -239,6 +238,7 @@ impl Terminal {
             viewport,
             scroll: GridView::default()
                 .scroll_x(crate::ui::components::grid_view::ScrollMode::Auto),
+            wheel_rows: 0.,
             top: None,
             input: true,
             review: None,
@@ -248,9 +248,7 @@ impl Terminal {
             history: 0,
             screen_columns: viewport.columns(),
             alternate_screen: false,
-            escape: false,
             once: false,
-            goto: false,
             count: None,
             yank: None,
         }
@@ -282,7 +280,7 @@ impl Terminal {
     }
 
     /// Switch this view to live input or Normal review, preserving the shared emulator's mode.
-    pub(in crate::grid) fn set_input(&mut self, input: bool) {
+    fn set_input(&mut self, input: bool) {
         let desired = input && !self.exited();
         if desired != self.input {
             self.review = None;
@@ -290,6 +288,7 @@ impl Terminal {
             self.top = None;
         }
         if desired {
+            self.wheel_rows = 0.;
             self.selection = None;
             self.search = None;
         }
@@ -298,7 +297,6 @@ impl Terminal {
 
     /// Feed native `text` to the PTY and enclose pasted text when the child requests it.
     pub(in crate::grid) fn commit(&mut self, text: &str, pasted: bool) {
-        self.escape = false;
         let bracketed = pasted
             && self
                 .session
@@ -364,7 +362,7 @@ impl Terminal {
     }
 
     /// Check emitted PTY output without disturbing the review cursor.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn contains_text(&self, text: &str) -> bool {
         use alacritty_terminal::index::{Column, Line, Point};
         let term = self.session.screen.lock();

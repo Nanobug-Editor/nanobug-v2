@@ -90,11 +90,11 @@ assert_eq!(display_path(file), r"C:\项目\AGENTS.md");
 即可使用编辑器的普通文件夹开合图标；不按名称匹配目录类型，不复制 SVG，也不访问文件系统。
 该字段用于普通目录树行，不能与文件元数据、拓扑图或表格列混用；省略时保留原样式。
 
-插件自定义 Leader 组合键应随包提供声明式映射文件，并由 manifest 的 `keymaps` 字段引用。编辑器统一处理提示、命令执行、回退、取消及冲突，不在插件中另设按键前缀状态。参见[插件按键映射](../../docs/plugins/keymaps.md)和 Git 插件的 `keymaps.toml` 示例。
+为本插件的用户命令设置默认键，可以使用清单的 `commands.key`。要声明 Leader 分组和绑定，用清单顶层的 `keymaps` 引用[包内按键文件](../../docs/plugins/keymaps.md)。同一命令以文件中的绑定为准。编辑器统一处理提示、回退、取消及冲突。要为其他插件或宿主的公开命令设置按键，请提供[可选方案](../../docs/plugins/keymaps.md#用户主动选择的按键方案)，由用户主动选择。
 
 原生面板的 `TextDocument.path` 可提供语言识别文件名。宿主会用已安装且启用的 `Provider::Document` 语言插件为各文本窗独立请求语法颜色，包含可编辑合并结果；不授予真实文件读写权限，不启动语言服务器，不应用插件返回的折叠、诊断或编辑操作。未安装对应插件或文本超过插件通道的 120 KiB 上限时保持普通文本。
 
-插件以 ZIP 交付，根目录使用 `nanobug-plugin.toml`。清单的规范名称和 ID 共同标识插件。业务模块使用 WASM，激活条件可以使用单独的 JS 文件。当前公开 API 标记为 `1.0`。宿主与运行时内部通信使用独立的 `plugins/wire`，协议版本 4，需要配套更新这两个程序。UI SDK 通过单独的实验契约启用。
+插件以 ZIP 交付，根目录使用 `nanobug-plugin.toml`。清单的规范名称和 ID 共同标识插件。业务模块使用 WASM，激活条件可以使用单独的 JS 文件。当前公开 API 标记为 `1.0`。宿主与运行时使用独立的[内部通信协议](../wire/src/lib.rs)，请配套更新这两个程序。UI SDK 和[模块命令](#模块命令)分别通过各自的实验契约启用。
 
 ## 在 Windows 测试示例
 
@@ -110,7 +110,7 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 & .\dist\Nanobug.exe --plugin-dev-profile (Join-Path $PWD 'test-output/dev-profile') $PWD
 ```
 
-按 Space → Shift+P，进入 **3 Local ZIP**，选 **Load local build output…** 并输入示例目录。确认权限后，在 **Installed** 打开插件详情，进入 **Modules**，选中当前项目的 `notes`。打开的项目含 `README.md` 时规则放行。若要用 ZIP 安装，把示例目录里的三个文件放在 ZIP 根目录。
+打开[插件管理](../../docs/guide/plugins.md#插件管理)，在开发配置的插件列表按 `b`，输入示例目录并按 `Enter`。审核并确认安装后，在「已安装」中选中 Workspace Panel，按 `6` 打开「信息」，展开「模块状态」。当前项目根目录含 `README.md` 时，规则会激活 `notes`。等模块发布界面后，选中该项目的 `notes` 并按 `Enter` 打开面板。若要用 ZIP 安装，把示例目录里的三个文件放在 ZIP 根目录，按 `Z` 选择安装包。
 
 字符网格示例使用同一个入口。构建 `workspace-grid`，把 `examples/workspace-grid.toml` 复制到新示例目录并命名为 `nanobug-plugin.toml`，再放入 `detect.js` 和构建所得的 `workspace_grid.wasm`。两种面板都能在宿主输入区打字并保存草稿。
 
@@ -131,6 +131,7 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 
 ## 调用与数据
 
+- 发布原生上下文菜单后，保留该 `ContextMenu`，收到菜单动作或关闭通知时直接用 `menu.validates_action(&action, &argument)` 校验。顶层的 `pane` 和 `panel_revision` 由宿主写入，读取原始业务字段请用 `argument["menu_payload"]`。菜单项和关闭通知同名时，`menu_entry` 是条目 ID 或 `null`。即使动作名是 `close`，菜单项的 `focus` 仍由插件声明。详见[原生面板的菜单回调](../../docs/ui_components/native_panel.md#批量勾选与关闭恢复)。
 - Rust 插件用 `export_plugin!(handler)` 导出入口。回调接收 `Input`，返回 `Output`。宿主核对模块导出和导入。安装流程在发布安装记录前检查 WASM 并准备编译缓存。
 - 规则是一个异步 JS 函数体，可以返回布尔值，或返回 `{ active: true, startLanguageServer: true }`，激活模块并请求为已打开的项目提前启动该模块声明的语言服务器。布尔值沿用按文档启动的行为。宿主在执行前仍检查模块权限和项目工具执行授权。跨版本插件可用 `host.supportsLanguageServerStartup` 判断运行时是否支持对象结果。
 - 激活规则也可以通过对象中的 `excludeDirs` 提供语言服务器的自动排除目录，例如 `excludeDirs: ["coverage"]`。填写从项目根目录出发的具体目录路径。支持排除选项的服务器适配器会把它与项目手动名单一起应用。
@@ -146,19 +147,19 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - 自动刷新交互模块时，编辑器可以在内部只发送正文变动。运行进程缺少旧版本会请求补发正文，插件回调始终收到原格式的 `Input`。
 - 常规设置由清单声明。自定义设置界面使用 `settings_ui` 模块与 `StageSettings` 准备草稿，按宿主设置页的 Apply 后生效。共享项目设置保存到 `.nb/plugins.json`，仅本机的项目设置保存在当前配置环境。
 - 模块在 `Open` 或 `SettingsChanged` 无法使用已保存设置时，返回 `Output.settings_error` 说明原因。宿主保留已保存的值，并在设置页提供重试和恢复旧值的入口。
-- 命令清单可通过 `contexts` 指定 `editor_normal`、`editor_visual` 和 `explorer`。省略时在这些位置都可用，输入文字和输入法时暂停插件快捷键。用户映射随当前本机配置环境保存。
-- 在 `nanobug-plugin.toml` 中声明 `context_menu = true` 和 `contexts = ["explorer"]`，即可在文件管理器的右键菜单和 `m` 菜单末尾添加命令。只显示已启用插件中已就绪模块的命令。空白处没有选中项，因此不显示这些命令。
+- 命令清单可通过 `contexts` 指定 `editor_normal`、`editor_visual`（字符或行选区）和 `explorer`。省略时适用于这三个位置。关闭 Vim 后，可从命令面板显式调用适用于 `editor_normal` 的命令，原普通模式的默认键不会接管常规文本输入。
+- 在 `nanobug-plugin.toml` 中为用户命令声明 `context_menu = true` 和 `contexts = ["explorer"]`，即可在文件管理器的右键菜单和 `m` 菜单末尾添加命令。只显示已启用插件中已就绪模块的命令。空白处没有选中项，因此不显示这些命令。以下片段适用于旧清单，选择 `commands-1` 后还要在同一条命令下加上 `api.access = "user"`。
 
   ```toml
   [[commands]]
-  id = "inspect_selection"
+  id = "inspect-selection"
   module = "main"
   title = "Inspect selection"
   contexts = ["explorer"]
   context_menu = true
   ```
 
-  默认沿用插件命令的授权和项目信任检查。获得 `ReadProject` 授权时，命令参数中的 `context` 包含 `source = "explorer"`、项目根目录 `project`、打开菜单时的绝对路径数组 `paths` 和单文件标记 `single_file`。未授权时参数为 `null`。文件内容仍须通过已授权的文件接口读取。
+  默认沿用插件命令的授权和项目信任检查。获得 `ReadProject` 授权时，命令参数中的 `context` 包含 `source = "explorer"`、项目根目录 `project`、打开菜单时的绝对路径数组 `paths` 和单文件标记 `single_file`。未授权时旧命令收到 `null`，`commands-1` 命令收到不含 `context` 的参数对象。文件内容仍须通过已授权的文件接口读取。
 - 设置等价改名时可用 `renamed_from` 指出同类型的旧键。宿主读取旧值，保存新键需先在设置页准备修改再按 Apply。旧键和无法转换的值会保留，值类型或保存范围发生变化时在设置页提示。
 - 工具和凭据等操作使用 `Output.services`，回调通过 `ServiceResult` 返回。工具需要插件安装权限和项目执行许可。可选协作只访问对方已声明且已经就绪的服务。
 - 普通 `ServiceResult` 使用 60M 有界业务预算，普通交互事件保持 6M。大文档原生面板的数据回调按实际输入字节分配预算（每字节 128 fuel，至少 60M、最多 1.2B），仍使用原模块实例和队列，不重试工具操作。全文首次发布，后续交互使用同版本 `retain_content` 引用。
@@ -167,6 +168,93 @@ Copy-Item plugins/sdk/examples/nanobug-plugin.toml,plugins/sdk/examples/detect.j
 - `native-panel-2026-12-02-3` 增加 `Layout::ExpandedRow { row, next, child }`，`native-panel-2026-12-02-4` 将底部 `next` 列表扩展为 1–3 条完整记录。上方仍为完整单行列表，可带表头；底部不得带表头，后续记录不存在时 `next = None`。全部记录的列权重、图轨道数及每对相邻图边界必须一致。宿主按底部实际条数预留高度，将 child 放在上下记录之间且位于图槽右侧，沿上方 outgoing 的终点轨道延长连线，不推断提交关系。使用方提供列表顺序中的后续记录，差异基准仍由其独立指定。新版宿主继续兼容单行底部的版本 3。
 - 同一契约的 `Panel.list_snapshots` 可用 `ListSnapshot { revision, retain_rows }` 引用不可变列表行：完整发布后，普通按键发送空 `rows` 和相同版本的引用，其余列表元数据照常声明。SDK `ListSnapshotCache` 提供原子恢复、同版内容一致性和完整面板预算检查；Session 跨暂时隐藏 pane 保留最多 64 pane/16 MiB 基线，按实例代隔离并在关闭或移除时清空。最新可见快照始终自包含，普通按键仍保持原有 6M fuel 上限。
 - 声明 `credential_events = true` 的模块会在自己的凭据变更后收到 `CredentialChanged`。通知仅含设置键和修订，使用 `ReadCredential` 读取新值。处理该服务回复时可通过 `Output.credential_rejected` 报告认证失败，宿主显示固定提示并保留新值。
+
+## 模块命令
+
+旧包继续通过 `[[commands]]` 声明面向用户的动作，保留原来的 `PluginEvent::Command { id, argument }`。未获项目读取权限时旧动作的 `argument` 仍为 `null`。
+
+宿主根据插件规范名和插件 ID 生成由 64 个十六进制字符组成的命名空间。完整命令 ID 由命名空间、点号和局部 ID 组成，例如 `<namespace>.inspect`。安装顺序、语言、版本、项目、模块和进程重启都不改变完整 ID。不同插件可使用相同的局部 ID。局部 ID 和别名只能用小写 ASCII 字母、数字及非首尾的连字符，`commands-1` 限制每个 ID 或别名最多 96 字节。
+
+旧版 WASM 无须重新编译。重新编译使用穷举匹配的 SDK 客户端时，补上 `Service::Command`、`Permission::{ExecuteCommands, ObserveCommands, BeforeSave}`、`commands::Request::{SetContext, Subscribe, Unsubscribe}` 和 `PluginEvent::{CommandCompleted, BeforeSave}` 分支。
+
+新包使用 `experiments.commands = "commands-1"`。选择契约后，未声明 `api.access` 的动作默认仅限本插件使用，不得设置用户键、活动栏图标或菜单。公开给用户的动作仍可没有默认键。每个别名只在本插件命名空间内有效，调用别名时插件收到原局部 ID。
+
+```toml
+# 在清单顶层选择契约
+experiments.commands = "commands-1"
+
+[[commands]]
+id = "inspect"
+title = "Inspect"
+module = "main"
+contexts = ["editor_normal", "editor_visual"]
+key = "F12"
+
+[commands.api]
+access = "user"
+aliases = ["details"]
+parameters = [{ name = "lines", kind = "unsigned", default = 3 }]
+result = "json"
+```
+
+新版命令的 `argument` 是宿主校验并补齐默认值后的对象。项目和文档上下文沿用已有授权范围，宿主独立写入 `context`，调用方不能传入该字段。参数支持 `bool`、`string`、`integer`、`unsigned`、`number` 与 `json`。未设置 `optional = true` 或默认值的字段为必填。结果在 `Output.service_value` 返回，默认类型 `unit` 对应空值。宿主校验返回类型，消息文案不作为业务返回值。
+
+### 实例注册和调用
+
+模块可在状态变化时发送 `commands::Request::SetContext { name: "ready".into(), value: Some(true) }`。传入 `Some(false)` 发布明确的假值，`None` 撤销该变量。宿主将变量限定在当前项目、插件命名空间和模块实例。无需在处理每个按键时查询插件。名称、容量限制和签名见[实例上下文](../../docs/plugins/keymaps.md#实例上下文)。
+
+动态注册使用 [`Service::Command`](src/commands.rs)。模块可以在 `Open` 的 `Output.services` 中提交 `Request::Register { id, title, key, contexts, api }`，也可以在命令中等待注册结果。注销用 `Request::Unregister { id }`。静态命令、动态命令及别名在同一项目的插件内不能重名。只有注册的模块实例能删除自己的动态命令。停用、卸载、更新或实例退出会移除注册，恢复后须重新发布。每个实例最多注册 64 条动态命令。
+
+| `api.access` | 宿主入口 | 插件调用 |
+| --- | --- | --- |
+| `internal` 或省略 | 不列入用户操作 | 仅本插件内部 |
+| `user` | 用户触发，宏回放不可用 | 调用链必须由用户发起 |
+| `background` | 用户、宏或获授权的后台流程 | 可保留宏或后台来源 |
+
+`public = true` 额外向获授权的其他插件公开 `user` 或 `background` 命令。使用已有专用能力时继续通过该能力的服务接口调用。调用命令需选择 `commands-1` 并在清单顶层声明 `permissions = ["execute_commands"]`，由用户授权。调用其他插件还需要 `collaborate` 和足以覆盖目标命令的实际权限。安装权限、项目执行授权、风险确认各自独立。宿主不接受插件传入的调用者、项目、权限或风险等级。
+
+命令处理函数设置 `Output.await_service = true` 并只提交一个 `Request::Execute { target, arguments }`。在收到 `PluginEvent::ServiceResult` 之前不要复用该令牌。参数必须为对象。
+
+- `Target::Host { id }` 只接受公开的宿主命令。已授权 `read_document` 和 `execute_commands` 时，可用 `buffer.pin` 和 `{}` 固定当前文档标签。用 `file.save` 保存当前文档还需要 `edit_document` 和 `change_files`，不能另指定路径、强制覆盖或同时关闭。
+- `Target::Local { id }` 使用本插件的局部命令 ID 或别名，可以调用本插件的内部命令。
+- `Target::Peer { name, plugin, id }` 使用对方清单里的规范名称、插件 ID 和公开命令的局部 ID 或别名。宿主按整条调用链检查授权。受委派的插件只能返回数据或继续等待经过检查的命令调用。
+
+成功的 `ServiceResult.value` 携带 `Ok({"status":"success","value":…})`，失败携带 `Ok({"status":"denied","code":"permission_denied"})` 等结构化结果。还有 `unavailable`、`cancelled` 和 `failed` 三种失败状态。实例已退出、原目标失效或操作被取消时，宿主可以直接结束整次调用。命令请求和返回数据各限 64 KiB。插件不能借用其他插件的权限、循环调用、要求用户确认高风险步骤或传递受保护值。完整示例见 [command-bridge](examples/command-bridge.rs)。
+
+### 命令通知和保存前检查
+
+使用 `commands-1` 的模块可单独申请 `observe_commands` 或 `before_save`。两者都不授予执行命令、读取文档、编辑或写盘的权限。把下面的请求放入 `Open` 的 `Output.services`，也可以在命令中等待单个请求的 `ServiceResult`。
+
+```rust
+use nanobug_plugin_sdk::{Service, ServiceRequest, commands::{Filter, Request, Status}};
+
+let requests = vec![
+    ServiceRequest {
+        token: 1,
+        operation: Service::Command { request: Request::Subscribe {
+            id: "saved".into(),
+            filter: Filter::Completed {
+                command: "file.save".into(), status: Some(Status::Success),
+            },
+        }},
+    },
+    ServiceRequest {
+        token: 2,
+        operation: Service::Command { request: Request::Subscribe {
+            id: "check".into(),
+            filter: Filter::BeforeSave { order: 10, timeout_ms: 200 },
+        }},
+    },
+];
+```
+
+订阅名使用小写字母、数字和内部连字符，最多 64 字节。每实例最多 64 项，每会话最多 1024 项。用 `Request::Unsubscribe { id: "saved".into() }` 退订。同名替换先退订再注册。关闭、更新、停用或卸载后，新的实例须重新订阅。宿主在实际投递时复核原注册序号，已发给运行时的回调可能仍在结束。
+
+- `Completed` 按公开命令的完整规范 ID 匹配。通过别名执行时按规范 ID 通知。`status: None` 接收全部终态，包括 `success`、`failed`、`cancelled`、`unavailable`、`denied`。监听其他插件的公开命令还需 `collaborate`。带敏感参数或敏感结果的命令、自己发布的命令和自己发起的调用链均不回送。不存在通配监听。
+- `PluginEvent::CommandCompleted` 只含订阅名、命令 ID、终态和可选的文档打开编号。仅在拥有 `read_document` 且宿主能确定目标时提供编号。参数、返回值、错误文本、路径、文档内容均不作为完成通知发送。回调返回的操作无效。事件异步投递，文件类通知有独立的队列容量和发送优先级。过载或退出时不保证送达。插件日志会记录队列溢出时的模块和丢弃数量。需要可靠等待的调用方使用原命令的 `ServiceResult`。
+- `PluginEvent::BeforeSave` 收到订阅名。拥有 `read_document` 时，`Input.document` 是写前脚本执行后的目标快照，路径还需 `read_project`。回调是只读的。只返回 `Output { save_decision: Some(commands::SaveDecision::Allow), ..Default::default() }` 即可放行。`Warn` 警告后继续，`Veto` 拒绝写盘和后续关闭。编辑、界面发布、服务或嵌套命令都不能在此阶段生效。要修改待保存文本，请接入独立的格式化器。
+- 按 `order` 从小到大依次执行，同序时按命名空间、模块和订阅名排序。每项超时限 1 到 1000 毫秒，单次文档保存共等待最多 3 秒。以宿主后台收到决定的时间为准。界面延迟恢复仍采纳按时送达的否决，迟到的决定无效。超时、未返回决定或可选检查执行失败时，宿主显示包含检查名称的警告并继续。取消、文档版本冲突或原保存权限失效时中止保存。用户可从插件设置单独关闭每项检查。
+- 用户在文件历史中选择恢复并保存时，宿主也会等待已授权的保存前检查。为避免额外改写所选文本，此次恢复跳过自动格式化和 Vim 写入脚本。检查否决后，恢复出的内容仍是未保存的草稿。
 
 ## 文档语言功能
 
@@ -277,7 +365,7 @@ Rust 实例参见主仓库旁的 `nanobug-image-plugin`，通过正常 ZIP 安�
 - 自绘文本框可用 `Canvas.text_input` 指定精确矩形、字体、字号和颜色。插件仍可自绘背景、边框和其他内容。宿主用同一份原生排版处理字形、命中、选区、光标及输入法位置，并自动应用全局光标及文字波纹。初始文字可从 `GridSurface.input` 给出，之后的确认输入保存在宿主。`Canvas.input` 与 `Canvas.text_input` 每幅画面择一使用。
 - 需要更新部分画面时，先提交带有非零 `Canvas.sequence` 的完整帧，并使用宿主当前的 `Viewport.id`。随后的调用从 `Input.canvas_sync` 获取已准备成功的序号、宿主基线编号、视口和运行代次。`Output.canvas_delta` 回传这些标识，`base` 用已确认序号，`sequence` 加一。同一回复只能提交完整帧或增量之一。缺帧或资源无效时，宿主保留最后一幅有效画面并发出 `CanvasResync`。收到该事件或新视口后，重新提交完整帧，等待宿主确认后再送增量。
 - `Canvas.interaction` 可声明鼠标样式和按下、松开、移动、滚动回调。每种事件取最后一个命中的声明，宿主文字框优先。现有 `Canvas.hits` 左键行为仍可使用。点击自绘区后，可用 `keys` 中的按键和修饰键组合操作它。全局快捷键和宿主文字输入优先，Esc 或点击面板外会交还焦点。
-- 回调继续使用 `PluginEvent::Ui`，`action` 是声明中的名字。`argument.event` 给出回调类型。鼠标事件包含相对坐标 `x` 和 `y`，滚动另含逻辑像素 `delta_x`、`delta_y`。键盘事件含 `key`、`held` 和修饰键。`next_frame` 每个显示中的有效画面最多派发一次，移动、滚动和帧回调在忙时可能合并或跳过。提交正文和运行外部命令仍需明确的用户操作。自绘示例用鼠标或 F2 显示回调状态。
+- 回调继续使用 `PluginEvent::Ui`，`action` 是声明中的名字。`argument.event` 给出回调类型。鼠标事件包含相对坐标 `x` 和 `y`，滚动另含逻辑像素 `delta_x`、`delta_y`。键盘事件含 `key`、`held` 和修饰键。`next_frame` 每个显示中的有效画面最多派发一次，移动、滚动和帧回调在忙时可能合并或跳过。提交正文和运行外部命令仍需明确的用户操作。自绘示例用鼠标或 F2 显示回调状态。用户改绑 `Canvas.interaction.keys` 后，`action` 仍为声明名，`key` 和修饰键对应实际按下的键。重叠区域优先派发声明的 `mouse_down`，没有该回调时才派发旧式 `hits` 按钮。独立的 `mouse_up` 仍按松开处命中。
 - 路径的 `style` 可选择填充规则或指定描边的线宽、起止端点、转角、尖角限制与曲线误差。旧的 `stroke` 字段仍可指定默认描边的宽度。`Group` 支持裁剪、批次、相对或绝对偏移和嵌套透明度。位图和彩色字形沿用 GPUI 的元素透明度。
 - `Draw::Text.layout` 可指定对齐、对齐宽度和最多绘制的行数。系统文字、单字形及其测量共用 `font_options`，可指定字重、倾斜、OpenType 特性和回退字体。SVG 支持围绕中心的缩放和旋转，也可指定 `[a,b,c,d,tx,ty]` 仿射变换。旋转用弧度，平移用逻辑像素。
 - 单行文字需要控制下划线时，使用 `Draw::ShapedLine`（JSON `op: "shaped_line"`）。沿用现有的 `ui-2026-11-12-1` 实验契约。收到 `Input.viewport.shaped_line == true` 后才提交；视口未到达或字段为假时，使用 `Draw::Text` 绘制普通文字。新画面可使用视口的 `id`，并在收到 `Layout` 时按新尺寸重绘。
@@ -310,11 +398,13 @@ Rust 实例参见主仓库旁的 `nanobug-image-plugin`，通过正常 ZIP 安�
 
 Windows 已用原生 GPUI 路径对照验证描边与填充，也用实际安装的 WASM 和包内字体验证了测量、轮廓准备和项目关闭后的释放。Apple 端还需实际显示验证。语言结果与格式化使用有界的打开文档快照。`ReadProjectText` 单文件上限为 120 KiB。JS 规则的分段读取仍支持更大的文件。
 
-编辑器提供 `:complete`、`:diagnose`、`:outline`、`:fold`、`:plugin <命令 ID>`、`:format`、`:formatcancel` 和 `:undo-plugin`。视觉选区进入 `:format` 时，宿主会保留选区并检查结果。保存时格式化在设置里开启，按 Apply 生效。
+启用 Vim 时，编辑器提供 `:complete`、`:diagnose`、`:outline`、`:fold`、`:plugin <命令 ID>`、`:format`、`:formatcancel` 和 `:undo-plugin`。视觉选区进入 `:format` 时，宿主会保留选区并检查结果。保存时格式化在设置里开启，按 Apply 生效。
+
+[编辑组示例](examples/edit-group.rs)为每个打开的文档返回带打开实例和版本的 `DocumentEdits`。用户确认后可用 `:undo-plugin` 撤销本项目最近的插件编辑组，也可通过宿主命令 `workspace.undo_group` 与 `workspace.redo_group` 指定 `kind = "plugin"`。若成员被关闭、修改或保存，整组操作停止。撤销只还原缓冲区内容，插件引发的外部副作用仍然保留。
 
 ## 原生工具
 
-工具需要 `run_tool` 权限，下载额外需要 `network`。每个项目还需要在 **Modules** 中允许执行。工具使用编辑器当前的系统权限。
+工具需要 `run_tool` 权限，下载额外需要 `network`。运行本机工具还需要[项目信任](../../docs/guide/plugins.md#项目信任)。可右击项目标签，选择「管理项目信任」查看当前授权。工具使用编辑器当前的系统权限。
 
 ```toml
 [settings.helper-path]

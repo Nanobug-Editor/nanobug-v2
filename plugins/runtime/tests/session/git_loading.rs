@@ -21,7 +21,13 @@ pub(super) fn install_current_git(session: &Session) -> String {
     let review = loop {
         let view = session.view();
         if view.review.is_some() { break view; }
-        assert!(!view.message.starts_with("Install rejected:"), "{}", view.message);
+        assert!(
+            !view.message.starts_with(super::localized_error_prefix(
+                "plugin_feedback.install_rejected"
+            )),
+            "{}",
+            view.message
+        );
         assert!(inspection_started.elapsed() < Duration::from_secs(40), "ZIP inspection did not finish: {}", view.message);
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -125,7 +131,13 @@ fn installed_git_local_compare_continuation_keeps_user_provenance() {
     let menu=view.surfaces[&key].frame.panel.as_ref().unwrap().context_menu.as_ref().unwrap();
     let entry=menu.tree.levels["root"].items.iter().find(|entry|entry.id=="root:work-diff").unwrap();
     let nanobug_plugin_sdk::panel::MenuKind::Action{action:command,argument}=&entry.kind else {panic!("work comparison action")};
-    action(&session,&key,"@menu",command,json!({"menu_instance":menu.id,"menu_target":menu.target,"menu_entry":entry.id,"menu_payload":argument}));
+    action(
+        &session,
+        &key,
+        "@menu",
+        command,
+        menu.action_argument(argument, Some(&entry.id)),
+    );
     let view=wait(&session,|view|view.surfaces.get(&key).and_then(|surface|surface.frame.panel.as_ref()).is_some_and(|panel|
         document(panel,"new").is_some_and(|document|document.binding.is_some()&&!document.read_only)));
     let handle=document(view.surfaces[&key].frame.panel.as_ref().unwrap(),"new").unwrap().binding.unwrap();
@@ -157,9 +169,20 @@ fn installed_git_file_invalidation_waits_for_authorized_refresh() {
         && view.project_execution.get(&1) == Some(&true));
     session.send(Action::Invoke { key: key.clone(), event: PluginEvent::Command {
         id: "open".into(), argument: Value::Null }, reply: None, timeout: Duration::from_secs(2) }).unwrap();
-    measured_panel(&session, &key, "automatic-history", Instant::now(), |panel|
-        panel.panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content,
-            Content::List { rows, .. } if !rows.is_empty())));
+    let opened = measured_panel(
+        &session,
+        &key,
+        "automatic-history",
+        Instant::now(),
+        |panel| {
+            panel.panes.iter().any(|pane| {
+                pane.id == "history"
+                    && matches!(&pane.content,
+            Content::List { rows, .. } if !rows.is_empty())
+            })
+        },
+    );
+    let revision = opened.surfaces[&key].revision;
     session.send(Action::SetDraft(key.clone(), "keep my draft".into())).unwrap();
     fs::write(project.root.join("new.txt"), "changed on disk\n").unwrap();
     let (reply, answer) = async_channel::bounded(1);
@@ -167,7 +190,12 @@ fn installed_git_file_invalidation_waits_for_authorized_refresh() {
         batch: nanobug_plugin_sdk::files::Batch { sequence: 1, rescan: true, changes: vec![] }
     }, reply: Some(reply), timeout: Duration::from_secs(2) }).unwrap();
     answer.recv_blocking().unwrap().unwrap();
-    let view = wait(&session, |view| view.runtime_status[&key.namespace].pending == 0);
+    // The invocation can reply before the supervisor publishes its new frame.
+    // A refresh sent against the idle pre-invalidation frame is correctly rejected.
+    let view = wait(&session, |view| {
+        view.surfaces[&key].revision > revision && view.runtime_status[&key.namespace].pending == 0
+    });
+    assert_eq!(view.surfaces[&key].draft, "keep my draft");
     assert!(view.surfaces[&key].frame.panel.as_ref().unwrap().notice.is_none(),
         "passive invalidation tried to execute a native tool: {:?}", view.surfaces[&key].frame.panel.as_ref().unwrap().notice);
     // Opening the reference menu issues its own eligibility query. Explicitly refresh
@@ -217,12 +245,47 @@ fn installed_git_working_flow_automatically_previews_files() {
         panel.panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content,
             Content::List { rows, .. } if !rows.is_empty())));
     action(&session, &key, "local", "section", json!({"section":"commit"}));
-    measured_panel(&session, &key, "working-first", Instant::now(), |panel|
+    let first = measured_panel(&session, &key, "working-first", Instant::now(), |panel| {
         panel.focus.as_deref() == Some("work-files")
-            && document(panel, "new").is_some_and(|doc| doc.text == "after a\n"));
-    action(&session, &key, "work-files", "select", json!({"id":"unstaged:b.txt"}));
+            && document(panel, "new").is_some_and(|doc| doc.text == "after a\n")
+    });
+    // The native keyboard queues the final cursor change and a gesture on that
+    // same row together. A separate send can race the preview's first repaint.
+    let surface = &first.surfaces[&key];
+    let panel = surface.frame.panel.as_ref().unwrap();
+    let pane = panel
+        .panes
+        .iter()
+        .find(|pane| pane.id == "work-files")
+        .unwrap();
+    assert!(nanobug::plugins::session::checkbox_cursor_callback(
+        pane, "select"
+    ));
+    let gesture = |name: &str| Action::PanelAction {
+        origin: nanobug::plugins::session::PanelOrigin::UserInput,
+        key: key.clone(),
+        generation: surface.generation,
+        surface_revision: surface.revision,
+        panel_id: panel.id.clone(),
+        panel_revision: panel.revision,
+        menu: None,
+        checkbox: if name == "check-file" {
+            surface.displayed_checkbox()
+        } else {
+            None
+        },
+        pane: pane.id.clone(),
+        action: name.into(),
+        argument: json!({
+            "id": "unstaged:b.txt", "selected": "unstaged:b.txt",
+            "pane": pane.id, "focus": panel.focus, "focus_revision": panel.focus_revision,
+            "rows_revision": panel.list_snapshots[&pane.id].revision
+        }),
+    };
     let checking = Instant::now();
-    action(&session, &key, "work-files", "check-file", json!({"id":"unstaged:b.txt"}));
+    session
+        .send_after_selection(Box::new(gesture("select")), gesture("check-file"))
+        .unwrap();
     let checked = wait(&session, |view| view.surfaces.get(&key).and_then(|surface| surface.frame.panel.as_ref())
         .is_some_and(|panel| panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
             Content::List { rows, .. } if rows.iter().enumerate().any(|(index, row)| row.id == "unstaged:b.txt"

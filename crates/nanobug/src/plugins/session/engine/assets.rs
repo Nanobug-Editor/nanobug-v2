@@ -46,6 +46,7 @@ impl Engine {
             return;
         };
         let version = signature(&input, settings_revision);
+        let ui_session = input.ui.as_ref().map(|grant| grant.session);
         let request = Request::Open {
             id,
             compatibility: self.releases[&key.namespace].worker_compatibility(),
@@ -69,11 +70,14 @@ impl Engine {
             runtime.calls.insert(
                 id,
                 Call {
+                    command: None,
+                    ui_session,
                     instance: key.instance,
                     version: version.0,
                     profile_generation,
                     documents: Vec::new(),
                     format_path: None,
+                    format_document: None,
                     deadline: Instant::now() + PREPARE_TIMEOUT,
                     started: Instant::now(),
                     kind: CallKind::Open,

@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     env, fs,
-    io::{ErrorKind, Write},
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 use toml_edit::{DocumentMut, Item, TableLike, Value};
@@ -135,7 +135,7 @@ pub fn save_fields(
 }
 
 /// Apply the leaf patch in memory, retaining neighboring entries and original decorations.
-fn edit_fields(
+pub fn edit_fields(
     settings: &mut DocumentMut,
     fields: &[(&[&str], Option<Value>)],
     restore: Option<RestoreFields<'_>>,
@@ -207,7 +207,7 @@ fn prune_new_tables(
 }
 
 /// Apply `edit` to the latest settings at `path` under a lock and publish changes atomically.
-fn update(path: &Path, edit: impl FnOnce(&mut DocumentMut) -> Result<bool>) -> Result<()> {
+pub fn update(path: &Path, edit: impl FnOnce(&mut DocumentMut) -> Result<bool>) -> Result<()> {
     let _lock = super::lock_data_file(path)?;
     let mut settings = read(path)?;
     if edit(&mut settings)? {
@@ -217,12 +217,40 @@ fn update(path: &Path, edit: impl FnOnce(&mut DocumentMut) -> Result<bool>) -> R
 }
 
 fn publish(path: &Path, contents: &str) -> Result<()> {
-    let dir = path.parent().context("Settings file has no parent")?;
-    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
-    staged.write_all(contents.as_bytes())?;
-    staged.as_file().sync_all()?;
-    staged
-        .persist(path)
-        .with_context(|| format!("Save {}", display_path(path)))?;
-    Ok(())
+    super::StagedFile::new(path, contents.as_bytes())?
+        .replace()
+        .with_context(|| format!("Save {}", display_path(path)))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+
+    #[test]
+    fn relative_long_profile_edits_keep_the_existing_file_and_native_name() -> Result<()> {
+        let temp = tempfile::tempdir_in(".")?;
+        let relative = temp.path().strip_prefix(env::current_dir()?)?;
+        let native = OsString::from_wide(&[0xd800]);
+        let profile = relative
+            .join("local".repeat(28))
+            .join("settings".repeat(16))
+            .join(&native);
+        fs::create_dir_all(profile.join("keys"))?;
+        let target = profile.join("user.toml");
+        fs::write(&target, "# keep\n")?;
+        let path = profile.join("keys/../user.toml");
+        update(&path, |doc| {
+            doc["vim"] = toml_edit::value(false);
+            Ok(true)
+        })?;
+        assert!(!read(&target)?["vim"].as_bool().unwrap());
+        assert!(fs::read_to_string(target)?.contains("# keep"));
+        assert!(
+            !profile
+                .with_file_name(native.to_string_lossy().as_ref())
+                .exists()
+        );
+        Ok(())
+    }
 }

@@ -356,6 +356,18 @@ impl Engine {
         }
         if self.view.project_execution != execution {
             self.view.project_execution = execution;
+            // These calls have not started a process yet. Consume their save grants
+            // now so restoring trust cannot revive an old acknowledgement.
+            let revoked: Vec<_> = self
+                .view
+                .repository_tools
+                .iter()
+                .filter(|(_, tool)| self.view.project_execution.get(&tool.project) != Some(&true))
+                .map(|(&id, _)| id)
+                .collect();
+            for id in revoked {
+                self.repository_saved(id, Err("Project execution permission was revoked".into()));
+            }
             self.changed = true;
         }
     }

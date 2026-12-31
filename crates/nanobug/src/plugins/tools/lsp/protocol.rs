@@ -9,6 +9,7 @@ pub(super) struct Protocol {
     previous: Option<String>,
     module: Option<AdapterModule>,
     worker: Option<Worker>,
+    pub(super) cancelled: Option<Box<dyn Fn() -> bool + Send>>,
     next: u64,
 }
 
@@ -18,6 +19,7 @@ impl Protocol {
             previous: server.previous_adapter(),
             module: None,
             worker: None,
+            cancelled: None,
             next: 0,
         }
     }
@@ -28,13 +30,22 @@ impl Protocol {
         self.call(serde_json::to_value(input)?)
     }
     pub(super) fn call(&mut self, value: Value) -> Result<Value> {
+        let cancelled = self
+            .cancelled
+            .as_deref()
+            .map(|check| check as &dyn Fn() -> bool);
         if self.worker.is_none() {
             ensure!(
                 self.module.is_some() || self.previous.is_some(),
                 "Missing language adapter"
             );
             let cache = self.module.as_ref().and_then(|m| m.cache.as_deref());
-            self.worker = Some(Worker::start("language-adapter", cache)?);
+            self.worker = Some(Worker::start_observed(
+                "language-adapter",
+                cache,
+                None,
+                cancelled,
+            )?);
         }
         let worker = self.worker.as_ref().unwrap();
         self.next += 1;
@@ -45,12 +56,13 @@ impl Protocol {
             previous: self.previous.clone(),
             value,
         })?;
-        match worker.wait(if cfg!(debug_assertions) && id == 1 {
+        let timeout = if cfg!(debug_assertions) && id == 1 {
             // The development compiler may spend several seconds on the first cold module.
             Duration::from_secs(30)
         } else {
             Duration::from_secs(4)
-        })? {
+        };
+        match worker.wait_observed(timeout, cancelled)? {
             Reply::Parsed {
                 id: response,
                 value,

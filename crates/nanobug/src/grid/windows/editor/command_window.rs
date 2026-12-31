@@ -20,6 +20,8 @@ use nanobug::{
 
 /// Scratch buffer for one prompt's history and draft.
 pub(in crate::grid) struct CommandWindow {
+    /// The owner of the suspended prompt, even if the active pane later changes.
+    owner: (u64, usize, u64),
     /// Which prompt accepts the selected line.
     pub(in crate::grid) prompt: char,
     /// In-memory editor, including independent input, undo and selection.
@@ -28,14 +30,14 @@ pub(in crate::grid) struct CommandWindow {
     panels: [Entity<Panel>; 3],
     /// Fractional vertical wheel steps between native pointer events.
     pub(in crate::grid) wheel: f32,
-    /// Whether a scratch window command follows Ctrl+w.
-    pub(in crate::grid) window_prefix: bool,
 }
 
 impl CommandWindow {
     /// Copy `prompt` history and draft from `source`, using `metrics` and `cx` for rendering.
     pub(in crate::grid) fn new(
         prompt: char,
+        project: u64,
+        pane: usize,
         source: &EditorWindow,
         metrics: Metrics,
         cx: &mut App,
@@ -44,12 +46,21 @@ impl CommandWindow {
         let mut doc = Document::new(&text);
         doc.cursor = offset;
         Self {
+            owner: (project, pane, source.vim().doc.opening),
             prompt,
             editor: EditorWindow::with_buffer(Buffer::with_vim(Vim::scratch(doc))),
             panels: std::array::from_fn(|_| cx.new(|_| Panel::new(metrics))),
             wheel: 0.,
-            window_prefix: false,
         }
+    }
+
+    pub(in crate::grid) fn belongs_to(
+        &self,
+        project: u64,
+        pane: usize,
+        source: &EditorWindow,
+    ) -> bool {
+        self.owner == (project, pane, source.vim().doc.opening)
     }
 
     /// Return the edited line under the caret and its byte column in that line.
@@ -88,7 +99,13 @@ impl CommandWindow {
     }
 
     /// Draw the editable history and its chrome inside `area`, measuring through `spacing`.
-    pub(in crate::grid) fn refresh(&self, area: Rect, spacing: &TextSpacing, cx: &mut App) {
+    pub(in crate::grid) fn refresh(
+        &self,
+        area: Rect,
+        spacing: &TextSpacing,
+        hint: &str,
+        cx: &mut App,
+    ) {
         let (numbers, text) = self.editor.content_frames(
             WindowFrame {
                 area,
@@ -111,7 +128,7 @@ impl CommandWindow {
         chrome.border(&title, true, false, spacing);
         if area.h > 2 && area.w > 5 {
             let slot = 2..area.w - 2;
-            let text = self.footer();
+            let text = self.footer(hint);
             let (color, style) = if matches!(self.editor.vim().mode, Mode::Command | Mode::Search) {
                 (TEXT, LabelStyle::Text)
             } else {
@@ -125,14 +142,14 @@ impl CommandWindow {
     }
 
     /// Return the footer text for local prompt input or history-window controls.
-    fn footer(&self) -> String {
+    fn footer(&self, hint: &str) -> String {
         let vim = self.editor.vim();
         if matches!(vim.mode, Mode::Command | Mode::Search) {
             self.editor.command_text()
         } else if !vim.message.is_empty() {
             vim.message.clone()
         } else {
-            i18n::text("command_window.hint").into()
+            hint.into()
         }
     }
 

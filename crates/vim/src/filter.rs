@@ -12,13 +12,32 @@ const LIMIT: u64 = 16 * 1024 * 1024;
 
 /// Run `command` in `directory` with `input` on stdin and return UTF-8 stdout.
 pub fn run_filter(directory: &Path, command: &str, input: &str) -> Result<String> {
+    run_shell_checked(directory, command, Some(input), || false)
+}
+
+/// Run an explicit Ex shell command without sending the buffer to stdin.
+pub fn run_ex_shell(directory: &Path, command: &str) -> Result<String> {
+    run_shell_checked(directory, command, None, || false)
+}
+
+/// A range filter supplies stdin. A standalone command displays stderr as well.
+pub fn run_shell_checked(
+    directory: &Path,
+    command: &str,
+    input: Option<&str>,
+    cancelled: impl Fn() -> bool,
+) -> Result<String> {
+    ensure!(!cancelled(), "cancelled");
+    let Some(input) = input else {
+        return run_shell(directory, command, Stdio::null(), true, cancelled);
+    };
     let mut stdin = tempfile::tempfile()?;
     stdin.write_all(input.as_bytes())?;
     if !input.ends_with('\n') {
         stdin.write_all(b"\n")?;
     }
     stdin.rewind()?;
-    let output = run_shell(directory, command, Stdio::from(stdin), false)?;
+    let output = run_shell(directory, command, Stdio::from(stdin), false, cancelled)?;
     ensure!(
         !output.contains('\0'),
         nanobug_i18n::text("document.binary_file")
@@ -26,13 +45,16 @@ pub fn run_filter(directory: &Path, command: &str, input: &str) -> Result<String
     Ok(output)
 }
 
-/// Run an explicit Ex shell command without sending the buffer to stdin.
-pub fn run_ex_shell(directory: &Path, command: &str) -> Result<String> {
-    run_shell(directory, command, Stdio::null(), true)
-}
-
 /// Run a shell command at `directory`, retaining stderr when `display` is requested.
-fn run_shell(directory: &Path, command: &str, stdin: Stdio, display: bool) -> Result<String> {
+fn run_shell(
+    directory: &Path,
+    command: &str,
+    stdin: Stdio,
+    display: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<String> {
+    // A blocking pipe read would prevent interrupting a silent process.
+    let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
     #[cfg(windows)]
     let mut process = {
@@ -53,22 +75,26 @@ fn run_shell(directory: &Path, command: &str, stdin: Stdio, display: bool) -> Re
     let mut child = process
         .current_dir(directory)
         .stdin(stdin)
-        .stdout(Stdio::piped())
+        .stdout(Stdio::from(stdout.try_clone()?))
         .stderr(Stdio::from(stderr.try_clone()?))
         .spawn()
         .context("start editor filter")?;
+    let status = loop {
+        let stop = cancelled();
+        if stop || stdout.metadata()?.len() > LIMIT || stderr.metadata()?.len() > LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            ensure!(!stop, "cancelled");
+            anyhow::bail!(nanobug_i18n::text("document.file_too_large"));
+        }
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    };
     let mut output = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .context("filter stdout")?
-        .take(LIMIT + 1)
-        .read_to_end(&mut output);
-    if read.is_err() || output.len() as u64 > LIMIT {
-        let _ = child.kill();
-    }
-    let status = child.wait()?;
-    read?;
+    stdout.rewind()?;
+    stdout.take(LIMIT + 1).read_to_end(&mut output)?;
     ensure!(
         output.len() as u64 <= LIMIT,
         nanobug_i18n::text("document.file_too_large")

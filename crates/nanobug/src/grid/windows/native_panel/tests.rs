@@ -3,6 +3,8 @@ use super::input::difference_starts;
 use super::*;
 use nanobug_plugin_sdk::panel::{ChangeKind, LineMark};
 
+mod wheel;
+
 /// Checkbox-only updates must not rebuild deep-tree navigation on the UI thread.
 #[test]
 fn checkbox_updates_reuse_multilevel_tree_navigation() {
@@ -459,7 +461,8 @@ fn native_text_footer_owns_internal_actions_and_excludes_editor_viewport() {
     for width in [30, 13] {
         panel.layout(Rect { w: width, ..window });
         let footer = panel.pane_area("actions").unwrap();
-        let slots = buttons(items).trailing(0..footer.w, 0..footer.h, 1, &spacing);
+        let keys = panel.assigned_keys.clone();
+        let slots = buttons(items, &keys).trailing(0..footer.w, 0..footer.h, 1, &spacing);
         assert_eq!(slots[1].columns.end, footer.w);
         assert_eq!(slots[1].row, 1);
         assert_eq!(slots[0].row, usize::from(width == 30));

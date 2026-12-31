@@ -13,7 +13,105 @@ use crate::ui::components::grid_menu::{GridMenu, HoverTicket};
 use nanobug_plugin_sdk::panel::{ContextMenu, MenuAnchor, MenuKind, MenuTree, MenuLevel, ContextMenuEntry};
 use std::time::Instant;
 
+pub(in crate::grid) enum MenuStep {
+    Move(isize),
+    Page(bool),
+    Expand,
+    Collapse,
+    Cancel,
+    Activate,
+}
+
 impl NativePanel {
+    pub(in crate::grid) fn menu_level(&self) -> Option<(u64, &str)> {
+        if !self.context_open() {
+            return None;
+        }
+        Some((
+            self.context_definition.as_ref()?.id,
+            self.context_menu.as_ref()?.active_level(),
+        ))
+    }
+
+    pub(in crate::grid) fn menu_action(&self, id: &str) -> Option<&str> {
+        let (_, level) = self.menu_level()?;
+        let menu = self.context_definition.as_ref()?.tree.levels.get(level)?;
+        let entry = menu
+            .items
+            .iter()
+            .find(|entry| entry.id == id && entry.selectable())?;
+        let MenuKind::Action { action, .. } = &entry.kind else {
+            return None;
+        };
+        Some(action)
+    }
+
+    pub(super) fn menu_controls(&self) -> Vec<Control> {
+        let (Some(definition), Some(component)) = (&self.context_definition, &self.context_menu)
+        else {
+            return vec![];
+        };
+        let Some(level) = definition.tree.levels.get(component.active_level()) else {
+            return vec![];
+        };
+        level
+            .items
+            .iter()
+            .filter(|entry| entry.selectable())
+            .map(|entry| Control {
+                kind: ControlKind::Menu,
+                pane: component.active_level().to_owned(),
+                action: entry.id.clone(),
+                keys: entry
+                    .mnemonic
+                    .filter(|key| {
+                        level
+                            .items
+                            .iter()
+                            .filter(|candidate| {
+                                candidate.selectable()
+                                    && candidate
+                                        .mnemonic
+                                        .is_some_and(|other| other.eq_ignore_ascii_case(key))
+                            })
+                            .count()
+                            == 1
+                    })
+                    .map(|key| controls::letters(&key.to_string()))
+                    .unwrap_or_default(),
+                label: entry.label.clone(),
+                title: None,
+            })
+            .collect()
+    }
+
+    pub(super) fn activate_menu_entry(&mut self, entry: &Control) -> Option<Vec<Effect>> {
+        if !self.context_open() {
+            return None;
+        }
+        let component = self.context_menu.as_mut()?;
+        if component.active_level() != entry.pane || !component.select_entry(&entry.action) {
+            return None;
+        }
+        Some(self.activate_context_menu())
+    }
+
+    /// Keep the displayed shortcut and the selection in the very same menu used for hit tests.
+    pub(in crate::grid) fn set_assigned_keys(&mut self, keys: BTreeMap<String, Option<String>>) {
+        if self.assigned_keys == keys {
+            return;
+        }
+        self.assigned_keys = keys;
+        if let Some(menu) = &self.context_definition
+            && let Some(component) = &mut self.context_menu
+        {
+            let tree = assigned_tree(menu.tree.clone(), &self.assigned_keys);
+            if let Err(error) = component.update(tree) {
+                self.set_error(error);
+            }
+        }
+    }
+
     /// Keep a dismissed instance retired until the publisher explicitly opens another one.
     pub(super) fn sync_context_menu(&mut self, next: &Panel) {
         let definition = next.context_menu.clone().or_else(|| {
@@ -82,15 +180,20 @@ impl NativePanel {
             self.context_hover = None;
             return;
         };
-        let legacy=next.context_menu.is_none();
-        let same = self.context_legacy==legacy && self.context_definition.as_ref().is_some_and(|old|
-            old.id == menu.id && old.target == menu.target);
-        if same && self.context_dismissed == Some(menu.id) { return; }
+        let legacy = next.context_menu.is_none();
+        let same = self.context_legacy == legacy
+            && self.context_definition.as_ref().is_some_and(|old| {
+                old.id == menu.id && old.source == menu.source && old.target == menu.target
+            });
+        if same && self.context_dismissed == Some(menu.id) {
+            return;
+        }
+        let tree = assigned_tree(menu.tree.clone(), &self.assigned_keys);
         let result = if same && let Some(component) = &mut self.context_menu {
-            component.update(menu.tree.clone())
+            component.update(tree)
         } else {
             self.context_hover = None;
-            GridMenu::new(menu.tree.clone(), (0, 0), String::new()).map(|component| {
+            GridMenu::new(tree, (0, 0), String::new()).map(|component| {
                 self.context_menu = Some(component);
                 self.context_dismissed = None;
             })
@@ -129,16 +232,6 @@ impl NativePanel {
         if let Some(component) = &mut self.context_menu { component.set_anchor(anchor); }
     }
 
-    fn menu_argument(menu: &ContextMenu, payload: Value, entry: Option<&str>) -> Value {
-        let mut argument = payload.as_object().cloned().unwrap_or_default();
-        argument.insert("menu_instance".into(), menu.id.into());
-        argument.insert("menu_source".into(), menu.source.clone().into());
-        argument.insert("menu_target".into(), menu.target.clone());
-        argument.insert("menu_entry".into(), entry.into());
-        argument.insert("menu_payload".into(), payload);
-        Value::Object(argument)
-    }
-
     /// Restore source focus locally before dispatching the optional bounded close callback.
     fn dismiss_context_menu(&mut self) -> Vec<Effect> {
         let Some(menu) = &self.context_definition else { return Vec::new(); };
@@ -146,20 +239,43 @@ impl NativePanel {
         self.context_hover = None;
         self.focus.clone_from(&menu.source);
         self.local_focus = Some(menu.source.clone());
-        menu.on_close.as_ref().map(|action| vec![Effect::Action {
-            pane: "@menu".into(), action: action.clone(),
-            argument: if self.context_legacy { Value::Null } else { Self::menu_argument(menu, Value::Null, None) },
-        }]).unwrap_or_default()
+        menu.on_close
+            .as_ref()
+            .map(|action| {
+                vec![Effect::Action {
+                    pane: "@menu".into(),
+                    action: action.clone(),
+                    argument: if self.context_legacy {
+                        Value::Null
+                    } else {
+                        menu.action_argument(&Value::Null, None)
+                    },
+                }]
+            })
+            .unwrap_or_default()
     }
 
     fn activate_context_menu(&mut self) -> Vec<Effect> {
-        let Some(component) = &mut self.context_menu else { return Vec::new(); };
-        if component.open_submenu() { return Vec::new(); }
-        let Some(entry) = component.selected().cloned() else { return Vec::new(); };
-        let MenuKind::Action { action, argument } = &entry.kind else { return Vec::new(); };
-        let Some(menu) = &self.context_definition else { return Vec::new(); };
-        let payload = if self.context_legacy { self.argument(action,argument.clone()) }
-            else { Self::menu_argument(menu, argument.clone(), Some(&entry.id)) };
+        let Some(component) = &mut self.context_menu else {
+            return Vec::new();
+        };
+        if component.open_submenu() {
+            return Vec::new();
+        }
+        let Some(entry) = component.selected().cloned() else {
+            return Vec::new();
+        };
+        let MenuKind::Action { action, argument } = &entry.kind else {
+            return Vec::new();
+        };
+        let Some(menu) = &self.context_definition else {
+            return Vec::new();
+        };
+        let payload = if self.context_legacy {
+            self.argument(action, argument.clone())
+        } else {
+            menu.action_argument(argument, Some(&entry.id))
+        };
         if action == "@clipboard" {
             let mut effects = argument.get("text").and_then(Value::as_str)
                 .map(|text| vec![Effect::Clipboard(text.into())]).unwrap_or_default();
@@ -180,27 +296,38 @@ impl NativePanel {
         vec![Effect::Action { pane: "@menu".into(), action: action.clone(), argument: payload }]
     }
 
-    pub(super) fn context_key(&mut self, token: &str, spacing: &TextSpacing, now: f64) -> Vec<Effect> {
+    pub(in crate::grid) fn step_context_menu(
+        &mut self,
+        step: MenuStep,
+        spacing: &TextSpacing,
+        now: f64,
+    ) -> Vec<Effect> {
+        if !self.context_open() {
+            return Vec::new();
+        }
         let viewport = self.context_viewport();
         let menu = self.context_menu.as_mut().unwrap();
-        // An explicitly advertised action (e.g. history's K) owns its letter.
-        // Arrow keys and unbound h/j/k/l still navigate the menu.
-        if let [letter] = token.as_bytes()
-            && menu.select_mnemonic(char::from(*letter))
-        {
-            return self.activate_context_menu();
-        }
-        let page = menu.area(viewport, spacing).map_or(1, |area| area.h.saturating_sub(2)) as isize;
-        match token {
-            "j" | "Down" => menu.move_selection(1),
-            "k" | "Up" => menu.move_selection(-1),
-            "PageDown" => menu.move_selection(page), "PageUp" => menu.move_selection(-page),
-            "Home" => menu.move_selection(isize::MIN), "End" => menu.move_selection(isize::MAX),
-            "l" | "Right" => { menu.open_submenu(); }
-            "h" | "Left" => { menu.back(); }
-            "Escape" => { if !menu.back() { return self.dismiss_context_menu(); } }
-            "Enter" => return self.activate_context_menu(),
-            _ => {}
+        match step {
+            MenuStep::Move(delta) => {
+                self.step_menu(ListStep::Relative(delta), spacing, now);
+                return vec![];
+            }
+            MenuStep::Page(down) => {
+                self.step_menu(ListStep::Page(down), spacing, now);
+                return vec![];
+            }
+            MenuStep::Expand => {
+                menu.open_submenu();
+            }
+            MenuStep::Collapse => {
+                menu.back();
+            }
+            MenuStep::Cancel => {
+                if !menu.back() {
+                    return self.dismiss_context_menu();
+                }
+            }
+            MenuStep::Activate => return self.activate_context_menu(),
         }
         self.context_menu.as_mut().unwrap().advance(ScrollInput::Reveal, viewport, spacing, now);
         Vec::new()
@@ -250,6 +377,31 @@ impl NativePanel {
         argument["menu_anchor"] = json!({"type":"pointer","column":x,"row":y});
         vec![Effect::Action { pane: id, action: binding.action, argument }]
     }
+}
+
+fn assigned_tree(mut tree: MenuTree, assigned: &BTreeMap<String, Option<String>>) -> MenuTree {
+    for item in tree.levels.values_mut().flat_map(|level| &mut level.items) {
+        let Some(key) = assigned.get(&item.id).or_else(|| match &item.kind {
+            MenuKind::Action { action, .. } => assigned.get(action),
+            _ => None,
+        }) else {
+            continue;
+        };
+        if let Some(letter) = item.mnemonic {
+            if key
+                .as_deref()
+                .is_some_and(|key| key.eq_ignore_ascii_case(&letter.to_string()))
+            {
+                continue;
+            }
+            item.label = item.label.replace(&format!("({letter})"), "");
+            item.mnemonic = None;
+        }
+        if key.is_some() || item.shortcut.is_none() {
+            item.shortcut = key.clone();
+        }
+    }
+    tree
 }
 
 #[cfg(test)]

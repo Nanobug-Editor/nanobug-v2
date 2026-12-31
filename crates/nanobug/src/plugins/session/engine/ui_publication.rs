@@ -4,7 +4,10 @@ use nanobug_plugin_sdk::ui::*;
 use nanobug_ui_model::{
     OwnerContext, PublicationTicket, PublishedFrame, SurfaceScene, UiRuntime, panel,
 };
+mod checkbox;
 mod control;
+#[cfg(test)]
+use checkbox::same_checkbox;
 #[cfg(test)]
 mod tests;
 pub(super) mod canvas;
@@ -27,6 +30,7 @@ pub(super) struct Channel {
     canvas: Option<canvas::Prepared>,
     canvas_pending: Option<u64>,
     canvas_retained: Vec<std::sync::Weak<PreparedCanvas>>,
+    checks: checkbox::Paints,
 }
 impl Drop for Channel {
     fn drop(&mut self) {
@@ -38,6 +42,30 @@ impl Drop for Channel {
 }
 
 impl Engine {
+    /// A rejected business response still owns an outstanding UI transaction. The
+    /// publisher cannot send a later user intent until the old ticket is settled.
+    pub(super) fn discard_ui(
+        &mut self,
+        key: &Key,
+        generation: u64,
+        session: Option<u64>,
+        publication: Option<&Publication>,
+    ) {
+        let Some(id) = publication.map(|value| value.transaction.id) else {
+            return;
+        };
+        let Some(channel) = self.ui_publications.get_mut(key).filter(|channel| {
+            channel.generation == generation && Some(channel.grant.session) == session
+        }) else {
+            return;
+        };
+        if channel.controls.can_accept() {
+            channel.controls.receipt(UiReceipt::Stale { id });
+        } else {
+            channel.controls.busy(id);
+        }
+    }
+
     pub(super) fn request_ui_maintenance(&mut self, key: &Key, generation: u64, requested: bool, control: bool) {
         if let Some(channel) = self.ui_publications.get_mut(key).filter(|channel| channel.generation == generation) {
             channel.controls.request_maintenance(requested, control);
@@ -97,6 +125,7 @@ impl Engine {
                 canvas: None,
                 canvas_pending: None,
                 canvas_retained: Vec::new(),
+                checks: Default::default(),
             },
         );
     }
@@ -150,6 +179,7 @@ impl Engine {
             PluginEvent::Command { id, .. } => id,
             _ => return,
         };
+        channel.checks.invalidate();
         if name.len() > 192 {
             return;
         }
@@ -189,10 +219,10 @@ impl Engine {
             return;
         }
         let mut runtime = channel.runtime.lock().expect("UI publication lock");
-        for guard in guards {
+        for guard in &guards {
             runtime
                 .store_mut()
-                .set_guard(channel.owner, guard.stream, guard.version);
+                .set_guard(channel.owner, guard.stream.clone(), guard.version);
         }
         let ticket = match runtime.submit(channel.owner, publication.transaction) {
             Ok(ticket) => ticket,
@@ -260,6 +290,11 @@ impl Engine {
             drawing,
             draft: self.draft_for(key).cloned().unwrap_or_default(),
         };
+        self.ui_publications
+            .get_mut(key)
+            .unwrap()
+            .checks
+            .accept(&source, guards);
         if self.installation.ready_candidates.contains(&key.namespace) {
             self.ui_publications.get_mut(key).unwrap().staged = Some(source);
         } else {

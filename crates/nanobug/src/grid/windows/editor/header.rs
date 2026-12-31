@@ -114,6 +114,22 @@ pub(super) struct HeaderViewport {
 }
 
 impl EditorWindow {
+    /// Restore validated label identities and pins while retaining the live buffer contents.
+    pub(in crate::grid) fn restore_tab_order(&mut self, order: &[(u64, u64, bool)], active: u64) {
+        debug_assert_eq!(self.buffers.len(), order.len());
+        self.buffers.sort_by_key(|b| {
+            order
+                .iter()
+                .position(|(id, _, _)| *id == b.id)
+                .expect("validated tab")
+        });
+        for (buffer, &(_, _, pinned)) in self.buffers.iter_mut().zip(order) {
+            buffer.pinned = pinned;
+        }
+        self.active = self.buffer_index(active).expect("validated active tab");
+        self.reset_header_browse();
+    }
+
     /// Keep a contiguous pinned prefix and preserve both active and alternate identities.
     pub(in crate::grid) fn set_tab_pinned(&mut self, id: u64, pinned: bool) {
         let Some(index) = self.buffer_index(id) else {

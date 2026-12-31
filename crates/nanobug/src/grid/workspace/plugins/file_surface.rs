@@ -193,14 +193,15 @@ impl Workspace {
         })
     }
 
-    /// Surface commands precede normal Vim commands, while ':' still opens the shared command line.
-    pub(in crate::grid::workspace) fn surface_key_down(
+    /// The SDK transports opaque guest events only after all host bindings and masks.
+    /// The host cannot interpret a plugin's geometry, labels or private key vocabulary.
+    pub(in crate::grid::workspace) fn forward_surface_event(
         &mut self,
         event: &KeyDownEvent,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.help.is_open() || self.prefix.is_some() {
+        if self.help.is_open() {
             return false;
         }
         let Some(project) = self.projects.active_project_mut() else {
@@ -218,9 +219,6 @@ impl Workspace {
         }
         let character = normal_character(&event.keystroke);
         let key = character.as_deref().unwrap_or(&event.keystroke.key);
-        if matches!(key, ":" | "escape") {
-            return false;
-        }
         let surface = project.editor.file_surface_mut().expect("surface buffer");
         surface.key(key);
         self.schedule_scroll(window, cx);

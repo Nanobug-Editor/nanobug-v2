@@ -37,7 +37,8 @@ pub(super) struct AltEscape {
 impl AltEscape {
     /// Install on the active `window` in `cx`; `enabled` reflects editor-pane focus.
     pub(super) fn install(window: &Window, cx: &App, enabled: bool) -> Option<Self> {
-        if !window.is_window_active() {
+        // Test windows also receive synthetic activation events. Never hook the desktop for them.
+        if cfg!(test) || !window.is_window_active() {
             return None;
         }
         let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()

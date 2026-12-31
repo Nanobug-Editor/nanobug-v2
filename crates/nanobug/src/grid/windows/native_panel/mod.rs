@@ -23,11 +23,13 @@ use crate::{
     },
 };
 use gpui::{App, AppContext, Entity, Keystroke, Pixels, Point};
+#[cfg(test)]
+use nanobug::vim::Mode;
 use nanobug::{
     animation::scroll::ScrollInput,
     document::Document,
     view::{ViewContext, ViewPolicy},
-    vim::{InputMappings, Mode},
+    vim::InputMappings,
 };
 use nanobug_plugin_sdk::panel::MenuItem;
 use nanobug_plugin_sdk::panel::{Axis, Content, Layout, Panel, Size};
@@ -57,6 +59,7 @@ pub(in crate::grid) enum Effect {
         argument: Value,
     },
     Draft(String),
+    Save,
     Clipboard(String),
     /// Open a validated web URL only from an activated declared context-menu entry.
     OpenUrl(String),
@@ -198,6 +201,7 @@ pub(in crate::grid) struct NativePanel {
     /// Transient Explorer-style full filename drawn above the neighboring panes.
     tree_name_preview: Option<Entity<RenderPanel>>,
     menu_selected: usize,
+    assigned_keys: BTreeMap<String, Option<String>>,
     menu_dismissed: bool,
     menu_panel: Option<Entity<RenderPanel>>,
     menu_text_panel: Option<Entity<RenderPanel>>,
@@ -210,8 +214,6 @@ pub(in crate::grid) struct NativePanel {
     selections: BTreeMap<String, selection::Selection>,
     context_dismissed: Option<u64>,
     context_hover: Option<gpui::Task<()>>,
-    /// Last guest request consumed without mutating the original project's layout.
-    opened_file: Option<u64>,
     /// Last guest warning already consumed by the workspace's passive notification service.
     noticed: Option<u64>,
     /// Host validation failures waiting for the same passive warning service.
@@ -219,7 +221,6 @@ pub(in crate::grid) struct NativePanel {
     /// A failed real-file request keeps its closing frame visible until the next explicit reply.
     open_error: bool,
     /// Difference navigation prefix is local to the native pane.
-    difference_prefix: Option<char>,
     /// One acknowledgement after a guest replacement is accepted or rejected against native text.
     pending_effects: Vec<Effect>,
     hunks:BTreeMap<String,hunks::Group>,
@@ -242,7 +243,9 @@ pub(in crate::grid) struct ColumnInk {
 
 mod click;
 mod context_menu;
-mod selection;
+pub(in crate::grid) use context_menu::MenuStep;
+mod controls;
+pub(in crate::grid) use controls::{Control, ControlKind};
 mod checkbox;
 mod cursor;
 mod expanded;
@@ -251,6 +254,9 @@ mod graph;
 mod folding;
 mod fullscreen;
 mod input;
+mod navigation;
+mod selection;
+pub(in crate::grid) use navigation::ListStep;
 mod hit_geometry;
 pub(in crate::grid) use hit_geometry::HitGeometry;
 mod layout;
@@ -261,6 +267,7 @@ mod projection;
 mod retained;
 mod binding;
 mod hunks;
+pub(in crate::grid) use hunks::Hunk;
 mod projection_worker;
 mod resize;
 mod session;
@@ -317,6 +324,7 @@ impl NativePanel {
             local_graph_cache: BTreeMap::new(),
             tree_name_preview: None,
             menu_selected: 0,
+            assigned_keys: BTreeMap::new(),
             menu_dismissed: false,
             menu_panel: None,
             menu_text_panel: None,
@@ -328,11 +336,9 @@ impl NativePanel {
             selections: BTreeMap::new(),
             context_dismissed: None,
             context_hover: None,
-            opened_file: None,
             noticed: None,
             error: None,
             open_error: false,
-            difference_prefix: None,
             pending_effects: Vec::new(),
             hunks:BTreeMap::new(),hunk_hits:Vec::new(),hunk_panels:Vec::new(),
             comparisons:Default::default(),
@@ -690,23 +696,9 @@ impl NativePanel {
         self.error = Some(error);
         self.open_error = true;
     }
-    /// Consume a request once per live native panel generation.
-    pub(in crate::grid) fn take_open_file(&mut self) -> Option<String> {
-        let request = self.frame.open_file.as_ref()?;
-        if self.opened_file == Some(request.id) {
-            return None;
-        }
-        self.opened_file = Some(request.id);
-        Some(request.path.clone())
-    }
-    /// Keep a closing publication attached until its accompanying file request is handled.
-    pub(in crate::grid) fn pending_open_file(&self) -> bool {
+    /// A failed request keeps a closing frame visible for the next explicit input.
+    pub(in crate::grid) fn has_open_error(&self) -> bool {
         self.open_error
-            || self
-                .frame
-                .open_file
-                .as_ref()
-                .is_some_and(|request| self.opened_file != Some(request.id))
     }
     /// Focused Vim document, if this pane contains one and no local menu owns input.
     pub(in crate::grid) fn editor(&self) -> Option<&EditorWindow> {
@@ -715,6 +707,23 @@ impl NativePanel {
         } else {
             self.panes.get(&self.focus)?.editor.as_ref()
         }
+    }
+    /// Keep all pane editors on the project policy even after a local focus change.
+    pub(in crate::grid) fn set_vim_enabled(&mut self, enabled: bool) {
+        for state in self.panes.values_mut() {
+            if let Some(editor) = &mut state.editor
+                && editor.vim().is_plain() == enabled
+            {
+                editor.set_vim_enabled(enabled);
+            }
+        }
+    }
+
+    pub(in crate::grid) fn unlocked_editor(&self) -> Option<&EditorWindow> {
+        if self.locked_panes.contains(&self.focus) || self.context_open() {
+            return None;
+        }
+        self.editor()
     }
     /// Mutable focused native text for IME composition and confirmed input.
     pub(in crate::grid) fn editor_mut(&mut self) -> Option<&mut EditorWindow> {
@@ -764,7 +773,7 @@ impl NativePanel {
     }
 
     /// Published list navigation for native regressions, including off-screen retained lists.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn list_navigation(
         &self,
         id: &str,
@@ -778,7 +787,7 @@ impl NativePanel {
     }
 
     /// Actual nested border allocations in layout preorder for native integration checks.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn frame_areas(&self) -> Vec<(String, Rect)> {
         self.frames
             .iter()

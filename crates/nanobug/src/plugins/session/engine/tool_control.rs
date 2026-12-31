@@ -1,5 +1,9 @@
 //! Link native tool work to the installed plugin, project, and current module.
 use super::services::ToolCall;
+use crate::{
+    commands::{CommandResult, Failure},
+    plugins::session::{PackageOperation, PackageRequest},
+};
 
 use super::{Backoff, CallKind, Engine, Key, ResultEvent};
 use crate::plugins::{
@@ -516,19 +520,25 @@ impl Engine {
                 })
     }
 
-    pub(super) fn retry_background_tool(&mut self, key: Key, tool: String) {
+    pub(super) fn retry_background_tool(&mut self, key: Key, tool: String) -> bool {
         let address = (key, tool);
         if !self.lifecycle.wanted.contains_key(&address.0)
             || self.installation.busy(&address.0.namespace)
+            || !self
+                .backgrounds
+                .get(&address)
+                .is_some_and(|job| self.background_is_authorized(&address.0, job))
         {
             self.message(crate::i18n::text("plugin_feedback.tool_unavailable"));
-            return;
+            return false;
         }
         if let Some(job) = self.backgrounds.get_mut(&address)
             && job.paused()
         {
             job.retry();
+            return true;
         }
+        false
     }
 
     pub(super) fn advance_background_tools(&mut self) {
@@ -673,7 +683,44 @@ impl Engine {
         }
     }
 
-    pub(super) fn review_tool_operations(&mut self, namespace: String) {
+    pub(super) fn validate_operation_review(&self, request: &PackageRequest) -> CommandResult<()> {
+        if request.cancellation.is_cancelled() {
+            return Err(Failure::cancelled());
+        }
+        if let PackageOperation::ReviewOperations {
+            namespace,
+            digest,
+            retained,
+        } = &request.operation
+        {
+            let release = if *retained {
+                self.view
+                    .retained
+                    .get(namespace)
+                    .filter(|_| !self.records.contains_key(namespace))
+            } else {
+                self.records.get(namespace).map(|record| &record.release)
+            };
+            if release.is_some_and(|release| release.digest == *digest) {
+                return Ok(());
+            }
+        }
+        Err(Failure::unavailable("package_changed"))
+    }
+
+    pub(super) fn request_operation_review(
+        &mut self,
+        namespace: String,
+        mut request: Option<PackageRequest>,
+    ) {
+        if let Some(pending) = &request
+            && let Err(error) = self.validate_operation_review(pending)
+        {
+            self.installation
+                .queue_receipt(pending.reply.clone(), Err(error));
+            self.changed = true;
+            return;
+        }
         if !self.records.contains_key(&namespace) && !self.view.retained.contains_key(&namespace) {
             self.message(crate::i18n::text("plugin_feedback.history_unavailable"));
             return;
@@ -689,11 +736,37 @@ impl Engine {
             };
             let _ = finish.send(ResultEvent::ToolOperations(id, owner, result));
         }) {
-            self.tool_review = Some((id, namespace));
+            if let Some(previous) = self.tool_review.take()
+                && let Some(old) = previous.request
+            {
+                // Follow the latest automatic refresh for this owner, but never a later user.
+                if request.is_none() && previous.namespace == namespace {
+                    request = Some(old);
+                } else {
+                    self.installation
+                        .queue_receipt(old.reply, Err(Failure::cancelled()));
+                    self.changed = true;
+                }
+            }
+            self.tool_review = Some(PendingReview {
+                id,
+                namespace,
+                request,
+            });
         } else {
+            if let Some(request) = request {
+                self.installation
+                    .queue_receipt(request.reply, Err(Failure::unavailable("tool_queue_busy")));
+            }
             self.message(crate::i18n::text("plugin_feedback.tool_queue_busy"));
         }
     }
+}
+
+pub(super) struct PendingReview {
+    pub(super) id: u64,
+    pub(super) namespace: String,
+    pub(super) request: Option<PackageRequest>,
 }
 
 #[cfg(test)]

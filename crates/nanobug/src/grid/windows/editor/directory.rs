@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 /// Working directory and last effective location for a single scope.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(in crate::grid) struct DirectorySlot {
     path: Option<PathBuf>,
     previous: Option<PathBuf>,

@@ -3,7 +3,7 @@
 use super::super::native_test;
 use super::*;
 use anyhow::{Result, ensure};
-use gpui::{AppContext, Keystroke, px, size};
+use gpui::{AppContext, KeyDownEvent, Keystroke, px, size};
 use nanobug::plugins::session::Options;
 use std::{fs, time::Duration};
 
@@ -79,6 +79,31 @@ fn native_editor_and_terminal_fullscreen_restore_layout() -> Result<()> {
                 let before = (workspace.layout.tree, workspace.editor_rects());
                 ensure!(before.1.len() == 2);
                 press(workspace, "i", window, cx)?;
+                use nanobug::commands::{Call, Source};
+                let direct = workspace.execute_command(
+                    "workspace.toggle_fullscreen",
+                    serde_json::json!({}),
+                    Call::user(Source::Palette),
+                    window,
+                    cx,
+                );
+                ensure!(direct.into_ready().unwrap()? == true);
+                ensure!(workspace.fullscreen_editor().is_some() && !workspace.screen_fullscreen());
+                workspace.key_down(
+                    &KeyDownEvent {
+                        keystroke: Keystroke::parse("alt-f")?,
+                        is_held: true,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+                ensure!(
+                    workspace.fullscreen_editor().is_some(),
+                    "held assignment toggled twice"
+                );
+                press(workspace, "alt-f", window, cx)?;
+                ensure!(workspace.fullscreen_editor().is_none());
                 press(workspace, "alt-f", window, cx)?;
                 ensure!(workspace.fullscreen_editor().is_some());
                 ensure!(workspace.layout.tree.w == 0 && workspace.editor_rects().len() == 1);

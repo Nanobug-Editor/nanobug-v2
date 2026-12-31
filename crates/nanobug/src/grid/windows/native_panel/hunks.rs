@@ -1,6 +1,14 @@
 //! Version-bound hunk arrows; all replacements edit the host document once, never its disk or index.
 use super::*;
 
+/// A hit or caret selection refers to one published alignment, never to a free-form range.
+#[derive(Clone)]
+pub(in crate::grid) struct Hunk {
+    group: String,
+    index: usize,
+    versions: [(u64, u64); 2],
+}
+
 pub(super) struct Group {
     pub columns: [String; 2],
     pub versions: [(u64, u64); 2],
@@ -75,45 +83,63 @@ impl NativePanel {
         (!editors[0].vim().is_read_only()).then_some(editors)
     }
 
-    pub(super) fn apply_hunk(
-        &mut self,
-        group: &str,
-        index: usize,
-        versions: [(u64, u64); 2],
-    ) -> bool {
+    #[cfg(test)]
+    fn apply_hunk(&mut self, group: &str, index: usize, versions: [(u64, u64); 2]) -> bool {
         self.apply_hunk_variant(group, index, versions, false)
     }
 
     /// Append retains the local block and inserts source lines after it, as an explicit action.
-    pub(super) fn apply_nearest_hunk(&mut self, append: bool) -> bool {
-        let Some((name, group)) = self
+    pub(in crate::grid) fn nearest_hunk(&self) -> Option<Hunk> {
+        let (name, group) = self
             .hunks
             .iter()
-            .find(|(_, group)| group.columns.contains(&self.focus))
-        else {
-            return false;
-        };
-        let Some(editor) = self
+            .find(|(_, group)| group.columns.contains(&self.focus))?;
+        let editor = self
             .panes
             .get(&self.focus)
-            .and_then(|state| state.editor.as_ref())
-        else {
-            return false;
-        };
+            .and_then(|state| state.editor.as_ref())?;
         let row = editor.vim().doc.location(editor.vim().doc.cursor).0;
         let local = group.columns[0] == self.focus;
-        let Some(index) = group.changes.iter().position(|change| {
+        let index = group.changes.iter().position(|change| {
             let (start, end) = if local {
                 (change.new.start, change.new.end)
             } else {
                 (change.old.start, change.old.end)
             };
             row >= start && row < end.max(start + 1)
-        }) else {
-            return false;
-        };
-        let (name, versions) = (name.clone(), group.versions);
-        self.apply_hunk_variant(&name, index, versions, append)
+        })?;
+        Some(Hunk {
+            group: name.clone(),
+            index,
+            versions: group.versions,
+        })
+    }
+
+    pub(in crate::grid) fn hunk_target(
+        &self,
+        hit: &Hunk,
+        append: bool,
+    ) -> Option<(u64, &Document)> {
+        if self.menu_open() {
+            return None;
+        }
+        let group = self.hunks.get(&hit.group)?;
+        if hit.versions != group.versions || append && group.changes.get(hit.index)?.old.is_empty()
+        {
+            return None;
+        }
+        let [local, source] = self.hunk_editors(&hit.group, group)?;
+        if [local, source].map(|ed| (ed.vim().doc.opening, ed.vim().doc.revision)) != hit.versions {
+            return None;
+        }
+        Some((
+            self.panes.get(&group.columns[0])?.bound_handle?,
+            &local.vim().doc,
+        ))
+    }
+
+    pub(in crate::grid) fn apply_selected_hunk(&mut self, hit: Hunk, append: bool) -> bool {
+        self.apply_hunk_variant(&hit.group, hit.index, hit.versions, append)
     }
 
     fn apply_hunk_variant(
@@ -179,18 +205,28 @@ impl NativePanel {
     }
 
     /// Reject stale presses even when a new alignment puts a different block at the same pixel.
-    pub(super) fn hunk_press(&mut self, position: Point<Pixels>, metrics: Metrics) -> bool {
-        let Some((strip, index)) = self
+    pub(in crate::grid) fn hunk_at(
+        &self,
+        position: Point<Pixels>,
+        metrics: Metrics,
+    ) -> Option<Result<Hunk, ()>> {
+        if self.menu_open() {
+            return None;
+        }
+        let (strip, index) = self
             .hunk_hits
             .iter()
-            .find_map(|strip| strip.hit(position, metrics).map(|index| (strip, index)))
-        else {
-            return false;
-        };
-        if strip.geometry == self.hit_geometry() && strip.fold_revision == self.comparison_view_revision() {
-            self.apply_hunk(&strip.group.clone(), index, strip.versions);
-        }
-        true
+            .find_map(|strip| strip.hit(position, metrics).map(|index| (strip, index)))?;
+        Some(
+            (strip.geometry == self.hit_geometry()
+                && strip.fold_revision == self.comparison_view_revision())
+            .then(|| Hunk {
+                group: strip.group.clone(),
+                index,
+                versions: strip.versions,
+            })
+            .ok_or(()),
+        )
     }
 
     fn hunk_strips(&self) -> Vec<Strip> {
@@ -367,7 +403,8 @@ mod tests {
                 strip.area.x as f32 + 0.5,
                 (strip.area.y + strip.arrows[0].0) as f32 + 0.5,
             );
-            assert!(panel.hunk_press(position, metrics()));
+            let hit = panel.hunk_at(position, metrics()).unwrap().unwrap();
+            assert!(panel.apply_selected_hunk(hit, false));
             assert!(panel.hunk_strips().is_empty());
             peer.refresh_shared();
             assert_eq!(peer.text, source);
@@ -441,7 +478,8 @@ mod tests {
         let point = metrics().at(strip.area.x as f32 + 0.5, strip.area.y as f32 + 0.5);
         panel.bind_document("local", 7, None);
         assert!(panel.hunk_strips().is_empty());
-        assert!(panel.hunk_press(point, metrics()));
+        let hit = panel.hunk_at(point, metrics()).unwrap().unwrap();
+        assert!(!panel.apply_selected_hunk(hit, false));
         peer.refresh_shared();
         assert_eq!(peer.text, "local");
     }
@@ -513,7 +551,8 @@ mod tests {
             assert_eq!(strip.hit(point(-0.01), metrics()), None);
         }
         assert!(partial > 1 && offscreen);
-        assert!(panel.comparison_fold_key("Alt+z", &spacing, 1.));
+        assert_eq!(panel.fold_shortcut(), Some("Alt+z"));
+        assert!(panel.toggle_comparison_fold(&spacing, 1.));
         let local = panel.panes["local"].editor.as_ref().unwrap();
         assert_eq!(local.comparison_line_row(100), 100);
         // Expanding can also reveal the caret and move the entire viewport.

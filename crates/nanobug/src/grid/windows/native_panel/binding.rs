@@ -3,18 +3,18 @@ use super::*;
 
 impl NativePanel {
     /// Observe the actual pane document in native integration tests, including host-owned snapshots.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn pane_text(&self, pane: &str) -> Option<&str> {
         self.panes.get(pane)?.editor.as_ref().map(|editor| editor.vim().doc.text.as_str())
     }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn preview_state(&self, pane: &str) -> Option<&str> {
         let surface = self.panes.get(pane)?.surface.as_ref()?;
         surface.raster()?;
         Some(surface.preview_state())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn preview_events(&self, pane: &str) -> &[nanobug_plugin_sdk::preview::Event] {
         self.panes[pane].surface.as_ref().unwrap().queued()
     }
@@ -84,6 +84,17 @@ impl NativePanel {
             self.realign_comparison_group(&group);
         }
     }
+    /// A read-only side, locked draft or menu cannot route a write to a covered editor.
+    pub(in crate::grid) fn writable_binding(&self) -> Option<u64> {
+        if self.context_open() || self.menu_open() || self.locked_panes.contains(&self.focus) {
+            return None;
+        }
+        let handle = self.panes.get(&self.focus)?.bound_handle?;
+        self.frame.panes.iter().any(|pane| pane.id == self.focus &&
+            matches!(&pane.content,Content::Text{document} if document.binding==Some(handle) && !document.read_only)
+        ).then_some(handle)
+    }
+
     pub(in crate::grid) fn bound_document(&self,pane:&str,handle:u64)->bool{
         self.panes.get(pane).is_some_and(|state|state.bound_handle==Some(handle))
     }
@@ -190,7 +201,7 @@ mod tests {
         assert_eq!(panel.editor().unwrap().vim().doc.text,after);
     }
     #[test]
-    fn bound_comparison_joins_text_undo_save_and_rejects_guest_replacement(){
+    fn bound_comparison_joins_text_undo_and_leaves_writes_to_host() {
         let directory=tempfile::tempdir().unwrap();let path=directory.path().join("shared.rs");
         std::fs::write(&path,"fn original() {}\n").unwrap();
         let mut peer=Document::open(&path).unwrap();
@@ -208,7 +219,7 @@ mod tests {
         peer.replace(0..0,"// external view\n",true);
         native.refresh_bound_document("local");assert_eq!(native.editor().unwrap().vim().doc.text,peer.text);
         native.key(&Keystroke::parse("ctrl-s").unwrap(),&spacing,directory.path(),0.);
-        assert_eq!(std::fs::read_to_string(path).unwrap(),peer.text);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "fn original() {}\n");
         let mut invalid=frame.clone();if let Content::Text{document}=&mut invalid.panes[0].content{document.text="guest overwrite".into();}
         assert!(invalid.validate().is_err());
         native.bind_document("local",7,None);

@@ -61,7 +61,7 @@ impl NativeHitPaint {
 }
 
 impl SurfaceWindow {
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn native_hit_diagnostic(&self, area: Rect, metrics: Metrics, cx: &App) -> String {
         let shown = self.native_hits.shown.borrow();
         let Some(shown) = shown.as_ref() else { return "no painted native hit snapshot".into(); };
@@ -72,7 +72,7 @@ impl SurfaceWindow {
             self.native().map(|panel| panel.focus()))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::grid) fn native_presented_at(&self) -> Option<std::time::Instant> {
         self.native_hits
             .shown

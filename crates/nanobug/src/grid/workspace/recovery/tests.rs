@@ -41,6 +41,45 @@ fn comparison_rebind_recovers_host_draft_once_and_guards_changed_disk()->Result<
     Ok(())
 }
 
+#[test]
+fn comparison_rebind_only_consumes_its_own_project_draft() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("outer");
+    let nested = project.join("nested");
+    fs::create_dir_all(&nested)?;
+    let file = nested.join("shared.txt");
+    fs::write(&file, "baseline")?;
+    for (i, first) in [None, Some("outer draft")].into_iter().enumerate() {
+        let recovery_path = temp.path().join(format!("recovery-{i}"));
+        abandon(&recovery_path, &file, "nested draft")?;
+        if let Some(text) = first {
+            let mut doc = Document::open(&file)?;
+            doc.replace(0..doc.text.len(), text, true);
+            Store::new(recovery_path.clone())?.write(
+                doc.buffer_number(),
+                &Draft {
+                    scope: project.clone(),
+                    buffer: doc.recovery_draft(),
+                },
+            )?;
+        }
+        let mut recovery = Recovery::new(Some(Ok(recovery_path)));
+        let mut outer = Document::open(&file)?;
+        ensure!(
+            recovery.restore_shared(&project, &mut outer)?.is_some() == first.is_some(),
+            "a comparison borrowed a different project's draft"
+        );
+        ensure!(outer.text == first.unwrap_or("baseline"));
+        let mut inner = Document::open(&file)?;
+        ensure!(recovery.restore_shared(&nested, &mut inner)?.is_some());
+        ensure!(inner.text == "nested draft");
+        let mut discarded = Document::open(&file)?;
+        ensure!(recovery.restore_shared(&nested, &mut discarded)?.is_none());
+        ensure!(fs::read_to_string(&file)? == "baseline");
+    }
+    Ok(())
+}
+
 /// Execute typed or sourced Ex on the workspace's active editor and rebuild its visible state.
 fn ex(workspace: &mut Workspace, line: &str, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.execute_ex_input(line, "test", 1, false, window, cx);
@@ -126,6 +165,23 @@ fn native_ex_recovers_shared_drafts_without_writing_and_guards_disk_changes() ->
                     ex(workspace, "swapname", window, cx);
                     let path = workspace.projects.active().editor.vim().message.clone();
                     ensure!(Path::new(&path).is_file(), "{path}");
+                    use nanobug::commands::{Call, Source};
+                    use serde_json::json;
+                    let mut run = |id: &str, args| {
+                        workspace
+                            .execute_command(id, args, Call::user(Source::Palette), window, cx)
+                            .into_ready()
+                            .unwrap()
+                    };
+                    run("recovery.checkpoint", json!({}))?;
+                    let paths = run("recovery.list", json!({}))?;
+                    ensure!(
+                        paths.as_array().is_some_and(|paths| {
+                            paths.iter().any(|p| p.as_str() == Some(&path))
+                        })
+                    );
+                    ensure!(run("recovery.restore", json!({"path":path})).is_err());
+                    ensure!(fs::read_to_string(&file)? == "original\n");
                     ex(workspace, "write", window, cx);
                     ensure!(fs::read_to_string(&file)? == "unsaved 中文\n");
                     ensure!(!Path::new(&path).exists());

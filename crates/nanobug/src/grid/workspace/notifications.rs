@@ -6,10 +6,92 @@ use crate::{
     ui::components::grid_toast::GridToast,
 };
 use gpui::{AppContext, Context, Entity, Window};
+use nanobug::commands::{Cancellation, Failure, Invocation, Status};
 use nanobug::i18n;
 use nanobug::plugins::session::{Key, State};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+
+#[derive(serde::Deserialize)]
+struct Message {
+    message: String,
+    level: Level,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Level {
+    Info,
+    Warning,
+    Error,
+}
+
+pub(super) fn register_commands(
+    registry: &mut super::command_bus::HostRegistry,
+) -> nanobug::commands::CommandResult<()> {
+    use nanobug::commands::{
+        Definition, Execution, Failure, NoArgs, OriginKind, Parameter, Risk, TargetKind, Type,
+    };
+    registry.register_named::<Message, ()>(
+        "notification.show",
+        Definition::new("shell_commands.notify", TargetKind::Global)
+            .visibility(nanobug::commands::Visibility::Workspace)
+            .permission("notification.show")
+            .risk(Risk::Low)
+            .sources([
+                OriginKind::User,
+                OriginKind::Background,
+                OriginKind::Composite,
+                OriginKind::Macro,
+            ])
+            .parameter(Parameter::new("message", Type::String))
+            .parameter(
+                Parameter::new("level", Type::choices(["info", "warning", "error"]))
+                    .default_value("info"),
+            ),
+        |_, _, request| {
+            (!request.message.trim().is_empty())
+                .then_some(())
+                .ok_or_else(|| Failure::unavailable("empty_notification"))
+        },
+        |ws, ui, _, request| {
+            let level = match request.level {
+                Level::Info => MessageLevel::Info,
+                Level::Warning => MessageLevel::Warning,
+                Level::Error => MessageLevel::Error,
+            };
+            ws.show_notice(level, request.message, ui.window, ui.cx);
+            Execution::success(())
+        },
+    )?;
+    registry.register_named::<NoArgs, ()>(
+        "notification.dismiss",
+        Definition::new("shell_commands.dismiss", TargetKind::Global)
+            .permission("notification.dismiss")
+            .risk(Risk::Low),
+        |ws, _, _| {
+            ws.latest_notification()
+                .map(|_| ())
+                .ok_or_else(|| Failure::unavailable("no_notification"))
+        },
+        |ws, ui, _, _| {
+            if let Some(index) = ws.latest_notification() {
+                ws.notifications.visible.remove(index);
+                ui.cx.notify();
+            }
+            Execution::success(())
+        },
+    )
+}
+
+impl Workspace {
+    fn latest_notification(&self) -> Option<usize> {
+        self.notifications
+            .visible
+            .iter()
+            .position(|item| self.notice_current(&item.owner))
+    }
+}
 
 /// Passive file warnings retain their actual consumer through project and panel switches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,12 +107,17 @@ pub(super) const MAX_NOTICES: usize = 5;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Owner {
     Workspace(Option<u64>),
+    CommandPrompt,
+    TreeFilter,
+    Cursor(Option<u64>),
     File(FileWarningOwner),
+    FileProgress(FileWarningOwner),
     Picker(gpui::EntityId),
     Native(Key),
     Detached(Key),
     Trust(u64),
-    PluginClose,
+    PluginManager(super::plugins::ManagerRecipient, &'static str),
+    PluginClose(Option<u64>, &'static str),
 }
 
 struct Notice {
@@ -45,11 +132,39 @@ pub(super) struct Notifications {
     pending: VecDeque<(Owner, String)>,
     /// Newest first. Each panel identity is also its dismissal token.
     visible: VecDeque<Notice>,
+    /// Nested or deferred callers may also have a generic failure handler.
+    reported: VecDeque<(Cancellation, Failure)>,
     native_failures: BTreeMap<Key, (u64, String)>,
     detached_notices: BTreeMap<Key, (u64, u64)>,
 }
 
 impl Notifications {
+    pub(super) fn is_prompt_notice(&self, panel: &Entity<Panel>) -> bool {
+        self.visible
+            .iter()
+            .any(|item| item.panel == *panel && matches!(item.owner, Owner::CommandPrompt))
+    }
+
+    pub(super) fn clear_prompt_notices(&mut self) {
+        self.clear(|owner| matches!(owner, Owner::CommandPrompt));
+    }
+
+    pub(super) fn clear_tree_filter_notices(&mut self) {
+        self.clear(|owner| matches!(owner, Owner::TreeFilter));
+    }
+
+    pub(super) fn mark_reported(&mut self, request: &Invocation, failure: &Failure) {
+        self.reported
+            .push_front((request.call.cancellation().clone(), failure.clone()));
+        self.reported.truncate(MAX_NOTICES);
+    }
+
+    pub(super) fn reported(&self, request: &Cancellation, failure: &Failure) -> bool {
+        self.reported
+            .iter()
+            .any(|(owner, error)| owner.same_request(request) && error == failure)
+    }
+
     fn duplicate(&self, owner: &Owner, level: MessageLevel, text: &str) -> bool {
         self.visible
             .iter()
@@ -77,7 +192,7 @@ impl Notifications {
         self.visible.retain(|item| !matches(&item.owner));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn latest(&self) -> Option<&GridToast> {
         self.visible.front().map(|item| &item.toast)
     }
@@ -163,6 +278,19 @@ impl Workspace {
         self.present_notice(owner, level, message, window, cx);
     }
 
+    /// Cycling through all presets can revisit a name before its timer expires.
+    /// Retain only the current preset and keep unrelated notifications in place.
+    pub(super) fn show_cursor_notice(
+        &mut self,
+        message: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = Owner::Cursor(self.projects.active_project().map(|p| p.plugin_scope));
+        self.notifications.clear(|source| source == &owner);
+        self.show_owned_notice(owner, MessageLevel::Info, message, window, cx);
+    }
+
     pub(super) fn show_notice(
         &mut self,
         level: MessageLevel,
@@ -171,6 +299,41 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.show_owned_notice(self.workspace_notice_owner(), level, message, window, cx);
+    }
+
+    pub(super) fn warn_command_prompt(
+        &mut self,
+        message: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_owned_notice(
+            Owner::CommandPrompt,
+            MessageLevel::Warning,
+            message,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn warn_shortcut(
+        &mut self,
+        label: &'static str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = if self.tree_filter_active() {
+            Owner::TreeFilter
+        } else {
+            self.workspace_notice_owner()
+        };
+        self.show_owned_notice(
+            owner,
+            MessageLevel::Warning,
+            i18n::text(label).into(),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn clear_picker_notices(&mut self, id: gpui::EntityId) {
@@ -261,6 +424,67 @@ impl Workspace {
         );
     }
 
+    /// Completions belong to the saved buffer, even after another editor takes focus.
+    /// Keep diagnostics for hidden files, but never replay a past success on reopening.
+    pub(super) fn editor_notice(
+        &mut self,
+        (scope, number): (u64, u64),
+        level: MessageLevel,
+        message: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = FileWarningOwner::Editor(scope, number);
+        if self.file_warning_viewport(owner).is_some() {
+            self.show_owned_notice(Owner::File(owner), level, message, window, cx);
+        } else if level != MessageLevel::Info {
+            self.queue_file_warning(owner, message);
+        }
+    }
+
+    /// Suppress fallback text only for the same failed request, never a later call
+    /// to the same command or an unrelated document that happens to be focused.
+    pub(super) fn editor_failure(
+        &mut self,
+        request: &Invocation,
+        failure: &Failure,
+        message: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(scope), Some(number)) = (request.target.project, request.target.buffer_number)
+        else {
+            return;
+        };
+        let level = if failure.status == Status::Failed {
+            MessageLevel::Error
+        } else {
+            MessageLevel::Warning
+        };
+        self.notifications.mark_reported(request, failure);
+        self.editor_notice((scope, number), level, message, window, cx);
+    }
+
+    /// Give progress its own lifetime so a reply can retire it without hiding diagnostics.
+    pub(super) fn editor_progress(
+        &mut self,
+        (scope, number): (u64, u64),
+        message: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = FileWarningOwner::Editor(scope, number);
+        if message.is_empty() || self.file_warning_viewport(owner).is_some() {
+            self.show_owned_notice(
+                Owner::FileProgress(owner),
+                MessageLevel::Info,
+                message.into(),
+                window,
+                cx,
+            );
+        }
+    }
+
     pub(super) fn manager_notice(
         &mut self,
         scope: u64,
@@ -287,6 +511,30 @@ impl Workspace {
     ) {
         self.warn_file_change(message, window, cx);
     }
+
+    /// Credential editing and review share a protected keymap but have distinct notices.
+    fn plugin_notice_mode(&self) -> &'static str {
+        if self.plugins.manager_accepts_text() {
+            "input"
+        } else {
+            self.plugin_manager_mode()
+        }
+    }
+
+    /// Keep manager feedback over its own browser or dialog, including on the start page.
+    pub(super) fn plugin_manager_notice(
+        &mut self,
+        level: MessageLevel,
+        message: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(recipient) = self.plugin_manager_recipient() {
+            let owner = Owner::PluginManager(recipient, self.plugin_notice_mode());
+            self.show_owned_notice(owner, level, message, window, cx);
+        }
+    }
+
     /// Present close-service failures above the owning dialog without changing its rows or focus.
     pub(super) fn warn_plugin_close(
         &mut self,
@@ -294,13 +542,40 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let scope = self.projects.active_project().map(|p| p.plugin_scope);
         self.show_owned_notice(
-            Owner::PluginClose,
+            Owner::PluginClose(scope, self.plugin_notice_mode()),
             MessageLevel::Warning,
             message,
             window,
             cx,
         );
+    }
+
+    pub(super) fn warn_plugin_input(
+        &mut self,
+        message: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.plugin_close_warning_area().is_some() {
+            self.warn_plugin_close(message, window, cx);
+        } else {
+            self.plugin_manager_notice(MessageLevel::Warning, message, window, cx);
+        }
+    }
+
+    pub(super) fn plugin_manager_failure(
+        &mut self,
+        request: &Invocation,
+        failure: Failure,
+        message: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Failure {
+        self.notifications.mark_reported(request, &failure);
+        self.warn_plugin_input(message, window, cx);
+        failure
     }
 
     pub(crate) fn warn_file_open(&mut self, path: &Path) {
@@ -393,15 +668,27 @@ impl Workspace {
     fn notice_current(&self, owner: &Owner) -> bool {
         let project = self.projects.active_project().map(|p| p.plugin_scope);
         match owner {
-            Owner::Workspace(scope) => *scope == project,
+            Owner::Workspace(scope) | Owner::Cursor(scope) => *scope == project,
+            Owner::CommandPrompt => self.command_prompt.is_some(),
+            Owner::TreeFilter => self.tree_filter_active(),
             Owner::Trust(scope) => Some(*scope) == project && self.project_restricted(*scope),
             Owner::Native(key) => self.native_warning_owner() == Some(key),
             Owner::Detached(key) => {
                 Some(key.instance.project) == project
                     && self.notifications.detached_notices.contains_key(key)
             }
-            Owner::File(file) => self.file_warning_viewport(*file).is_some(),
-            Owner::PluginClose => self.plugin_close_warning_area().is_some(),
+            Owner::File(file) | Owner::FileProgress(file) => {
+                self.file_warning_viewport(*file).is_some()
+            }
+            Owner::PluginManager(recipient, mode) => {
+                self.plugin_manager_recipient().as_ref() == Some(recipient)
+                    && self.plugin_notice_mode() == *mode
+            }
+            Owner::PluginClose(scope, mode) => {
+                *scope == project
+                    && self.plugin_close_warning_area().is_some()
+                    && self.plugin_notice_mode() == *mode
+            }
             Owner::Picker(id) => self
                 .file_picker
                 .as_ref()
@@ -426,9 +713,23 @@ impl Workspace {
         if !self.notice_current(owner) {
             return None;
         }
+        // Covered notices keep their own deadline and can return when filtering ends.
+        if self.tree_filter_active() && !matches!(owner, Owner::TreeFilter) {
+            return None;
+        }
+        if self.plugin_popup_area().is_some()
+            && !matches!(owner, Owner::PluginManager(..) | Owner::PluginClose(..))
+        {
+            return None;
+        }
         let viewport = match owner {
-            Owner::File(file) => self.file_warning_viewport(*file)?,
-            Owner::PluginClose => self
+            // Keep the warning above the question, clear of the centered dialog's controls.
+            Owner::CommandPrompt => self.layout.visible_region(self.layout.pane_area()),
+            Owner::File(file) | Owner::FileProgress(file) => self.file_warning_viewport(*file)?,
+            Owner::PluginManager(..) | Owner::Cursor(_) if self.plugins.open => {
+                self.layout.visible_region(self.plugin_manager_area())
+            }
+            Owner::PluginClose(..) => self
                 .layout
                 .visible_region(self.plugin_close_warning_area()?),
             Owner::Native(_) if self.plugin_surface_area().is_none() => return None,
@@ -493,7 +794,7 @@ impl Workspace {
             .collect()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn notification_layer(&self, cx: &mut Context<Self>) -> Option<GridLayer> {
         self.notification_layers(cx)
             .into_iter()
