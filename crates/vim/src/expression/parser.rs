@@ -737,17 +737,8 @@ impl Context<'_> {
                 probe.pieces(value.display().split_whitespace())?
             }
             ("split", [value, pattern]) if let Self::Inspect(probe) = self => {
-                let text = value.display();
-                let pattern = pattern.display();
-                if !second_dynamic && crate::pattern::literal_pattern(&pattern) {
-                    probe.pieces(text.split(&pattern))?
-                } else if probe.pick(2)? == 0 {
-                    // Never compile a draft regexp. Keep the input intact or
-                    // consider its words in the enclosing expression.
-                    List(vec![S(text)])
-                } else {
-                    probe.pieces(text.split_whitespace())?
-                }
+                let separator = (!second_dynamic).then(|| pattern.display());
+                probe.split(value.display(), separator.as_deref())?
             }
             ("split", [value]) => List(
                 value

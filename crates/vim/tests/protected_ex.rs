@@ -340,6 +340,28 @@ fn execute_preserves_pipeline_segments_returned_by_scalar_functions() {
 }
 
 #[test]
+fn split_patterns_protect_reconstructed_commands_but_not_quoted_messages() {
+    let vim = Vim::new(Document::new("aa"));
+    let mut register = Register::default();
+    for source in [
+        r"join(split('t.e DEMO_MARK', '\.'), '')",
+        r"join(split('t[.]e DEMO_MARK', '\V[.]'), '')",
+        r"join(split('t,;e DEMO_MARK', '[,;]\+'), '')",
+        r"join(split('t123e DEMO_MARK', '[0-9]\+'), '')",
+        r"split('skip::te DEMO_MARK', ':\+')[1]",
+        r"join(split('t32e DEMO_MARK', '\d\+'), '')",
+    ] {
+        let line = format!("exe {source}");
+        let mut program = ScriptProgram::compile(vim.script_lines(&line, 1), None).unwrap();
+        let command = program.next(&vim, &mut register, None).unwrap().unwrap();
+        assert_eq!(command.text, "te DEMO_MARK", "{line}");
+        assert!(vim.protected_ex_input(&line, &register), "{line}");
+        let quoted = format!(r#"exe "echo '" .. ({source}) .. "'""#);
+        assert!(!vim.protected_ex_input(&quoted, &register), "{quoted}");
+    }
+}
+
+#[test]
 fn nested_text_operations_project_their_result_in_the_enclosing_ex_command() {
     let vim = Vim::new(Document::new(""));
     let mut register = Register::default();
@@ -470,6 +492,41 @@ fn execute_call_arguments_are_considered_only_at_a_possible_command_position() {
         r#"exe "echo '" .. trim('te ordinary') .. "'""#,
         r#"exe "echo '" .. join(['te', 'ordinary']) .. "'""#,
         r#"exe "echo '" .. get(['te ordinary'], 0) .. "'""#,
+    ] {
+        assert!(!vim.protected_ex_input(line, &register), "{line}");
+    }
+}
+
+#[test]
+fn dynamic_command_names_keep_visible_operands_out_of_drafts_and_recordings() {
+    let mut vim = Vim::new(Document::new("abcd"));
+    let mut register = Register::default();
+    for line in [
+        "exe g:action .. ' DEMO_MARK'",
+        "exe 'echo 1 | ' .. CommandName() .. ' DEMO_MARK'",
+        "exe printf('%s %s', getreg('a'), 'DEMO_MARK')",
+        "exe join([g:action, 'DEMO_MARK'])",
+        "exe g:action .. '+DEMO_MARK'",
+    ] {
+        vim.text("qa:", &mut register);
+        assert!(
+            !vim.command_display(line, &register).0.contains("DEMO_MARK"),
+            "{line}"
+        );
+        vim.commit_text(line, &mut register);
+        assert!(vim.protected_ex_draft(&register), "{line}");
+        assert!(vim.command_window_text(':', &register).0.is_empty());
+        vim.key("Escape", &mut register);
+        vim.key("q", &mut register);
+        let Action::ShowListing(text) = vim.execute_ex_line("registers a", &mut register) else {
+            panic!("expected a register listing")
+        };
+        assert!(!text.contains("DEMO_MARK"), "{line}");
+    }
+    for line in [
+        "exe g:action",
+        "exe 'echo ' .. g:action .. ' ordinary'",
+        r#"exe "echo '" .. CommandName() .. " ordinary'""#,
     ] {
         assert!(!vim.protected_ex_input(line, &register), "{line}");
     }

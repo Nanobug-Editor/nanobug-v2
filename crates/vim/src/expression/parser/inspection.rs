@@ -9,7 +9,7 @@ pub(super) struct Inspection {
     choices: Vec<(usize, usize)>,
     cursor: usize,
     pub(super) dynamic_inputs: usize,
-    empty: bool,
+    replacement: &'static str,
     arguments: Vec<Value>,
     remaining: usize,
 }
@@ -62,14 +62,16 @@ impl Inspection {
         false
     }
 
-    /// An unknown operand can occupy text or leave adjacent literals touching.
-    /// Keep quotes, separators and non-command arguments in their original context.
+    /// Keep unknown inputs in their original quoting and pipeline context.
+    /// An unknown command name may consume a visible terminal argument or
+    /// pbuffer +command. The names alone carry no protected operand.
     pub(super) fn placeholder(&mut self) -> Result<Value, String> {
+        const OPTIONS: [&str; 4] = ["", "_", "te", "pb"];
         if self.dynamic_inputs == 0 {
-            self.empty = self.pick(2)? == 0;
+            self.replacement = OPTIONS[self.pick(OPTIONS.len())?];
         }
         self.dynamic_inputs += 1;
-        Ok(Value::String(if self.empty { "" } else { "_" }.into()))
+        Ok(Value::String(self.replacement.into()))
     }
 
     /// A collection at the caret can still receive a subscript. Preserve the
@@ -97,6 +99,53 @@ impl Inspection {
             items.push(Value::String(part.to_owned()));
         }
         Ok(Value::List(items))
+    }
+
+    /// Project common Vim separators without compiling a draft regex. Repeating
+    /// one separator with \+ gives the same nonempty pieces as splitting on each.
+    pub(super) fn split(&mut self, text: String, pattern: Option<&str>) -> Result<Value, String> {
+        if let Some(pattern) = pattern {
+            if crate::pattern::literal_pattern(pattern) {
+                return self.pieces(text.split(pattern));
+            }
+            if let Some(literal) = pattern.strip_prefix(r"\V")
+                && !literal.contains('\\')
+            {
+                return self.pieces(text.split(literal));
+            }
+            let atom = pattern.strip_suffix(r"\+").unwrap_or(pattern);
+            match atom {
+                r"\s" => return self.pieces(text.split_whitespace()),
+                "[0-9]" => return self.pieces(text.split(|c: char| c.is_ascii_digit())),
+                r"\d" if text.is_ascii() => {
+                    return self.pieces(text.split(|c: char| c.is_ascii_digit()));
+                }
+                r"\n" => return self.pieces(text.split('\n')),
+                r"\r" => return self.pieces(text.split('\r')),
+                r"\t" => return self.pieces(text.split('\t')),
+                r"\." | r"\*" | r"\[" | r"\^" | r"\$" | r"\\" => {
+                    return self.pieces(text.split(&atom[1..]));
+                }
+                _ => {}
+            }
+            if crate::pattern::literal_pattern(atom) && atom.chars().count() == 1 {
+                return self.pieces(text.split(atom));
+            }
+            // Bound the work per character and leave ranges, negation, escapes
+            // and compound character classes to the live pattern engine.
+            if let Some(set) = atom.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+                && (1..=32).contains(&set.len())
+                && !set.contains(['^', '-', '\\', '[', ']', '&', '~'])
+            {
+                return self.pieces(text.split(|ch| set.contains(ch)));
+            }
+        }
+        // Keep both former projections for dynamic or unsupported patterns.
+        if self.pick(2)? == 0 {
+            Ok(Value::List(vec![Value::String(text)]))
+        } else {
+            self.pieces(text.split_whitespace())
+        }
     }
 
     /// An unresolved get() can return an item or the default, not the lookup key.
@@ -191,7 +240,7 @@ pub(crate) fn protected_literal(source: &str, mut check: impl FnMut(&str) -> boo
         choices: Vec::new(),
         cursor: 0,
         dynamic_inputs: 0,
-        empty: false,
+        replacement: "",
         arguments: Vec::new(),
         remaining: VALUE_LIMIT,
     };

@@ -269,6 +269,28 @@ fn native_ex_choice_preedit_and_history_edits_do_not_reveal_the_operand() -> Res
 
 #[test]
 #[ignore = "uses a native offscreen Windows workspace"]
+fn native_macro_cancelled_dynamic_terminal_command_keeps_its_argument_private() -> Result<()> {
+    cancelled_terminal_review(
+        Some(
+            "command -buffer -nargs=1 DemoRun let g:action = 'te' | exe g:action .. ' ' .. <q-args>",
+        ),
+        "DemoRun DEMO_MARK",
+    )
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_macro_cancelled_split_terminal_command_keeps_its_argument_private() -> Result<()> {
+    cancelled_terminal_review(
+        Some(
+            r"command -buffer -nargs=1 DemoRun exe join(split('t,;e ' .. <q-args>, '[,;]\+'), '')",
+        ),
+        "DemoRun DEMO_MARK",
+    )
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
 fn native_macro_cancelled_execute_choice_hides_the_selected_operand() -> Result<()> {
     cancelled_terminal_review(
         Some(
