@@ -432,9 +432,8 @@ fn native_recent_project_enter_does_not_wait_for_history_lock() -> Result<()> {
                 handle.update(app, |ws, window, cx| {
                     ws.projects.use_project_session_store(sessions);
                     ws.open_start_tab(window, cx);
-                    ws.projects.start_mut().unwrap().picker =
-                        Some(Box::new(ProjectPicker::new(std::slice::from_ref(&root))));
-                    ws.sync(window, cx);
+                    ws.recent_projects.roots = vec![nanobug::filesystem::normalized_path(&root)];
+                    ws.open_recent_projects(window, cx);
                 })
             })?;
             let (locked, ready) = mpsc::sync_channel(1);
@@ -464,6 +463,7 @@ fn native_recent_project_enter_does_not_wait_for_history_lock() -> Result<()> {
                         cx,
                     );
                     ensure!(ws.projects.active().root == root);
+                    ensure!(ws.recent_projects.roots == std::slice::from_ref(&root));
                     ws.key_down(
                         &KeyDownEvent {
                             keystroke: Keystroke::parse("j")?,

@@ -1,6 +1,6 @@
 //! Project history shared by start pages and persisted across launches.
 
-use nanobug::app_data;
+use nanobug::{app_data, filesystem::normalized_path};
 use std::{
     collections::HashSet,
     fs,
@@ -23,7 +23,7 @@ pub(super) fn missing_project_roots(roots: Vec<PathBuf>) -> HashSet<PathBuf> {
 pub(super) struct RecentProjects {
     /// History file for this editor installation.
     path: Option<PathBuf>,
-    /// Canonical project roots, deduplicated and ordered by last open.
+    /// Original project paths, deduplicated and ordered by last open.
     pub(super) roots: Vec<PathBuf>,
     /// Local opens awaiting a successful write, including paths that JSON cannot encode.
     pending: Vec<PathBuf>,
@@ -67,7 +67,7 @@ impl RecentProjects {
         if let Some(path) = &self.path {
             match read(path) {
                 Ok(mut roots) => {
-                    append_missing(&mut roots, &self.pending);
+                    merge_pending(&mut roots, &self.pending);
                     self.roots = roots;
                 }
                 Err(error) => self.error = Some(error.to_string()),
@@ -82,7 +82,8 @@ impl RecentProjects {
 
     /// Remove `root` from history after a successful write, or from memory when no file is configured.
     pub(super) fn remove(&mut self, root: &Path) -> anyhow::Result<()> {
-        self.update(|roots| roots.retain(|entry| entry != root))
+        let key = normalized_path(root);
+        self.update(|roots| roots.retain(|entry| normalized_path(entry) != key))
     }
 
     /// Promote `opened` in order and merge concurrent writes before replacing the history file.
@@ -98,7 +99,7 @@ impl RecentProjects {
     fn update(&mut self, edit: impl FnOnce(&mut Vec<PathBuf>)) -> anyhow::Result<()> {
         if let Some(path) = &self.path {
             let roots = write(path, |roots| {
-                append_missing(roots, &self.pending);
+                merge_pending(roots, &self.pending);
                 edit(roots);
             })?;
             self.pending = roots
@@ -139,21 +140,22 @@ fn write(path: &Path, edit: impl FnOnce(&mut Vec<PathBuf>)) -> anyhow::Result<Ve
     Ok(roots)
 }
 
-/// Append roots from `known` that are missing from the saved list.
-fn append_missing(roots: &mut Vec<PathBuf>, known: &[PathBuf]) {
-    for root in known {
-        if !roots.contains(root) {
-            roots.push(root.clone());
-        }
-    }
+/// Collapse duplicates in older snapshots, keeping saved entries ahead of local pending ones.
+fn merge_pending(roots: &mut Vec<PathBuf>, pending: &[PathBuf]) {
+    roots.extend_from_slice(pending);
+    deduplicate(roots);
 }
 
 /// Move `opened` to the front of `roots`, keeping display order and removing duplicates.
 fn promote(roots: &mut Vec<PathBuf>, opened: &[PathBuf]) {
-    for root in opened.iter().rev() {
-        roots.retain(|entry| entry != root);
-        roots.insert(0, root.clone());
-    }
+    roots.splice(..0, opened.iter().cloned());
+    deduplicate(roots);
+}
+
+/// Compare Windows prefix aliases without changing the newest path used for I/O.
+fn deduplicate(roots: &mut Vec<PathBuf>) {
+    let mut seen = HashSet::with_capacity(roots.len());
+    roots.retain(|root| seen.insert(normalized_path(root)));
 }
 
 #[cfg(test)]
@@ -189,6 +191,65 @@ mod tests {
         assert_eq!(read(&path).unwrap(), [second.clone(), first.clone()]);
         write(&path, |roots| promote(roots, std::slice::from_ref(&first))).unwrap();
         assert_eq!(read(&path).unwrap(), [first, second]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reopening_a_plain_windows_path_promotes_one_project_across_restarts() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("recent-projects.json");
+        let project = dir.path().join("项目");
+        fs::create_dir(&project)?;
+        let canonical = project.canonicalize()?;
+        let plain = normalized_path(&canonical);
+        assert_ne!(plain, canonical);
+        let other = dir.path().join("offline");
+        fs::write(&path, serde_json::to_vec(&[&other, &plain])?)?;
+        let history = || RecentProjects {
+            path: Some(path.clone()),
+            ..RecentProjects::in_memory()
+        };
+        let mut recent = history();
+        recent.refresh();
+        recent.record(&canonical);
+        let expected = [canonical, other];
+        assert_eq!(recent.roots, expected);
+        let saved: Vec<PathBuf> = serde_json::from_reader(fs::File::open(&path)?)?;
+        assert_eq!(saved, expected);
+        let mut restarted = history();
+        restarted.refresh();
+        assert_eq!(restarted.roots, expected);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn loading_and_removing_legacy_aliases_keeps_unrelated_projects() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("recent-projects.json");
+        let share = PathBuf::from(r"\\server\share\project");
+        let extended = PathBuf::from(r"\\?\UNC\server\share\project");
+        let local = PathBuf::from(r"\\?\C:\work\project");
+        let other = PathBuf::from(r"D:\work\project");
+        let old = serde_json::to_vec(&[
+            &share,
+            &local,
+            &extended,
+            &other,
+            &PathBuf::from(r"C:\work\project"),
+        ])?;
+        fs::write(&path, &old)?;
+        let mut recent = RecentProjects {
+            path: Some(path.clone()),
+            ..RecentProjects::in_memory()
+        };
+        recent.refresh();
+        assert_eq!(recent.roots, [share, local.clone(), other.clone()]);
+        assert_eq!(fs::read(&path)?, old);
+        recent.remove(&extended)?;
+        let saved: Vec<PathBuf> = serde_json::from_reader(fs::File::open(&path)?)?;
+        assert_eq!(saved, [local, other]);
+        Ok(())
     }
 
     /// A refresh or new open from a stale instance must honor a removal on disk.
