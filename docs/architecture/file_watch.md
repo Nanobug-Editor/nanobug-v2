@@ -61,6 +61,8 @@ include = ["test-output/schema.json", "target/generated/schema.rs"]
 
 已打开文件和预览仍走独立读取通道。插件的 `ScopeInterest` 是专门订阅例外，Git 的 `.git/HEAD`、`.git/index` 等元数据订阅继续收到变化及丢失提示后的补查请求。原生通知不会在共享入口按排除名单丢弃，文件管理器的目录显示也不使用这些规则。
 
+如果模块只有宿主为文件着色建立的隐式订阅，首次查询后，原生监听完整且没有变化时，宿主跳过每 60 秒的空闲补查，避免反复校验和启动状态工具。收到文件变化、监听丢失、订阅变化、窗口重新激活或退回轮询时仍会查询。插件主动登记的订阅继续按原周期补查。每次启动随包工具前仍校验文件内容。
+
 实现归属：`crates/filesystem/src/changes/patterns/rules.rs` 负责配置与匹配，`patterns.rs` 负责剪枝和规则切换；LSP 适配在 `plugins/tools/rust_analyzer/watch_files.rs` 为订阅附上项目根和现有语言扫描排除目录。
 
 回归入口为 `cargo test --lib file_sync_`，覆盖超预算构建树、默认与自定义排除、包含例外的祖先路径、原生提示过滤、配置重载/错误恢复，以及排除范围内的已打开文件和 Git 专门订阅。

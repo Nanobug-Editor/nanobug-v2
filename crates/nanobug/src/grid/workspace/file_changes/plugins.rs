@@ -80,6 +80,12 @@ impl Workspace {
             return;
         };
         for (key, owner) in owners {
+            // An implicit decoration provider already has its initial query.
+            // Don't launch a native tool for an idle tick. Explicit guest
+            // watches, lost events, fallback polling and forced scans still run.
+            if owner.status_only && batch.idle_scope_refresh {
+                continue;
+            }
             let root = normalized_path(&owner.root);
             let mut delivery = files::Batch {
                 sequence: batch.sequence,

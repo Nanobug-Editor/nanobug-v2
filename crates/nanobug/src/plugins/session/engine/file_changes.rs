@@ -10,6 +10,8 @@ pub struct FileSubscriptions {
     pub revision: u64,
     pub root: PathBuf,
     pub watches: Vec<files::Watch>,
+    /// Only the host's implicit file decoration watch is present.
+    pub status_only: bool,
 }
 
 /// A language process publishes only patterns it successfully registered with the client.
@@ -64,6 +66,7 @@ impl Engine {
                     return None;
                 }
                 let root = self.projects.get(&key.instance.project)?.root.clone();
+                let status_only = watches.is_empty();
                 // A status provider can update editor tabs before any panel opens.
                 // Keep its watch out of live.file_watches: only a guest subscription
                 // may deliver events to the WASM instance.
@@ -86,6 +89,7 @@ impl Engine {
                         revision,
                         root,
                         watches,
+                        status_only,
                     },
                 ))
             })
@@ -249,6 +253,7 @@ mod tests {
         );
         engine.publish_file_subscriptions();
         assert_eq!(engine.view.file_subscriptions.len(), 1);
+        assert!(!engine.view.file_subscriptions[&key].status_only);
         let send = |engine: &mut Engine, generation, revision, root: PathBuf| {
             engine.receive_file_changes(
                 key.clone(),

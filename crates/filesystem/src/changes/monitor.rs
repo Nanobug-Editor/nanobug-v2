@@ -56,6 +56,9 @@ pub struct ChangeBatch {
     pub moves: Vec<super::VerifiedMove>,
     /// Explicit subscriber invalidations, separate from loaded document observations.
     pub scopes: Vec<super::ScopeObservation>,
+    /// The only scope trigger was a timer on a complete, quiet native watch.
+    /// Explicit subscribers still receive the normal periodic repair.
+    pub idle_scope_refresh: bool,
     pub patterns: Vec<super::PatternObservation>,
 }
 
@@ -375,6 +378,15 @@ impl FileMonitor {
         let native = self.watcher.is_some() && self.watches_complete;
         let exact_repair = rescan || !native;
         let repair_scopes = rescan || self.scopes_changed || now >= self.scopes_poll_at;
+        // Classify before the independent file/directory poll sets rescan.
+        // A hint at the deadline must still invalidate the subscriber.
+        let idle_scope_refresh = repair_scopes
+            && native
+            && !rescan
+            && !self.scopes_changed
+            && !self.watches_dirty
+            && self.pending.is_empty()
+            && committed.is_empty();
         if repair_scopes {
             self.scopes_poll_at = now
                 + if native {
@@ -453,6 +465,7 @@ impl FileMonitor {
             moves,
             patterns: Vec::new(),
             scopes: scope_observations,
+            idle_scope_refresh,
         };
         // Drain before adding new work so a slow target does not delay other completed reads.
         let mut retained = 0usize;

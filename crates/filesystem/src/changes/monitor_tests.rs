@@ -61,6 +61,47 @@ fn healthy_native_watches_avoid_short_interval_polling_but_loss_repairs_immediat
 }
 
 #[test]
+fn idle_scope_refresh_never_masks_loss_force_or_a_simultaneous_hint() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = normalized_path(dir.path());
+    let mut monitor = FileMonitor::new();
+    monitor.set_scopes(vec![super::super::ScopeInterest {
+        path: root.clone(),
+        recursive: true,
+    }]);
+    let now = Instant::now();
+    let initial = monitor.observe_at(&[], &[], 0, false, now);
+    assert!(!initial.idle_scope_refresh && initial.scopes[0].rescan);
+    let tick = |monitor: &mut FileMonitor, minute: u64, force| {
+        let batch = monitor.observe_at(&[], &[], 0, force, now + Duration::from_secs(60 * minute));
+        assert!(
+            batch.scopes[0].rescan,
+            "explicit subscribers still receive a repair"
+        );
+        batch.idle_scope_refresh
+    };
+    let idle = tick(&mut monitor, 1, false);
+    assert_eq!(idle, monitor.watches_complete);
+    monitor.pending.insert(root.join("changed.txt"));
+    assert!(!tick(&mut monitor, 2, false));
+    monitor.overflow.store(true, Ordering::Release);
+    assert!(!tick(&mut monitor, 3, false));
+    assert!(!tick(&mut monitor, 4, true));
+
+    let mut polling = FileMonitor::with_options(MonitorOptions {
+        native_notifications: false,
+        poll_interval: Duration::from_secs(2),
+    });
+    polling.set_scopes(vec![super::super::ScopeInterest {
+        path: root,
+        recursive: true,
+    }]);
+    polling.observe_at(&[], &[], 0, false, now);
+    assert!(!tick(&mut polling, 1, false));
+    Ok(())
+}
+
+#[test]
 fn file_sync_bulk_exclusions_preserve_open_files_and_explicit_git_scopes() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let base = normalized_path(root.path());
