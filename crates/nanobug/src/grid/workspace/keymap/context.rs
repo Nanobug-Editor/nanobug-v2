@@ -49,10 +49,13 @@ impl Workspace {
         }
     }
 
-    pub(in crate::grid::workspace) fn shortcut_context_for(
-        &self,
-        modal: Option<&'static str>,
-    ) -> Context {
+    /// Command routing and asynchronous feedback need the input target and Vim
+    /// position only. Always use shortcut_context for binding/when evaluation.
+    pub(super) fn shortcut_owner(&self) -> Context {
+        self.shortcut_owner_for(self.shortcut_modal())
+    }
+
+    pub(super) fn shortcut_owner_for(&self, modal: Option<&'static str>) -> Context {
         let project = self.projects.active_project();
         let text = self.accepts_native_text();
         let focus = self.shortcut_focus_for(modal);
@@ -101,87 +104,7 @@ impl Workspace {
                     != Some(crate::grid::windows::editor::MarkdownViewMode::Preview)
                 && (!editor.is_file_surface() || editor.vim().mode != Mode::Normal)
         });
-        let mut variables = self.keymap.variables.clone();
-        if self.canvas_key_owner().is_some() && !text && matches!(focus, "editor" | "explorer") {
-            variables.set_host("canvas_keys", true).unwrap();
-        }
-        if self.in_script_sleep() {
-            variables.set_host("script_sleep", true).unwrap();
-        }
-        if focus == "editor" && text {
-            self.completion_variables(&mut variables);
-        }
-        if focus == "editor"
-            && mode == "normal"
-            && project.is_some_and(|p| p.editor.markdown_view_mode().is_some())
-        {
-            variables.set_host("markdown_editor", true).unwrap();
-        }
-        if focus == "editor"
-            && mode == "normal"
-            && editor.is_some_and(|editor| editor.is_file_surface())
-        {
-            variables.set_host("file_view", true).unwrap();
-        }
-        if focus == "editor"
-            && !text
-            && project.is_some_and(|p| {
-                p.editor.markdown_view_mode()
-                    == Some(crate::grid::windows::editor::MarkdownViewMode::Preview)
-            })
-        {
-            variables.set_host("markdown_preview", true).unwrap();
-        }
-        if focus == "terminal"
-            && let Some(terminal) = project.and_then(|p| p.editor.terminal())
-        {
-            variables
-                .set_host(
-                    "terminal_vim",
-                    self.keymap.vim_enabled && !terminal.pending_copy(),
-                )
-                .unwrap();
-            variables
-                .set_host("terminal_count", terminal.counting())
-                .unwrap();
-            variables
-                .set_host("terminal_exited", terminal.exited())
-                .unwrap();
-        }
-        if focus == "native" {
-            self.history_variables(&mut variables);
-            self.panel_variables(&mut variables);
-        }
-        if !text {
-            self.activity_variables(&mut variables);
-            self.menu_variables(&mut variables);
-            self.trust_variables(&mut variables);
-            if let Some(settings) = &self.settings {
-                variables
-                    .set_host("settings_executable", settings.executable_field().is_some())
-                    .unwrap();
-            }
-            if focus == "picker"
-                && self
-                    .file_picker
-                    .as_ref()
-                    .is_some_and(|s| s.can_leave_preview())
-            {
-                variables
-                    .set_host("picker_can_leave", true)
-                    .expect("valid host variable");
-            }
-            if self
-                .vim_menu
-                .as_ref()
-                .is_some_and(|menu| menu.manager.is_some() && menu.menu.root_active())
-            {
-                variables
-                    .set_host("explorer_menu", true)
-                    .expect("valid host variable");
-            }
-        }
-        let mut owner = Context {
+        Context {
             modal,
             focus,
             mode,
@@ -218,8 +141,99 @@ impl Workspace {
                 .map_or("", |op| op.id),
             profile: self.keymap.profile.clone(),
             project_enabled: self.keymap.project_enabled,
-            variables,
-        };
+            variables: self.keymap.variables.clone(),
+        }
+    }
+
+    pub(in crate::grid::workspace) fn shortcut_context_for(
+        &self,
+        modal: Option<&'static str>,
+    ) -> Context {
+        let mut owner = self.shortcut_owner_for(modal);
+        let (focus, mode, text) = (owner.focus, owner.mode, owner.text);
+        let project = self.projects.active_project();
+        let variables = &mut owner.variables;
+        if self.canvas_key_owner().is_some() && !text && matches!(focus, "editor" | "explorer") {
+            variables.set_host("canvas_keys", true).unwrap();
+        }
+        if self.in_script_sleep() {
+            variables.set_host("script_sleep", true).unwrap();
+        }
+        if focus == "editor" && text {
+            self.completion_variables(variables);
+        }
+        if focus == "editor"
+            && mode == "normal"
+            && project.is_some_and(|p| p.editor.markdown_view_mode().is_some())
+        {
+            variables.set_host("markdown_editor", true).unwrap();
+        }
+        if focus == "editor"
+            && mode == "normal"
+            && self
+                .active_vim_input()
+                .is_some_and(|(_, editor)| editor.is_file_surface())
+        {
+            variables.set_host("file_view", true).unwrap();
+        }
+        if focus == "editor"
+            && !text
+            && project.is_some_and(|p| {
+                p.editor.markdown_view_mode()
+                    == Some(crate::grid::windows::editor::MarkdownViewMode::Preview)
+            })
+        {
+            variables.set_host("markdown_preview", true).unwrap();
+        }
+        if focus == "terminal"
+            && let Some(terminal) = project.and_then(|p| p.editor.terminal())
+        {
+            variables
+                .set_host(
+                    "terminal_vim",
+                    self.keymap.vim_enabled && !terminal.pending_copy(),
+                )
+                .unwrap();
+            variables
+                .set_host("terminal_count", terminal.counting())
+                .unwrap();
+            variables
+                .set_host("terminal_exited", terminal.exited())
+                .unwrap();
+        }
+        if focus == "native" {
+            self.history_variables(variables);
+            self.panel_variables(variables);
+        }
+        if !text {
+            self.activity_variables(variables);
+            self.menu_variables(variables);
+            self.trust_variables(variables);
+            if let Some(settings) = &self.settings {
+                variables
+                    .set_host("settings_executable", settings.executable_field().is_some())
+                    .unwrap();
+            }
+            if focus == "picker"
+                && self
+                    .file_picker
+                    .as_ref()
+                    .is_some_and(|s| s.can_leave_preview())
+            {
+                variables
+                    .set_host("picker_can_leave", true)
+                    .expect("valid host variable");
+            }
+            if self
+                .vim_menu
+                .as_ref()
+                .is_some_and(|menu| menu.manager.is_some() && menu.menu.root_active())
+            {
+                variables
+                    .set_host("explorer_menu", true)
+                    .expect("valid host variable");
+            }
+        }
         self.navigation_variables(&mut owner);
         owner
     }

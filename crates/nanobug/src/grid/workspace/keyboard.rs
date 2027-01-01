@@ -410,7 +410,11 @@ impl Workspace {
             self.flush_pending_text(window, cx);
             return;
         }
-        self.sync_registered_prefix(window, cx);
+        // Resolve a pending prefix before its controls can claim this key. A
+        // fresh stroke replaces the previous repeat owner in Resolver::press.
+        if event.is_held || self.keymap.resolver.prefix().is_some() {
+            self.sync_registered_prefix(window, cx);
+        }
         self.cancel_interrupted_hover_prefix(event, cx);
         if self.sequence_control_key(event, window, cx) {
             cx.stop_propagation();
@@ -655,8 +659,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.activate_input_mappings();
+        // Repainting the edit already synchronizes the input owner and prefix.
         self.apply_focused_input(EditorInput::Command(command), window, cx);
-        self.sync_registered_prefix(window, cx);
         self.sync_sequence_hint_delay(cx);
         self.track_mapping_timeout(window, cx);
     }
@@ -741,6 +745,8 @@ impl Workspace {
         {
             self.track_ex_document();
             if !self.advance_ex_document() {
+                // This return skips the normal repaint and its input sync.
+                self.sync_registered_prefix(window, cx);
                 return true;
             }
         }

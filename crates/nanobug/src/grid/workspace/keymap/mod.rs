@@ -595,7 +595,7 @@ impl Workspace {
         let id = id.as_str();
         let selected = (from_selected_group || self.keymap.is_clicked_binding(&call))
             && self.recording_editor();
-        let mut owner = self.shortcut_context();
+        let mut owner = self.shortcut_owner();
         if owner.focus == "editor"
             && owner.text
             && !id.starts_with("completion.")
@@ -622,7 +622,7 @@ impl Workspace {
             if let Some(n) = count.count().filter(|_| args.get("count").is_none()) {
                 args["count"] = n.into();
             }
-            owner = self.shortcut_context();
+            owner = self.shortcut_owner();
         } else if owner.focus == "editor"
             && owner.vim_has_count
             && !matches!(id, "edit.undo" | "edit.redo" | "vim.macro.play")
@@ -635,7 +635,7 @@ impl Workspace {
             } else {
                 self.cancel_pending_pane_input();
             }
-            owner = self.shortcut_context();
+            owner = self.shortcut_owner();
         }
         self.keymap.vim_prefix = grammar_label.map(|label| {
             let prefix = self
@@ -650,7 +650,7 @@ impl Workspace {
             self.record_choice(id, &args, &call);
         }
         self.run_user_command(id, args, call, window, cx);
-        if motion_count.active() && owner.same_target(&self.shortcut_context()) {
+        if motion_count.active() && owner.same_target(&self.shortcut_owner()) {
             let editor = &mut self.projects.active_mut().editor;
             let restored = editor.resume_operator_count(id, motion_count);
             if selected && let Some(operator) = restored {
@@ -665,7 +665,7 @@ impl Workspace {
         if owner.focus == "terminal"
             && !owner.text
             && !id.starts_with("terminal.")
-            && owner.same_target(&self.shortcut_context())
+            && owner.same_target(&self.shortcut_owner())
         {
             self.finish_terminal_normal(window, cx);
         }
@@ -693,12 +693,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let owner = self.shortcut_context();
+        let owner = self.shortcut_owner();
         // Launchers close before the selected command settles. Capture the
         // return target before dispatch, never from a tab opened by the child.
         let return_to = (self.palette.is_some()
             && matches!(id, "palette.execute" | "keymap.control"))
-        .then(|| self.shortcut_context_for(None));
+        .then(|| self.shortcut_owner_for(None));
         let request = call.cancellation().clone();
         let execution = self.execute_recorded_command(id, args, call, window, cx);
         if self.playback.as_ref().is_some_and(|p| p.dispatching) {
@@ -713,7 +713,7 @@ impl Workspace {
                 if let Err(error) = execution.wait_guarded().await {
                     let _ = cx.update(|window, cx| {
                         let _ = view.update(cx, |ws, cx| {
-                            if ws.shortcut_context().same_target(&owner)
+                            if ws.shortcut_owner().same_target(&owner)
                                 && !ws.notifications.reported(&request, &error)
                             {
                                 ws.key_command_error(error, window, cx);

@@ -93,6 +93,8 @@ let result = ws.execute_command("buffer.pin", serde_json::json!({}), call, windo
 
 [按键库](../../crates/shortcuts/src/bindings/mod.rs)负责规范化、条件、匹配、等待和诊断。[工作区入口](../../crates/nanobug/src/grid/workspace/keymap/mod.rs)拥有当前窗口的 `Resolver` 和定时任务。一次匹配只执行一个候选。处理新键前，旧前缀可能要先结算。只有 `Decision::Unmatched` 才交给其他输入处理。命令可用性与按键匹配分开判断。缺失命令的显式绑定仍占用按键，避免意外执行其他操作。
 
+匹配快捷键和检查长按、序列前缀时，`shortcut_context` 采集当前窗口和插件的条件变量。已选命令在检查 Vim 语法位置、定位异步反馈时只用 `shortcut_owner` 获取当前输入目标和模式。每次执行都重新确认目标，跨窗口、文档或弹窗的旧反馈不会跟随焦点转移。
+
 ### 分域接入
 
 先注册命令，再在所属功能提供 `default_bindings(&mut Vec<Binding>)`，由工作区 `keymap::defaults` 收集。下例把当前标签取消固定的命令绑到普通模式的 F8，实际默认键见[全屏](../../crates/nanobug/src/grid/workspace/fullscreen.rs)。同一命令的其他键各用一条绑定。所有新键通过此入口解析后要删除旧键的硬编码触发分支。

@@ -38,7 +38,7 @@ use crate::ui::{
     text::{TextCell, TextSpacing, UNITS_PER_COLUMN},
     theme::{ACCENT, GOLD, MUTED, Style, TEXT, TREE_GUIDE, ThemeComponent},
 };
-use gpui::{Bounds, Pixels, Point, point, px, size};
+use gpui::{Bounds, Pixels, Point, SharedString, point, px, size};
 use nanobug::vim::{HighlightAttributes, HighlightStyle};
 use outline::{EdgeGaps, Outline};
 use std::ops::Range;
@@ -72,15 +72,15 @@ pub(in crate::grid) fn key_hint_slots<const N: usize>(
 /// Derived cell content; empty text marks the continuation of a wide grapheme.
 #[derive(Clone, PartialEq, Eq)]
 struct Cell {
-    /// Grapheme text, with tabs expanded only for display.
-    text: String,
+    /// Blank frames share a static space. Short graphemes fit inline.
+    text: SharedString,
     paint: CellPaint,
 }
 
 impl Default for Cell {
     fn default() -> Self {
         Self {
-            text: " ".into(),
+            text: SharedString::new_static(" "),
             paint: CellPaint::new(TEXT, 0, false),
         }
     }
@@ -302,8 +302,11 @@ fn write_grapheme(cells: &mut [Cell], grapheme: &str, mut paint: impl FnMut(&Cel
     let mut text = if grapheme == "\t" { " " } else { grapheme };
     for cell in cells {
         cell.paint = paint(cell);
-        cell.text.clear();
-        cell.text.push_str(text);
+        cell.text = match text {
+            " " => SharedString::new_static(" "),
+            "" => SharedString::new_static(""),
+            _ => SharedString::new(text),
+        };
         text = if grapheme == "\t" { " " } else { "" };
     }
 }

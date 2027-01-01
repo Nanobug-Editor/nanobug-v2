@@ -3,6 +3,35 @@
 use super::*;
 
 #[test]
+fn blank_grid_shares_storage_and_preserves_graphemes_on_overwrite() {
+    use super::super::write_grapheme;
+
+    let mut frame = Frame::new(8, 2);
+    let blank = frame.rows[0].cells[0].text.as_ptr();
+    assert!(
+        frame
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .all(|cell| cell.text.as_ptr() == blank)
+    );
+    let cells = &mut frame.rows[0].cells;
+    write_grapheme(&mut cells[..2], "中", |cell| cell.paint);
+    write_grapheme(&mut cells[2..3], "e\u{301}", |cell| cell.paint);
+    write_grapheme(&mut cells[3..5], "👨‍👩‍👧‍👦", |cell| {
+        cell.paint
+    });
+    write_grapheme(&mut cells[5..], "\t", |cell| cell.paint);
+    assert!(cells[1].text.is_empty() && cells[4].text.is_empty());
+    assert_eq!(frame.row_text(0), "中e\u{301}👨‍👩‍👧‍👦   ");
+    let previous = frame.clone();
+    write_grapheme(&mut frame.rows[0].cells, "\t", |cell| cell.paint);
+    assert_eq!(frame.row_text(0), "        ");
+    assert_eq!(frame.row_text(1), "        ");
+    assert_eq!(previous.row_text(0), "中e\u{301}👨‍👩‍👧‍👦   ");
+}
+
+#[test]
 fn document_bindings_survive_a_b_a_empty_and_comparison_transitions() {
     let metrics = Metrics { cw: 10., lh: 20., font_size: 16., origin: point(px(0.), px(0.)) };
     let mut panel = Panel::new(metrics);

@@ -332,7 +332,11 @@ impl Resolver {
     }
 
     pub fn press(&mut self, key: Stroke, held: bool, cx: &Context, now: Instant) -> Decision<'_> {
-        self.sync_context(cx);
+        // Only a repeat or a continuation can use a previous owner. A new
+        // sequence replaces it without comparing two full variable snapshots.
+        if held || self.pending.is_some() {
+            self.sync_context(cx);
+        }
         if held {
             // A held printable prefix is ordinary auto-repeat, never a second press of jj.
             if matches!(&self.last, Some((last, Some((_, Repeat::Text)))) if *last == key) {
