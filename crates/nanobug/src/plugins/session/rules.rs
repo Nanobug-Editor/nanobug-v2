@@ -26,6 +26,8 @@ use std::{
 const CONCURRENT: usize = 4;
 const DEADLINE: Duration = Duration::from_secs(5);
 const CHECK_INTERVAL: Duration = Duration::from_millis(350);
+// A rename can leave every observable directory timestamp unchanged.
+const LISTING_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const SOURCE_LIMIT: u64 = 128 * 1024;
 
 /// A configured rule. Package paths are verified against the installed release before reading.
@@ -76,6 +78,7 @@ struct Entry {
     in_flight: Option<u64>,
     compute_failures: u8,
     next_check: Instant,
+    next_listing_check: Instant,
     checking_files: Option<u64>,
 }
 
@@ -242,6 +245,7 @@ impl Rules {
                 in_flight: None,
                 compute_failures: 0,
                 next_check: now,
+                next_listing_check: now + LISTING_CHECK_INTERVAL,
                 checking_files: None,
             },
         );
@@ -387,18 +391,31 @@ impl Rules {
                 continue;
             }
             let deps = entry.deps.clone();
+            let verify_listings = now >= entry.next_listing_check;
             let key = key.clone();
             let finish = self.finish.clone();
             self.serial += 1;
             let id = self.serial;
             if !pool.submit(move || {
-                let current = query::files_current(&deps, FileCheck::Poll);
+                let cancelled = AtomicBool::new(false);
+                let check = if verify_listings {
+                    FileCheck::Validate {
+                        deadline: Instant::now() + DEADLINE,
+                        cancelled: &cancelled,
+                    }
+                } else {
+                    FileCheck::Poll
+                };
+                let current = query::files_current(&deps, check);
                 let _ = finish.send(ResultEvent::Change(key, id, deps, current));
             }) {
                 break;
             }
             entry.checking_files = Some(id);
             entry.next_check = now + CHECK_INTERVAL;
+            if verify_listings {
+                entry.next_listing_check = now + LISTING_CHECK_INTERVAL;
+            }
         }
         let mut waiting = self
             .entries
@@ -667,6 +684,7 @@ impl Rules {
                     };
                     entry.compute_failures = 0;
                     entry.deps = job.deps;
+                    entry.next_listing_check = Instant::now() + LISTING_CHECK_INTERVAL;
                 } else {
                     entry.data_changed();
                 }
@@ -959,6 +977,46 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires the bundled rule worker executable next to the test build"]
+    fn published_listing_recovers_from_a_rename_with_an_unchanged_stamp() -> anyhow::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        };
+
+        let temp = tempfile::tempdir()?;
+        let projects = projects(temp.path())?;
+        let root = &projects[&1].root;
+        fs::write(root.join("on"), "")?;
+        let pool = Pool::new(2, 16);
+        let mut rules = Rules::new(InstallStore::new(temp.path().join("profile")));
+        let key = scope(1);
+        rules.set(
+            key.clone(),
+            Source::Inline("return (await host.list('.')).entries.includes('on');".into()),
+            &[Permission::ReadProject].into(),
+        );
+        tick_until(&mut rules, &pool, &projects, |rules| rules.state(&key).0);
+        let modified = fs::metadata(root)?.modified()?;
+        fs::rename(root.join("on"), root.join("no"))?;
+        fs::OpenOptions::new()
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .open(root)?
+            .set_modified(modified)?;
+        let entry = rules.entries.get_mut(&key).unwrap();
+        assert!(query::files_current(&entry.deps, FileCheck::Poll));
+        // Advance the slow check without waiting for a real idle interval.
+        assert!(entry.next_listing_check > Instant::now());
+        entry.next_listing_check = Instant::now();
+        tick_until(&mut rules, &pool, &projects, |rules| {
+            rules.state(&key).1 == State::Unmatched
+        });
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires the bundled rule worker executable next to the test build"]
     fn validation_rejects_a_changed_read_and_only_rechecks_current_branches() -> anyhow::Result<()>
@@ -1182,6 +1240,7 @@ mod tests {
             in_flight: None,
             compute_failures: 3,
             next_check: Instant::now(),
+            next_listing_check: Instant::now() + LISTING_CHECK_INTERVAL,
             checking_files: None,
         };
         entry.data_changed();

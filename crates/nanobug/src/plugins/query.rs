@@ -109,7 +109,7 @@ impl From<&io::Error> for IoFailure {
     }
 }
 
-/// Only publication needs to confirm the actual names returned by a directory read.
+/// Publication and periodic verification compare names. Frequent polls only check stamps.
 #[derive(Clone, Copy)]
 pub(super) enum FileCheck<'a> {
     Poll,
@@ -705,7 +705,7 @@ fn query(
     Ok(json!({ "text": text, "next_offset": next, "complete": next >= info.length }))
 }
 
-/// Both reads use exactly the result visible to the rule, including truncation.
+/// Every check uses exactly the result visible to the rule, including truncation.
 fn listing(
     entries: impl Iterator<Item = io::Result<std::ffi::OsString>>,
     deadline: Instant,
