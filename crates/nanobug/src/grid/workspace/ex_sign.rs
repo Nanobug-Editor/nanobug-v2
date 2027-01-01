@@ -1,10 +1,10 @@
 //! Resolve Ex sign commands against the current Session's shared buffers.
 
-use nanobug::filesystem::display_path;
 use super::Workspace;
 use crate::grid::windows::editor::Buffer;
 use anyhow::{Context as _, ensure};
 use gpui::{Context, Window};
+use nanobug::filesystem::display_path;
 use nanobug::{
     document::{Document, SignGroup, SignPlacement},
     i18n,

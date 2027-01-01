@@ -62,14 +62,28 @@ impl NativeHitPaint {
 
 impl SurfaceWindow {
     #[cfg(all(test, windows))]
-    pub(in crate::grid) fn native_hit_diagnostic(&self, area: Rect, metrics: Metrics, cx: &App) -> String {
+    pub(in crate::grid) fn native_hit_diagnostic(
+        &self,
+        area: Rect,
+        metrics: Metrics,
+        cx: &App,
+    ) -> String {
         let shown = self.native_hits.shown.borrow();
-        let Some(shown) = shown.as_ref() else { return "no painted native hit snapshot".into(); };
-        format!("key={} source={:?}/{:?} geometry={} area={} metrics={} layers={} focus={:?}",
-            self.key.as_ref() == Some(&shown.key), self.accepted_sources.get(&shown.key), shown.source,
-            self.native().is_some_and(|panel| panel.hit_geometry() == shown.geometry),
-            shown.area == area, shown.metrics == metrics, shown.current_layers(cx),
-            self.native().map(|panel| panel.focus()))
+        let Some(shown) = shown.as_ref() else {
+            return "no painted native hit snapshot".into();
+        };
+        format!(
+            "key={} source={:?}/{:?} geometry={} area={} metrics={} layers={} focus={:?}",
+            self.key.as_ref() == Some(&shown.key),
+            self.accepted_sources.get(&shown.key),
+            shown.source,
+            self.native()
+                .is_some_and(|panel| panel.hit_geometry() == shown.geometry),
+            shown.area == area,
+            shown.metrics == metrics,
+            shown.current_layers(cx),
+            self.native().map(|panel| panel.focus())
+        )
     }
 
     #[cfg(all(test, windows))]

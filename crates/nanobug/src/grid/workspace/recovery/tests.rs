@@ -25,19 +25,27 @@ fn abandon(root: &Path, original: &Path, text: &str) -> Result<()> {
 
 /// Comparison grants reuse host recovery, preserve external changes and cannot replay discarded drafts.
 #[test]
-fn comparison_rebind_recovers_host_draft_once_and_guards_changed_disk()->Result<()>{
-    let temp=tempfile::tempdir()?;let root=temp.path().join("project");fs::create_dir(&root)?;
-    let file=root.join("main.txt");fs::write(&file,"baseline\n")?;
-    let recovery_path=temp.path().join("recovery");abandon(&recovery_path,&file,"unsaved 中文\n")?;
-    fs::write(&file,"external\n")?;
-    let mut recovery=Recovery::new(Some(Ok(recovery_path)));
-    let mut document=Document::open(&file)?;
-    assert!(recovery.restore_shared(&root,&mut document)?.is_some());
-    assert_eq!(document.text,"unsaved 中文\n");assert!(document.modified());
-    assert_eq!(fs::read_to_string(&file)?,"external\n");
-    let mut peer=document.shared_view();peer.refresh_shared();assert_eq!(peer.text,document.text);
-    let mut discarded=Document::open(&file)?;
-    assert!(recovery.restore_shared(&root,&mut discarded)?.is_none());assert_eq!(discarded.text,"external\n");
+fn comparison_rebind_recovers_host_draft_once_and_guards_changed_disk() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("project");
+    fs::create_dir(&root)?;
+    let file = root.join("main.txt");
+    fs::write(&file, "baseline\n")?;
+    let recovery_path = temp.path().join("recovery");
+    abandon(&recovery_path, &file, "unsaved 中文\n")?;
+    fs::write(&file, "external\n")?;
+    let mut recovery = Recovery::new(Some(Ok(recovery_path)));
+    let mut document = Document::open(&file)?;
+    assert!(recovery.restore_shared(&root, &mut document)?.is_some());
+    assert_eq!(document.text, "unsaved 中文\n");
+    assert!(document.modified());
+    assert_eq!(fs::read_to_string(&file)?, "external\n");
+    let mut peer = document.shared_view();
+    peer.refresh_shared();
+    assert_eq!(peer.text, document.text);
+    let mut discarded = Document::open(&file)?;
+    assert!(recovery.restore_shared(&root, &mut discarded)?.is_none());
+    assert_eq!(discarded.text, "external\n");
     Ok(())
 }
 

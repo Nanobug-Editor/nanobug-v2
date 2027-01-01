@@ -1,11 +1,11 @@
 //! Project Markdown source lines onto width-dependent editor rows.
 
+use super::native_presentation::NativeRows;
 use super::{
     Buffer, EditorWindow, MarkdownViewMode,
     buffer::LineSource,
     markdown::{MarkdownSource, is_markdown},
 };
-use super::native_presentation::NativeRows;
 use crate::ui::text::{TextCell, TextSpacing, UNITS_PER_COLUMN};
 use gpui::FontId;
 use nanobug::{
@@ -87,7 +87,10 @@ pub(in crate::grid) struct VisualRows<'a> {
 impl EditorWindow {
     /// Whether soft wrapping applies to the editable view of the active buffer.
     pub(super) fn wraps_source(&self) -> bool {
-        if !self.view_policy().allows(nanobug::view::ViewCapability::SoftWrap) {
+        if !self
+            .view_policy()
+            .allows(nanobug::view::ViewCapability::SoftWrap)
+        {
             return false;
         }
         if let Some(presentation) = &self.native_presentation {
@@ -210,11 +213,15 @@ fn measured_rows<'a>(
     };
     let mut cache = wraps.borrow_mut();
     if cache.as_ref().is_none_or(|cache| cache.key != key) {
-        let affected = cache.as_ref().and_then(|old| incremental::affected(&old.key, &key, doc));
+        let affected = cache
+            .as_ref()
+            .and_then(|old| incremental::affected(&old.key, &key, doc));
         let list_bodies = key.markdown.then(|| markdown.list_bodies(doc));
         let mut rows = Vec::new();
         let mut line = affected.as_ref().map_or(0, |change| change.new.start);
-        let end = affected.as_ref().map_or(doc.starts.len(), |change| change.new.end);
+        let end = affected
+            .as_ref()
+            .map_or(doc.starts.len(), |change| change.new.end);
         while line < end {
             let painted = source.painted_line(line, composition);
             let list_body = list_bodies.as_deref().and_then(|bodies| {
@@ -262,10 +269,7 @@ fn measured_rows<'a>(
         } else {
             rows.into()
         };
-        *cache = Some(WrappedRows {
-            key,
-            rows,
-        });
+        *cache = Some(WrappedRows { key, rows });
     }
     VisualRows {
         doc,
@@ -534,8 +538,11 @@ impl<'a> VisualRows<'a> {
 
     /// 占位行上的指针和滚轮落到最近实际源行，不产生虚构的文档位置。
     pub(super) fn nearest_row(&self, index: usize) -> Option<VisualRow> {
-        let index = if let Some(rows) = &self.projected { rows.nearest_text_row(index)? }
-            else { index.min(self.len().saturating_sub(1)) };
+        let index = if let Some(rows) = &self.projected {
+            rows.nearest_text_row(index)?
+        } else {
+            index.min(self.len().saturating_sub(1))
+        };
         self.row(index)
     }
 }

@@ -3,14 +3,22 @@
 use super::*;
 
 /// Context menus may open web pages, never file URLs, credentials, or executable URI handlers.
-fn valid_web_url(value:&str)->Option<String>{
-    if value.len()>8192{return None;}
-    let url=url::Url::parse(value).ok()?;
-    (matches!(url.scheme(),"https"|"http") && url.host_str().is_some() && url.username().is_empty() && url.password().is_none()).then(||url.to_string())
+fn valid_web_url(value: &str) -> Option<String> {
+    if value.len() > 8192 {
+        return None;
+    }
+    let url = url::Url::parse(value).ok()?;
+    (matches!(url.scheme(), "https" | "http")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.to_string())
 }
 
 use crate::ui::components::grid_menu::{GridMenu, HoverTicket};
-use nanobug_plugin_sdk::panel::{ContextMenu, MenuAnchor, MenuKind, MenuTree, MenuLevel, ContextMenuEntry};
+use nanobug_plugin_sdk::panel::{
+    ContextMenu, ContextMenuEntry, MenuAnchor, MenuKind, MenuLevel, MenuTree,
+};
 use std::time::Instant;
 
 pub(in crate::grid) enum MenuStep {
@@ -198,43 +206,81 @@ impl NativePanel {
                 self.context_dismissed = None;
             })
         };
-        if let Err(error) = result { self.set_error(error); self.context_menu = None; }
-        self.context_legacy=legacy;
-        self.context_definition=definition;
+        if let Err(error) = result {
+            self.set_error(error);
+            self.context_menu = None;
+        }
+        self.context_legacy = legacy;
+        self.context_definition = definition;
     }
 
     pub(in crate::grid) fn context_open(&self) -> bool {
-        self.context_definition.as_ref().is_some_and(|menu|
-            self.context_dismissed != Some(menu.id) && self.context_menu.is_some())
+        self.context_definition.as_ref().is_some_and(|menu| {
+            self.context_dismissed != Some(menu.id) && self.context_menu.is_some()
+        })
     }
 
     /// Bound menus to the panel's full content allocation, excluding tabs and key hints.
     pub(super) fn context_viewport(&self) -> Rect {
         let x = self.areas.values().map(|area| area.x).min().unwrap_or(0);
         let y = self.areas.values().map(|area| area.y).min().unwrap_or(0);
-        let right = self.areas.values().map(|area| area.x + area.w).max().unwrap_or(x);
-        let bottom = self.areas.values().map(|area| area.y + area.h).max().unwrap_or(y);
-        Rect { x, y, w: right.saturating_sub(x), h: bottom.saturating_sub(y) }
+        let right = self
+            .areas
+            .values()
+            .map(|area| area.x + area.w)
+            .max()
+            .unwrap_or(x);
+        let bottom = self
+            .areas
+            .values()
+            .map(|area| area.y + area.h)
+            .max()
+            .unwrap_or(y);
+        Rect {
+            x,
+            y,
+            w: right.saturating_sub(x),
+            h: bottom.saturating_sub(y),
+        }
     }
 
     /// Follow the originating row across layout changes, without changing its frozen target.
     pub(super) fn anchor_context_menu(&mut self) {
-        let Some(menu) = &self.context_definition else { return; };
+        let Some(menu) = &self.context_definition else {
+            return;
+        };
         let anchor = match &menu.anchor {
             MenuAnchor::Pointer { column, row } => (*column, *row),
             MenuAnchor::Selection { row } => {
-                let area = self.body_area(&menu.source).unwrap_or_else(|| self.context_viewport());
-                let index = self.panes.get(&menu.source).and_then(|state| state.row_indices.get(row)).copied().unwrap_or(0);
-                let first = self.panes.get(&menu.source).map_or(0, |state| state.scroll.y().first_cell());
-                (area.x + 2, area.y + index.saturating_sub(first).min(area.h.saturating_sub(1)))
+                let area = self
+                    .body_area(&menu.source)
+                    .unwrap_or_else(|| self.context_viewport());
+                let index = self
+                    .panes
+                    .get(&menu.source)
+                    .and_then(|state| state.row_indices.get(row))
+                    .copied()
+                    .unwrap_or(0);
+                let first = self
+                    .panes
+                    .get(&menu.source)
+                    .map_or(0, |state| state.scroll.y().first_cell());
+                (
+                    area.x + 2,
+                    area.y + index.saturating_sub(first).min(area.h.saturating_sub(1)),
+                )
             }
         };
-        if let Some(component) = &mut self.context_menu { component.set_anchor(anchor); }
+        if let Some(component) = &mut self.context_menu {
+            component.set_anchor(anchor);
+        }
     }
 
     /// Restore source focus locally before dispatching the optional bounded close callback.
     fn dismiss_context_menu(&mut self) -> Vec<Effect> {
-        let Some(menu) = &self.context_definition else { return Vec::new(); };
+        let Some(menu) = &self.context_definition else {
+            return Vec::new();
+        };
         self.context_dismissed = Some(menu.id);
         self.context_hover = None;
         self.focus.clone_from(&menu.source);
@@ -277,15 +323,23 @@ impl NativePanel {
             menu.action_argument(argument, Some(&entry.id))
         };
         if action == "@clipboard" {
-            let mut effects = argument.get("text").and_then(Value::as_str)
-                .map(|text| vec![Effect::Clipboard(text.into())]).unwrap_or_default();
+            let mut effects = argument
+                .get("text")
+                .and_then(Value::as_str)
+                .map(|text| vec![Effect::Clipboard(text.into())])
+                .unwrap_or_default();
             effects.extend(self.dismiss_context_menu());
             return effects;
         }
-        if action=="@open-url" {
-            let mut effects=argument.get("url").and_then(Value::as_str).and_then(valid_web_url)
-                .map(|url|vec![Effect::OpenUrl(url)]).unwrap_or_default();
-            effects.extend(self.dismiss_context_menu());return effects;
+        if action == "@open-url" {
+            let mut effects = argument
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(valid_web_url)
+                .map(|url| vec![Effect::OpenUrl(url)])
+                .unwrap_or_default();
+            effects.extend(self.dismiss_context_menu());
+            return effects;
         }
         self.context_dismissed = Some(menu.id);
         self.context_hover = None;
@@ -293,7 +347,11 @@ impl NativePanel {
         // source pane while the asynchronous guest response is still being processed.
         self.focus.clone_from(&menu.source);
         self.local_focus = Some(menu.source.clone());
-        vec![Effect::Action { pane: "@menu".into(), action: action.clone(), argument: payload }]
+        vec![Effect::Action {
+            pane: "@menu".into(),
+            action: action.clone(),
+            argument: payload,
+        }]
     }
 
     pub(in crate::grid) fn step_context_menu(
@@ -329,26 +387,49 @@ impl NativePanel {
             }
             MenuStep::Activate => return self.activate_context_menu(),
         }
-        self.context_menu.as_mut().unwrap().advance(ScrollInput::Reveal, viewport, spacing, now);
+        self.context_menu
+            .as_mut()
+            .unwrap()
+            .advance(ScrollInput::Reveal, viewport, spacing, now);
         Vec::new()
     }
 
-    pub(super) fn context_press(&mut self, position: Point<Pixels>, metrics: Metrics, spacing: &TextSpacing) -> Vec<Effect> {
+    pub(super) fn context_press(
+        &mut self,
+        position: Point<Pixels>,
+        metrics: Metrics,
+        spacing: &TextSpacing,
+    ) -> Vec<Effect> {
         let viewport = self.context_viewport();
         let menu = self.context_menu.as_mut().unwrap();
-        if menu.select_point(position, viewport, spacing, metrics) { return self.activate_context_menu(); }
-        if !menu.contains(position, viewport, spacing, metrics) { return self.dismiss_context_menu(); }
+        if menu.select_point(position, viewport, spacing, metrics) {
+            return self.activate_context_menu();
+        }
+        if !menu.contains(position, viewport, spacing, metrics) {
+            return self.dismiss_context_menu();
+        }
         Vec::new()
     }
 
-    pub(in crate::grid) fn context_hover(&mut self, position: Point<Pixels>, metrics: Metrics,
-        spacing: &TextSpacing) -> Option<HoverTicket> {
+    pub(in crate::grid) fn context_hover(
+        &mut self,
+        position: Point<Pixels>,
+        metrics: Metrics,
+        spacing: &TextSpacing,
+    ) -> Option<HoverTicket> {
         let viewport = self.context_viewport();
-        self.context_menu.as_mut()?.hover(position, viewport, spacing, metrics, Instant::now())
+        self.context_menu
+            .as_mut()?
+            .hover(position, viewport, spacing, metrics, Instant::now())
     }
 
     pub(in crate::grid) fn finish_context_hover(&mut self, ticket: HoverTicket) -> bool {
-        self.context_open() && self.context_menu.as_mut().unwrap().finish_hover(ticket, Instant::now())
+        self.context_open()
+            && self
+                .context_menu
+                .as_mut()
+                .unwrap()
+                .finish_hover(ticket, Instant::now())
     }
 
     pub(in crate::grid) fn retain_context_hover(&mut self, task: gpui::Task<()>) {
@@ -356,18 +437,38 @@ impl NativePanel {
     }
 
     /// Right-click selects without toggling trees, entering history or queuing a preview read.
-    pub(in crate::grid) fn context_request(&mut self, position: Point<Pixels>, metrics: Metrics) -> Vec<Effect> {
-        if self.context_open() { return self.dismiss_context_menu(); }
+    pub(in crate::grid) fn context_request(
+        &mut self,
+        position: Point<Pixels>,
+        metrics: Metrics,
+    ) -> Vec<Effect> {
+        if self.context_open() {
+            return self.dismiss_context_menu();
+        }
         let (x, y) = metrics.cell(position);
-        let Some(id) = self.pane_at(x, y) else { return Vec::new(); };
-        let Some(_) = self.body_area(&id).filter(|body| body.contains(x, y)) else { return Vec::new(); };
-        let Some(pane) = self.frame.panes.iter().find(|pane| pane.id == id) else { return Vec::new(); };
-        let Some(binding) = pane.bindings.iter().find(|binding| binding.key == "ContextMenu") else { return Vec::new(); };
+        let Some(id) = self.pane_at(x, y) else {
+            return Vec::new();
+        };
+        let Some(_) = self.body_area(&id).filter(|body| body.contains(x, y)) else {
+            return Vec::new();
+        };
+        let Some(pane) = self.frame.panes.iter().find(|pane| pane.id == id) else {
+            return Vec::new();
+        };
+        let Some(binding) = pane
+            .bindings
+            .iter()
+            .find(|binding| binding.key == "ContextMenu")
+        else {
+            return Vec::new();
+        };
         let binding = binding.clone();
         if matches!(&pane.content, Content::List { .. }) {
-            let Some(row)=self.list_row_at(&id,position,metrics) else{return Vec::new()};
-            self.context_select_member(&id,&row);
-            self.panes.get_mut(&id).unwrap().selected=Some(row);
+            let Some(row) = self.list_row_at(&id, position, metrics) else {
+                return Vec::new();
+            };
+            self.context_select_member(&id, &row);
+            self.panes.get_mut(&id).unwrap().selected = Some(row);
         }
         self.focus = id.clone();
         self.local_focus = Some(id.clone());
@@ -375,7 +476,11 @@ impl NativePanel {
         let mut argument = self.callback_argument(binding.argument, false);
         self.attach_selection(&mut argument);
         argument["menu_anchor"] = json!({"type":"pointer","column":x,"row":y});
-        vec![Effect::Action { pane: id, action: binding.action, argument }]
+        vec![Effect::Action {
+            pane: id,
+            action: binding.action,
+            argument,
+        }]
     }
 }
 

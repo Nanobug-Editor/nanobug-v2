@@ -117,8 +117,11 @@ impl Engine {
         let submitted = match operation {
             Service::HighlightSyntax { request } => {
                 *self.requests.service_pending.entry(namespace).or_default() += 1;
-                self.highlight_syntax(Some(key.instance.project), request,
-                    super::preview_syntax::Answer::Awaited(self.finish.clone(), pending));
+                self.highlight_syntax(
+                    Some(key.instance.project),
+                    request,
+                    super::preview_syntax::Answer::Awaited(self.finish.clone(), pending),
+                );
                 return true;
             }
             Service::QuerySyntax { language, query } => {
@@ -179,14 +182,18 @@ impl Engine {
                 let archived =
                     crate::plugins::profiles::archive::formatter_adapter(manifest, module, &tool);
                 let spec = match &module.formatter {
-                    Some(spec) if spec.executable == tool && module.archived_formatter.is_some() => {
-                        archived.and_then(|_| crate::plugins::profiles::PREVIOUS.formatters.get(&tool))
+                    Some(spec)
+                        if spec.executable == tool && module.archived_formatter.is_some() =>
+                    {
+                        archived
+                            .and_then(|_| crate::plugins::profiles::PREVIOUS.formatters.get(&tool))
                     }
                     Some(spec) => (spec.executable == tool).then_some(spec),
                     None => crate::plugins::profiles::previous(manifest)
                         .filter(|entry| entry.formatter.as_deref() == Some(&tool))
                         .and_then(|_| crate::plugins::profiles::PREVIOUS.formatters.get(&tool)),
-                }.cloned();
+                }
+                .cloned();
                 let Some(spec) = spec else {
                     pending.fail("Unknown formatter for this module");
                     return true;
@@ -197,16 +204,24 @@ impl Engine {
                         return true;
                     }
                     if let Some(name) = archived {
-                        Some(tools::FormatAdapter::Archived { store: self.store.clone(), name })
+                        Some(tools::FormatAdapter::Archived {
+                            store: self.store.clone(),
+                            name,
+                        })
                     } else {
-                        module.wasm.clone().zip(self.releases.get(&key.namespace))
+                        module
+                            .wasm
+                            .clone()
+                            .zip(self.releases.get(&key.namespace))
                             .map(|(wasm, release)| tools::FormatAdapter::Installed {
                                 store: self.store.clone(),
                                 release: Arc::clone(release),
                                 wasm,
                             })
                     }
-                } else { None };
+                } else {
+                    None
+                };
                 let (root, path, document) =
                     match self.format_source(&pending, document, spec.extension.as_deref()) {
                         Ok(source) => source,
@@ -261,7 +276,8 @@ impl Engine {
             pending.kind == CallKind::Format
                 && pending.reply.is_some()
                 && pending.version == Some((document.opening, document.revision))
-                && extension.is_none_or(|expected|Path::extension(path).is_some_and(|ext| ext.eq_ignore_ascii_case(expected)))
+                && extension.is_none_or(|expected| Path::extension(path)
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(expected)))
                 && self.lifecycle.wanted.get(key).is_some_and(|module| {
                     module.provides.contains(&Provider::Format)
                         && module.accepts_filetype(Some(path), filetype)
@@ -282,7 +298,8 @@ impl Engine {
         let project = self
             .projects
             .get(&key.instance.project)
-            .context("Project was closed")?.clone();
+            .context("Project was closed")?
+            .clone();
         self.request_project_trust(project.id);
         ensure!(
             self.trust.decision(&project.root) == Some(true),
@@ -434,8 +451,14 @@ impl Engine {
                     .is_some_and(|module| module.provides.contains(&Provider::Document))
                     && self.records.get(&key.namespace).is_some_and(|record| {
                         record.grants.contains(&Permission::ReadDocument)
-                            && (!self.profiles.families.contains_key(&record.release.manifest.id)
-                                || self.lifecycle.profile_owners.contains(&(key.instance.project, key.namespace.clone())))
+                            && (!self
+                                .profiles
+                                .families
+                                .contains_key(&record.release.manifest.id)
+                                || self
+                                    .lifecycle
+                                    .profile_owners
+                                    .contains(&(key.instance.project, key.namespace.clone())))
                     })
                     && self
                         .lifecycle

@@ -64,7 +64,11 @@ fn editor_appearance_changes_reach_the_same_grid_and_canvas() -> Result<()> {
                 .as_mut()
                 .context("Canvas input")?
                 .font = None;
-                Arc::make_mut(&mut workspace.plugins.view).surfaces.get_mut(key).unwrap().revision += 1;
+                Arc::make_mut(&mut workspace.plugins.view)
+                    .surfaces
+                    .get_mut(key)
+                    .unwrap()
+                    .revision += 1;
                 workspace.sync_native_plugin_panel();
                 workspace.invalidate_plugin_appearance();
                 workspace.sync(window, cx);
@@ -107,8 +111,14 @@ fn editor_appearance_changes_reach_the_same_grid_and_canvas() -> Result<()> {
                 // independently centers its grid origin after measuring the shared font.
                 for panel in [&workspace.editor_panels.text, workspace.plugin_panel()] {
                     let metrics = panel.read(cx).metrics();
-                    ensure!((metrics.cw, metrics.lh, metrics.font_size) ==
-                        (workspace.metrics.cw, workspace.metrics.lh, workspace.metrics.font_size));
+                    ensure!(
+                        (metrics.cw, metrics.lh, metrics.font_size)
+                            == (
+                                workspace.metrics.cw,
+                                workspace.metrics.lh,
+                                workspace.metrics.font_size
+                            )
+                    );
                 }
                 ensure!(window.scale_factor() == before.4);
                 ensure!(workspace.plugins.surface.draft == before.1);
@@ -219,7 +229,11 @@ fn plugin_field_reflows_after_native_dpi_notification() -> Result<()> {
                         .as_mut()
                         .context("Canvas frame")?
                         .viewport = Some(1);
-                        Arc::make_mut(&mut workspace.plugins.view).surfaces.get_mut(&key).unwrap().revision += 1;
+                        Arc::make_mut(&mut workspace.plugins.view)
+                            .surfaces
+                            .get_mut(&key)
+                            .unwrap()
+                            .revision += 1;
                         workspace.sync_native_plugin_panel();
                         workspace.plugins.surface.viewport = Some(viewport(2));
                         ensure!(workspace.current_plugin_surface().is_none());
@@ -264,8 +278,10 @@ fn plugin_field_reflows_after_native_dpi_notification() -> Result<()> {
                     ensure!(metrics != before.0 && metrics.font_size == before.0.font_size);
                     for panel in [&workspace.editor_panels.text, workspace.plugin_panel()] {
                         let retained = panel.read(cx).metrics();
-                        ensure!((retained.cw, retained.lh, retained.font_size) ==
-                            (metrics.cw, metrics.lh, metrics.font_size));
+                        ensure!(
+                            (retained.cw, retained.lh, retained.font_size)
+                                == (metrics.cw, metrics.lh, metrics.font_size)
+                        );
                     }
                     ensure!(workspace.accepts_native_text());
                     ensure!(workspace.projects.active().editor.vim().doc.text == before.1);
@@ -638,7 +654,12 @@ fn install_surface(workspace: &mut Workspace, canvas: bool) -> Result<()> {
             module: "field".into(),
         },
     };
-    let revision = workspace.plugins.view.surfaces.get(&key).map_or(1, |surface| surface.revision + 1);
+    let revision = workspace
+        .plugins
+        .view
+        .surfaces
+        .get(&key)
+        .map_or(1, |surface| surface.revision + 1);
     let drawing = canvas.then(|| {
         Arc::new(PreparedCanvas {
             paths: Vec::new(),
@@ -668,7 +689,8 @@ fn install_surface(workspace: &mut Workspace, canvas: bool) -> Result<()> {
         surfaces: BTreeMap::from([(
             key.clone(),
             session::Surface {
-                publication: None, generation: 1,
+                publication: None,
+                generation: 1,
                 revision,
                 frame,
                 drawing,
@@ -755,9 +777,14 @@ fn verify_fixed_plugin_description(
     let description = (layout.summary.x + 2, layout.summary.y + 2);
     let check = |ws: &Workspace, cx: &mut Context<Workspace>| -> Result<()> {
         let (frame, _) = ws.plugin_manager_view().manager_frame(area);
-        ws.plugins.panel.update(cx, |panel, cx| panel.set(frame, cx));
+        ws.plugins
+            .panel
+            .update(cx, |panel, cx| panel.set(frame, cx));
         let labels = ws.plugins.panel.read(cx).row_labels(description.1);
-        ensure!(labels.iter().any(|text| text == expected), "{expected:?} missing in {labels:?}");
+        ensure!(
+            labels.iter().any(|text| text == expected),
+            "{expected:?} missing in {labels:?}"
+        );
         Ok(())
     };
     press(workspace, "home", window, cx)?;
@@ -768,7 +795,13 @@ fn verify_fixed_plugin_description(
     click_manager(workspace, description, 2, window, cx)?;
     ensure!(workspace.plugins.manager.detail.is_some());
     ensure!(workspace.plugins.manager.selection == 1);
-    click_manager(workspace, (layout.detail.x + 2, layout.detail.y + 1), 1, window, cx)?;
+    click_manager(
+        workspace,
+        (layout.detail.x + 2, layout.detail.y + 1),
+        1,
+        window,
+        cx,
+    )?;
     ensure!(workspace.plugins.manager.selection == 0);
     for key in ["4", "5", "3", "6"] {
         press(workspace, key, window, cx)?;
@@ -781,8 +814,12 @@ fn verify_fixed_plugin_description(
 #[test]
 #[ignore = "requires the Windows native renderer and serialized locale changes"]
 fn plugin_i18n_switch_preserves_commands_settings_and_permission_layout() -> Result<()> {
+    use super::{
+        Detail,
+        rows::Target,
+        settings_data::{Data, Source},
+    };
     use crate::grid::windows::settings::{Field, Kind, Page};
-    use super::{Detail, settings_data::{Data, Source}, rows::Target};
     use nanobug::plugins::package::Installed;
     use nanobug_plugin_sdk::Permission;
     use serde_json::json;
@@ -808,25 +845,54 @@ fn plugin_i18n_switch_preserves_commands_settings_and_permission_layout() -> Res
             "grants": [], "enabled": true
         }))?;
         let namespace = installed.release.manifest.identity().namespace();
-        let key = session::Key { namespace: namespace.clone(), instance: Instance { project: 7, module: "sql".into() } };
-        app.update(|app| handle.update(app, |workspace, window, cx| {
-            workspace.plugins.view = Arc::new(session::View {
-                installed: Arc::new(vec![installed.clone()]),
-                modules: BTreeMap::from([(key.clone(), session::State::Ready)]),
-                ..Default::default()
-            });
-            workspace.plugins.active = Some(7);
-            workspace.plugins.projects = vec![session::Project {
-                id: 7, root: "C:/i18n-fixture".into(), document: None, open_documents: vec![]
-            }];
-            workspace.plugins.open = true;
-            workspace.sync(window, cx);
-        }))?;
+        let key = session::Key {
+            namespace: namespace.clone(),
+            instance: Instance {
+                project: 7,
+                module: "sql".into(),
+            },
+        };
+        app.update(|app| {
+            handle.update(app, |workspace, window, cx| {
+                workspace.plugins.view = Arc::new(session::View {
+                    installed: Arc::new(vec![installed.clone()]),
+                    modules: BTreeMap::from([(key.clone(), session::State::Ready)]),
+                    ..Default::default()
+                });
+                workspace.plugins.active = Some(7);
+                workspace.plugins.projects = vec![session::Project {
+                    id: 7,
+                    root: "C:/i18n-fixture".into(),
+                    document: None,
+                    open_documents: vec![],
+                }];
+                workspace.plugins.open = true;
+                workspace.sync(window, cx);
+            })
+        })?;
 
         for (locale, name, command, field, ready) in [
-            (Locale::English, "Canonical SQL", "Switch dialect", "Query", "Ready"),
-            (Locale::SimplifiedChinese, "SQL 插件", "切换方言", "查询", "就绪"),
-            (Locale::English, "Canonical SQL", "Switch dialect", "Query", "Ready"),
+            (
+                Locale::English,
+                "Canonical SQL",
+                "Switch dialect",
+                "Query",
+                "Ready",
+            ),
+            (
+                Locale::SimplifiedChinese,
+                "SQL 插件",
+                "切换方言",
+                "查询",
+                "就绪",
+            ),
+            (
+                Locale::English,
+                "Canonical SQL",
+                "Switch dialect",
+                "Query",
+                "Ready",
+            ),
         ] {
             app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
                 i18n::set_locale(locale);
@@ -894,38 +960,58 @@ fn plugin_i18n_switch_preserves_commands_settings_and_permission_layout() -> Res
             if let Some(evidence) = std::env::var_os("NANOBUG_PLUGIN_I18N_EVIDENCE") {
                 let path = Path::new(&evidence).join(format!("modules-{}.png", locale.tag()));
                 fs::create_dir_all(Path::new(&evidence))?;
-                app.update(|app| app.update_window(handle.into(), |_, window, cx| -> Result<()> {
-                    window.draw(cx).clear(cx);
-                    window.render_to_image()?.save(&path)?;
-                    Ok(())
-                }))??;
+                app.update(|app| {
+                    app.update_window(handle.into(), |_, window, cx| -> Result<()> {
+                        window.draw(cx).clear(cx);
+                        window.render_to_image()?.save(&path)?;
+                        Ok(())
+                    })
+                })??;
             }
-            app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
-                let review = session::InstallReview {
-                    token: 1,
-                    readmes: Default::default(),
-                    manifest: installed.release.manifest.clone(),
-                    additional: [Permission::ReadDocument, Permission::RunTool, Permission::ReadRulePaths].into(),
-                    additional_rule_paths: vec!["C:/用户/{raw}/config.toml".into()] };
-                let (pages, _) = workspace.plugin_manager_view().install_review_page(&review, workspace.plugin_manager_area());
-                let text = pages.into_iter().flatten().collect::<String>();
-                ensure!(text.contains(if locale == Locale::English { "Read open documents" } else { "读取已打开的文档" }));
-                ensure!(text.contains("C:/用户/{raw}/config.toml"));
-                Arc::make_mut(&mut workspace.plugins.view).review = Some(review);
-                workspace.sync(window, cx);
-                Ok(())
-            }))??;
+            app.update(|app| {
+                handle.update(app, |workspace, window, cx| -> Result<()> {
+                    let review = session::InstallReview {
+                        token: 1,
+                        readmes: Default::default(),
+                        manifest: installed.release.manifest.clone(),
+                        additional: [
+                            Permission::ReadDocument,
+                            Permission::RunTool,
+                            Permission::ReadRulePaths,
+                        ]
+                        .into(),
+                        additional_rule_paths: vec!["C:/用户/{raw}/config.toml".into()],
+                    };
+                    let (pages, _) = workspace
+                        .plugin_manager_view()
+                        .install_review_page(&review, workspace.plugin_manager_area());
+                    let text = pages.into_iter().flatten().collect::<String>();
+                    ensure!(text.contains(if locale == Locale::English {
+                        "Read open documents"
+                    } else {
+                        "读取已打开的文档"
+                    }));
+                    ensure!(text.contains("C:/用户/{raw}/config.toml"));
+                    Arc::make_mut(&mut workspace.plugins.view).review = Some(review);
+                    workspace.sync(window, cx);
+                    Ok(())
+                })
+            })??;
             if let Some(evidence) = std::env::var_os("NANOBUG_PLUGIN_I18N_EVIDENCE") {
                 let path = Path::new(&evidence).join(format!("permissions-{}.png", locale.tag()));
-                app.update(|app| app.update_window(handle.into(), |_, window, cx| -> Result<()> {
-                    window.draw(cx).clear(cx);
-                    window.render_to_image()?.save(&path)?;
-                    Ok(())
-                }))??;
+                app.update(|app| {
+                    app.update_window(handle.into(), |_, window, cx| -> Result<()> {
+                        window.draw(cx).clear(cx);
+                        window.render_to_image()?.save(&path)?;
+                        Ok(())
+                    })
+                })??;
             }
-            app.update(|app| handle.update(app, |workspace, _, _| {
-                Arc::make_mut(&mut workspace.plugins.view).review = None;
-            }))?;
+            app.update(|app| {
+                handle.update(app, |workspace, _, _| {
+                    Arc::make_mut(&mut workspace.plugins.view).review = None;
+                })
+            })?;
         }
         Ok(())
     })
@@ -1292,8 +1378,16 @@ fn plugin_filter_routes_the_first_outside_click_to_the_visible_control() -> Resu
                 press(ws, "/", window, cx)?;
                 ensure!(ws.plugin_commit("x", window, cx));
                 let details = ws.plugin_manager_view().inspector_tabs(&layout);
-                click_manager(ws, (details.hit_columns(1).start, layout.detail.y), 1, window, cx)?;
-                ensure!(ws.plugins.manager.detail_page == Detail::Rules && !ws.accepts_native_text());
+                click_manager(
+                    ws,
+                    (details.hit_columns(1).start, layout.detail.y),
+                    1,
+                    window,
+                    cx,
+                )?;
+                ensure!(
+                    ws.plugins.manager.detail_page == Detail::Rules && !ws.accepts_native_text()
+                );
                 ensure!(ws.plugins.manager.search == "Rust");
 
                 press(ws, "/", window, cx)?;
@@ -1305,7 +1399,9 @@ fn plugin_filter_routes_the_first_outside_click_to_the_visible_control() -> Resu
                 let actions = layout.action_area();
                 ensure!((actions.x..actions.x + actions.w).all(|x| !matches!(
                     view.browser_hit(area, x, actions.y, actions.y as f32),
-                    Some(BrowserHit::Action(BrowserAction::Commands | BrowserAction::Zip))
+                    Some(BrowserHit::Action(
+                        BrowserAction::Commands | BrowserAction::Zip
+                    ))
                 )));
                 let settings = (layout.summary.x..layout.summary.x + layout.summary.w)
                     .find(|&x| {
@@ -1564,136 +1660,165 @@ fn native_folded_diff_rapid_wheel_does_not_jump_or_unfold() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let project = temp.path().join("project");
     fs::create_dir(&project)?;
-    let options = session::Options::take(&mut vec!["--no-plugins".into(),
-        "--plugin-profile".into(), temp.path().join("profile").into_os_string()], temp.path())?;
-    native_test::run_async_visible(project, options, |ws| ws.plugins.options = None, async move |handle, app| {
-        let _keep_temp = temp;
-        app.update(|app| {
-            handle.update(app, |ws, window, cx| -> Result<()> {
-                install_surface(ws, false)?;
-                let old = (0..50_000)
-                    .map(|i| format!("source line {i:05} 中文"))
-                    .collect::<Vec<_>>();
-                let mut new = old.clone();
-                for i in (250..50_000).step_by(500) {
-                    new[i] = format!("changed line {i:05}");
-                }
-                let (old, new) = (old.join("\n"), new.join("\n"));
-                let diff = nanobug_comparison::compare(&old, &new);
-                let pane = |id: &str, text| {
-                    ComparisonPane::new(
-                        id,
-                        id,
-                        TextDocument {
-                            id: id.into(),
-                            text,
-                            ..Default::default()
-                        },
-                    )
-                };
-                let view = two_way(pane("new", new), pane("old", old), &diff.rows, "diff")
-                    .with_unchanged_folding("Alt+z", 3);
-                let key = ws.plugins.surface.key.clone().context("wheel owner")?;
-                let surface = Arc::make_mut(&mut ws.plugins.view)
-                    .surfaces
-                    .get_mut(&key)
-                    .unwrap();
-                surface.revision += 1;
-                let frame = Arc::make_mut(&mut surface.frame);
-                frame.input = None;
-                frame.panel = Some(Panel {
-                    id: "folded-wheel".into(),
-                    revision: surface.revision,
-                    focus: Some("new".into()),
-                    focus_revision: surface.revision,
-                    layout: view.layout,
-                    panes: view.panes,
-                    ..Default::default()
-                });
-                ws.plugins.surface.attach(key, surface, true);
-                ws.sync(window, cx);
-                ensure!(ws.native_plugin_element(window, cx).is_some());
-                Ok(())
-            })
-        })??;
-        // Frame callbacks measure the native event/render pump, not GPU presentation timestamps.
-        fn sample_frames(window: &mut gpui::Window, frames: Arc<std::sync::Mutex<Vec<std::time::Instant>>>, active: Arc<std::sync::atomic::AtomicBool>) {
-            window.on_next_frame(move |window, _| {
-                if active.load(std::sync::atomic::Ordering::Relaxed) {
-                    frames.lock().unwrap().push(std::time::Instant::now());
-                    sample_frames(window, frames, active);
-                }
-            });
-        }
-        let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let sampling = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        app.update_window(handle.into(), |_, window, _| sample_frames(window, frames.clone(), sampling.clone()))?;
-        let mut timings = Vec::new();
-        for tick in 0..240 {
-            let direction = if (tick.min(179) / 12) % 2 == 0 {
-                1.
-            } else {
-                -1.
-            };
-            let (previous, position) = app.update(|app| {
-                handle.update(app, |ws, window, cx| -> Result<(f32, f32)> {
-                    let started = std::time::Instant::now();
-                    let panel = ws.native_overlay().context("folded panel")?;
-                    let editor = panel.editor().context("folded editor")?;
-                    // Live frame callbacks can advance the previous direction between inputs.
-                    // Compare within this dispatch, after that movement and before the reversal.
-                    let previous = editor.buffer().scroll.y().position();
-                    ensure!(
-                        editor.visual_rows(50, &ws.spacing).len() < 1_000,
-                        "wheel unfolded a large source region"
-                    );
-                    let id = if direction > 0. { "new" } else { "old" };
-                    let area = panel.pane_area(id).context("hovered comparison")?;
-                    if tick < 180 {
-                        ensure!(ws.native_plugin_scroll(
-                            &ScrollEvent {
-                                position: ws.metrics.at((area.x + 5) as f32, (area.y + 5) as f32),
-                                delta: ScrollDelta::Lines(point(0., -3. * direction)),
+    let options = session::Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async_visible(
+        project,
+        options,
+        |ws| ws.plugins.options = None,
+        async move |handle, app| {
+            let _keep_temp = temp;
+            app.update(|app| {
+                handle.update(app, |ws, window, cx| -> Result<()> {
+                    install_surface(ws, false)?;
+                    let old = (0..50_000)
+                        .map(|i| format!("source line {i:05} 中文"))
+                        .collect::<Vec<_>>();
+                    let mut new = old.clone();
+                    for i in (250..50_000).step_by(500) {
+                        new[i] = format!("changed line {i:05}");
+                    }
+                    let (old, new) = (old.join("\n"), new.join("\n"));
+                    let diff = nanobug_comparison::compare(&old, &new);
+                    let pane = |id: &str, text| {
+                        ComparisonPane::new(
+                            id,
+                            id,
+                            TextDocument {
+                                id: id.into(),
+                                text,
                                 ..Default::default()
                             },
-                            window,
-                            cx
-                        ));
-                    }
-                    ws.scroll_frame([ScrollInput::Advance; 3], window, cx);
+                        )
+                    };
+                    let view = two_way(pane("new", new), pane("old", old), &diff.rows, "diff")
+                        .with_unchanged_folding("Alt+z", 3);
+                    let key = ws.plugins.surface.key.clone().context("wheel owner")?;
+                    let surface = Arc::make_mut(&mut ws.plugins.view)
+                        .surfaces
+                        .get_mut(&key)
+                        .unwrap();
+                    surface.revision += 1;
+                    let frame = Arc::make_mut(&mut surface.frame);
+                    frame.input = None;
+                    frame.panel = Some(Panel {
+                        id: "folded-wheel".into(),
+                        revision: surface.revision,
+                        focus: Some("new".into()),
+                        focus_revision: surface.revision,
+                        layout: view.layout,
+                        panes: view.panes,
+                        ..Default::default()
+                    });
+                    ws.plugins.surface.attach(key, surface, true);
+                    ws.sync(window, cx);
                     ensure!(ws.native_plugin_element(window, cx).is_some());
-                    timings.push(started.elapsed().as_secs_f64() * 1_000.);
-                    Ok((previous, ws
-                        .native_overlay()
-                        .unwrap()
-                        .editor()
-                        .unwrap()
-                        .buffer()
-                        .scroll
-                        .y()
-                        .position()))
+                    Ok(())
                 })
             })??;
-            ensure!(
-                (position - previous) * direction >= -0.01,
-                "folded viewport reversed at frame {tick}: {previous} -> {position}"
+            // Frame callbacks measure the native event/render pump, not GPU presentation timestamps.
+            fn sample_frames(
+                window: &mut gpui::Window,
+                frames: Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+                active: Arc<std::sync::atomic::AtomicBool>,
+            ) {
+                window.on_next_frame(move |window, _| {
+                    if active.load(std::sync::atomic::Ordering::Relaxed) {
+                        frames.lock().unwrap().push(std::time::Instant::now());
+                        sample_frames(window, frames, active);
+                    }
+                });
+            }
+            let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let sampling = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            app.update_window(handle.into(), |_, window, _| {
+                sample_frames(window, frames.clone(), sampling.clone())
+            })?;
+            let mut timings = Vec::new();
+            for tick in 0..240 {
+                let direction = if (tick.min(179) / 12) % 2 == 0 {
+                    1.
+                } else {
+                    -1.
+                };
+                let (previous, position) = app.update(|app| {
+                    handle.update(app, |ws, window, cx| -> Result<(f32, f32)> {
+                        let started = std::time::Instant::now();
+                        let panel = ws.native_overlay().context("folded panel")?;
+                        let editor = panel.editor().context("folded editor")?;
+                        // Live frame callbacks can advance the previous direction between inputs.
+                        // Compare within this dispatch, after that movement and before the reversal.
+                        let previous = editor.buffer().scroll.y().position();
+                        ensure!(
+                            editor.visual_rows(50, &ws.spacing).len() < 1_000,
+                            "wheel unfolded a large source region"
+                        );
+                        let id = if direction > 0. { "new" } else { "old" };
+                        let area = panel.pane_area(id).context("hovered comparison")?;
+                        if tick < 180 {
+                            ensure!(ws.native_plugin_scroll(
+                                &ScrollEvent {
+                                    position:
+                                        ws.metrics.at((area.x + 5) as f32, (area.y + 5) as f32),
+                                    delta: ScrollDelta::Lines(point(0., -3. * direction)),
+                                    ..Default::default()
+                                },
+                                window,
+                                cx
+                            ));
+                        }
+                        ws.scroll_frame([ScrollInput::Advance; 3], window, cx);
+                        ensure!(ws.native_plugin_element(window, cx).is_some());
+                        timings.push(started.elapsed().as_secs_f64() * 1_000.);
+                        Ok((
+                            previous,
+                            ws.native_overlay()
+                                .unwrap()
+                                .editor()
+                                .unwrap()
+                                .buffer()
+                                .scroll
+                                .y()
+                                .position(),
+                        ))
+                    })
+                })??;
+                ensure!(
+                    (position - previous) * direction >= -0.01,
+                    "folded viewport reversed at frame {tick}: {previous} -> {position}"
+                );
+                app.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+            }
+            timings.sort_by(f64::total_cmp);
+            sampling.store(false, std::sync::atomic::Ordering::Relaxed);
+            let mut intervals: Vec<_> = frames
+                .lock()
+                .unwrap()
+                .windows(2)
+                .map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1_000.)
+                .collect();
+            intervals.sort_by(f64::total_cmp);
+            ensure!(intervals.len() > 10, "native frame samples missing");
+            eprintln!(
+                "folded 50k native wheel update p50={:.3}ms p95={:.3}ms p99={:.3}ms; frame callbacks={} interval_p50={:.3}ms interval_p95={:.3}ms (no pixel readback; not GPU presentation)",
+                timings[119],
+                timings[227],
+                timings[237],
+                intervals.len(),
+                intervals[intervals.len() / 2],
+                intervals[intervals.len() * 95 / 100]
             );
-            app.background_executor()
-                .timer(Duration::from_millis(8))
-                .await;
-        }
-        timings.sort_by(f64::total_cmp);
-        sampling.store(false, std::sync::atomic::Ordering::Relaxed);
-        let mut intervals: Vec<_> = frames.lock().unwrap().windows(2)
-            .map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1_000.).collect();
-        intervals.sort_by(f64::total_cmp);
-        ensure!(intervals.len() > 10, "native frame samples missing");
-        eprintln!(
-            "folded 50k native wheel update p50={:.3}ms p95={:.3}ms p99={:.3}ms; frame callbacks={} interval_p50={:.3}ms interval_p95={:.3}ms (no pixel readback; not GPU presentation)",
-            timings[119], timings[227], timings[237], intervals.len(), intervals[intervals.len()/2], intervals[intervals.len()*95/100]
-        );
-        Ok(())
-    })
+            Ok(())
+        },
+    )
 }
 
 #[test]
@@ -1745,8 +1870,15 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                 workspace.plugins.view = Arc::new(manager_list_view()?);
                 workspace.plugins.open = true;
                 workspace.sync(window, cx);
-                let view=workspace.plugin_manager_view();let initial=view.rows();
-                for _ in 0..1000 {let next=view.rows();ensure!(std::ptr::eq(&initial[0],&next[0]),"unchanged list rebuilt on navigation read");}
+                let view = workspace.plugin_manager_view();
+                let initial = view.rows();
+                for _ in 0..1000 {
+                    let next = view.rows();
+                    ensure!(
+                        std::ptr::eq(&initial[0], &next[0]),
+                        "unchanged list rebuilt on navigation read"
+                    );
+                }
                 let area = workspace.plugin_manager_area();
                 let list = workspace.plugin_manager_view().plugin_list_layout(area);
                 ensure!(list.entries.h > 1 && list.entries.h < 30);
@@ -1804,7 +1936,9 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                 press(workspace, "escape", window, cx)?;
                 ensure!(workspace.plugin_manager_view().rows().len() == 1);
                 press(workspace, "escape", window, cx)?;
-                ensure!(workspace.plugins.open && workspace.plugin_manager_view().rows().len() == 30);
+                ensure!(
+                    workspace.plugins.open && workspace.plugin_manager_view().rows().len() == 30
+                );
 
                 for (cols, rows) in [(30, 9), (35, 12), (56, 13), (92, 25), (142, 40), (240, 90)] {
                     let grid = crate::grid::render::Rect {
@@ -1838,7 +1972,11 @@ fn plugin_list_uses_the_same_rows_for_render_caret_and_clicks() -> Result<()> {
                     ensure!(list.summary.y + list.summary.h == list.detail.y);
                     ensure!(list.detail.y + list.detail.h == area.h);
                     if !list.compact {
-                        let minimum = if i18n::locale() == Locale::English { 27 } else { 24 };
+                        let minimum = if i18n::locale() == Locale::English {
+                            27
+                        } else {
+                            24
+                        };
                         ensure!(list.list.w == (area.w / 5).max(minimum));
                         ensure!(list.list.x + list.list.w < list.summary.x);
                     }
@@ -2013,24 +2151,32 @@ fn native_reactive_cleanup_paints_and_disables_action_without_an_extra_key() -> 
     run_workspace(async |handle, app| {
         app.update(|app| {
             handle.update(app, |ws, window, cx| -> Result<()> {
-                let fixture=manager_list_view()?;
-                let release=fixture.installed[0].release.clone();
-                let namespace=release.manifest.identity().namespace();
-                ws.plugins.view=Arc::new(session::View {retained:Arc::new(BTreeMap::from([(namespace.clone(),release)])),..Default::default()});
-                ws.plugins.open=true;
-                ws.plugins.manager.detail=Some(namespace);
-                ws.plugins.manager.detail_page=super::Detail::Cleanup;
+                let fixture = manager_list_view()?;
+                let release = fixture.installed[0].release.clone();
+                let namespace = release.manifest.identity().namespace();
+                ws.plugins.view = Arc::new(session::View {
+                    retained: Arc::new(BTreeMap::from([(namespace.clone(), release)])),
+                    ..Default::default()
+                });
+                ws.plugins.open = true;
+                ws.plugins.manager.detail = Some(namespace);
+                ws.plugins.manager.detail_page = super::Detail::Cleanup;
                 ws.plugins.manager.reset_cleanup();
-                ws.sync(window,cx);
+                ws.sync(window, cx);
                 ensure!(!ws.plugin_manager_view().rows()[1].disabled);
-                press(ws,"enter",window,cx)?;
-                let view=ws.plugin_manager_view();let rows=view.rows();
-                ensure!(rows[1].disabled&&matches!(rows[1].target,super::rows::Target::None));
+                press(ws, "enter", window, cx)?;
+                let view = ws.plugin_manager_view();
+                let rows = view.rows();
+                ensure!(rows[1].disabled && matches!(rows[1].target, super::rows::Target::None));
                 Ok(())
             })??;
-            app.update_window(handle.into(),|_,window,cx|window.draw(cx).clear(cx))?;
-            handle.update(app,|ws,_,_|->Result<()> {
-                ensure!(ws.plugin_controls_frame().is_none(),"actual paint did not finish control publication");Ok(())
+            app.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+            handle.update(app, |ws, _, _| -> Result<()> {
+                ensure!(
+                    ws.plugin_controls_frame().is_none(),
+                    "actual paint did not finish control publication"
+                );
+                Ok(())
             })??;
             Ok(())
         })
@@ -2122,9 +2268,14 @@ async fn capture_plugin_manager(
                 workspace.sync(window, cx);
                 let area = workspace.plugin_manager_area();
                 ensure!(workspace.docked_plugins());
-                ensure!(area == workspace.layout.visible_region(workspace.layout.pane_area()));
+                ensure!(
+                    area == workspace
+                        .layout
+                        .visible_region(workspace.layout.pane_area())
+                );
                 // The bottom border is drawn inside its grid row. All content ends above it.
-                let content_bottom = area.pixels(workspace.metrics).bottom() - px(workspace.metrics.lh);
+                let content_bottom =
+                    area.pixels(workspace.metrics).bottom() - px(workspace.metrics.lh);
                 ensure!(content_bottom <= workspace.footer_bounds().top());
                 if detail {
                     press(workspace, "enter", window, cx)?;

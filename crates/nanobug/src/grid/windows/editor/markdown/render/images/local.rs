@@ -1,7 +1,7 @@
 //! Bounded local decodes and explicit dependencies for live Markdown previews.
 
-use nanobug::filesystem::display_path;
 use super::*;
+use nanobug::filesystem::display_path;
 use nanobug::filesystem::normalized_path;
 use std::collections::HashSet;
 

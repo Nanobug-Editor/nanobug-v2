@@ -1,10 +1,10 @@
 //! Unified, bounded syntax-only execution for host views and plugin-supplied virtual documents.
 use super::*;
-use crate::view::{ViewCapability, ViewContext, ViewPolicy};
 use crate::plugins::{
     package::Provider,
     session::{DocumentSyntax, PreviewSyntaxError},
 };
+use crate::view::{ViewCapability, ViewContext, ViewPolicy};
 use nanobug_plugin_sdk::{
     Output,
     language::Highlight,

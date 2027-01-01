@@ -21,22 +21,53 @@ use std::{borrow::Cow, ops::Range};
 
 impl Frame {
     /// Place a Canvas `checkbox` at `(column, row)` in its reserved two-column slot.
-    pub(in crate::grid) fn checkbox(&mut self, column: usize, row: usize,
-        checkbox: crate::ui::components::grid_checkbox::GridCheckbox) {
-        if self.rows.get(row).is_some_and(|line| column.saturating_add(
-            crate::ui::components::grid_checkbox::GridCheckbox::COLUMNS) <= line.cells.len()) {
+    pub(in crate::grid) fn checkbox(
+        &mut self,
+        column: usize,
+        row: usize,
+        checkbox: crate::ui::components::grid_checkbox::GridCheckbox,
+    ) {
+        if self.rows.get(row).is_some_and(|line| {
+            column.saturating_add(crate::ui::components::grid_checkbox::GridCheckbox::COLUMNS)
+                <= line.cells.len()
+        }) {
             self.checkboxes.push((column, row, checkbox));
         }
     }
 
     /// Build paths for only the visible controls using the same cell bounds in both renderers.
-    pub(super) fn checkbox_paths(&self, origin: gpui::Point<gpui::Pixels>, metrics: super::Metrics)
-        -> impl Iterator<Item = (crate::ui::path::Path, crate::ui::components::grid_checkbox::GridCheckbox)> + '_ {
-        self.checkboxes.iter().filter_map(move |&(column, row, checkbox)| {
-            let area = gpui::Bounds::new(origin + gpui::point(gpui::px(column as f32 * metrics.cw), gpui::px(row as f32 * metrics.lh)),
-                gpui::size(gpui::px(metrics.cw * crate::ui::components::grid_checkbox::GridCheckbox::COLUMNS as f32), gpui::px(metrics.lh)));
-            checkbox.path(area, metrics.font_size).map(|path| (path, checkbox))
-        })
+    pub(super) fn checkbox_paths(
+        &self,
+        origin: gpui::Point<gpui::Pixels>,
+        metrics: super::Metrics,
+    ) -> impl Iterator<
+        Item = (
+            crate::ui::path::Path,
+            crate::ui::components::grid_checkbox::GridCheckbox,
+        ),
+    > + '_ {
+        self.checkboxes
+            .iter()
+            .filter_map(move |&(column, row, checkbox)| {
+                let area = gpui::Bounds::new(
+                    origin
+                        + gpui::point(
+                            gpui::px(column as f32 * metrics.cw),
+                            gpui::px(row as f32 * metrics.lh),
+                        ),
+                    gpui::size(
+                        gpui::px(
+                            metrics.cw
+                                * crate::ui::components::grid_checkbox::GridCheckbox::COLUMNS
+                                    as f32,
+                        ),
+                        gpui::px(metrics.lh),
+                    ),
+                );
+                checkbox
+                    .path(area, metrics.font_size)
+                    .map(|path| (path, checkbox))
+            })
     }
 
     /// Draw complete hints with the footer's label and separator inks at half opacity.
@@ -212,7 +243,8 @@ impl Frame {
         enabled: bool,
     ) {
         if enabled && row < self.rows.len() && !button.columns.is_empty() {
-            self.buttons.push((row, button.columns.clone(), ink == crate::ui::theme::ACCENT));
+            self.buttons
+                .push((row, button.columns.clone(), ink == crate::ui::theme::ACCENT));
         }
         button
             .caption
@@ -251,7 +283,12 @@ mod tests {
     fn bordered_text_field_uses_the_same_text_slot_and_highlights_only_when_editing() {
         use crate::ui::{components::grid_text_field::GridTextField, ime::Composition};
         let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
-        let area = Rect { x: 2, y: 1, w: 12, h: 3 };
+        let area = Rect {
+            x: 2,
+            y: 1,
+            w: 12,
+            h: 3,
+        };
         let field = BorderedField::new(area, None);
         let input = GridTextField::default();
         let composition = Composition::default();
@@ -425,7 +462,12 @@ mod tests {
         let name = &frame.labels[0][0];
         assert_eq!(name.x, 5 * UNITS_PER_COLUMN + UNITS_PER_COLUMN / 2);
         assert!(name.x + name.width() <= 13 * UNITS_PER_COLUMN);
-        let text = name.text.cells.iter().map(|cell| cell.text.as_str()).collect::<String>();
+        let text = name
+            .text
+            .cells
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect::<String>();
         assert!(text.starts_with("a\u{301}文") && text.ends_with('…'));
         assert_eq!(frame.labels[0][1].x, 14 * UNITS_PER_COLUMN);
     }

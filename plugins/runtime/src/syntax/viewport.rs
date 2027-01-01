@@ -5,7 +5,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Viewports {
     entries: VecDeque<(std::path::PathBuf, Key, String, Tree)>,
-    pub(super) dynamic: BTreeMap<String,Language>,
+    pub(super) dynamic: BTreeMap<String, Language>,
     pub(super) colors: highlight::GrammarHighlights,
 }
 
@@ -21,8 +21,12 @@ impl Viewports {
         ranges: Vec<ByteRange>,
     ) -> anyhow::Result<Value> {
         anyhow::ensure!(ranges.len() <= 512, "Too many syntax viewport ranges");
-        let grammar =
-            self.dynamic.get(&language).cloned().or_else(||grammar(&language)).ok_or_else(|| anyhow::anyhow!("Grammar is not available"))?;
+        let grammar = self
+            .dynamic
+            .get(&language)
+            .cloned()
+            .or_else(|| grammar(&language))
+            .ok_or_else(|| anyhow::anyhow!("Grammar is not available"))?;
         let key = (language, opening, revision);
         let entry = if let Some(i) = self.entries.iter().position(|e| e.0 == path && e.1 == key) {
             self.entries.remove(i).unwrap()

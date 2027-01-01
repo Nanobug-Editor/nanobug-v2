@@ -76,11 +76,7 @@ impl Project {
                 first: false,
                 outer: true,
             };
-            if !self.open_split_positioned(
-                position,
-                SplitDocument::SessionBuffer(number),
-                area,
-            )? {
+            if !self.open_split_positioned(position, SplitDocument::SessionBuffer(number), area)? {
                 return Ok(false);
             }
             self.splits_mut().set_bottom_height(height);

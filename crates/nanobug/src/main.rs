@@ -3,9 +3,9 @@
 
 mod app;
 mod grid;
-mod software_update;
 #[cfg(feature = "plugin-probe")]
 mod plugin_probe;
+mod software_update;
 mod ui;
 
 /// Start the native application with its command-line project or file.

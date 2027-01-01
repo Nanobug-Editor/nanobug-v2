@@ -105,7 +105,8 @@ impl<'a> GridFileRow<'a> {
         spacing: &TextSpacing,
         overflow_width: Option<usize>,
     ) -> FileRowLabel<'_> {
-        let width_units = (self.name_columns.len() * UNITS_PER_COLUMN).saturating_sub(self.content_inset);
+        let width_units =
+            (self.name_columns.len() * UNITS_PER_COLUMN).saturating_sub(self.content_inset);
         let fitted = spacing.ellipsize_units(&self.name, width_units);
         if let Some(width) = overflow_width
             && width * UNITS_PER_COLUMN > width_units

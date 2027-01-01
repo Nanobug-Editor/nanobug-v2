@@ -70,27 +70,36 @@ fn context_menu_declares_bounded_actions_and_preserves_legacy_buttons() {
     assert!(panel.validated_action("@menu", "copy"));
     assert!(panel.validated_action("@menu", "close-menu"));
     assert!(!panel.validated_action("@menu", "blocked"));
-    let menu=panel.context_menu.as_ref().unwrap();
-    let argument=json!({"menu_instance":7,"menu_target":{"oid":"abc"},"menu_entry":"copy","menu_payload":{"oid":"abc"}});
-    assert!(menu.validates_action("copy",&argument));
+    let menu = panel.context_menu.as_ref().unwrap();
+    let argument = json!({"menu_instance":7,"menu_target":{"oid":"abc"},"menu_entry":"copy","menu_payload":{"oid":"abc"}});
+    assert!(menu.validates_action("copy", &argument));
     assert!(!menu.validates_host_action("copy", &argument));
     let displayed = menu.action_argument(&json!({"oid":"abc"}), Some("copy"));
     assert!(menu.validates_host_action("copy", &displayed));
     let mut wrong_source = displayed;
     wrong_source["menu_source"] = "another".into();
     assert!(!menu.validates_host_action("copy", &wrong_source));
-    let mut stale=argument.clone(); stale["menu_instance"]=8.into();
-    assert!(!menu.validates_action("copy",&stale));
-    stale=argument.clone(); stale["menu_target"]["oid"]="other".into();
-    assert!(!menu.validates_action("copy",&stale));
-    stale=argument; stale["menu_payload"]["oid"]="other".into();
-    assert!(!menu.validates_action("copy",&stale));
-    assert!(nanobug_ui_model::panel::accepts_contract(nanobug_ui_model::panel::CONTRACT,nanobug_ui_model::panel::METADATA_ACTIONS_CONTRACT));
-    assert!(!nanobug_ui_model::panel::accepts_contract(nanobug_ui_model::panel::METADATA_ACTIONS_CONTRACT,nanobug_ui_model::panel::CONTRACT));
+    let mut stale = argument.clone();
+    stale["menu_instance"] = 8.into();
+    assert!(!menu.validates_action("copy", &stale));
+    stale = argument.clone();
+    stale["menu_target"]["oid"] = "other".into();
+    assert!(!menu.validates_action("copy", &stale));
+    stale = argument;
+    stale["menu_payload"]["oid"] = "other".into();
+    assert!(!menu.validates_action("copy", &stale));
+    assert!(nanobug_ui_model::panel::accepts_contract(
+        nanobug_ui_model::panel::CONTRACT,
+        nanobug_ui_model::panel::METADATA_ACTIONS_CONTRACT
+    ));
+    assert!(!nanobug_ui_model::panel::accepts_contract(
+        nanobug_ui_model::panel::METADATA_ACTIONS_CONTRACT,
+        nanobug_ui_model::panel::CONTRACT
+    ));
     let legacy:Panel=serde_json::from_value(json!({"id":"old","layout":{"type":"pane","id":"buttons"},
         "panes":[{"id":"buttons","title":"Actions","content":{"type":"buttons","items":[{"label":"Run(&R)","action":"run"}]}}],
         "menu":{"title":"Old menu","items":[{"label":"Run","action":"run"}]}})).unwrap();
     legacy.validate().unwrap();
-    assert!(legacy.validated_action("@menu","run"));
-    assert!(legacy.validated_action("buttons","run"));
+    assert!(legacy.validated_action("@menu", "run"));
+    assert!(legacy.validated_action("buttons", "run"));
 }

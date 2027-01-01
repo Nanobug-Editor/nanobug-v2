@@ -871,20 +871,37 @@ mod page_budget_tests {
     fn many_small_pages_and_pinned_versions_charge_their_private_directories() {
         let mut rows = panel::Rows::default();
         for index in 0..4000 {
-            rows.append_page(vec![panel::Row { id: index.to_string(), ..Default::default() }]);
+            rows.append_page(vec![panel::Row {
+                id: index.to_string(),
+                ..Default::default()
+            }]);
         }
         let mut pinned = Vec::new();
         for version in 1..=600 {
-            rows.append_page(vec![panel::Row { id: format!("tail-{version}"), ..Default::default() }]);
+            rows.append_page(vec![panel::Row {
+                id: format!("tail-{version}"),
+                ..Default::default()
+            }]);
             pinned.push(Arc::new(Resource {
-                reference: ResourceRef { id: "pages".into(), version, kind: ResourceKind::Rows },
-                bytes: rows.encoded_bytes(), content: ResourceContent::Rows(rows.clone()), row_append: None,
+                reference: ResourceRef {
+                    id: "pages".into(),
+                    version,
+                    kind: ResourceKind::Rows,
+                },
+                bytes: rows.encoded_bytes(),
+                content: ResourceContent::Rows(rows.clone()),
+                row_append: None,
             }));
         }
         assert!(rows.encoded_bytes() < 2 * 1024 * 1024);
-        assert!(retained_charge(pinned.iter()) > 64 * 1024 * 1024,
-            "a small unique payload cannot hide more than 64 MiB of private page directories");
+        assert!(
+            retained_charge(pinned.iter()) > 64 * 1024 * 1024,
+            "a small unique payload cannot hide more than 64 MiB of private page directories"
+        );
         pinned.drain(..599);
-        assert!(retained_charge(pinned.iter()) < 4 * 1024 * 1024, "retiring old versions returns their directory budget");
+        assert!(
+            retained_charge(pinned.iter()) < 4 * 1024 * 1024,
+            "retiring old versions returns their directory budget"
+        );
     }
 }

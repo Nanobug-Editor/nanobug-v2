@@ -5,10 +5,10 @@ use super::*;
 use nanobug_plugin_sdk::panel::{Content, Panel, TextDocument};
 use serde_json::{Value, json};
 
-#[path = "git_loading/working_navigation.rs"]
-mod working_navigation;
 #[path = "git_loading/large_snapshots.rs"]
 mod large_snapshots;
+#[path = "git_loading/working_navigation.rs"]
+mod working_navigation;
 
 /// The currently selected ZIP supplies its own version, so the regression survives package updates.
 pub(super) fn install_current_git(session: &Session) -> String {
@@ -20,7 +20,9 @@ pub(super) fn install_current_git(session: &Session) -> String {
     let inspection_started = Instant::now();
     let review = loop {
         let view = session.view();
-        if view.review.is_some() { break view; }
+        if view.review.is_some() {
+            break view;
+        }
         assert!(
             !view.message.starts_with(super::localized_error_prefix(
                 "plugin_feedback.install_rejected"
@@ -28,13 +30,20 @@ pub(super) fn install_current_git(session: &Session) -> String {
             "{}",
             view.message
         );
-        assert!(inspection_started.elapsed() < Duration::from_secs(40), "ZIP inspection did not finish: {}", view.message);
+        assert!(
+            inspection_started.elapsed() < Duration::from_secs(40),
+            "ZIP inspection did not finish: {}",
+            view.message
+        );
         std::thread::sleep(Duration::from_millis(30));
     }
-        .review
-        .clone()
-        .unwrap();
-    eprintln!("original Git ZIP inspection: {:?}", inspection_started.elapsed());
+    .review
+    .clone()
+    .unwrap();
+    eprintln!(
+        "original Git ZIP inspection: {:?}",
+        inspection_started.elapsed()
+    );
     let namespace = review.manifest.identity().namespace();
     let version = review.manifest.version.clone();
     session.send(Action::Approve(review.token)).unwrap();
@@ -58,13 +67,31 @@ fn measured_panel(
     let diagnostic = std::cell::Cell::new(false);
     let view = wait(session, |view| {
         if start.elapsed() > Duration::from_secs(2) && !diagnostic.replace(true) {
-            let state = view.surfaces.get(key).and_then(|surface| surface.frame.panel.as_ref());
-            eprintln!("pending {label}: {:?}", state.map(|panel| (&panel.focus, panel.revision,
-                panel.panes.iter().map(|pane| (&pane.id, match &pane.content {
-                    Content::List { selected, rows, .. } => format!("{selected:?}; {} rows", rows.len()),
-                    Content::Text { document } => format!("{}; {} bytes", document.id, document.text.len()),
-                    _ => String::new(),
-                })).collect::<Vec<_>>())));
+            let state = view
+                .surfaces
+                .get(key)
+                .and_then(|surface| surface.frame.panel.as_ref());
+            eprintln!(
+                "pending {label}: {:?}",
+                state.map(|panel| (
+                    &panel.focus,
+                    panel.revision,
+                    panel
+                        .panes
+                        .iter()
+                        .map(|pane| (
+                            &pane.id,
+                            match &pane.content {
+                                Content::List { selected, rows, .. } =>
+                                    format!("{selected:?}; {} rows", rows.len()),
+                                Content::Text { document } =>
+                                    format!("{}; {} bytes", document.id, document.text.len()),
+                                _ => String::new(),
+                            }
+                        ))
+                        .collect::<Vec<_>>()
+                ))
+            );
         }
         view.runtime_status
             .get(&key.namespace)
@@ -74,14 +101,16 @@ fn measured_panel(
                 .get(key)
                 .and_then(|surface| surface.frame.panel.as_ref())
                 .is_some_and(|panel| {
-                    if !predicate(&displayed(view, key, panel)) {return false;}
+                    if !predicate(&displayed(view, key, panel)) {
+                        return false;
+                    }
                     if label == "automatic-history" {
                         assert!(panel.notice.is_none(), "{label}: {:?}", panel.notice);
                     }
                     !panel.panes.iter().any(|pane| {
-                            matches!(&pane.content, Content::Label { text }
+                        matches!(&pane.content, Content::Label { text }
                                 if text.contains("正在读取 Git"))
-                        })
+                    })
                 })
     });
     let status = view.runtime_status[&key.namespace];
@@ -115,22 +144,81 @@ fn document<'a>(panel: &'a Panel, pane_id: &str) -> Option<&'a TextDocument> {
 #[test]
 #[ignore = "requires matching runtime and NANOBUG_GIT_PLUGIN_ZIP"]
 fn installed_git_local_compare_continuation_keeps_user_provenance() {
-    let temp=tempfile::tempdir().unwrap();let project=project(temp.path(),1);
-    for args in [vec!["init","-b","main"],vec!["config","user.name","Test"],vec!["config","user.email","test@example.invalid"],vec!["config","core.autocrlf","false"]] {git(&project.root,&args);}
-    fs::write(project.root.join("a.txt"),"before\n").unwrap();git(&project.root,&["add","."]);git(&project.root,&["commit","-m","base"]);
-    fs::write(project.root.join("a.txt"),"local edit\n").unwrap();
-    let session=session(&temp.path().join("profile"),false);session.projects(Some(1),vec![project.clone()]);
-    let namespace=install_current_git(&session);configure(&session,&namespace);
-    session.send(Action::SetProjectExecution(1,true)).unwrap();
-    let key=Key{namespace,instance:Instance{project:1,module:"git".into()}};
-    wait(&session,|view|view.modules.get(&key)==Some(&State::Ready)&&view.project_execution.get(&1)==Some(&true));
-    session.send(Action::Invoke{key:key.clone(),event:PluginEvent::Command{id:"open".into(),argument:Value::Null},reply:None,timeout:Duration::from_secs(2)}).unwrap();
-    super::git_plugin::panel(&session,&key,|panel|panel.panes.iter().any(|pane|pane.id=="history"&&matches!(&pane.content,Content::List{rows,..} if !rows.is_empty())));
-    action(&session,&key,"local","menu",json!({"id":"refs/heads/main"}));
-    let view=super::git_plugin::panel(&session,&key,|panel|panel.context_menu.is_some());
-    let menu=view.surfaces[&key].frame.panel.as_ref().unwrap().context_menu.as_ref().unwrap();
-    let entry=menu.tree.levels["root"].items.iter().find(|entry|entry.id=="root:work-diff").unwrap();
-    let nanobug_plugin_sdk::panel::MenuKind::Action{action:command,argument}=&entry.kind else {panic!("work comparison action")};
+    let temp = tempfile::tempdir().unwrap();
+    let project = project(temp.path(), 1);
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["config", "user.name", "Test"],
+        vec!["config", "user.email", "test@example.invalid"],
+        vec!["config", "core.autocrlf", "false"],
+    ] {
+        git(&project.root, &args);
+    }
+    fs::write(project.root.join("a.txt"), "before\n").unwrap();
+    git(&project.root, &["add", "."]);
+    git(&project.root, &["commit", "-m", "base"]);
+    fs::write(project.root.join("a.txt"), "local edit\n").unwrap();
+    let session = session(&temp.path().join("profile"), false);
+    session.projects(Some(1), vec![project.clone()]);
+    let namespace = install_current_git(&session);
+    configure(&session, &namespace);
+    session.send(Action::SetProjectExecution(1, true)).unwrap();
+    let key = Key {
+        namespace,
+        instance: Instance {
+            project: 1,
+            module: "git".into(),
+        },
+    };
+    wait(&session, |view| {
+        view.modules.get(&key) == Some(&State::Ready)
+            && view.project_execution.get(&1) == Some(&true)
+    });
+    session
+        .send(Action::Invoke {
+            key: key.clone(),
+            event: PluginEvent::Command {
+                id: "open".into(),
+                argument: Value::Null,
+            },
+            reply: None,
+            timeout: Duration::from_secs(2),
+        })
+        .unwrap();
+    super::git_plugin::panel(&session, &key, |panel| {
+        panel.panes.iter().any(|pane| {
+            pane.id == "history"
+                && matches!(&pane.content,Content::List{rows,..} if !rows.is_empty())
+        })
+    });
+    action(
+        &session,
+        &key,
+        "local",
+        "menu",
+        json!({"id":"refs/heads/main"}),
+    );
+    let view = super::git_plugin::panel(&session, &key, |panel| panel.context_menu.is_some());
+    let menu = view.surfaces[&key]
+        .frame
+        .panel
+        .as_ref()
+        .unwrap()
+        .context_menu
+        .as_ref()
+        .unwrap();
+    let entry = menu.tree.levels["root"]
+        .items
+        .iter()
+        .find(|entry| entry.id == "root:work-diff")
+        .unwrap();
+    let nanobug_plugin_sdk::panel::MenuKind::Action {
+        action: command,
+        argument,
+    } = &entry.kind
+    else {
+        panic!("work comparison action")
+    };
     action(
         &session,
         &key,
@@ -138,12 +226,29 @@ fn installed_git_local_compare_continuation_keeps_user_provenance() {
         command,
         menu.action_argument(argument, Some(&entry.id)),
     );
-    let view=wait(&session,|view|view.surfaces.get(&key).and_then(|surface|surface.frame.panel.as_ref()).is_some_and(|panel|
-        document(panel,"new").is_some_and(|document|document.binding.is_some()&&!document.read_only)));
-    let handle=document(view.surfaces[&key].frame.panel.as_ref().unwrap(),"new").unwrap().binding.unwrap();
+    let view = wait(&session, |view| {
+        view.surfaces
+            .get(&key)
+            .and_then(|surface| surface.frame.panel.as_ref())
+            .is_some_and(|panel| {
+                document(panel, "new")
+                    .is_some_and(|document| document.binding.is_some() && !document.read_only)
+            })
+    });
+    let handle = document(view.surfaces[&key].frame.panel.as_ref().unwrap(), "new")
+        .unwrap()
+        .binding
+        .unwrap();
     assert!(view.document_bindings.contains_key(&handle));
-    assert_eq!(fs::read_to_string(project.root.join("a.txt")).unwrap(),"local edit\n");
-    assert_eq!(view.runtime_status[&key.namespace].errors,0,"{:?}",view.logs);
+    assert_eq!(
+        fs::read_to_string(project.root.join("a.txt")).unwrap(),
+        "local edit\n"
+    );
+    assert_eq!(
+        view.runtime_status[&key.namespace].errors, 0,
+        "{:?}",
+        view.logs
+    );
 }
 
 /// Disk hints defer native reads; the next menu action completes one authorized refresh chain.
@@ -154,7 +259,10 @@ fn installed_git_file_invalidation_waits_for_authorized_refresh() {
     let project = project(temp.path(), 1);
     git(&project.root, &["init", "-b", "main"]);
     git(&project.root, &["config", "user.name", "Invalidation Test"]);
-    git(&project.root, &["config", "user.email", "invalidation@example.invalid"]);
+    git(
+        &project.root,
+        &["config", "user.email", "invalidation@example.invalid"],
+    );
     fs::write(project.root.join("a.txt"), "base\n").unwrap();
     git(&project.root, &["add", "."]);
     git(&project.root, &["commit", "-m", "base"]);
@@ -164,11 +272,28 @@ fn installed_git_file_invalidation_waits_for_authorized_refresh() {
     let namespace = install_current_git(&session);
     configure(&session, &namespace);
     session.send(Action::SetProjectExecution(1, true)).unwrap();
-    let key = Key { namespace, instance: Instance { project: 1, module: "git".into() } };
-    wait(&session, |view| view.modules.get(&key) == Some(&State::Ready)
-        && view.project_execution.get(&1) == Some(&true));
-    session.send(Action::Invoke { key: key.clone(), event: PluginEvent::Command {
-        id: "open".into(), argument: Value::Null }, reply: None, timeout: Duration::from_secs(2) }).unwrap();
+    let key = Key {
+        namespace,
+        instance: Instance {
+            project: 1,
+            module: "git".into(),
+        },
+    };
+    wait(&session, |view| {
+        view.modules.get(&key) == Some(&State::Ready)
+            && view.project_execution.get(&1) == Some(&true)
+    });
+    session
+        .send(Action::Invoke {
+            key: key.clone(),
+            event: PluginEvent::Command {
+                id: "open".into(),
+                argument: Value::Null,
+            },
+            reply: None,
+            timeout: Duration::from_secs(2),
+        })
+        .unwrap();
     let opened = measured_panel(
         &session,
         &key,
@@ -183,12 +308,25 @@ fn installed_git_file_invalidation_waits_for_authorized_refresh() {
         },
     );
     let revision = opened.surfaces[&key].revision;
-    session.send(Action::SetDraft(key.clone(), "keep my draft".into())).unwrap();
+    session
+        .send(Action::SetDraft(key.clone(), "keep my draft".into()))
+        .unwrap();
     fs::write(project.root.join("new.txt"), "changed on disk\n").unwrap();
     let (reply, answer) = async_channel::bounded(1);
-    session.send(Action::Invoke { key: key.clone(), event: PluginEvent::FilesChanged {
-        batch: nanobug_plugin_sdk::files::Batch { sequence: 1, rescan: true, changes: vec![] }
-    }, reply: Some(reply), timeout: Duration::from_secs(2) }).unwrap();
+    session
+        .send(Action::Invoke {
+            key: key.clone(),
+            event: PluginEvent::FilesChanged {
+                batch: nanobug_plugin_sdk::files::Batch {
+                    sequence: 1,
+                    rescan: true,
+                    changes: vec![],
+                },
+            },
+            reply: Some(reply),
+            timeout: Duration::from_secs(2),
+        })
+        .unwrap();
     answer.recv_blocking().unwrap().unwrap();
     // The invocation can reply before the supervisor publishes its new frame.
     // A refresh sent against the idle pre-invalidation frame is correctly rejected.
@@ -196,21 +334,57 @@ fn installed_git_file_invalidation_waits_for_authorized_refresh() {
         view.surfaces[&key].revision > revision && view.runtime_status[&key.namespace].pending == 0
     });
     assert_eq!(view.surfaces[&key].draft, "keep my draft");
-    assert!(view.surfaces[&key].frame.panel.as_ref().unwrap().notice.is_none(),
-        "passive invalidation tried to execute a native tool: {:?}", view.surfaces[&key].frame.panel.as_ref().unwrap().notice);
+    assert!(
+        view.surfaces[&key]
+            .frame
+            .panel
+            .as_ref()
+            .unwrap()
+            .notice
+            .is_none(),
+        "passive invalidation tried to execute a native tool: {:?}",
+        view.surfaces[&key].frame.panel.as_ref().unwrap().notice
+    );
     // Opening the reference menu issues its own eligibility query. Explicitly refresh
     // the working tree first, then verify the menu is bound to the refreshed state.
-    action(&session,&key,"local","refresh",Value::Null);
-    measured_panel(&session,&key,"refresh-after-invalidation",Instant::now(),|panel|
-        panel.panes.iter().any(|pane|pane.id=="work-files" && matches!(&pane.content,
-            Content::List {rows,..} if rows.iter().any(|row|row.id=="unstaged:new.txt"))));
-    action(&session, &key, "local", "menu", json!({"id":"refs/heads/main"}));
-    let view = measured_panel(&session, &key, "menu-after-invalidation", Instant::now(), |panel|
-        panel.context_menu.is_some() && panel.panes.iter().any(|pane| pane.id == "work-files"
-            && matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "unstaged:new.txt"))));
+    action(&session, &key, "local", "refresh", Value::Null);
+    measured_panel(
+        &session,
+        &key,
+        "refresh-after-invalidation",
+        Instant::now(),
+        |panel| {
+            panel.panes.iter().any(|pane| {
+                pane.id == "work-files"
+                    && matches!(&pane.content,
+            Content::List {rows,..} if rows.iter().any(|row|row.id=="unstaged:new.txt"))
+            })
+        },
+    );
+    action(
+        &session,
+        &key,
+        "local",
+        "menu",
+        json!({"id":"refs/heads/main"}),
+    );
+    let view = measured_panel(
+        &session,
+        &key,
+        "menu-after-invalidation",
+        Instant::now(),
+        |panel| {
+            panel.context_menu.is_some() && panel.panes.iter().any(|pane| pane.id == "work-files"
+            && matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.id == "unstaged:new.txt")))
+        },
+    );
     let surface = &view.surfaces[&key];
     let panel = surface.frame.panel.as_ref().unwrap();
-    assert!(panel.notice.is_none(), "authorized continuation failed: {:?}", panel.notice);
+    assert!(
+        panel.notice.is_none(),
+        "authorized continuation failed: {:?}",
+        panel.notice
+    );
     assert_eq!(surface.draft, "keep my draft");
     assert_eq!(git(&project.root, &["rev-parse", "HEAD"]), head);
 }
@@ -223,9 +397,14 @@ fn installed_git_working_flow_automatically_previews_files() {
     let project = project(temp.path(), 1);
     git(&project.root, &["init", "-b", "main"]);
     git(&project.root, &["config", "user.name", "Working flow test"]);
-    git(&project.root, &["config", "user.email", "working@example.invalid"]);
+    git(
+        &project.root,
+        &["config", "user.email", "working@example.invalid"],
+    );
     git(&project.root, &["config", "core.autocrlf", "false"]);
-    for path in ["a.txt", "b.txt"] { fs::write(project.root.join(path), "before\n").unwrap(); }
+    for path in ["a.txt", "b.txt"] {
+        fs::write(project.root.join(path), "before\n").unwrap();
+    }
     git(&project.root, &["add", "."]);
     git(&project.root, &["commit", "-m", "base"]);
     fs::write(project.root.join("a.txt"), "after a\n").unwrap();
@@ -234,17 +413,47 @@ fn installed_git_working_flow_automatically_previews_files() {
     session.projects(Some(1), vec![project.clone()]);
     let namespace = install_current_git(&session);
     configure(&session, &namespace);
-    session.send(Action::SampleRuntime(namespace.clone(), true)).unwrap();
+    session
+        .send(Action::SampleRuntime(namespace.clone(), true))
+        .unwrap();
     session.send(Action::SetProjectExecution(1, true)).unwrap();
-    let key = Key { namespace, instance: Instance { project: 1, module: "git".into() } };
-    wait(&session, |view| view.modules.get(&key) == Some(&State::Ready)
-        && view.project_execution.get(&1) == Some(&true) && view.sampling.contains(&key.namespace));
-    session.send(Action::Invoke { key: key.clone(), event: PluginEvent::Command {
-        id: "open".into(), argument: Value::Null }, reply: None, timeout: Duration::from_secs(2) }).unwrap();
-    measured_panel(&session, &key, "working-ready", Instant::now(), |panel|
-        panel.panes.iter().any(|pane| pane.id == "history" && matches!(&pane.content,
-            Content::List { rows, .. } if !rows.is_empty())));
-    action(&session, &key, "local", "section", json!({"section":"commit"}));
+    let key = Key {
+        namespace,
+        instance: Instance {
+            project: 1,
+            module: "git".into(),
+        },
+    };
+    wait(&session, |view| {
+        view.modules.get(&key) == Some(&State::Ready)
+            && view.project_execution.get(&1) == Some(&true)
+            && view.sampling.contains(&key.namespace)
+    });
+    session
+        .send(Action::Invoke {
+            key: key.clone(),
+            event: PluginEvent::Command {
+                id: "open".into(),
+                argument: Value::Null,
+            },
+            reply: None,
+            timeout: Duration::from_secs(2),
+        })
+        .unwrap();
+    measured_panel(&session, &key, "working-ready", Instant::now(), |panel| {
+        panel.panes.iter().any(|pane| {
+            pane.id == "history"
+                && matches!(&pane.content,
+            Content::List { rows, .. } if !rows.is_empty())
+        })
+    });
+    action(
+        &session,
+        &key,
+        "local",
+        "section",
+        json!({"section":"commit"}),
+    );
     let first = measured_panel(&session, &key, "working-first", Instant::now(), |panel| {
         panel.focus.as_deref() == Some("work-files")
             && document(panel, "new").is_some_and(|doc| doc.text == "after a\n")
@@ -286,56 +495,127 @@ fn installed_git_working_flow_automatically_previews_files() {
     session
         .send_after_selection(Box::new(gesture("select")), gesture("check-file"))
         .unwrap();
-    let checked = wait(&session, |view| view.surfaces.get(&key).and_then(|surface| surface.frame.panel.as_ref())
+    let checked = wait(&session, |view| {
+        view.surfaces.get(&key).and_then(|surface| surface.frame.panel.as_ref())
         .is_some_and(|panel| panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
             Content::List { rows, .. } if rows.iter().enumerate().any(|(index, row)| row.id == "unstaged:b.txt"
-                && panel.row(&pane.id, index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked))))));
-    eprintln!("git-loading checkbox-during-preview: wall_ms={:.2}, pending={}",
-        checking.elapsed().as_secs_f64() * 1000., checked.runtime_status[&key.namespace].pending);
-    assert!(checked.runtime_status[&key.namespace].pending > 0,
-        "checkbox feedback must not wait for the pending file preview");
-    measured_panel(&session, &key, "working-next", Instant::now(), |panel|
+                && panel.row(&pane.id, index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked)))))
+    });
+    eprintln!(
+        "git-loading checkbox-during-preview: wall_ms={:.2}, pending={}",
+        checking.elapsed().as_secs_f64() * 1000.,
+        checked.runtime_status[&key.namespace].pending
+    );
+    assert!(
+        checked.runtime_status[&key.namespace].pending > 0,
+        "checkbox feedback must not wait for the pending file preview"
+    );
+    measured_panel(&session, &key, "working-next", Instant::now(), |panel| {
         panel.focus.as_deref() == Some("work-files")
-            && document(panel, "new").is_some_and(|doc| doc.text == "after b\n"));
-    action(&session, &key, "work-files", "check-directory", json!({"id":"unstaged:b.txt"}));
-    measured_panel(&session, &key, "working-directory-selection", Instant::now(), |panel|
-        panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
-            Content::List { rows, .. } if rows.iter().enumerate().filter(|(index, row)| row.expanded.is_none() && panel.row(&pane.id, *index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked)).count() == 2)));
+            && document(panel, "new").is_some_and(|doc| doc.text == "after b\n")
+    });
+    action(
+        &session,
+        &key,
+        "work-files",
+        "check-directory",
+        json!({"id":"unstaged:b.txt"}),
+    );
+    measured_panel(
+        &session,
+        &key,
+        "working-directory-selection",
+        Instant::now(),
+        |panel| {
+            panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
+            Content::List { rows, .. } if rows.iter().enumerate().filter(|(index, row)| row.expanded.is_none() && panel.row(&pane.id, *index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked)).count() == 2))
+        },
+    );
     // Once the preview is loaded, s must publish only selection state, with no helper round trip.
     for checked in [false, true, false, true] {
         let service_requests = session.view().runtime_status[&key.namespace].service_requests;
         let started = Instant::now();
-        action(&session, &key, "work-files", "check-file", json!({"id":"unstaged:b.txt"}));
-        let view = measured_panel(&session, &key, "working-checkbox", started, |panel|
+        action(
+            &session,
+            &key,
+            "work-files",
+            "check-file",
+            json!({"id":"unstaged:b.txt"}),
+        );
+        let view = measured_panel(&session, &key, "working-checkbox", started, |panel| {
             document(panel, "new").is_some_and(|doc| doc.text == "after b\n")
                 && panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
                     Content::List { rows, .. } if rows.iter().enumerate().any(|(index, row)| row.id == "unstaged:b.txt"
-                        && (panel.row(&pane.id, index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked)) == checked))));
-        assert_eq!(view.runtime_status[&key.namespace].service_requests, service_requests,
-            "checkbox-only input must not run Git or reload the comparison");
+                        && (panel.row(&pane.id, index, row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked)) == checked)))
+        });
+        assert_eq!(
+            view.runtime_status[&key.namespace].service_requests, service_requests,
+            "checkbox-only input must not run Git or reload the comparison"
+        );
     }
-    action(&session, &key, "work-files", "open-working-file", json!({"id":"unstaged:b.txt"}));
-    measured_panel(&session, &key, "working-enter", Instant::now(), |panel|
+    action(
+        &session,
+        &key,
+        "work-files",
+        "open-working-file",
+        json!({"id":"unstaged:b.txt"}),
+    );
+    measured_panel(&session, &key, "working-enter", Instant::now(), |panel| {
         panel.focus.as_deref() == Some("new")
-            && document(panel, "new").is_some_and(|doc| doc.text == "after b\n"));
+            && document(panel, "new").is_some_and(|doc| doc.text == "after b\n")
+    });
     action(&session, &key, "@panel", "escape", json!({"focus":"new"}));
-    measured_panel(&session, &key, "working-back-files", Instant::now(), |panel|
-        panel.focus.as_deref() == Some("work-files"));
-    action(&session, &key, "@panel", "escape", json!({"focus":"work-files"}));
-    measured_panel(&session, &key, "working-back-draft", Instant::now(), |panel|
-        panel.focus.as_deref() == Some("commit"));
+    measured_panel(
+        &session,
+        &key,
+        "working-back-files",
+        Instant::now(),
+        |panel| panel.focus.as_deref() == Some("work-files"),
+    );
+    action(
+        &session,
+        &key,
+        "@panel",
+        "escape",
+        json!({"focus":"work-files"}),
+    );
+    measured_panel(
+        &session,
+        &key,
+        "working-back-draft",
+        Instant::now(),
+        |panel| panel.focus.as_deref() == Some("commit"),
+    );
     action(&session, &key, "commit", "enter-work-files", Value::Null);
-    measured_panel(&session, &key, "working-draft-enter", Instant::now(), |panel|
-        panel.focus.as_deref() == Some("work-files"));
-    let state=session.view();
-    let frame=state.surfaces[&key].frame.panel.as_ref().unwrap();
-    assert!(frame.validated_action("work-files","stage-file"));
-    action(&session, &key, "work-files", "stage-file", json!({"id":"unstaged:b.txt"}));
-    measured_panel(&session, &key, "working-stage", Instant::now(), |panel|
+    measured_panel(
+        &session,
+        &key,
+        "working-draft-enter",
+        Instant::now(),
+        |panel| panel.focus.as_deref() == Some("work-files"),
+    );
+    let state = session.view();
+    let frame = state.surfaces[&key].frame.panel.as_ref().unwrap();
+    assert!(frame.validated_action("work-files", "stage-file"));
+    action(
+        &session,
+        &key,
+        "work-files",
+        "stage-file",
+        json!({"id":"unstaged:b.txt"}),
+    );
+    measured_panel(&session, &key, "working-stage", Instant::now(), |panel| {
         document(panel, "new").is_some_and(|doc| doc.text == "after a\n")
-            && panel.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
-                Content::List { rows, .. } if rows.iter().any(|row| row.id == "staged:b.txt"))));
-    assert_eq!(git(&project.root, &["diff", "--cached", "--name-only"]), "b.txt");
+            && panel.panes.iter().any(|pane| {
+                pane.id == "work-files"
+                    && matches!(&pane.content,
+                Content::List { rows, .. } if rows.iter().any(|row| row.id == "staged:b.txt"))
+            })
+    });
+    assert_eq!(
+        git(&project.root, &["diff", "--cached", "--name-only"]),
+        "b.txt"
+    );
     assert_eq!(git(&project.root, &["diff", "--name-only"]), "a.txt");
 }
 
@@ -481,14 +761,14 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         &["config", "user.email", "loading@example.invalid"],
     );
     git(&project.root, &["config", "core.autocrlf", "false"]);
-    let sparse_lines = std::env::var("NANOBUG_GIT_DIFF_LINES").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(20_000);
+    let sparse_lines = std::env::var("NANOBUG_GIT_DIFF_LINES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(20_000);
     let before: String = (0..sparse_lines)
         .map(|line| format!("let x{line}=0;//中\n"))
         .collect();
-    let after = before.replace(
-        "let x375=0;//中",
-        "let x375=1;//文",
-    );
+    let after = before.replace("let x375=0;//中", "let x375=1;//文");
     // Both sparse and all-line replacements must cross the old 60 KiB/1,500-line boundary.
     let maximum_text = |fill: &str| -> String {
         (0..20_000)
@@ -582,14 +862,20 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
                 && document(panel, "old").is_some_and(|document| document.text == before)
         },
     );
-    let panel = &displayed(&view, &key, view.surfaces[&key].frame.panel.as_ref().unwrap());
+    let panel = &displayed(
+        &view,
+        &key,
+        view.surfaces[&key].frame.panel.as_ref().unwrap(),
+    );
     for pane in ["new", "old"] {
         let document = document(panel, pane).unwrap();
         assert_eq!(document.path.as_deref(), Some("large.rs"));
         assert_eq!(document.text.lines().count(), sparse_lines);
         assert!(document.read_only);
         assert_eq!(
-            (0..document.presentation.row_count()).map(|i|document.presentation.row_at(i)).collect::<Vec<_>>(),
+            (0..document.presentation.row_count())
+                .map(|i| document.presentation.row_at(i))
+                .collect::<Vec<_>>(),
             (0..sparse_lines).map(Some).collect::<Vec<_>>()
         );
         assert!(
@@ -615,8 +901,7 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
             && document(panel, "new").is_some_and(|document| document.text == after)
     });
     assert_eq!(
-        entered.runtime_status[&key.namespace].service_requests,
-        requests_before,
+        entered.runtime_status[&key.namespace].service_requests, requests_before,
         "Enter on the loaded immutable preview must not invoke the helper again"
     );
     let start = Instant::now();
@@ -653,7 +938,11 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
             && document(panel, "new").is_some_and(|document| document.text == maximum_after)
             && document(panel, "old").is_some_and(|document| document.text == maximum_before)
     });
-    let panel = &displayed(&view, &key, view.surfaces[&key].frame.panel.as_ref().unwrap());
+    let panel = &displayed(
+        &view,
+        &key,
+        view.surfaces[&key].frame.panel.as_ref().unwrap(),
+    );
     for pane in ["new", "old"] {
         let document = document(panel, pane).unwrap();
         assert_eq!(document.path.as_deref(), Some("max.rs"));
@@ -661,7 +950,9 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
         assert_eq!(document.text.lines().count(), 20_000);
         assert!(document.read_only);
         assert_eq!(
-            (0..document.presentation.row_count()).map(|i|document.presentation.row_at(i)).collect::<Vec<_>>(),
+            (0..document.presentation.row_count())
+                .map(|i| document.presentation.row_at(i))
+                .collect::<Vec<_>>(),
             (0..20_000).map(Some).collect::<Vec<_>>()
         );
         // Check every physical line is marked, regardless of how ranges are coalesced.
@@ -682,8 +973,7 @@ fn installed_git_large_diff_finishes_and_returns_to_history() {
             && document(panel, "new").is_some_and(|document| document.id == maximum_document_id)
     });
     assert_eq!(
-        entered.runtime_status[&key.namespace].service_requests,
-        requests_before,
+        entered.runtime_status[&key.namespace].service_requests, requests_before,
         "Entering the selected large preview must publish focus without another helper result"
     );
     let start = Instant::now();

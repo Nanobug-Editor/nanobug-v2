@@ -1,8 +1,8 @@
 //! Repository-independent text comparison and merge operations.
 
+mod compact;
 mod conflict;
 mod diff;
-mod compact;
 pub use compact::{CompactComparison, ComparisonSpan};
 mod merge;
 mod model;

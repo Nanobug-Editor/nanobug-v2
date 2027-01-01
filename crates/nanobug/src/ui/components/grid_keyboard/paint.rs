@@ -205,11 +205,7 @@ enum KeyState {
 
 impl Keyboard {
     /// Paint the keycaps and example outline in the same pixel space as the retained text.
-    pub(crate) fn element(
-        &self,
-        body: Rect,
-        metrics: Metrics,
-    ) -> AnyElement {
+    pub(crate) fn element(&self, body: Rect, metrics: Metrics) -> AnyElement {
         let layout = Layout::new(body, metrics);
         let modifier = self.modifier();
         let selected_cap = self.shows_selection().then_some(self.selection.cap);

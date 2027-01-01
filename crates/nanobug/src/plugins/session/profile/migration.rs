@@ -1,7 +1,7 @@
 //! Import the previous per-user plugin state into a portable release.
 
-use crate::filesystem::display_path;
 use super::{check_legacy_mode, overlap};
+use crate::filesystem::display_path;
 use crate::{
     app_data::copy_missing_file,
     plugins::{

@@ -62,7 +62,10 @@ impl Frame {
     /// Inspect actual retained geometry in layout regressions without exposing mutable primitives.
     #[cfg(test)]
     pub(in crate::grid) fn graph_geometry(&self) -> Vec<GraphGeometry> {
-        self.graphs.iter().map(|graph| (graph.from, graph.to, graph.clip)).collect()
+        self.graphs
+            .iter()
+            .map(|graph| (graph.from, graph.to, graph.clip))
+            .collect()
     }
 
     /// Add a colored `from`→`to` stroke in half-cell coordinates, clipped to `columns` on `row`.

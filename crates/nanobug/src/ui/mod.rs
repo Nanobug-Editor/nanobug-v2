@@ -13,5 +13,5 @@ pub(crate) mod native_atlas;
 pub(crate) use nanobug::path;
 pub(crate) mod text;
 pub(crate) mod theme;
-pub(crate) mod window_geometry;
 pub(crate) mod update;
+pub(crate) mod window_geometry;

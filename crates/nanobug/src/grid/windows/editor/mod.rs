@@ -7,15 +7,15 @@ mod completion;
 mod diagnostics;
 mod directory;
 mod ex_matches;
+pub(in crate::grid) mod file_surface;
 mod header;
 mod hover;
-pub(in crate::grid) mod file_surface;
 mod input;
 mod jumplist;
-mod markdown;
-mod native_presentation;
 mod line_annotations;
 mod line_metrics;
+mod markdown;
+mod native_presentation;
 mod pointer;
 pub(in crate::grid) use pointer::PointerHit;
 mod presentation;
@@ -41,7 +41,9 @@ pub(in crate::grid) use hover::{
 pub(in crate::grid) use input::EditResult;
 pub(in crate::grid) use markdown::{MarkdownCache, MarkdownPreview, MarkdownViewMode};
 pub(in crate::grid::windows) use markdown::{MarkdownSnippet, PreviewLayout};
-pub(in crate::grid) use markdown::{markdown_dependencies, invalidate_markdown_resource, take_markdown_resource_error};
+pub(in crate::grid) use markdown::{
+    invalidate_markdown_resource, markdown_dependencies, take_markdown_resource_error,
+};
 pub(in crate::grid) use project_session::EditorSnapshot;
 pub(in crate::grid) use result_list::ResultList;
 pub(in crate::grid) use view::EditorLayers;
@@ -57,7 +59,7 @@ use nanobug::{
 /// One editor pane owns its buffers, input state and viewports.
 pub(in crate::grid) struct EditorWindow {
     /// Generated result rows are retained independently of the document's modal input state.
-    result_rows:crate::ui::update::ListPublication<String>,
+    result_rows: crate::ui::update::ListPublication<String>,
     /// Buffers shown in order in this window's file labels.
     buffers: Vec<Buffer>,
     /// Buffer displayed in this window.
@@ -117,7 +119,11 @@ impl EditorWindow {
 
     /// Resolve the host-selected viewport before a buffer installs any automatic layout.
     pub(in crate::grid) fn for_view(doc: Document, read_only: bool, context: ViewContext) -> Self {
-        let vim = if read_only { Vim::read_only(doc) } else { Vim::new(doc) };
+        let vim = if read_only {
+            Vim::read_only(doc)
+        } else {
+            Vim::new(doc)
+        };
         Self::with_buffer(Buffer::with_view(vim, context))
     }
 
@@ -155,9 +161,9 @@ impl EditorWindow {
     pub(in crate::grid) fn with_buffer(mut buffer: Buffer) -> Self {
         let jump_history = JumpHistory::default();
         buffer.vim.set_jump_history(jump_history.clone());
-        let result_text=buffer.list_owner().map(|_|buffer.vim.doc.text.clone());
-        let mut editor=Self {
-            result_rows:Default::default(),
+        let result_text = buffer.list_owner().map(|_| buffer.vim.doc.text.clone());
+        let mut editor = Self {
+            result_rows: Default::default(),
             buffers: vec![buffer],
             active: 0,
             header_viewport: Default::default(),
@@ -180,7 +186,9 @@ impl EditorWindow {
             file_history: None,
             history_baselines: Vec::new(),
         };
-        if let Some(text)=result_text {editor.update_result_rows(&text,None);}
+        if let Some(text) = result_text {
+            editor.update_result_rows(&text, None);
+        }
         editor
     }
 

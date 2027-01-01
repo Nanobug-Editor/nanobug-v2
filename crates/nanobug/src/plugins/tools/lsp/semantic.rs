@@ -260,13 +260,23 @@ impl Client {
             }
             None => return,
         };
-        if self.server.client().hooks.contains(&nanobug_plugin_sdk::language::adapter::Hook::Semantic)
+        if self
+            .server
+            .client()
+            .hooks
+            .contains(&nanobug_plugin_sdk::language::adapter::Hook::Semantic)
             && self.index_ready
             && open.semantic_at.is_none()
             && let Some(reports) = &mut open.reports
         {
-            let diagnostics=value.and_then(|v|v.get("data")).and_then(|data|{
-                self.protocol.adapt(AdapterInput::Semantic {text:open.snapshot.text.clone(),legend:self.semantic.legend.clone(),data:data.clone()}).ok()
+            let diagnostics = value.and_then(|v| v.get("data")).and_then(|data| {
+                self.protocol
+                    .adapt(AdapterInput::Semantic {
+                        text: open.snapshot.text.clone(),
+                        legend: self.semantic.legend.clone(),
+                        data: data.clone(),
+                    })
+                    .ok()
             });
             if let Some(Value::Array(items)) = diagnostics {
                 reports.update_members(items, &open.snapshot, event);

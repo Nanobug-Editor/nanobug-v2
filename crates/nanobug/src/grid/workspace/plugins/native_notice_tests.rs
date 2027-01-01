@@ -15,7 +15,8 @@ fn publish(
     cx: &mut Context<Workspace>,
 ) {
     let surface = session::Surface {
-        publication: None, generation: 1,
+        publication: None,
+        generation: 1,
         revision: frame.revision,
         frame: Arc::new(GridSurface {
             panel: Some(frame),
@@ -48,34 +49,42 @@ fn native_motion_plugin_menu_inherits_transition_without_guest_updates() -> Resu
     std::fs::create_dir(&project)?;
     let options = session::Options::take(&mut vec!["--no-plugins".into()], temp.path())?;
     native_test::run_async(
-        project, options, |ws| ws.plugins.options = None,
+        project,
+        options,
+        |ws| ws.plugins.options = None,
         async move |handle, app| {
             let _temp = temp;
             let key = handle.update(app, |ws, _, _| session::Key {
                 namespace: "menu-test".into(),
-                instance: Instance { project: ws.projects.active().plugin_scope, module: "panel".into() },
+                instance: Instance {
+                    project: ws.projects.active().plugin_scope,
+                    module: "panel".into(),
+                },
             })?;
-            let mut frame: nanobug_plugin_sdk::panel::Panel = serde_json::from_value(serde_json::json!({
-                "id":"motion", "revision":1, "focus":"items", "hints":"Return: Esc",
-                "layout":{"type":"pane","id":"items"},
-                "panes":[{"id":"items","title":"Items","content":{"type":"list",
-                    "rows":[{"id":"one","text":"One"}],"selected":"one"}}],
-                "menu":{"title":"Choose","items":[{"label":"One","action":"choose"}]}
-            }))?;
+            let mut frame: nanobug_plugin_sdk::panel::Panel =
+                serde_json::from_value(serde_json::json!({
+                    "id":"motion", "revision":1, "focus":"items", "hints":"Return: Esc",
+                    "layout":{"type":"pane","id":"items"},
+                    "panes":[{"id":"items","title":"Items","content":{"type":"list",
+                        "rows":[{"id":"one","text":"One"}],"selected":"one"}}],
+                    "menu":{"title":"Choose","items":[{"label":"One","action":"choose"}]}
+                }))?;
             handle.update(app, |ws, window, cx| {
                 publish(ws, &key, frame.clone(), window, cx);
-                ws.sync(window,cx);
+                ws.sync(window, cx);
             })?;
             app.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))?;
-            app.background_executor().timer(std::time::Duration::from_millis(180)).await;
+            app.background_executor()
+                .timer(std::time::Duration::from_millis(180))
+                .await;
             app.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))?;
             handle.update(app, |ws, window, cx| -> Result<()> {
-                ensure!(ws.native_overlay().is_some_and(|p|p.menu_open()));
+                ensure!(ws.native_overlay().is_some_and(|p| p.menu_open()));
                 ensure!(ws.motion.native_menu.pose().opacity == 1.);
                 frame.menu = None;
                 frame.revision += 1;
                 publish(ws, &key, frame.clone(), window, cx);
-                ws.sync(window,cx);
+                ws.sync(window, cx);
                 Ok(())
             })??;
             app.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))?;
@@ -85,7 +94,9 @@ fn native_motion_plugin_menu_inherits_transition_without_guest_updates() -> Resu
                 ensure!(cx.reduce_motion() || !ws.motion.cuts().is_empty());
                 Ok(())
             })??;
-            app.background_executor().timer(std::time::Duration::from_millis(130)).await;
+            app.background_executor()
+                .timer(std::time::Duration::from_millis(130))
+                .await;
             app.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))?;
             handle.update(app, |ws, _, _| -> Result<()> {
                 ensure!(ws.motion.exits().is_empty() && ws.motion.cuts().is_empty());
@@ -171,7 +182,9 @@ fn native_panel_warning_is_passive_deduplicated_and_owner_scoped() -> Result<()>
             })??;
             // Capture both backgrounds at the same, fully presented toast position.
             app.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))?;
-            app.background_executor().timer(std::time::Duration::from_millis(240)).await;
+            app.background_executor()
+                .timer(std::time::Duration::from_millis(240))
+                .await;
             let with_underlay = app.update_window(handle.into(), |_, window, cx| {
                 window.draw(cx).clear(cx);
                 window.render_to_image()
@@ -201,9 +214,11 @@ fn native_panel_warning_is_passive_deduplicated_and_owner_scoped() -> Result<()>
                 let w = (right + 90).min(with_underlay.width()) - x;
                 let h = (bottom + 65).min(with_underlay.height()) - y;
                 image::imageops::crop_imm(&with_underlay, x, y, w, h)
-                    .to_image().save(dir.join("notice.png"))?;
+                    .to_image()
+                    .save(dir.join("notice.png"))?;
                 image::imageops::crop_imm(&without_underlay, x, y, w, h)
-                    .to_image().save(dir.join("notice-empty.png"))?;
+                    .to_image()
+                    .save(dir.join("notice-empty.png"))?;
             }
             // Compare the same screenshot with and without actual editor glyphs.
             // The full-width title and straight sides must have an empty gutter.
@@ -225,15 +240,22 @@ fn native_panel_warning_is_passive_deduplicated_and_owner_scoped() -> Result<()>
                 for x in left..right {
                     if with_underlay.get_pixel(x, y) != without_underlay.get_pixel(x, y) {
                         // Check the entire width, including empty space to both sides of the heading.
-                        let p = gpui::point(gpui::px((x as f32 + 0.5) / scale), gpui::px((y as f32 + 0.5) / scale));
-                        ensure!(p.x < mask.bounds.left() || p.x > mask.bounds.right(),
-                            "native text leaked into the warning rectangle at {x},{y}");
+                        let p = gpui::point(
+                            gpui::px((x as f32 + 0.5) / scale),
+                            gpui::px((y as f32 + 0.5) / scale),
+                        );
+                        ensure!(
+                            p.x < mask.bounds.left() || p.x > mask.bounds.right(),
+                            "native text leaked into the warning rectangle at {x},{y}"
+                        );
                     }
                 }
             }
             // A background producer may issue a fresh notice ID for the same failure. It must
             // not keep the original warning alive indefinitely while data continues to arrive.
-            app.background_executor().timer(std::time::Duration::from_millis(1200)).await;
+            app.background_executor()
+                .timer(std::time::Duration::from_millis(1200))
+                .await;
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| {
                     frame.revision += 1;
@@ -241,7 +263,9 @@ fn native_panel_warning_is_passive_deduplicated_and_owner_scoped() -> Result<()>
                     publish(workspace, &key, frame.clone(), window, cx);
                 })
             })?;
-            app.background_executor().timer(std::time::Duration::from_millis(1100)).await;
+            app.background_executor()
+                .timer(std::time::Duration::from_millis(1100))
+                .await;
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| -> Result<()> {
                     frame.revision += 1;
@@ -301,49 +325,95 @@ fn native_runtime_failure_warns_once_without_changing_focus() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let project = temp.path().join("project");
     std::fs::create_dir(&project)?;
-    let options = session::Options::take(&mut vec!["--no-plugins".into(),
-        "--plugin-profile".into(), temp.path().join("profile").into_os_string()], temp.path())?;
-    native_test::run_async_visible(project, options, |workspace| workspace.plugins.options = None,
+    let options = session::Options::take(
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            temp.path().join("profile").into_os_string(),
+        ],
+        temp.path(),
+    )?;
+    native_test::run_async_visible(
+        project,
+        options,
+        |workspace| workspace.plugins.options = None,
         async move |handle, app| {
             let _keep_project = temp;
-            let key = app.update(|app| handle.update(app, |workspace, window, cx| -> Result<_> {
-                let key = session::Key { namespace: "failed-test".into(),
-                    instance: Instance { project: workspace.projects.active().plugin_scope, module:"panel".into() } };
-                let frame = serde_json::from_value(serde_json::json!({
-                    "id":"failed", "revision":1, "focus":"files",
-                    "metadata_actions":["close"],
-                    "layout":{"type":"pane","id":"files"},
-                    "panes":[{"id":"files","title":"Files","content":{"type":"list","rows":[]},
-                        "bindings":[{"key":"q","action":"close"}]}]
-                }))?;
-                publish(workspace, &key, frame, window, cx);
-                ensure!(workspace.notification_layer(cx).is_none());
-                Arc::make_mut(&mut workspace.plugins.view).modules.insert(key.clone(),
-                    session::State::Failed("guest execution exhausted its fuel".into()));
-                workspace.sync_native_plugin_panel();
-                workspace.flush_notifications(window, cx);
-                ensure!(workspace.notification_layer(cx).is_some(), "runtime failure must reach the host toast");
-                ensure!(workspace.plugins.surface.native().unwrap().focus() == "files");
-                Ok(key)
-            }))??;
-            app.background_executor().timer(std::time::Duration::from_millis(2200)).await;
-            app.update(|app| handle.update(app, |workspace, window, cx| -> Result<()> {
-                workspace.sync_native_plugin_panel();
-                workspace.flush_notifications(window, cx);
-                ensure!(workspace.notification_layer(cx).is_none(), "redraw must not restart the warning timer");
-                Arc::make_mut(&mut workspace.plugins.view).modules.insert(key.clone(), session::State::Ready);
-                workspace.sync_native_plugin_panel();
-                Arc::make_mut(&mut workspace.plugins.view).modules.insert(key.clone(),
-                    session::State::Failed("guest execution exhausted its fuel".into()));
-                workspace.sync_native_plugin_panel();
-                workspace.flush_notifications(window, cx);
-                ensure!(workspace.notification_layer(cx).is_some(), "a later failure must warn again");
-                workspace.key_down(&KeyDownEvent { keystroke: gpui::Keystroke::parse("q")?,
-                    is_held:false, prefer_character_input:false }, window, cx);
-                ensure!(workspace.plugins.surface.native().is_none(), "a failed guest must not trap its close key");
-                ensure!(workspace.notification_layer(cx).is_none());
-                Ok(())
-            }))??;
+            let key = app.update(|app| {
+                handle.update(app, |workspace, window, cx| -> Result<_> {
+                    let key = session::Key {
+                        namespace: "failed-test".into(),
+                        instance: Instance {
+                            project: workspace.projects.active().plugin_scope,
+                            module: "panel".into(),
+                        },
+                    };
+                    let frame = serde_json::from_value(serde_json::json!({
+                        "id":"failed", "revision":1, "focus":"files",
+                        "metadata_actions":["close"],
+                        "layout":{"type":"pane","id":"files"},
+                        "panes":[{"id":"files","title":"Files","content":{"type":"list","rows":[]},
+                            "bindings":[{"key":"q","action":"close"}]}]
+                    }))?;
+                    publish(workspace, &key, frame, window, cx);
+                    ensure!(workspace.notification_layer(cx).is_none());
+                    Arc::make_mut(&mut workspace.plugins.view).modules.insert(
+                        key.clone(),
+                        session::State::Failed("guest execution exhausted its fuel".into()),
+                    );
+                    workspace.sync_native_plugin_panel();
+                    workspace.flush_notifications(window, cx);
+                    ensure!(
+                        workspace.notification_layer(cx).is_some(),
+                        "runtime failure must reach the host toast"
+                    );
+                    ensure!(workspace.plugins.surface.native().unwrap().focus() == "files");
+                    Ok(key)
+                })
+            })??;
+            app.background_executor()
+                .timer(std::time::Duration::from_millis(2200))
+                .await;
+            app.update(|app| {
+                handle.update(app, |workspace, window, cx| -> Result<()> {
+                    workspace.sync_native_plugin_panel();
+                    workspace.flush_notifications(window, cx);
+                    ensure!(
+                        workspace.notification_layer(cx).is_none(),
+                        "redraw must not restart the warning timer"
+                    );
+                    Arc::make_mut(&mut workspace.plugins.view)
+                        .modules
+                        .insert(key.clone(), session::State::Ready);
+                    workspace.sync_native_plugin_panel();
+                    Arc::make_mut(&mut workspace.plugins.view).modules.insert(
+                        key.clone(),
+                        session::State::Failed("guest execution exhausted its fuel".into()),
+                    );
+                    workspace.sync_native_plugin_panel();
+                    workspace.flush_notifications(window, cx);
+                    ensure!(
+                        workspace.notification_layer(cx).is_some(),
+                        "a later failure must warn again"
+                    );
+                    workspace.key_down(
+                        &KeyDownEvent {
+                            keystroke: gpui::Keystroke::parse("q")?,
+                            is_held: false,
+                            prefer_character_input: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    ensure!(
+                        workspace.plugins.surface.native().is_none(),
+                        "a failed guest must not trap its close key"
+                    );
+                    ensure!(workspace.notification_layer(cx).is_none());
+                    Ok(())
+                })
+            })??;
             Ok(())
-        })
+        },
+    )
 }

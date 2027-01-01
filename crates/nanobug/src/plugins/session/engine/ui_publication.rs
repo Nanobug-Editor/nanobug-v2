@@ -8,9 +8,9 @@ mod checkbox;
 mod control;
 #[cfg(test)]
 use checkbox::same_checkbox;
+pub(super) mod canvas;
 #[cfg(test)]
 mod tests;
-pub(super) mod canvas;
 use control::ControlQueue;
 
 /// One live module incarnation owns its handles, acknowledgement queue and optional observations.
@@ -66,13 +66,25 @@ impl Engine {
         }
     }
 
-    pub(super) fn request_ui_maintenance(&mut self, key: &Key, generation: u64, requested: bool, control: bool) {
-        if let Some(channel) = self.ui_publications.get_mut(key).filter(|channel| channel.generation == generation) {
+    pub(super) fn request_ui_maintenance(
+        &mut self,
+        key: &Key,
+        generation: u64,
+        requested: bool,
+        control: bool,
+    ) {
+        if let Some(channel) = self
+            .ui_publications
+            .get_mut(key)
+            .filter(|channel| channel.generation == generation)
+        {
             channel.controls.request_maintenance(requested, control);
         }
     }
     pub(super) fn ui_control_pending(&self, key: &Key) -> bool {
-        self.ui_publications.get(key).is_some_and(|channel| channel.controls.priority_pending())
+        self.ui_publications
+            .get(key)
+            .is_some_and(|channel| channel.controls.priority_pending())
     }
     pub(super) fn open_ui_publication(&mut self, key: &Key, generation: u64, session: u64) {
         if !self.records.get(&key.namespace).is_some_and(|record| {
@@ -197,12 +209,27 @@ impl Engine {
 
     /// Preparation, validation and acceptance happen on the supervisor. Native painting only holds
     /// a small frame lease and never rebuilds the guest declaration or waits for worker output.
-    pub(super) fn publish_ui(&mut self, key: &Key, generation: u64, publication: Publication, user_action: bool) {
-        if self.prepare_ui_canvas(key, generation, &publication) { return; }
+    pub(super) fn publish_ui(
+        &mut self,
+        key: &Key,
+        generation: u64,
+        publication: Publication,
+        user_action: bool,
+    ) {
+        if self.prepare_ui_canvas(key, generation, &publication) {
+            return;
+        }
         self.publish_prepared_ui(key, generation, publication, None, user_action);
     }
 
-    fn publish_prepared_ui(&mut self, key: &Key, generation: u64, publication: Publication, candidate: Option<Result<canvas::Prepared, String>>, user_action: bool) {
+    fn publish_prepared_ui(
+        &mut self,
+        key: &Key,
+        generation: u64,
+        publication: Publication,
+        candidate: Option<Result<canvas::Prepared, String>>,
+        user_action: bool,
+    ) {
         let guards = self.ui_guards(key);
         let Some(channel) = self
             .ui_publications
@@ -234,15 +261,33 @@ impl Engine {
         let mut prepared = None;
         let mut prepared_canvas = None;
         let mut native_resources = channel.native_resources.clone();
-        channel.canvas_retained.retain(|scene| scene.strong_count() > 0);
+        channel
+            .canvas_retained
+            .retain(|scene| scene.strong_count() > 0);
         runtime.accept_pending_checked(|scenes| {
-            if let Some(Err(error)) = &candidate { return Err(error.clone()); }
-            if let Some(Ok(new)) = &candidate {
-                let held: usize = channel.canvas_retained.iter().filter_map(std::sync::Weak::upgrade).map(|drawing| drawing.resource_bytes).sum();
-                if held.saturating_add(new.drawing.resource_bytes) > 64 * 1024 * 1024 { return Err("retained Canvas asset budget exceeded".into()); }
+            if let Some(Err(error)) = &candidate {
+                return Err(error.clone());
             }
-            let cached = candidate.as_ref().and_then(|result| result.as_ref().ok()).or(channel.canvas.as_ref());
-            if let Some(scene) = canvas::resolve(scenes, cached, self.layouts.get(key).map(|layout| layout.id))? {
+            if let Some(Ok(new)) = &candidate {
+                let held: usize = channel
+                    .canvas_retained
+                    .iter()
+                    .filter_map(std::sync::Weak::upgrade)
+                    .map(|drawing| drawing.resource_bytes)
+                    .sum();
+                if held.saturating_add(new.drawing.resource_bytes) > 64 * 1024 * 1024 {
+                    return Err("retained Canvas asset budget exceeded".into());
+                }
+            }
+            let cached = candidate
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .or(channel.canvas.as_ref());
+            if let Some(scene) = canvas::resolve(
+                scenes,
+                cached,
+                self.layouts.get(key).map(|layout| layout.id),
+            )? {
                 prepared_canvas = Some(scene);
                 native_resources.clear();
             } else {
@@ -270,10 +315,14 @@ impl Engine {
         if let Some(panel) = &mut prepared {
             panel.revision = revision;
             // The invocation, not a guest declaration or presentation receipt, authorizes navigation.
-            if !user_action { panel.open_file = None; }
+            if !user_action {
+                panel.open_file = None;
+            }
         }
         channel.canvas = prepared_canvas.clone();
-        if candidate.is_some() && let Some(scene) = &channel.canvas {
+        if candidate.is_some()
+            && let Some(scene) = &channel.canvas
+        {
             channel.canvas_retained.push(Arc::downgrade(&scene.drawing));
         }
         let drawing = prepared_canvas.as_ref().map(|scene| scene.drawing.clone());
@@ -311,10 +360,17 @@ impl Engine {
                 && self.projects.contains_key(&key.instance.project)
         });
         let mut ready = Vec::new();
-        let draining: BTreeSet<_> = self.projects.keys().copied().filter(|project| self.is_draining(*project)).collect();
+        let draining: BTreeSet<_> = self
+            .projects
+            .keys()
+            .copied()
+            .filter(|project| self.is_draining(*project))
+            .collect();
         for (key, channel) in &mut self.ui_publications {
             let live = self.lifecycle.runtimes.get(&key.namespace);
-            if draining.contains(&key.instance.project) || live.is_none_or(|runtime| runtime.generation != channel.generation) {
+            if draining.contains(&key.instance.project)
+                || live.is_none_or(|runtime| runtime.generation != channel.generation)
+            {
                 continue;
             }
             if !self.installation.ready_candidates.contains(&key.namespace)
@@ -326,7 +382,10 @@ impl Engine {
             let mut runtime = channel.runtime.lock().expect("UI publication lock");
             channel.observers.retain(|ticket| {
                 if let Some(observation) = runtime.presentation(*ticket)
-                    && channel.controls.observe(ticket.transaction_id(), observation.clone()) {
+                    && channel
+                        .controls
+                        .observe(ticket.transaction_id(), observation.clone())
+                {
                     false
                 } else {
                     true
@@ -342,7 +401,11 @@ impl Engine {
                         .get(&key.instance)
                         .is_some_and(|live| live.opened && live.failure.is_none())
             }) && !self.installation.ready_candidates.contains(&key.namespace)
-                && let Some(notice) = channel.controls.next_ready(|id| runtime.can_retry(channel.owner, id) && channel.observers.len() < 64 && channel.canvas_pending.is_none())
+                && let Some(notice) = channel.controls.next_ready(|id| {
+                    runtime.can_retry(channel.owner, id)
+                        && channel.observers.len() < 64
+                        && channel.canvas_pending.is_none()
+                })
             {
                 ready.push((key.clone(), notice));
             }
@@ -350,12 +413,15 @@ impl Engine {
         for (key, notice) in ready {
             if self.invoke_with_kind(
                 key.clone(),
-                PluginEvent::UiPublication { notice: notice.clone() },
+                PluginEvent::UiPublication {
+                    notice: notice.clone(),
+                },
                 None,
                 PREPARE_TIMEOUT,
                 CallKind::UiControl,
                 None,
-            ) && let Some(channel) = self.ui_publications.get_mut(&key) {
+            ) && let Some(channel) = self.ui_publications.get_mut(&key)
+            {
                 channel.controls.sent(&notice);
             }
         }
@@ -369,9 +435,25 @@ fn prepare_panel(
     revision: u64,
     adapters: &mut BTreeMap<SurfaceHandle, panel::NativeResourceAdapter>,
 ) -> Result<panel::Panel, String> {
-    adapters.retain(|handle, _| scenes.get(handle).is_some_and(|scene| scene.root.resources.get(&ResourceSlot::Content).is_some_and(|resource| resource.kind == ResourceKind::NativePanel)));
-    if let Some((handle, scene)) = scenes.iter().find(|(_, scene)| scene.root.resources.get(&ResourceSlot::Content).is_some_and(|r| r.kind == ResourceKind::NativePanel)) {
-        if scenes.values().filter(|scene| !scene.hidden).count() > 1 { return Err("native panel bundle owns the complete workspace surface".into()); }
+    adapters.retain(|handle, _| {
+        scenes.get(handle).is_some_and(|scene| {
+            scene
+                .root
+                .resources
+                .get(&ResourceSlot::Content)
+                .is_some_and(|resource| resource.kind == ResourceKind::NativePanel)
+        })
+    });
+    if let Some((handle, scene)) = scenes.iter().find(|(_, scene)| {
+        scene
+            .root
+            .resources
+            .get(&ResourceSlot::Content)
+            .is_some_and(|r| r.kind == ResourceKind::NativePanel)
+    }) {
+        if scenes.values().filter(|scene| !scene.hidden).count() > 1 {
+            return Err("native panel bundle owns the complete workspace surface".into());
+        }
         let mut panel = adapters.entry(*handle).or_default().prepare(scene)?;
         panel.closed |= scene.hidden;
         return Ok(panel);
@@ -468,7 +550,8 @@ fn prepare_node(
                     CheckState::Checked => panel::CheckState::Checked,
                 }),
                 ..Default::default()
-            }].into(),
+            }]
+            .into(),
             header: Vec::new(),
             selected: Some(node.id.clone()),
             on_select: None,
@@ -495,7 +578,8 @@ fn prepare_node(
                     text,
                     read_only: true,
                     ..Default::default()
-                }.into(),
+                }
+                .into(),
             }
         }
         _ => return Err("node kind requires a dedicated resource adapter".into()),

@@ -24,7 +24,7 @@ fn panel(session: &Session, key: &Key, predicate: impl Fn(&Panel) -> bool) -> Ar
             .get(key)
             .and_then(|surface| surface.frame.panel.as_ref())
         {
-            if predicate(&displayed(&view,key,panel)) {
+            if predicate(&displayed(&view, key, panel)) {
                 return view;
             }
             assert!(
@@ -174,7 +174,14 @@ fn installed_git_checkpoint_restores_cold_ui_reopens_and_invalidates_changed_his
             && text(panel, "new") == Some(after.as_str())
     });
     assert_eq!(
-        text(&displayed(&warm, &key, warm.surfaces[&key].frame.panel.as_ref().unwrap()), "old"),
+        text(
+            &displayed(
+                &warm,
+                &key,
+                warm.surfaces[&key].frame.panel.as_ref().unwrap()
+            ),
+            "old"
+        ),
         Some(before.as_str())
     );
     eprintln!(
@@ -208,7 +215,14 @@ fn installed_git_checkpoint_restores_cold_ui_reopens_and_invalidates_changed_his
         checked.logs
     );
     assert_eq!(
-        text(&displayed(&checked, &key, checked.surfaces[&key].frame.panel.as_ref().unwrap()), "new"),
+        text(
+            &displayed(
+                &checked,
+                &key,
+                checked.surfaces[&key].frame.panel.as_ref().unwrap()
+            ),
+            "new"
+        ),
         Some(after.as_str())
     );
     eprintln!("git-persistence: small status check retained 20k-line diff");
@@ -221,12 +235,18 @@ fn installed_git_checkpoint_restores_cold_ui_reopens_and_invalidates_changed_his
     let restored = panel(&cold, &key, |panel| {
         panel.closed && has_commit(panel, &head) && panel.focus.as_deref() == Some("new")
     });
-    let restored_panel = &displayed(&restored,&key,restored.surfaces[&key].frame.panel.as_ref().unwrap());
+    let restored_panel = &displayed(
+        &restored,
+        &key,
+        restored.surfaces[&key].frame.panel.as_ref().unwrap(),
+    );
     assert_eq!(restored_panel.focus.as_deref(), Some("new"));
     // Handles are generation-scoped. Restoring navigation must not restore access
     // to the old sources before a fresh user command reauthorizes the comparison.
     assert!(restored.comparison_bindings.is_empty());
-    for side in ["old","new"] {assert_eq!(text(restored_panel,side),Some(""));}
+    for side in ["old", "new"] {
+        assert_eq!(text(restored_panel, side), Some(""));
+    }
     assert!(has_commit(restored_panel, &head));
     assert!(restored_panel.panes.iter().any(|pane| pane.id == "tags"
         && matches!(&pane.content, Content::List { rows, .. } if rows.iter().any(|row| row.text.contains("checkpoint-tag")))));
@@ -241,9 +261,11 @@ fn installed_git_checkpoint_restores_cold_ui_reopens_and_invalidates_changed_his
     // The hidden Open can restore the navigation target. The command reacquires sources.
     let cached_started = Instant::now();
     toggle(&cold, &key);
-    let reopened=panel(&cold, &key, |panel| {
-        !panel.closed && panel.focus.as_deref() == Some("new")
-            && text(panel, "new") == Some(after.as_str()) && text(panel, "old") == Some(before.as_str())
+    let reopened = panel(&cold, &key, |panel| {
+        !panel.closed
+            && panel.focus.as_deref() == Some("new")
+            && text(panel, "new") == Some(after.as_str())
+            && text(panel, "old") == Some(before.as_str())
     });
     assert!(!reopened.comparison_bindings.is_empty());
     eprintln!(

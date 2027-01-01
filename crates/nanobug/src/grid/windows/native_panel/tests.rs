@@ -13,38 +13,82 @@ fn checkbox_updates_reuse_multilevel_tree_navigation() {
     let mut rows = Vec::new();
     for group in 0..100 {
         for depth in 0..8 {
-            rows.push(Row { id: format!("dir:{group}/{depth}"), depth, expanded: Some(true),
-                checkbox: Some(CheckState::Unchecked), ..Default::default() });
+            rows.push(Row {
+                id: format!("dir:{group}/{depth}"),
+                depth,
+                expanded: Some(true),
+                checkbox: Some(CheckState::Unchecked),
+                ..Default::default()
+            });
         }
         for file in 0..20 {
-            rows.push(Row { id: format!("file:{group}/{file}"), depth: 8,
-                checkbox: Some(CheckState::Unchecked), ..Default::default() });
+            rows.push(Row {
+                id: format!("file:{group}/{file}"),
+                depth: 8,
+                checkbox: Some(CheckState::Unchecked),
+                ..Default::default()
+            });
         }
     }
     let mut source: Panel = serde_json::from_value(json!({
         "id":"checks", "revision":1, "focus":"work-files", "layout":{"type":"pane","id":"work-files"},
         "panes":[{"id":"work-files","title":"Pending","content":{"type":"list","rows":[],"selected":"file:99/19"}}]
     })).unwrap();
-    let Content::List { rows: target, .. } = &mut source.panes[0].content else { panic!() };
+    let Content::List { rows: target, .. } = &mut source.panes[0].content else {
+        panic!()
+    };
     *target = rows.into();
-    source.list_snapshots.insert("work-files".into(), ListSnapshot { revision: 1, ..Default::default() });
+    source.list_snapshots.insert(
+        "work-files".into(),
+        ListSnapshot {
+            revision: 1,
+            ..Default::default()
+        },
+    );
     let mut cache = ListSnapshotCache::default();
     cache.resolve(&mut source).unwrap();
     let mut native = NativePanel::new(&source, 1, "");
-    let indexed_id = native.panes["work-files"].row_indices.get_key_value("file:99/19").unwrap().0.as_ptr();
-    let Content::List { rows, .. } = &mut source.panes[0].content else { panic!() };
+    let indexed_id = native.panes["work-files"]
+        .row_indices
+        .get_key_value("file:99/19")
+        .unwrap()
+        .0
+        .as_ptr();
+    let Content::List { rows, .. } = &mut source.panes[0].content else {
+        panic!()
+    };
     rows.clear();
-    source.list_snapshots.get_mut("work-files").unwrap().retain_rows = true;
+    source
+        .list_snapshots
+        .get_mut("work-files")
+        .unwrap()
+        .retain_rows = true;
     let mut resolve_time = std::time::Duration::ZERO;
     let mut sync_time = std::time::Duration::ZERO;
     for step in 0..12 {
         source.revision += 1;
-        let marks = &mut source.list_snapshots.get_mut("work-files").unwrap().row_states;
+        let marks = &mut source
+            .list_snapshots
+            .get_mut("work-files")
+            .unwrap()
+            .row_states;
         marks.clear();
         if step % 2 == 0 {
-            marks.insert(2799, ListRowState { checkbox: Some(CheckState::Checked), ..Default::default() });
+            marks.insert(
+                2799,
+                ListRowState {
+                    checkbox: Some(CheckState::Checked),
+                    ..Default::default()
+                },
+            );
             for index in 2772..2780 {
-                marks.insert(index, ListRowState { checkbox: Some(CheckState::Mixed), ..Default::default() });
+                marks.insert(
+                    index,
+                    ListRowState {
+                        checkbox: Some(CheckState::Mixed),
+                        ..Default::default()
+                    },
+                );
             }
         }
         let mut resolved = source.clone();
@@ -54,12 +98,31 @@ fn checkbox_updates_reuse_multilevel_tree_navigation() {
         let start = std::time::Instant::now();
         native.sync(&resolved, 1, "");
         sync_time += start.elapsed();
-        let Content::List { rows, .. } = &native.frame.panes[0].content else { panic!() };
-        assert_eq!(rows[2799].checkbox, Some(if step % 2 == 0 { CheckState::Checked } else { CheckState::Unchecked }));
+        let Content::List { rows, .. } = &native.frame.panes[0].content else {
+            panic!()
+        };
+        assert_eq!(
+            rows[2799].checkbox,
+            Some(if step % 2 == 0 {
+                CheckState::Checked
+            } else {
+                CheckState::Unchecked
+            })
+        );
     }
-    eprintln!("checkbox updates: 2800 rows, 12 toggles; resolve={resolve_time:?}, native_sync={sync_time:?}");
-    assert_eq!(native.panes["work-files"].row_indices.get_key_value("file:99/19").unwrap().0.as_ptr(), indexed_id,
-        "unchanged row identity/depth must keep the native navigation index");
+    eprintln!(
+        "checkbox updates: 2800 rows, 12 toggles; resolve={resolve_time:?}, native_sync={sync_time:?}"
+    );
+    assert_eq!(
+        native.panes["work-files"]
+            .row_indices
+            .get_key_value("file:99/19")
+            .unwrap()
+            .0
+            .as_ptr(),
+        indexed_id,
+        "unchanged row identity/depth must keep the native navigation index"
+    );
 }
 
 /// Native caret fixtures use the same row and font measurements as their border geometry.
@@ -91,28 +154,52 @@ fn title_shortcuts_follow_clicks_and_respect_text_and_hidden_panes() {
         ]
     })).unwrap();
     let metrics = cursor_metrics();
-    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
-    let area = Rect { w: 78, h: 16, ..Default::default() };
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
+    let area = Rect {
+        w: 78,
+        h: 16,
+        ..Default::default()
+    };
     let mut panel = NativePanel::new(&frame, 1, "");
     panel.layout(area);
     assert!(title_shortcut(&frame.panes[0]).is_none());
     assert_eq!(title_shortcut(&frame.panes[1]).unwrap().0.legend(), "2");
     let key = |panel: &mut NativePanel, token: &'static str| {
-        panel.key(&Keystroke::parse(token).unwrap(), &spacing, Path::new("."), 0.)
+        panel.key(
+            &Keystroke::parse(token).unwrap(),
+            &spacing,
+            Path::new("."),
+            0.,
+        )
     };
     let via_key = key(&mut panel, "2");
     assert_eq!(panel.focus(), "branches");
     let mut clicked = NativePanel::new(&frame, 1, "");
     clicked.layout(area);
     let border = clicked.pane_area("branches").unwrap();
-    let via_click = clicked.press(metrics.at((border.x + 3) as f32, 0.5), 1, metrics, &spacing, 0.);
+    let via_click = clicked.press(
+        metrics.at((border.x + 3) as f32, 0.5),
+        1,
+        metrics,
+        &spacing,
+        0.,
+    );
     assert_eq!(clicked.focus(), "branches");
     for effects in [via_key, via_click] {
-        assert!(matches!(effects.as_slice(), [Effect::Action { pane, action, argument }]
-            if pane == "branches" && action == "section" && argument["pane"] == "branches"));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Action { pane, action, argument }]
+            if pane == "branches" && action == "section" && argument["pane"] == "branches")
+        );
     }
-    assert!(matches!(key(&mut panel, "4").as_slice(), [Effect::Action { argument, .. }]
-        if argument["section"] == "draft"));
+    assert!(
+        matches!(key(&mut panel, "4").as_slice(), [Effect::Action { argument, .. }]
+        if argument["section"] == "draft")
+    );
     frame.layout = Layout::Pane { id: "draft".into() };
     frame.focus = Some("draft".into());
     frame.focus_revision += 1;
@@ -121,7 +208,11 @@ fn title_shortcuts_follow_clicks_and_respect_text_and_hidden_panes() {
     panel.layout(area);
     assert_eq!(panel.focus(), "draft");
     key(&mut panel, "i");
-    assert!(!key(&mut panel, "2").iter().any(|effect| matches!(effect, Effect::Action { .. })));
+    assert!(
+        !key(&mut panel, "2")
+            .iter()
+            .any(|effect| matches!(effect, Effect::Action { .. }))
+    );
     assert_eq!(panel.focus(), "draft");
     assert!(matches!(panel.text("2中文").as_slice(), [Effect::Draft(text)] if text == "2中文"));
 }
@@ -303,7 +394,12 @@ fn native_preview_syntax_tracks_each_live_text_revision_without_file_attachment(
 /// Title actions use the same measured slots for pointer input and visual placement.
 #[test]
 fn frame_toolbar_reclaims_row_and_keeps_click_targets_in_header() {
-    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
     let metrics = cursor_metrics();
     let mut frame: Panel = serde_json::from_value(json!({
         "id":"search","focus":"results","frame_toolbars":{"tools":1},
@@ -317,7 +413,12 @@ fn frame_toolbar_reclaims_row_and_keeps_click_targets_in_header() {
             {"id":"results","title":"","content":{"type":"list","rows":[]}}
         ]
     })).unwrap();
-    let area = Rect { x: 5, y: 3, w: 80, h: 12 };
+    let area = Rect {
+        x: 5,
+        y: 3,
+        w: 80,
+        h: 12,
+    };
     frame.validate().unwrap();
     let mut invalid = frame.clone();
     invalid.frame_toolbars.insert("tools".into(), Some(2));
@@ -330,17 +431,38 @@ fn frame_toolbar_reclaims_row_and_keeps_click_targets_in_header() {
     let click = |col, row| metrics.at(col as f32 + 0.5, row as f32 + 0.5);
     let x = bar.x + bar.w - 2;
     let effects = panel.press(click(x, bar.y), 1, metrics, &spacing, 0.);
-    assert!(effects.iter().any(|e| matches!(e, Effect::Action { action,.. } if action == "filter")));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Action { action,.. } if action == "filter"))
+    );
     let effects = panel.press(click(x - 10, bar.y), 1, metrics, &spacing, 0.);
-    assert!(effects.iter().any(|e| matches!(e, Effect::Action { action,.. } if action == "range")));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Action { action,.. } if action == "range"))
+    );
     assert_eq!(panel.focus(), "results");
-    assert!(panel.press(click(bar.x, bar.y), 1, metrics, &spacing, 0.).is_empty());
+    assert!(
+        panel
+            .press(click(bar.x, bar.y), 1, metrics, &spacing, 0.)
+            .is_empty()
+    );
     assert_eq!(panel.focus(), "results");
     for key in ["ctrl-l", "ctrl-h", "ctrl-j", "ctrl-k"] {
-        panel.key(&Keystroke::parse(key).unwrap(), &spacing, Path::new("."), 0.);
-        assert_eq!(panel.focus(), "results", "{key} must skip the title toolbar");
+        panel.key(
+            &Keystroke::parse(key).unwrap(),
+            &spacing,
+            Path::new("."),
+            0.,
+        );
+        assert_eq!(
+            panel.focus(),
+            "results",
+            "{key} must skip the title toolbar"
+        );
     }
-    panel.layout(Rect {w: 24, ..area});
+    panel.layout(Rect { w: 24, ..area });
     assert_eq!(panel.content_area("tools").unwrap().y, area.y + 1);
     frame.frame_toolbars.clear();
     let mut plain = NativePanel::new(&frame, 1, "");
@@ -351,30 +473,68 @@ fn frame_toolbar_reclaims_row_and_keeps_click_targets_in_header() {
 /// Standalone actions retain content margins while inline footers keep their full allocation.
 #[test]
 fn native_standalone_buttons_keep_inset_click_targets() {
-    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
     let metrics = cursor_metrics();
     for kind in ["pane", "inline"] {
         for height in [1, 2, 4] {
-        let frame: Panel = serde_json::from_value(json!({
-            "id":"form", "focus":"actions", "layout":{"type":kind,"id":"actions"},
-            "panes":[{"id":"actions","title":"","content":{"type":"buttons","items":[
-                {"label":"Apply(&A)","action":"apply"}
-            ]}}]
-        })).unwrap();
-        let mut panel = NativePanel::new(&frame, 1, "");
-        let area = Rect { x: 5, y: 3, w: 30, h: height };
-        panel.layout(area);
-        let content = panel.content_area("actions").unwrap();
-        if height <= 2 { assert_eq!(content, area, "legacy compact buttons remain visible"); }
-        let effects = panel.press(metrics.at((content.x + content.w - 2) as f32 + 0.5,
-            (content.y + content.h - 1) as f32 + 0.5), 1, metrics, &spacing, 0.);
-        assert!(effects.iter().any(|effect| matches!(effect, Effect::Action {action,..} if action=="apply")),
-            "{kind}: visible buttons and click targets share the content rectangle");
-        if kind == "pane" && height > 2 {
-            let effects = panel.press(metrics.at((area.x + area.w - 2) as f32 + 0.5,
-                (area.y + area.h - 1) as f32 + 0.5), 1, metrics, &spacing, 0.);
-            assert!(!effects.iter().any(|effect| matches!(effect, Effect::Action {..})), "bottom margin is not an action");
-        }
+            let frame: Panel = serde_json::from_value(json!({
+                "id":"form", "focus":"actions", "layout":{"type":kind,"id":"actions"},
+                "panes":[{"id":"actions","title":"","content":{"type":"buttons","items":[
+                    {"label":"Apply(&A)","action":"apply"}
+                ]}}]
+            }))
+            .unwrap();
+            let mut panel = NativePanel::new(&frame, 1, "");
+            let area = Rect {
+                x: 5,
+                y: 3,
+                w: 30,
+                h: height,
+            };
+            panel.layout(area);
+            let content = panel.content_area("actions").unwrap();
+            if height <= 2 {
+                assert_eq!(content, area, "legacy compact buttons remain visible");
+            }
+            let effects = panel.press(
+                metrics.at(
+                    (content.x + content.w - 2) as f32 + 0.5,
+                    (content.y + content.h - 1) as f32 + 0.5,
+                ),
+                1,
+                metrics,
+                &spacing,
+                0.,
+            );
+            assert!(
+                effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Action {action,..} if action=="apply")),
+                "{kind}: visible buttons and click targets share the content rectangle"
+            );
+            if kind == "pane" && height > 2 {
+                let effects = panel.press(
+                    metrics.at(
+                        (area.x + area.w - 2) as f32 + 0.5,
+                        (area.y + area.h - 1) as f32 + 0.5,
+                    ),
+                    1,
+                    metrics,
+                    &spacing,
+                    0.,
+                );
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|effect| matches!(effect, Effect::Action { .. })),
+                    "bottom margin is not an action"
+                );
+            }
         }
     }
 }
@@ -855,8 +1015,17 @@ fn native_cursor_menu_owns_navigation_and_restores_the_editor() {
     panel.advance(&spacing, ScrollInput::Wheel(10), ScrollInput::Advance, 1.);
     panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 5.);
     assert!(panel.caret(&spacing, cursor_metrics()).unwrap().4);
-    assert!(panel.context_menu.as_ref().unwrap().row_position(panel.context_viewport(), &spacing).unwrap().1 > 1,
-        "menu wheel navigation carries its selected row into the viewport");
+    assert!(
+        panel
+            .context_menu
+            .as_ref()
+            .unwrap()
+            .row_position(panel.context_viewport(), &spacing)
+            .unwrap()
+            .1
+            > 1,
+        "menu wheel navigation carries its selected row into the viewport"
+    );
     panel.key(
         &Keystroke::parse("escape").unwrap(),
         &spacing,
@@ -1211,7 +1380,8 @@ fn unresolved_list_snapshots_preserve_the_previous_native_view() {
             id: "one".into(),
             text: "first".into(),
             ..Default::default()
-        }].into(),
+        }]
+        .into(),
         header: vec![],
         selected: Some("one".into()),
         on_select: None,
@@ -1289,7 +1459,8 @@ fn frame() -> Panel {
                 document: nanobug_plugin_sdk::panel::TextDocument {
                     id: "doc".into(),
                     ..Default::default()
-                }.into(),
+                }
+                .into(),
             },
             bindings: vec![],
             on_focus: None,

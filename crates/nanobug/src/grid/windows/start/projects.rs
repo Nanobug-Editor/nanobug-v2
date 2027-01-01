@@ -1,7 +1,7 @@
 //! Filtered project history and the selected project's read-only directory preview.
 
-use nanobug::filesystem::display_path;
 use crate::ui::components::grid_view::GridView;
+use nanobug::filesystem::display_path;
 
 use crate::ui::components::grid_key_hints::GridKeyHints;
 use crate::ui::components::grid_list::GridList;

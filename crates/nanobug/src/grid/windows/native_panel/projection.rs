@@ -58,7 +58,7 @@ impl NativePanel {
             })
             .collect();
         let automatic=self.frame.panes.iter().any(|pane|matches!(&pane.content,Content::Text{document} if document.presentation.scroll_group.as_deref()==Some(group)&&document.presentation.host_compare));
-        let two=columns.len()==2 && columns[1].1 && (!columns[0].1 || automatic);
+        let two = columns.len() == 2 && columns[1].1 && (!columns[0].1 || automatic);
         if !two && (columns.len() != 3 || !columns[0].1 || columns[1].1 || !columns[2].1) {
             return false;
         }
@@ -70,11 +70,40 @@ impl NativePanel {
                      document.binding.is_none() && document.snapshot.is_some_and(|snapshot|self.panes[&pane.id].snapshot!=Some(snapshot))))) {
                 return false;
             }
-            let (Some(new),Some(old))=(self.panes.get(&columns[0].0).and_then(|state|state.editor.as_ref()),self.panes.get(&columns[1].0).and_then(|state|state.editor.as_ref()))else{return false;};
-            if self.panes[&columns[0].0].bound_handle.is_none() && !automatic{return false;}
-            let versions=[(new.vim().doc.opening,new.vim().doc.revision),(old.vim().doc.opening,old.vim().doc.revision)];
-            if self.hunks.get(group).is_some_and(|ready|ready.versions==versions)||self.comparisons.contains(group,versions){return true;}
-            self.comparisons.queue(super::projection_worker::Job{name:group.into(),columns:[columns[0].0.clone(),columns[1].0.clone()],versions,texts:[new.vim().doc.content_snapshot(),old.vim().doc.content_snapshot()]});
+            let (Some(new), Some(old)) = (
+                self.panes
+                    .get(&columns[0].0)
+                    .and_then(|state| state.editor.as_ref()),
+                self.panes
+                    .get(&columns[1].0)
+                    .and_then(|state| state.editor.as_ref()),
+            ) else {
+                return false;
+            };
+            if self.panes[&columns[0].0].bound_handle.is_none() && !automatic {
+                return false;
+            }
+            let versions = [
+                (new.vim().doc.opening, new.vim().doc.revision),
+                (old.vim().doc.opening, old.vim().doc.revision),
+            ];
+            if self
+                .hunks
+                .get(group)
+                .is_some_and(|ready| ready.versions == versions)
+                || self.comparisons.contains(group, versions)
+            {
+                return true;
+            }
+            self.comparisons.queue(super::projection_worker::Job {
+                name: group.into(),
+                columns: [columns[0].0.clone(), columns[1].0.clone()],
+                versions,
+                texts: [
+                    new.vim().doc.content_snapshot(),
+                    old.vim().doc.content_snapshot(),
+                ],
+            });
             return true;
         }
         let documents: Option<Vec<_>> = columns
@@ -89,15 +118,23 @@ impl NativePanel {
         let Some(documents) = documents else {
             return false;
         };
-        let presentations:Vec<_> = crate::ui::components::comparison::three_way_presentations(
+        let presentations: Vec<_> = crate::ui::components::comparison::three_way_presentations(
             documents[0],
             documents[1],
             documents[2],
             group,
-        ).into();
+        )
+        .into();
         for ((id, _), mut presentation) in columns.into_iter().zip(presentations) {
-            presentation.annotations=self.frame.panes.iter().find_map(|pane|(pane.id==id).then_some(&pane.content)).and_then(|content|
-                match content{Content::Text{document}=>document.presentation.annotations.clone(),_=>None});
+            presentation.annotations = self
+                .frame
+                .panes
+                .iter()
+                .find_map(|pane| (pane.id == id).then_some(&pane.content))
+                .and_then(|content| match content {
+                    Content::Text { document } => document.presentation.annotations.clone(),
+                    _ => None,
+                });
             if let Some(editor) = self
                 .panes
                 .get_mut(&id)

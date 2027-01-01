@@ -9,10 +9,10 @@ use crate::grid::windows::{
     help::HelpWindow,
 };
 
+use super::motion::group;
 use super::{
     Workspace, editor_splits::SplitAxis, language::language_list_bounds, layout::ShellWindow,
-    layout_motion::PaneKey, markdown::external_markdown_url,
-    pointer::PaneResize,
+    layout_motion::PaneKey, markdown::external_markdown_url, pointer::PaneResize,
 };
 use crate::ui::{
     icons::{Icon, IconCache},
@@ -25,10 +25,7 @@ use gpui::{
     rgba, size,
 };
 use nanobug::animation::transition::Effect;
-use super::motion::group;
-use std::{
-    rc::Rc,
-};
+use std::rc::Rc;
 
 /// Cross drawn in the border gap for a hovered popup.
 const CLOSE_ICON: Icon = Icon::new(
@@ -405,7 +402,9 @@ fn paint_layer(
     let content = if !feather.is_empty() {
         let clip = clip.unwrap_or(bounds);
         let picture = feather.picture(clip, Panel::glyphs(cx), window, cx, |raster| {
-            panel.read(cx).stamp_backdrop(bounds, clip, raster, window, cx);
+            panel
+                .read(cx)
+                .stamp_backdrop(bounds, clip, raster, window, cx);
         })?;
         let content = picture();
         if let Some(exit) = exit {
@@ -520,7 +519,9 @@ pub(super) fn fit_toast(
     cx: &gpui::App,
 ) -> PopupMask {
     let anchor = mask.bounds.top_right();
-    let pane = layers.iter().rev()
+    let pane = layers
+        .iter()
+        .rev()
         .filter(|layer| layer.clip.unwrap_or(layer.bounds).contains(&anchor))
         .find_map(|layer| layer.panel.read(cx).pane_interior(layer.bounds, anchor))
         .unwrap_or(fallback);
@@ -536,7 +537,9 @@ fn toast_masks(
     for &(mask, fallback) in toasts {
         let mut mask = fit_toast(mask, layers, fallback, cx);
         for above in &result {
-            if above.bounds.left() < mask.bounds.right() && mask.bounds.left() < above.bounds.right() {
+            if above.bounds.left() < mask.bounds.right()
+                && mask.bounds.left() < above.bounds.right()
+            {
                 mask = mask.limit_top(above.bounds.bottom());
             }
         }
@@ -551,7 +554,8 @@ fn fitted_popups<'a>(
     layers: &[GridLayer],
     cx: &gpui::App,
 ) -> Vec<PopupMask> {
-    let mut masks: Vec<_> = popups.into_iter()
+    let mut masks: Vec<_> = popups
+        .into_iter()
         .map(|mask| GridLayer::fit_popup(layers, *mask, cx))
         .collect();
     PopupMask::separate(&mut masks);
@@ -593,7 +597,10 @@ impl Render for Workspace {
         {
             self.warn_file_change(error, window, cx);
         }
-        self.update_tab_close_hover(window.is_window_hovered().then(|| window.mouse_position()), cx);
+        self.update_tab_close_hover(
+            window.is_window_hovered().then(|| window.mouse_position()),
+            cx,
+        );
         if !window.is_window_hovered() {
             self.set_controls_hover(None, cx);
         }
@@ -667,9 +674,10 @@ impl Render for Workspace {
         let native_in_layers = native_backdrop.is_some();
         let native_panel = native_in_layers
             || self.native_overlay().is_some() && self.plugin_surface_area().is_some();
-        let selector = self.settings.as_ref().and_then(|settings| {
-            settings.selector_layers(self.settings_area(), self.metrics)
-        });
+        let selector = self
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.selector_layers(self.settings_area(), self.metrics));
         let layers = if native_panel || docked {
             let mut layers = if self.show_workspace_footer() {
                 vec![GridLayer {
@@ -702,7 +710,9 @@ impl Render for Workspace {
         let vim_menu = self.vim_menu_area();
         let menu_metrics = self.vim_menu_metrics();
         let scale = window.scale_factor();
-        let menu_masks = self.vim_menu.as_ref()
+        let menu_masks = self
+            .vim_menu
+            .as_ref()
             .map(|menu| menu.menu.masks(menu_metrics, window, cx))
             .unwrap_or_default();
         let small_modal = document_results
@@ -739,11 +749,16 @@ impl Render for Workspace {
             ))
         } else {
             loading_hint.map(|area| self.prepare_loading_hint(area, window, cx))
-        }.map(|outline| outline.with_feather(self.appearance.feathers.hint));
-        let history_mask = self.command_window.as_ref().zip(command_window).map(|(history, area)| {
-            let [layer, ..] = history.layers(area, self.metrics);
-            layer.panel.read(cx).popup_mask(layer.bounds, window, cx)
-        });
+        }
+        .map(|outline| outline.with_feather(self.appearance.feathers.hint));
+        let history_mask =
+            self.command_window
+                .as_ref()
+                .zip(command_window)
+                .map(|(history, area)| {
+                    let [layer, ..] = history.layers(area, self.metrics);
+                    layer.panel.read(cx).popup_mask(layer.bounds, window, cx)
+                });
         let (completion_bounds, completion) = (!native_panel && !docked)
             .then(|| self.completion_menu(window))
             .flatten()
@@ -777,14 +792,22 @@ impl Render for Workspace {
             .map(|(bounds, _)| *bounds)
             .or(completion_bounds)
             .or_else(|| hover.as_ref().map(|popup| popup.bounds()));
-        let inline_mask = selector.as_ref()
+        let inline_mask = selector
+            .as_ref()
             .map(|(bounds, layers)| layers[0].panel.read(cx).popup_mask(*bounds, window, cx))
-            .or_else(|| completion_bounds.map(|bounds| PopupMask::new(bounds, self.metrics.cw).align_rows(self.metrics.origin.y, self.metrics.lh)))
+            .or_else(|| {
+                completion_bounds.map(|bounds| {
+                    PopupMask::new(bounds, self.metrics.cw)
+                        .align_rows(self.metrics.origin.y, self.metrics.lh)
+                })
+            })
             .or_else(|| hover.as_ref().map(|popup| popup.mask(self.metrics)))
             .map(|outline| outline.with_feather(self.appearance.feathers.popup));
         let hover_focused = hover.is_some() && self.hover_navigation().is_some();
         let tooltip_mask = self.activity.tooltip.map(|(_, bounds)| {
-            PopupMask::new(bounds, self.metrics.cw).align_rows(self.metrics.origin.y, self.metrics.lh).with_feather(self.appearance.feathers.popup)
+            PopupMask::new(bounds, self.metrics.cw)
+                .align_rows(self.metrics.origin.y, self.metrics.lh)
+                .with_feather(self.appearance.feathers.popup)
         });
         let markdown = if self.file_picker.is_none() && !native_panel && !docked {
             self.prepare_markdown_previews(window, cx)
@@ -842,13 +865,19 @@ impl Render for Workspace {
         let native_menu_open = self.native_overlay().is_some_and(|panel| panel.menu_open());
         let motion = &mut self.motion;
         motion.position_toasts(&messages, &self.notifications, now, reduced, window);
-        let toasts: Vec<_> = messages.iter().map(|(layer, viewport)| {
-            let mask = layer.panel.read(cx).popup_mask(layer.bounds, window, cx)
-                .with_feather(self.appearance.feathers.toast);
-            let fallback = crate::grid::render::OutlineStyle::Solid
-                .interior(viewport.pixels(self.metrics), self.metrics);
-            (mask, fallback)
-        }).collect();
+        let toasts: Vec<_> = messages
+            .iter()
+            .map(|(layer, viewport)| {
+                let mask = layer
+                    .panel
+                    .read(cx)
+                    .popup_mask(layer.bounds, window, cx)
+                    .with_feather(self.appearance.feathers.toast);
+                let fallback = crate::grid::render::OutlineStyle::Solid
+                    .interior(viewport.pixels(self.metrics), self.metrics);
+                (mask, fallback)
+            })
+            .collect();
         motion
             .menu
             .update(!menu_masks.is_empty(), Effect::Menu, now, reduced, window);
@@ -925,14 +954,25 @@ impl Render for Workspace {
         let preview_element = |element: Option<AnyElement>, opacity: f32| {
             let element = element?;
             Some(if opacity < 1. {
-                div().absolute().left_0().top_0().size_full().opacity(opacity)
-                    .child(element).into_any_element()
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .size_full()
+                    .opacity(opacity)
+                    .child(element)
+                    .into_any_element()
             } else {
                 element
             })
         };
         {
-            let preview = if dialog_area.is_none() && !native_panel && !docked && self.file_picker.is_none() && layers.is_some() {
+            let preview = if dialog_area.is_none()
+                && !native_panel
+                && !docked
+                && self.file_picker.is_none()
+                && layers.is_some()
+            {
                 self.tree_name_preview_layer()
             } else {
                 None
@@ -953,17 +993,25 @@ impl Render for Workspace {
             });
             let clip_cursor =
                 small_popup_bounds.is_some() || !messages.is_empty() || returning_caret;
-            if !closing_masks.is_empty() || dialog_mask.is_some() || clip_cursor || inline_mask.is_some()
-                || tooltip_mask.is_some() || preview_extension.is_some()
+            if !closing_masks.is_empty()
+                || dialog_mask.is_some()
+                || clip_cursor
+                || inline_mask.is_some()
+                || tooltip_mask.is_some()
+                || preview_extension.is_some()
             {
                 let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
-                let popup_cuts = closing_masks.iter().chain(&dialog_mask).chain(&corner_mask)
+                let popup_cuts = closing_masks
+                    .iter()
+                    .chain(&dialog_mask)
+                    .chain(&corner_mask)
                     .chain(history_mask.iter())
                     .chain(&menu_masks)
                     .chain(&message_masks)
                     .chain(&inline_mask)
                     .chain(&tooltip_mask);
-                let mut masks = fitted_popups(popup_cuts, layers.as_deref().unwrap_or_default(), cx);
+                let mut masks =
+                    fitted_popups(popup_cuts, layers.as_deref().unwrap_or_default(), cx);
                 for mask in &mut masks {
                     *mask = GridLayer::fit_popup(start, *mask, cx);
                 }
@@ -972,11 +1020,28 @@ impl Render for Workspace {
                 let mut index = 0usize;
                 for layer in layers.iter().flatten().chain(start) {
                     for part in layer.outside(&masks, scale, cx) {
-                        for clip in visible_regions(part.clip.unwrap_or(part.bounds), preview_extension) {
-                            manager_drawn |= part.panel == self.manager_body && !part.bounds.is_empty();
-                            if let Some(element) = layer_element(GridLayer { clip: Some(clip), ..part.clone() }, window, cx) {
-                                root = root.child(div().id(("popup-panel-strip", index))
-                                    .absolute().left_0().top_0().size_full().child(element));
+                        for clip in
+                            visible_regions(part.clip.unwrap_or(part.bounds), preview_extension)
+                        {
+                            manager_drawn |=
+                                part.panel == self.manager_body && !part.bounds.is_empty();
+                            if let Some(element) = layer_element(
+                                GridLayer {
+                                    clip: Some(clip),
+                                    ..part.clone()
+                                },
+                                window,
+                                cx,
+                            ) {
+                                root = root.child(
+                                    div()
+                                        .id(("popup-panel-strip", index))
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .size_full()
+                                        .child(element),
+                                );
                                 index += 1;
                             }
                         }
@@ -984,23 +1049,40 @@ impl Render for Workspace {
                 }
                 let regions = PopupMask::visible_parts(viewport, masks.iter().copied(), scale);
                 // Give each clip its own cached-view scope for the shared panels and cursor.
-                for (index, PopupRegion { bounds: region, feather }) in regions.into_iter().enumerate() {
+                for (
+                    index,
+                    PopupRegion {
+                        bounds: region,
+                        feather,
+                    },
+                ) in regions.into_iter().enumerate()
+                {
                     // Expose the window material under the extension so it composites like the tree row.
                     let base = visible_regions(region, preview_extension)
                         .into_iter()
                         .enumerate()
                         .map(|(strip, region)| {
-                            let previews = (!feather.is_empty() && (!markdown.is_empty() || !file_surfaces.is_empty()))
-                                .then(|| feather.element(region, self.glyphs.as_ref(), window, cx, |raster| {
-                                    for (_, preview) in &markdown {
-                                        if !preview.bounds().intersect(&region).is_empty() {
-                                            preview.stamp_backdrop(raster, cx);
+                            let previews = (!feather.is_empty()
+                                && (!markdown.is_empty() || !file_surfaces.is_empty()))
+                            .then(|| {
+                                feather.element(
+                                    region,
+                                    self.glyphs.as_ref(),
+                                    window,
+                                    cx,
+                                    |raster| {
+                                        for (_, preview) in &markdown {
+                                            if !preview.bounds().intersect(&region).is_empty() {
+                                                preview.stamp_backdrop(raster, cx);
+                                            }
                                         }
-                                    }
-                                    for preview in &file_surfaces {
-                                        preview.stamp_backdrop(raster);
-                                    }
-                                })).flatten();
+                                        for preview in &file_surfaces {
+                                            preview.stamp_backdrop(raster);
+                                        }
+                                    },
+                                )
+                            })
+                            .flatten();
                             div()
                                 .id(("popup-underlay-strip", strip))
                                 .absolute()
@@ -1009,14 +1091,25 @@ impl Render for Workspace {
                                 .size_full()
                                 .children(previews)
                                 .children(
-                                    markdown
-                                        .iter().filter(|_| feather.is_empty())
-                                        .filter_map(|(_, preview)| preview_element(preview.element(Some(region)), feather.opacity())),
+                                    markdown.iter().filter(|_| feather.is_empty()).filter_map(
+                                        |(_, preview)| {
+                                            preview_element(
+                                                preview.element(Some(region)),
+                                                feather.opacity(),
+                                            )
+                                        },
+                                    ),
                                 )
                                 .children(
                                     file_surfaces
-                                        .iter().filter(|_| feather.is_empty())
-                                        .filter_map(|preview| preview_element(preview.element(Some(region)), feather.opacity())),
+                                        .iter()
+                                        .filter(|_| feather.is_empty())
+                                        .filter_map(|preview| {
+                                            preview_element(
+                                                preview.element(Some(region)),
+                                                feather.opacity(),
+                                            )
+                                        }),
                                 )
                         });
                     let mut underlay = div()
@@ -1049,14 +1142,23 @@ impl Render for Workspace {
                     root = root.child(underlay);
                 }
                 if let Some(preview) = preview {
-                    for (index, part) in preview.outside(&masks, scale, cx).into_iter().enumerate() {
-                        root = root.child(div().id(("popup-preview-strip", index))
-                            .absolute().left_0().top_0().size_full().children(layer_element(part, window, cx)));
+                    for (index, part) in preview.outside(&masks, scale, cx).into_iter().enumerate()
+                    {
+                        root = root.child(
+                            div()
+                                .id(("popup-preview-strip", index))
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .size_full()
+                                .children(layer_element(part, window, cx)),
+                        );
                     }
                 }
                 for (slot, (message, _)) in messages.iter().enumerate().rev() {
                     let toast_pose = toast_poses[slot];
-                    let mut toast_group = group(toast_pose).id(("message-underlay", message.panel.entity_id()));
+                    let mut toast_group =
+                        group(toast_pose).id(("message-underlay", message.panel.entity_id()));
                     // Only the question's own warnings can cover its content.
                     let covering_prompt = dialog_mask.as_ref().filter(|_| {
                         self.command_prompt.is_some() && !self.motion.toast_above_prompt(slot)
@@ -1067,24 +1169,35 @@ impl Render for Workspace {
                         overlay.layer(message, cx);
                     }
                     // An interactive popup can cover part of the message while the timer runs.
-                    let cuts = message_masks[..slot].iter()
+                    let cuts = message_masks[..slot]
+                        .iter()
                         .chain(covering_prompt)
                         .chain(history_mask.iter())
                         .chain(&menu_masks)
                         .chain(&corner_mask)
                         .chain(&inline_mask)
                         .chain(&tooltip_mask)
-                        .filter(|mask| !mask.bounds.intersect(&message_masks[slot].bounds).is_empty());
+                        .filter(|mask| {
+                            !mask
+                                .bounds
+                                .intersect(&message_masks[slot].bounds)
+                                .is_empty()
+                        });
                     for (
                         index,
                         PopupRegion {
                             bounds: clip,
                             feather,
                         },
-                    ) in PopupMask::visible_parts(message.bounds, fitted_popups(cuts, &[], cx).into_iter()
-                        .map(|m| m.align_rows(message.bounds.top(), message.panel.read(cx).metrics().lh)), scale)
-                        .into_iter()
-                        .enumerate()
+                    ) in PopupMask::visible_parts(
+                        message.bounds,
+                        fitted_popups(cuts, &[], cx).into_iter().map(|m| {
+                            m.align_rows(message.bounds.top(), message.panel.read(cx).metrics().lh)
+                        }),
+                        scale,
+                    )
+                    .into_iter()
+                    .enumerate()
                     {
                         let part = GridLayer {
                             clip: Some(clip),
@@ -1212,14 +1325,24 @@ impl Render for Workspace {
         let has_overlays = !message_masks.is_empty() || plugin_cuts().next().is_some();
         if native_in_layers && !self.plugins.open {
             // Native panels were already painted with the other grid layers under this dialog.
-        } else if self.settings.is_none() && has_overlays && dialog_area.is_none()
-            && (self.builtin_native_open() || (!self.plugins.open && self.native_overlay().is_some()))
+        } else if self.settings.is_none()
+            && has_overlays
+            && dialog_area.is_none()
+            && (self.builtin_native_open()
+                || (!self.plugins.open && self.native_overlay().is_some()))
         {
-            root = root.children(self.native_plugin_element_clipped(|layers, cx| {
-                let message: Vec<_> = toast_masks(&toasts, layers, cx).into_iter()
-                    .zip(&toast_poses).map(|(mask, pose)| mask.motion(*pose)).collect();
-                Some(fitted_popups(plugin_cuts().chain(&message), layers, cx))
-            }, window, cx));
+            root = root.children(self.native_plugin_element_clipped(
+                |layers, cx| {
+                    let message: Vec<_> = toast_masks(&toasts, layers, cx)
+                        .into_iter()
+                        .zip(&toast_poses)
+                        .map(|(mask, pose)| mask.motion(*pose))
+                        .collect();
+                    Some(fitted_popups(plugin_cuts().chain(&message), layers, cx))
+                },
+                window,
+                cx,
+            ));
         } else if self.settings.is_none()
             && (self.plugins.surface.key.is_some() || self.plugins.open)
             && has_overlays
@@ -1227,25 +1350,53 @@ impl Render for Workspace {
             let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
             let guest = self.plugin_surface_backdrop(window, cx);
             // Guest panes and the plugin manager keep passive warnings visible above their content.
-            for (index, PopupRegion { bounds: clip, feather }) in PopupMask::visible_parts(viewport, fitted_popups(plugin_cuts().chain(&message_masks), layers.as_deref().unwrap_or_default(), cx), scale).into_iter().enumerate() {
+            for (
+                index,
+                PopupRegion {
+                    bounds: clip,
+                    feather,
+                },
+            ) in PopupMask::visible_parts(
+                viewport,
+                fitted_popups(
+                    plugin_cuts().chain(&message_masks),
+                    layers.as_deref().unwrap_or_default(),
+                    cx,
+                ),
+                scale,
+            )
+            .into_iter()
+            .enumerate()
+            {
                 if !feather.is_empty() {
                     if let Some(scene) = &guest {
-                        root = root.children(feather.element(clip, self.glyphs.as_ref(), window, cx,
-                            |raster| scene.stamp(raster, window, cx)));
+                        root = root.children(feather.element(
+                            clip,
+                            self.glyphs.as_ref(),
+                            window,
+                            cx,
+                            |raster| scene.stamp(raster, window, cx),
+                        ));
                     } else if self.plugins.open {
-                        root = root.children(self.plugin_manager_feather(clip, &feather, window, cx));
+                        root =
+                            root.children(self.plugin_manager_feather(clip, &feather, window, cx));
                     }
                     continue;
                 }
-                let element = if self.modal_open() && let Some(scene) = &guest {
+                let element = if self.modal_open()
+                    && let Some(scene) = &guest
+                {
                     Some(scene.element(cx))
                 } else {
-                    plugin_dialog.take().or_else(|| self.plugin_element(window, cx))
+                    plugin_dialog
+                        .take()
+                        .or_else(|| self.plugin_element(window, cx))
                 };
                 if let Some(element) = element {
                     root = root.child(
                         div()
-                            .id(("plugin-hint-underlay", index)).opacity(feather.opacity())
+                            .id(("plugin-hint-underlay", index))
+                            .opacity(feather.opacity())
                             .absolute()
                             .left(clip.left())
                             .top(clip.top())
@@ -1695,11 +1846,7 @@ impl Render for Workspace {
                         .cursor(divider_cursor(axis)),
                 );
             } else {
-                let cutouts = [
-                    inline_popup_bounds,
-                    corner_hint_bounds,
-                    plugin_surface,
-                ];
+                let cutouts = [inline_popup_bounds, corner_hint_bounds, plugin_surface];
                 let mut dividers = self.editor_dividers();
                 dividers.extend(self.explorer_divider());
                 for (axis, band) in dividers
@@ -1715,7 +1862,13 @@ impl Render for Workspace {
                     // Paint the first input match last at overlapping nested divider bands.
                     .rev()
                 {
-                    for bounds in visible_regions(band, cutouts.into_iter().flatten().chain(messages.iter().map(|(layer, _)| layer.bounds))) {
+                    for bounds in visible_regions(
+                        band,
+                        cutouts
+                            .into_iter()
+                            .flatten()
+                            .chain(messages.iter().map(|(layer, _)| layer.bounds)),
+                    ) {
                         root = root.child(
                             div()
                                 .absolute()

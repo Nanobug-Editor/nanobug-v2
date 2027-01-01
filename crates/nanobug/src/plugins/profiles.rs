@@ -50,8 +50,11 @@ impl super::package::Release {
         };
         Some(nanobug_plugin_wire::Compatibility {
             commands,
-            profile_alias: PREVIOUS.packages.get(&manifest.id)
-                .filter(|_| manifest.profiles.is_none()).map(|old| old.input_key.clone()),
+            profile_alias: PREVIOUS
+                .packages
+                .get(&manifest.id)
+                .filter(|_| manifest.profiles.is_none())
+                .map(|old| old.input_key.clone()),
             query: entry.query.clone(),
             offline: entry.offline.clone(),
             formatter: entry.formatter.clone(),
@@ -74,9 +77,13 @@ fn worker_policy_applies_only_to_a_registered_package_release() {
     let mut release: super::package::Release = serde_json::from_value(serde_json::json!({
         "manifest":{"id":"sql","name":"SQL","version":"0.1.1","engines":{"nanobug":"*"}},
         "digest":"test", "files":{}, "source":"old.zip"
-    })).unwrap();
+    }))
+    .unwrap();
     let policy = release.worker_compatibility().unwrap();
-    assert_eq!(policy.profile_alias.as_deref(), Some("document_sql_dialect"));
+    assert_eq!(
+        policy.profile_alias.as_deref(),
+        Some("document_sql_dialect")
+    );
     assert_eq!(policy.query.as_deref(), Some("sql"));
     assert_eq!(policy.offline.as_deref(), Some("sqlformat"));
     release.manifest.name = "Unrelated".into();

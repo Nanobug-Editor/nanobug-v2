@@ -8,14 +8,28 @@ use std::path::PathBuf;
 impl EditorWindow {
     /// Consume one live preview failure without placing its diagnostic inside the content canvas.
     pub(in crate::grid) fn take_file_resource_error(&mut self) -> Option<(u64, String)> {
-        self.buffers.iter_mut().find_map(|buffer| buffer.file_surface.as_mut()?.take_error().map(|error| (buffer.vim.doc.buffer_number(), error)))
+        self.buffers.iter_mut().find_map(|buffer| {
+            buffer
+                .file_surface
+                .as_mut()?
+                .take_error()
+                .map(|error| (buffer.vim.doc.buffer_number(), error))
+        })
     }
 
     /// Invalidate live preview data for `path` while preserving each view's independent controls.
     pub(in crate::grid) fn invalidate_file_resource(&mut self, path: &std::path::Path) {
         for buffer in &mut self.buffers {
-            if buffer.vim.doc.path.as_deref().is_some_and(|current| nanobug::filesystem::normalized_path(current) == path)
-                && let Some(surface) = &mut buffer.file_surface { surface.invalidate(); }
+            if buffer
+                .vim
+                .doc
+                .path
+                .as_deref()
+                .is_some_and(|current| nanobug::filesystem::normalized_path(current) == path)
+                && let Some(surface) = &mut buffer.file_surface
+            {
+                surface.invalidate();
+            }
         }
     }
 
@@ -40,7 +54,10 @@ impl EditorWindow {
         for buffer in &mut self.buffers {
             if buffer.supports_shared_view() {
                 self.history_baselines.extend(
-                    buffer.vim.doc.attach_history_deferred(store.clone(), scope.clone()),
+                    buffer
+                        .vim
+                        .doc
+                        .attach_history_deferred(store.clone(), scope.clone()),
                 );
             }
         }
@@ -254,13 +271,22 @@ impl EditorWindow {
     }
 
     /// Retarget one verified external move without closing a separate destination buffer.
-    pub(in crate::grid) fn relocate_observed_buffer(&mut self, number: u64, path: &std::path::Path) {
+    pub(in crate::grid) fn relocate_observed_buffer(
+        &mut self,
+        number: u64,
+        path: &std::path::Path,
+    ) {
         for buffer in &mut self.buffers {
-            if buffer.vim.doc.buffer_number() != number { continue; }
+            if buffer.vim.doc.buffer_number() != number {
+                continue;
+            }
             buffer.vim.doc.relocate(path.to_owned());
-            if buffer.vim.doc.is_file_surface() { buffer.reset_file_surface(); }
+            if buffer.vim.doc.is_file_surface() {
+                buffer.reset_file_surface();
+            }
             let doc = &buffer.vim.doc;
-            self.jump_history.update_path(doc.opening, doc.path.as_deref());
+            self.jump_history
+                .update_path(doc.opening, doc.path.as_deref());
         }
     }
 

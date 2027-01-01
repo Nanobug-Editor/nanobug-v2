@@ -24,11 +24,15 @@ struct Label {
 impl Render for Label {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let elapsed = self.started.elapsed().as_secs_f32();
-        let progress = if cx.reduce_motion() { 1. } else {
+        let progress = if cx.reduce_motion() {
+            1.
+        } else {
             let duration = nanobug::animation::transition::Effect::Hint.duration(true) as f32;
             1. - (1. - elapsed / duration).clamp(0., 1.).powi(3)
         };
-        if progress < 1. { window.request_animation_frame(); }
+        if progress < 1. {
+            window.request_animation_frame();
+        }
         let pointer_x = window.mouse_position().x;
         let x = self.anchor.x.max(pointer_x + HAND_CLEARANCE);
         let available = (window.viewport_size().width - x).max(px(0.));
@@ -39,7 +43,10 @@ impl Render for Label {
         let id = cx.entity_id();
         let outline = canvas(
             move |bounds, window, cx| {
-                if owner.upgrade().is_some_and(|ws| ws.read(cx).activity.tooltip != Some((id, bounds))) {
+                if owner
+                    .upgrade()
+                    .is_some_and(|ws| ws.read(cx).activity.tooltip != Some((id, bounds)))
+                {
                     let owner = owner.clone();
                     let title = title.clone();
                     window.defer(cx, move |_, cx| {
@@ -52,7 +59,11 @@ impl Render for Label {
                 }
             },
             |_, _, _, _| (),
-        ).absolute().left_0().top_0().size_full();
+        )
+        .absolute()
+        .left_0()
+        .top_0()
+        .size_full();
         anchored()
             .anchor(Anchor::LeftCenter)
             .position(point(x, self.anchor.y))
@@ -148,7 +159,12 @@ fn activity_icons_render_at_small_and_large_sizes() {
     use nanobug::plugins::session::Key;
     use nanobug_plugin_sdk::Instance;
     let svg = gpui::SvgRenderer::new(std::sync::Arc::new(()));
-    let mut actions = vec![Action::Files, Action::History, Action::Plugins, Action::Settings];
+    let mut actions = vec![
+        Action::Files,
+        Action::History,
+        Action::Plugins,
+        Action::Settings,
+    ];
     for icon in [
         ActivityIcon::Branch,
         ActivityIcon::Commit,
@@ -189,7 +205,11 @@ fn activity_icons_render_at_small_and_large_sizes() {
                 let row = &pixels[side * (side / 2)..][..side];
                 assert!(x.len() >= side * 4 / 5 && y.len() >= side / 3 && y.len() <= side / 2);
                 assert!(row[side / 4][3] > 100 && row[3 * side / 4][3] > 100);
-                assert_eq!(row[side / 2][3], 0, "commit circle must stay hollow at {edge}px");
+                assert_eq!(
+                    row[side / 2][3],
+                    0,
+                    "commit circle must stay hollow at {edge}px"
+                );
             } else {
                 assert!(
                     x.len() > side / 2 && y.len() > side / 2,
@@ -227,9 +247,14 @@ impl Workspace {
             .overflow_hidden();
         let drag = self.activity.press.as_ref().filter(|p| p.dragging);
         let now = self.scroll_epoch.elapsed().as_secs_f64();
-        let hit = window.is_window_hovered().then(||layout.hit(window.mouse_position())).flatten();
+        let hit = window
+            .is_window_hovered()
+            .then(|| layout.hit(window.mouse_position()))
+            .flatten();
         let previous_count = self.motion.controls.len();
-        self.motion.controls.resize_with(layout.buttons.len(), Default::default);
+        self.motion
+            .controls
+            .resize_with(layout.buttons.len(), Default::default);
         for (i, button) in layout.buttons.iter().enumerate() {
             let top = layout.top(i);
             if top + layout.step <= px(0.) || top >= layout.bounds.size.height {
@@ -255,10 +280,13 @@ impl Workspace {
             if i >= previous_count && active {
                 *active_tween = nanobug::animation::transition::Tween::settled(1.);
             }
-            let hovered = hit.is_some_and(|target|target.action==button.action);
-            let hover = super::super::motion::control(hover_tween,hovered,now,window,cx);
-            let selected = super::super::motion::control(active_tween,active,now,window,cx);
-            let icon = button.action.icon(icon_color(theme.foreground(theme::MUTED), accent, selected));
+            let hovered = hit.is_some_and(|target| target.action == button.action);
+            let hover = super::super::motion::control(hover_tween, hovered, now, window, cx);
+            let selected = super::super::motion::control(active_tween, active, now, window, cx);
+            let icon =
+                button
+                    .action
+                    .icon(icon_color(theme.foreground(theme::MUTED), accent, selected));
             let workspace = cx.weak_entity();
             let tooltip_layout = Rc::clone(&layout);
             let anchor = point(
@@ -279,7 +307,9 @@ impl Workspace {
                 .cursor_pointer()
                 .on_hover(cx.listener(|ws, hovered: &bool, _, cx| {
                     // GPUI can retain the last rendered label for another frame.
-                    if !hovered { ws.activity.tooltip = None; }
+                    if !hovered {
+                        ws.activity.tooltip = None;
+                    }
                     cx.notify();
                 }))
                 .tooltip(move |_, cx| {
@@ -302,13 +332,27 @@ impl Workspace {
                                     cx.notify();
                                 }
                             });
-                        }).detach();
-                        Label { title, anchor, owner: workspace.clone(), started: std::time::Instant::now() }
-                    }).into()
+                        })
+                        .detach();
+                        Label {
+                            title,
+                            anchor,
+                            owner: workspace.clone(),
+                            started: std::time::Instant::now(),
+                        }
+                    })
+                    .into()
                 })
                 .bg(rgba((accent << 8) | (22. * selected).round() as u32))
-                .child(div().absolute().top_0().left_0().size_full().rounded_md()
-                    .bg(rgba((ink << 8) | (21. * hover).round() as u32)));
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded_md()
+                        .bg(rgba((ink << 8) | (21. * hover).round() as u32)),
+                );
             if !button.enabled || drag.is_some_and(|p| p.action == button.action) {
                 slot = slot.opacity(0.4);
             }

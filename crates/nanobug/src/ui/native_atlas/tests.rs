@@ -146,31 +146,35 @@ async fn soak(cycles: usize, keys: usize, sample_delay: Duration, cx: &mut Async
     let began = Instant::now();
     // Keep the app running after closing the visible probe on platforms that quit with
     // their last window. The spare window does not paint any SVGs.
-    let _spare = cx.open_window(
-        WindowOptions {
-            show: false,
-            ..probe_window("Nanobug atlas sampler", size(px(100.), px(100.)))
-        },
-        |_, cx| {
-            cx.new(|_| Scene {
-                cycle: 0,
-                keys: 0,
-                plugin_open: false,
-                shared_visible: false,
-            })
-        },
-    ).await?;
-    let handle = cx.open_window(
-        probe_window("Nanobug SVG atlas probe", size(px(440.), px(300.))),
-        move |_, cx| {
-            cx.new(|_| Scene {
-                cycle: 0,
-                keys,
-                plugin_open: false,
-                shared_visible: true,
-            })
-        },
-    ).await?;
+    let _spare = cx
+        .open_window(
+            WindowOptions {
+                show: false,
+                ..probe_window("Nanobug atlas sampler", size(px(100.), px(100.)))
+            },
+            |_, cx| {
+                cx.new(|_| Scene {
+                    cycle: 0,
+                    keys: 0,
+                    plugin_open: false,
+                    shared_visible: false,
+                })
+            },
+        )
+        .await?;
+    let handle = cx
+        .open_window(
+            probe_window("Nanobug SVG atlas probe", size(px(440.), px(300.))),
+            move |_, cx| {
+                cx.new(|_| Scene {
+                    cycle: 0,
+                    keys,
+                    plugin_open: false,
+                    shared_visible: true,
+                })
+            },
+        )
+        .await?;
     let id = AnyWindowHandle::from(handle).window_id();
     let gpu = handle.update(cx, |_, window, _| window.gpu_specs())?;
     #[cfg(not(target_os = "macos"))]

@@ -52,7 +52,7 @@ impl ConflictWindow {
             result_pane.document.draft = true;
             three_way(ours_pane, result_pane, disk_pane, "file-conflict")
         } else {
-            two_way_async(ours_pane, disk_pane, "file-conflict").with_unchanged_folding("Alt+z",3)
+            two_way_async(ours_pane, disk_pane, "file-conflict").with_unchanged_folding("Alt+z", 3)
         };
         let mut panes = view.panes;
         let item = |key: &'static str, action: &str| MenuItem {

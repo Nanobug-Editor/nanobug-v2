@@ -9,14 +9,40 @@ impl Engine {
             Action::BeforeSave(request) => self.before_save(*request),
             Action::InvokeCommand(command) => self.invoke_command(command),
             Action::CommandResult(id, result) => self.command_result(id, result),
-            Action::OpenFileHandled { key, generation, token } => {
-                self.view.open_files.retain(|request| request.key != key || request.generation != generation || request.token != token);
+            Action::OpenFileHandled {
+                key,
+                generation,
+                token,
+            } => {
+                self.view.open_files.retain(|request| {
+                    request.key != key || request.generation != generation || request.token != token
+                });
                 self.changed = true;
             }
-            Action::LanguageFilesChanged { key, server, revision, changes } => self.receive_language_files(&key, server, revision, changes),
-            Action::FilesChanged { key, generation, revision, root, batch } => self.receive_file_changes(key, generation, revision, root, batch),
-            Action::HighlightSyntax { context, project, request, reply } => {
-                self.highlight_syntax(project, request, preview_syntax::Answer::Public(reply, context));
+            Action::LanguageFilesChanged {
+                key,
+                server,
+                revision,
+                changes,
+            } => self.receive_language_files(&key, server, revision, changes),
+            Action::FilesChanged {
+                key,
+                generation,
+                revision,
+                root,
+                batch,
+            } => self.receive_file_changes(key, generation, revision, root, batch),
+            Action::HighlightSyntax {
+                context,
+                project,
+                request,
+                reply,
+            } => {
+                self.highlight_syntax(
+                    project,
+                    request,
+                    preview_syntax::Answer::Public(reply, context),
+                );
             }
             Action::HighlightSnapshot { request, reply } => self.highlight_snapshot(request, reply),
             Action::HighlightPreview {
@@ -175,14 +201,26 @@ impl Engine {
                 }
             }
             Action::Retry(namespace) => {
-                let broken_ui = self.ui_publications.keys().any(|key| key.namespace == namespace)
-                    && self.lifecycle.runtimes.get(&namespace).is_some_and(|runtime|
-                        runtime.instances.values().any(|module| module.failure.is_some()));
+                let broken_ui = self
+                    .ui_publications
+                    .keys()
+                    .any(|key| key.namespace == namespace)
+                    && self
+                        .lifecycle
+                        .runtimes
+                        .get(&namespace)
+                        .is_some_and(|runtime| {
+                            runtime
+                                .instances
+                                .values()
+                                .any(|module| module.failure.is_some())
+                        });
                 if broken_ui && let Some(mut runtime) = self.lifecycle.runtimes.remove(&namespace) {
                     // Never replay a failed user command. Reopen with fresh handles and restore
                     // separately persisted input after releasing the damaged guest and callbacks.
                     self.runtime_lost(&namespace, &mut runtime);
-                    self.ui_publications.retain(|key, _| key.namespace != namespace);
+                    self.ui_publications
+                        .retain(|key, _| key.namespace != namespace);
                     self.lifecycle.runtimes.insert(namespace.clone(), runtime);
                 }
                 if let Some(runtime) = self.lifecycle.runtimes.get_mut(&namespace) {
@@ -224,8 +262,8 @@ impl Engine {
                     self.reply_text_measurement(request, Ok(value));
                 }
             }
-            Action::RepositorySaved(id,result) => self.repository_saved(id,result),
-            Action::WorkspaceResult(id,result)=>self.workspace_result(id,result),
+            Action::RepositorySaved(id, result) => self.repository_saved(id, result),
+            Action::WorkspaceResult(id, result) => self.workspace_result(id, result),
             Action::RetryBackgroundTool(key, tool) => {
                 self.retry_background_tool(key, tool);
             }
@@ -260,13 +298,25 @@ impl Engine {
                             crate::i18n::text("plugin_feedback.execution_blocked")
                         });
                     }
-                    Err(error) => self.message(crate::i18n::format("plugin_feedback.save_execution", &[("error", &format!("{error:#}"))])),
+                    Err(error) => self.message(crate::i18n::format(
+                        "plugin_feedback.save_execution",
+                        &[("error", &format!("{error:#}"))],
+                    )),
                 }
             }
-            Action::SetProjectTrust { project, choice, reply } => {
-                let result = self.projects.get(&project).context("Project was closed")
+            Action::SetProjectTrust {
+                project,
+                choice,
+                reply,
+            } => {
+                let result = self
+                    .projects
+                    .get(&project)
+                    .context("Project was closed")
                     .and_then(|project| self.trust.choose(&project.root, choice));
-                if result.is_ok() { self.publish_project_trust(); }
+                if result.is_ok() {
+                    self.publish_project_trust();
+                }
                 let _ = reply.try_send(result.map_err(|error| format!("{error:#}")));
             }
             Action::ConfirmProjectTrust {
@@ -318,7 +368,10 @@ impl Engine {
                 if let Some(startup) = &mut self.startup
                     && let Err(error) = startup.clean()
                 {
-                    self.message(crate::i18n::format("plugin_feedback.clear_recovery", &[("error", &format!("{error:#}"))]));
+                    self.message(crate::i18n::format(
+                        "plugin_feedback.clear_recovery",
+                        &[("error", &format!("{error:#}"))],
+                    ));
                     return;
                 }
                 self.view.core_only = false;
@@ -614,7 +667,10 @@ impl Engine {
                         .map_err(|error| error.to_string());
                     let _ = answer.try_send(result);
                 }) {
-                    let _ = reply.try_send(Err(crate::i18n::text("plugin_feedback.credentials_busy").into()));
+                    let _ = reply
+                        .try_send(Err(
+                            crate::i18n::text("plugin_feedback.credentials_busy").into()
+                        ));
                 }
             }
             Action::DeleteCredential { namespace, slot } => {

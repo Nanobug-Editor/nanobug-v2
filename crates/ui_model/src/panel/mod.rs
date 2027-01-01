@@ -14,11 +14,11 @@ mod publisher;
 mod retained_rows;
 pub use publisher::PanelPublisher;
 mod resources;
-mod shared;
 mod rows;
-pub use rows::{Rows, RowSlice};
+mod shared;
 pub use lists::ListSnapshotCache;
 pub use resources::NativeResourceAdapter;
+pub use rows::{RowSlice, Rows};
 pub use shared::Shared;
 
 /// Native panels with opt-in inline button panes in frame title bars.
@@ -80,12 +80,28 @@ pub const LEGACY_CONTRACT: &str = "native-panel-2026-12-01-1";
 pub fn accepts_contract(host: &str, requested: &str) -> bool {
     match host {
         CONTRACT => requested == CONTRACT || accepts_contract(COMPARISON_CONTRACT, requested),
-        COMPARISON_CONTRACT => requested == COMPARISON_CONTRACT || accepts_contract(COLUMN_EMPHASIS_CONTRACT, requested),
-        COLUMN_EMPHASIS_CONTRACT => requested == COLUMN_EMPHASIS_CONTRACT || accepts_contract(SHARED_DOCUMENT_CONTRACT, requested),
-        SHARED_DOCUMENT_CONTRACT => requested == SHARED_DOCUMENT_CONTRACT || accepts_contract(CONTEXT_MENU_CONTRACT, requested),
-        CONTEXT_MENU_CONTRACT => requested == CONTEXT_MENU_CONTRACT || accepts_contract(METADATA_ACTIONS_CONTRACT, requested),
-        METADATA_ACTIONS_CONTRACT => requested == METADATA_ACTIONS_CONTRACT || accepts_contract(CHECKBOX_CONTRACT, requested),
-        CHECKBOX_CONTRACT => requested == CHECKBOX_CONTRACT || accepts_contract(ROW_STATES_CONTRACT, requested),
+        COMPARISON_CONTRACT => {
+            requested == COMPARISON_CONTRACT
+                || accepts_contract(COLUMN_EMPHASIS_CONTRACT, requested)
+        }
+        COLUMN_EMPHASIS_CONTRACT => {
+            requested == COLUMN_EMPHASIS_CONTRACT
+                || accepts_contract(SHARED_DOCUMENT_CONTRACT, requested)
+        }
+        SHARED_DOCUMENT_CONTRACT => {
+            requested == SHARED_DOCUMENT_CONTRACT
+                || accepts_contract(CONTEXT_MENU_CONTRACT, requested)
+        }
+        CONTEXT_MENU_CONTRACT => {
+            requested == CONTEXT_MENU_CONTRACT
+                || accepts_contract(METADATA_ACTIONS_CONTRACT, requested)
+        }
+        METADATA_ACTIONS_CONTRACT => {
+            requested == METADATA_ACTIONS_CONTRACT || accepts_contract(CHECKBOX_CONTRACT, requested)
+        }
+        CHECKBOX_CONTRACT => {
+            requested == CHECKBOX_CONTRACT || accepts_contract(ROW_STATES_CONTRACT, requested)
+        }
         ROW_STATES_CONTRACT => {
             requested == ROW_STATES_CONTRACT || accepts_contract(PLACEHOLDER_CONTRACT, requested)
         }
@@ -617,7 +633,7 @@ pub struct ListColumn {
 }
 
 /// A bounded, immutable plugin preview. Its type is matched against document_filetypes.
-#[derive(Clone,Debug,Deserialize,Serialize,PartialEq,Eq,Hash)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewDocument {
     pub bytes: Vec<u8>,
@@ -635,7 +651,7 @@ pub struct TextDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<ComparisonSnapshot>,
     /// Immutable snapshot bytes for a preview provider, never treated as editable text.
-    #[serde(skip_serializing_if="Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<PreviewDocument>,
     /// Opaque host grant for a shared project document; a syntax path alone grants no access.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -710,7 +726,7 @@ pub struct TextPresentation {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub host_compare: bool,
     /// Dense physical-source-row labels displayed beside the existing number/sign gutter.
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<Shared<Vec<String>>>,
     /// Line-number placement; `Hidden` removes the complete gutter instead of blanking digits.
     pub gutter: GutterSide,
@@ -741,21 +757,35 @@ pub struct TextRowSpan {
 
 impl TextPresentation {
     /// Complete aligned row count without expanding compact runs.
-    pub fn row_count(&self) -> usize { if self.row_spans.is_empty(){self.rows.len()}else{self.row_spans.iter().map(|span|span.len).sum()} }
+    pub fn row_count(&self) -> usize {
+        if self.row_spans.is_empty() {
+            self.rows.len()
+        } else {
+            self.row_spans.iter().map(|span| span.len).sum()
+        }
+    }
     /// Resolve a single aligned row into its physical source line.
-    pub fn row_at(&self,mut row:usize)->Option<usize>{
-        if self.row_spans.is_empty(){return self.rows.get(row).copied().flatten();}
-        for span in &self.row_spans {if row<span.len{return span.start.map(|start|start+row);}row-=span.len;}None
+    pub fn row_at(&self, mut row: usize) -> Option<usize> {
+        if self.row_spans.is_empty() {
+            return self.rows.get(row).copied().flatten();
+        }
+        for span in &self.row_spans {
+            if row < span.len {
+                return span.start.map(|start| start + row);
+            }
+            row -= span.len;
+        }
+        None
     }
 }
 
 /// Exact document-bound row labels; empty rows remove a provider's previous annotations.
-#[derive(Clone,Debug,Default,Deserialize,Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DocumentAnnotations {
-    pub opening:u64,
-    pub revision:u64,
-    pub rows:Shared<Vec<String>>,
+    pub opening: u64,
+    pub revision: u64,
+    pub rows: Shared<Vec<String>>,
 }
 
 /// Declarative comparison shortcut; the host retains the folding state and original text.
@@ -873,8 +903,11 @@ impl Panel {
     }
 
     fn validate_inner(&self, template: bool, limit: usize) -> Result<(), String> {
-        if self.activity_command.as_ref().is_some_and(|id|
-            id.is_empty() || id.len() > 256 || id.chars().any(char::is_control)) {
+        if self
+            .activity_command
+            .as_ref()
+            .is_some_and(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control))
+        {
             return Err("Invalid activity command ID".into());
         }
         if self.id.is_empty()
@@ -891,8 +924,11 @@ impl Panel {
         }) {
             return Err("Native panel warnings need 1–8192 bytes without NUL".into());
         }
-        if self.metadata_actions.len() > 64 || self.metadata_actions.iter().any(|action|
-            action.is_empty() || action.len() > 256 || action.chars().any(char::is_control)) {
+        if self.metadata_actions.len() > 64
+            || self.metadata_actions.iter().any(|action| {
+                action.is_empty() || action.len() > 256 || action.chars().any(char::is_control)
+            })
+        {
             return Err("Metadata-only actions need at most 64 bounded action IDs".into());
         }
         if let Some(menu) = &self.context_menu {
@@ -909,8 +945,11 @@ impl Panel {
             }
         }
         for (source, baseline) in &self.selection_groups {
-            if ![source,baseline].iter().all(|id| self.panes.iter().any(|pane|
-                &pane.id==*id && matches!(pane.content,Content::List{..}))) {
+            if ![source, baseline].iter().all(|id| {
+                self.panes
+                    .iter()
+                    .any(|pane| &pane.id == *id && matches!(pane.content, Content::List { .. }))
+            }) {
                 return Err("Selection groups must reference existing list panes".into());
             }
         }
@@ -1016,7 +1055,8 @@ impl Panel {
                     }
                     // Long repository paths commonly share a prefix. Hash each identity once
                     // instead of repeatedly comparing that prefix during cold tree validation.
-                    let mut row_ids = std::collections::HashSet::with_capacity(rows.len().min(100_000));
+                    let mut row_ids =
+                        std::collections::HashSet::with_capacity(rows.len().min(100_000));
                     if rows.len() > 100_000
                         || rows.iter().any(|r| {
                             r.id.is_empty() || r.depth > 128 || !row_ids.insert(r.id.as_str())
@@ -1077,21 +1117,29 @@ impl Panel {
                             if !(1..=64).contains(&graph.lanes)
                                 || graph.node >= graph.lanes
                                 || graph.color > 7
-                                || graph.incoming.len() > 128 || graph.cuts.len() > 128 || graph.reserved_lanes>graph.lanes
+                                || graph.incoming.len() > 128
+                                || graph.cuts.len() > 128
+                                || graph.reserved_lanes > graph.lanes
                                 || graph.outgoing.len() > 128
                                 || row.file.is_some()
                                 || row.depth != 0
                                 || row.expanded.is_some()
-                                || graph.incoming.iter().chain(&graph.outgoing).chain(&graph.cuts).any(|edge| {
-                                    edge.from >= graph.lanes
-                                        || edge.to >= graph.lanes
-                                        || edge.color > 7
-                                })
+                                || graph
+                                    .incoming
+                                    .iter()
+                                    .chain(&graph.outgoing)
+                                    .chain(&graph.cuts)
+                                    .any(|edge| {
+                                        edge.from >= graph.lanes
+                                            || edge.to >= graph.lanes
+                                            || edge.color > 7
+                                    })
                             {
                                 return Err("Native topology rows need 1–64 lanes, bounded edges and palette indexes".into());
                             }
-                            bytes += (graph.incoming.len() + graph.outgoing.len() + graph.cuts.len())
-                                * std::mem::size_of::<GraphEdge>();
+                            bytes +=
+                                (graph.incoming.len() + graph.outgoing.len() + graph.cuts.len())
+                                    * std::mem::size_of::<GraphEdge>();
                         }
                     }
                     bytes += rows
@@ -1116,7 +1164,10 @@ impl Panel {
                         || rows.iter().any(|row| {
                             row.columns.len() > 16
                                 || row.dimmed_columns.len() > 16
-                                || row.dimmed_columns.iter().any(|index| *index >= row.columns.len())
+                                || row
+                                    .dimmed_columns
+                                    .iter()
+                                    .any(|index| *index >= row.columns.len())
                                 || row
                                     .columns
                                     .iter()
@@ -1150,19 +1201,53 @@ impl Panel {
                     if document.id.is_empty() || document.draft && document.read_only {
                         return Err("Native text needs an identity; drafts must be editable".into());
                     }
-                    if let Some(labels)=&document.presentation.annotations {
-                        if labels.len()>50_000||labels.iter().any(|label|label.len()>256||label.contains(['\n','\r','\0'])){return Err("Native row annotations exceed bounds".into());}
-                        bytes+=labels.iter().map(String::len).sum::<usize>();
+                    if let Some(labels) = &document.presentation.annotations {
+                        if labels.len() > 50_000
+                            || labels.iter().any(|label| {
+                                label.len() > 256 || label.contains(['\n', '\r', '\0'])
+                            })
+                        {
+                            return Err("Native row annotations exceed bounds".into());
+                        }
+                        bytes += labels.iter().map(String::len).sum::<usize>();
                     }
-                    if document.image.as_ref().is_some_and(|image|image.bytes.len()>1024*1024 || image.format.is_empty() || image.format.len()>64 || !image.format.bytes().all(|b|b.is_ascii_lowercase() || b.is_ascii_digit() || b==b'_') || !document.read_only || document.binding.is_some() || document.draft || !document.text.is_empty()) {
+                    if document.image.as_ref().is_some_and(|image| {
+                        image.bytes.len() > 1024 * 1024
+                            || image.format.is_empty()
+                            || image.format.len() > 64
+                            || !image
+                                .format
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                            || !document.read_only
+                            || document.binding.is_some()
+                            || document.draft
+                            || !document.text.is_empty()
+                    }) {
                         return Err("Invalid immutable preview document".into());
                     }
-                    if document.snapshot.is_some_and(|snapshot|snapshot.side>1 || snapshot.handle==0)
-                        || document.snapshot.is_some() && (!document.text.is_empty() || document.draft || document.on_change.is_some() || document.expected_revision.is_some() || !document.read_only && document.binding.is_none()) {
+                    if document
+                        .snapshot
+                        .is_some_and(|snapshot| snapshot.side > 1 || snapshot.handle == 0)
+                        || document.snapshot.is_some()
+                            && (!document.text.is_empty()
+                                || document.draft
+                                || document.on_change.is_some()
+                                || document.expected_revision.is_some()
+                                || !document.read_only && document.binding.is_none())
+                    {
                         return Err("invalid host comparison snapshot".into());
                     }
-                    if document.binding.is_some() && (document.draft || !document.text.is_empty() || document.on_change.is_some() || document.expected_revision.is_some()) {
-                        return Err("Bound documents cannot carry replacement text or draft callbacks".into());
+                    if document.binding.is_some()
+                        && (document.draft
+                            || !document.text.is_empty()
+                            || document.on_change.is_some()
+                            || document.expected_revision.is_some())
+                    {
+                        return Err(
+                            "Bound documents cannot carry replacement text or draft callbacks"
+                                .into(),
+                        );
                     }
                     if document.retain_content
                         && (!document.read_only
@@ -1198,17 +1283,35 @@ impl Panel {
                     {
                         return Err("Unchanged folding requires a read-only scroll group, a key and bounded context".into());
                     }
-                    let lines = if document.binding.is_some()||document.snapshot.is_some(){2_000_000}else{document.text.bytes().filter(|b| *b == b'\n').count() + 1};
-                    let mut span_rows=0usize;let mut span_end=0usize;
+                    let lines = if document.binding.is_some() || document.snapshot.is_some() {
+                        2_000_000
+                    } else {
+                        document.text.bytes().filter(|b| *b == b'\n').count() + 1
+                    };
+                    let mut span_rows = 0usize;
+                    let mut span_end = 0usize;
                     for span in &document.presentation.row_spans {
-                        span_rows=span_rows.checked_add(span.len).ok_or("comparison row count overflow")?;
-                        if span.len==0 || span_rows>4_000_000 {return Err("comparison row spans exceed bounds".into());}
-                        if let Some(start)=span.start {
-                            let end=start.checked_add(span.len).ok_or("comparison source span overflow")?;
-                            if start<span_end || end>lines {return Err("comparison source span is outside document".into());}span_end=end;
+                        span_rows = span_rows
+                            .checked_add(span.len)
+                            .ok_or("comparison row count overflow")?;
+                        if span.len == 0 || span_rows > 4_000_000 {
+                            return Err("comparison row spans exceed bounds".into());
+                        }
+                        if let Some(start) = span.start {
+                            let end = start
+                                .checked_add(span.len)
+                                .ok_or("comparison source span overflow")?;
+                            if start < span_end || end > lines {
+                                return Err("comparison source span is outside document".into());
+                            }
+                            span_end = end;
                         }
                     }
-                    if !document.presentation.row_spans.is_empty() && !document.presentation.rows.is_empty(){return Err("comparison must use one row representation".into());}
+                    if !document.presentation.row_spans.is_empty()
+                        && !document.presentation.rows.is_empty()
+                    {
+                        return Err("comparison must use one row representation".into());
+                    }
                     if document.presentation.rows.len() > 1_000_000
                         || document
                             .presentation
@@ -1359,9 +1462,12 @@ mod column_tests {
         });
         let row: Row = serde_json::from_value(legacy.clone()).unwrap();
         let compact = serde_json::to_value(&row).unwrap();
-        assert_eq!(compact, serde_json::json!({
-            "id":"src/lib.rs", "depth":1, "file":{"path":"src/lib.rs"}
-        }));
+        assert_eq!(
+            compact,
+            serde_json::json!({
+                "id":"src/lib.rs", "depth":1, "file":{"path":"src/lib.rs"}
+            })
+        );
         assert_eq!(serde_json::from_value::<Row>(compact).unwrap(), row);
         let mut state = row;
         state.expanded = Some(false);
@@ -1369,7 +1475,10 @@ mod column_tests {
         state.current = true;
         state.disabled = true;
         state.checkbox = Some(CheckState::Mixed);
-        assert_eq!(serde_json::from_value::<Row>(serde_json::to_value(&state).unwrap()).unwrap(), state);
+        assert_eq!(
+            serde_json::from_value::<Row>(serde_json::to_value(&state).unwrap()).unwrap(),
+            state
+        );
     }
 
     /// Placeholders stay optional on the wire and cannot inject control text or unbounded metadata.
@@ -1415,10 +1524,16 @@ mod column_tests {
         let mut frame = panel(vec![]);
         let legacy = serde_json::to_value(&frame).unwrap();
         assert!(legacy.get("activity_command").is_none());
-        assert!(serde_json::from_value::<Panel>(legacy).unwrap().activity_command.is_none());
+        assert!(
+            serde_json::from_value::<Panel>(legacy)
+                .unwrap()
+                .activity_command
+                .is_none()
+        );
         frame.activity_command = Some("edit-files".into());
         frame.validate().unwrap();
-        let received: Panel = serde_json::from_value(serde_json::to_value(&frame).unwrap()).unwrap();
+        let received: Panel =
+            serde_json::from_value(serde_json::to_value(&frame).unwrap()).unwrap();
         assert_eq!(received.activity_command, frame.activity_command);
         for invalid in [String::new(), "open\nfile".into(), "x".repeat(257)] {
             frame.activity_command = Some(invalid);
@@ -1725,15 +1840,26 @@ mod column_tests {
     #[test]
     fn metadata_action_policy_is_bounded_and_contract_gated() {
         let mut panel = panel(vec![]);
-        assert!(serde_json::to_value(&panel).unwrap().get("metadata_actions").is_none());
+        assert!(
+            serde_json::to_value(&panel)
+                .unwrap()
+                .get("metadata_actions")
+                .is_none()
+        );
         panel.metadata_actions = vec!["close".into()];
-        let restored: Panel = serde_json::from_value(serde_json::to_value(&panel).unwrap()).unwrap();
+        let restored: Panel =
+            serde_json::from_value(serde_json::to_value(&panel).unwrap()).unwrap();
         assert_eq!(restored.metadata_actions, ["close"]);
         restored.validate().unwrap();
         assert!(accepts_contract(CONTRACT, CHECKBOX_CONTRACT));
         assert!(!accepts_contract(CHECKBOX_CONTRACT, CONTRACT));
         assert!(supports_large_documents(CHECKBOX_CONTRACT));
-        for invalid in [vec!["close".into(); 65], vec![String::new()], vec!["x".repeat(257)], vec!["bad\n".into()]] {
+        for invalid in [
+            vec!["close".into(); 65],
+            vec![String::new()],
+            vec!["x".repeat(257)],
+            vec!["bad\n".into()],
+        ] {
             panel.metadata_actions = invalid;
             assert!(panel.validate().is_err());
         }

@@ -338,8 +338,12 @@ impl Settings {
 
     /// Reveal a settings page requested by a contextual action.
     pub(in crate::grid) fn focus_page(&mut self, key: &str) {
-        let Some(index) = self.forms.iter().position(|f| f.page.id == key) else { return };
-        let Some(id) = self.nodes.iter().position(|node| node.page == Some(index)) else { return };
+        let Some(index) = self.forms.iter().position(|f| f.page.id == key) else {
+            return;
+        };
+        let Some(id) = self.nodes.iter().position(|node| node.page == Some(index)) else {
+            return;
+        };
         let mut parent = self.nodes[id].parent;
         while let Some(node) = parent {
             self.set_expanded(node, true);
@@ -377,7 +381,7 @@ impl Settings {
         self.editor = match &control.kind {
             Kind::Notice | Kind::Info => return,
             Kind::Toggle => {
-                let next=json!(!value.as_bool().unwrap_or(false));
+                let next = json!(!value.as_bool().unwrap_or(false));
                 self.forms[self.page].draft.edit().expect("settings write")[self.row] = next;
                 None
             }
@@ -524,7 +528,12 @@ impl Settings {
             Button::Reset | Button::Restore => {
                 self.clear_editor();
                 let form = &mut self.forms[self.page];
-                for (field, draft) in form.page.fields.iter().zip(form.draft.edit().expect("settings write").iter_mut()) {
+                for (field, draft) in form
+                    .page
+                    .fields
+                    .iter()
+                    .zip(form.draft.edit().expect("settings write").iter_mut())
+                {
                     draft.clone_from(if matches!(button, Button::Reset) {
                         &field.default
                     } else {

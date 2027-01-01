@@ -163,16 +163,24 @@ fn native_shift_wheel_browses_buffer_titles_without_changing_selection() -> anyh
                     })
                     .next_back()
                     .context("right overflow target")?;
-                let column = (area.x..area.x + area.w).find(|&x| {
-                    header.target_at(x, area.y) == Some(HeaderTarget::Buffer(partial))
-                }).context("the adjacent hidden title must expose a clickable slice")?;
-                let top = pane_border_offsets(area, &workspace.workspace_pane_areas(), workspace.metrics).0;
+                let column = (area.x..area.x + area.w)
+                    .find(|&x| header.target_at(x, area.y) == Some(HeaderTarget::Buffer(partial)))
+                    .context("the adjacent hidden title must expose a clickable slice")?;
+                let top =
+                    pane_border_offsets(area, &workspace.workspace_pane_areas(), workspace.metrics)
+                        .0;
                 let position = workspace.metrics.at(column as f32, area.y as f32 + 0.5)
                     + gpui::point(px(0.), top);
                 press_left(workspace, position, window, cx);
-                ensure!(workspace.projects.active().editor.buffer().id == partial,
-                    "clicking the exposed icon must select its own buffer");
-                workspace.projects.active_mut().editor.select_buffer(selected, 0.);
+                ensure!(
+                    workspace.projects.active().editor.buffer().id == partial,
+                    "clicking the exposed icon must select its own buffer"
+                );
+                workspace
+                    .projects
+                    .active_mut()
+                    .editor
+                    .select_buffer(selected, 0.);
                 workspace.sync(window, cx);
                 Ok(())
             })??;
@@ -427,10 +435,13 @@ fn native_project_root_participates_in_tree_navigation() -> anyhow::Result<()> {
                 })?
             })?;
             // Pointer routing deliberately uses the last painted rows, not a not-yet-visible scroll target.
-            app.background_executor().timer(Duration::from_millis(60)).await;
+            app.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| -> anyhow::Result<()> {
-                    let area = crate::grid::windows::manager::ManagerWindow::body(workspace.layout.tree);
+                    let area =
+                        crate::grid::windows::manager::ManagerWindow::body(workspace.layout.tree);
                     let first_row_position = workspace
                         .metrics
                         .at(area.x as f32 + 2., area.y as f32 + 0.5);
@@ -515,10 +526,13 @@ fn native_project_root_participates_in_tree_navigation() -> anyhow::Result<()> {
                     Ok(())
                 })?
             })?;
-            app.background_executor().timer(Duration::from_millis(60)).await;
+            app.background_executor()
+                .timer(Duration::from_millis(60))
+                .await;
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| -> anyhow::Result<()> {
-                    let area = crate::grid::windows::manager::ManagerWindow::body(workspace.layout.tree);
+                    let area =
+                        crate::grid::windows::manager::ManagerWindow::body(workspace.layout.tree);
                     let root = workspace
                         .metrics
                         .at(area.x as f32 + 2., area.y as f32 + 0.5);

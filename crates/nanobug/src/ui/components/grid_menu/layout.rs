@@ -10,10 +10,18 @@ use gpui::{Bounds, Pixels, Point};
 
 impl GridMenu {
     /// Logical caret geometry is available before retained text entities are first allocated.
-    pub(crate) fn row_position(&self, viewport: Rect, spacing: &TextSpacing) -> Option<(Rect, usize, f32)> {
-        let level=self.levels.get(self.active)?;
-        let area=self.areas(viewport,spacing).get(self.active).copied()?;
-        Some((self.body(self.active,area),level.selected?,level.scroll.y().position()))
+    pub(crate) fn row_position(
+        &self,
+        viewport: Rect,
+        spacing: &TextSpacing,
+    ) -> Option<(Rect, usize, f32)> {
+        let level = self.levels.get(self.active)?;
+        let area = self.areas(viewport, spacing).get(self.active).copied()?;
+        Some((
+            self.body(self.active, area),
+            level.selected?,
+            level.scroll.y().position(),
+        ))
     }
 
     /// Compute every menu rectangle together, preserving root anchoring and side flipping.

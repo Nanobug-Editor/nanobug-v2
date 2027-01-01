@@ -1659,7 +1659,11 @@ impl Workspace {
                     })
                     .collect();
                 crate::app::schedule_restart(
-                    crate::app::Restart { tabs, selected: self.projects.selected, command },
+                    crate::app::Restart {
+                        tabs,
+                        selected: self.projects.selected,
+                        command,
+                    },
                     update,
                 );
                 self.remove_main_window(window, cx);

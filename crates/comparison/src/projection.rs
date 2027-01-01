@@ -55,13 +55,20 @@ pub fn align_three(current: &str, result: &str, incoming: &str) -> ThreeWayRows 
     }
     // Editor documents retain a final empty caret line after LF (and one line for empty text).
     // It is a real editor line, unlike the padding used to align deleted source content.
-    let tail = |text: &str, count: usize| (text.is_empty() || text.ends_with('\n')).then_some(count);
+    let tail =
+        |text: &str, count: usize| (text.is_empty() || text.ends_with('\n')).then_some(count);
     let current_tail = tail(current, current_lines.len());
     let result_tail = tail(result, result_count);
     let incoming_tail = tail(incoming, incoming_lines.len());
     if current_tail.is_some() || result_tail.is_some() || incoming_tail.is_some() {
-        rows.push(ThreeWayRow { current: current_tail, result: result_tail, incoming: incoming_tail,
-            current_kind: ChangeKind::Equal, result_kind: ChangeKind::Equal, incoming_kind: ChangeKind::Equal });
+        rows.push(ThreeWayRow {
+            current: current_tail,
+            result: result_tail,
+            incoming: incoming_tail,
+            current_kind: ChangeKind::Equal,
+            result_kind: ChangeKind::Equal,
+            incoming_kind: ChangeKind::Equal,
+        });
     }
     ThreeWayRows { rows }
 }

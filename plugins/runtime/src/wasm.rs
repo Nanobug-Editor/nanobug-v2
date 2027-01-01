@@ -6,8 +6,8 @@ pub(super) mod preview;
 use crate::Output;
 use anyhow::{Context, Result, ensure};
 use nanobug_plugin_sdk::{
-    DocumentSnapshot, Input, Instance, MAX_MESSAGE, MAX_NATIVE_PANEL_OUTPUT, MAX_ORDINARY_MESSAGE,
-    PluginEvent, MAX_DOCUMENT_BYTES,
+    DocumentSnapshot, Input, Instance, MAX_DOCUMENT_BYTES, MAX_MESSAGE, MAX_NATIVE_PANEL_OUTPUT,
+    MAX_ORDINARY_MESSAGE, PluginEvent,
 };
 use nanobug_plugin_wire::{Compatibility, ErrorKind, Reply, Request, WorkerTiming, receive};
 use std::{
@@ -98,7 +98,12 @@ pub(super) fn engine(cache: Option<&Path>) -> Result<Engine> {
 fn compile(engine: &Engine, path: &Path) -> Result<Module> {
     let module = Module::from_file(engine, path)
         .map_err(anyhow::Error::from)
-        .with_context(|| format!("invalid WASM: {}", nanobug_plugin_sdk::files::display_path(path)))?;
+        .with_context(|| {
+            format!(
+                "invalid WASM: {}",
+                nanobug_plugin_sdk::files::display_path(path)
+            )
+        })?;
     validate(module)
 }
 
@@ -146,13 +151,18 @@ struct Guest {
 }
 
 fn guest_input(input: &Input, policy: &Compatibility) -> Result<Vec<u8>> {
-    let Some((alias, profile)) = policy.profile_alias.as_deref().zip(input.document_profile.as_deref())
+    let Some((alias, profile)) = policy
+        .profile_alias
+        .as_deref()
+        .zip(input.document_profile.as_deref())
     else {
         return Ok(serde_json::to_vec(input)?);
     };
     let mut data = serde_json::to_value(input)?;
-    ensure!(!alias.starts_with("archive_") && !alias.is_empty() && data.get(alias).is_none(),
-        "invalid compatibility alias");
+    ensure!(
+        !alias.starts_with("archive_") && !alias.is_empty() && data.get(alias).is_none(),
+        "invalid compatibility alias"
+    );
     data[alias] = profile.into();
     Ok(serde_json::to_vec(&data)?)
 }
@@ -270,8 +280,7 @@ impl Guest {
         let mut decoded: nanobug_plugin_sdk::Output = match serde_json::from_slice(&output) {
             Ok(output) => output,
             Err(error) => {
-                let Some(tool) = self.compatibility.formatter.as_deref()
-                else {
+                let Some(tool) = self.compatibility.formatter.as_deref() else {
                     return Err(error).context("invalid WASM response JSON");
                 };
                 let mut old: serde_json::Value = serde_json::from_slice(&output)?;
@@ -304,8 +313,7 @@ impl Guest {
                 );
             }
         }
-        if let Some(archive) = self.compatibility.query.as_deref()
-        {
+        if let Some(archive) = self.compatibility.query.as_deref() {
             const PREVIOUS: &[(&str, &str, &str)] =
                 include!(concat!(env!("OUT_DIR"), "/queries.rs"));
             for service in &mut decoded.services {
@@ -611,26 +619,38 @@ mod budget_tests {
         let mut input: Input = serde_json::from_value(serde_json::json!({
             "event":{"event":"open"}, "document":null, "settings":{}, "draft":"",
             "archive_offline":"untrusted", "document_profile":"first"
-        })).unwrap();
+        }))
+        .unwrap();
         let mut policy = Compatibility {
             commands: true,
-            profile_alias: Some("old_profile".into()), query: Some("private".into()),
-            formatter: Some("private".into()), offline: Some("private".into()),
+            profile_alias: Some("old_profile".into()),
+            query: Some("private".into()),
+            formatter: Some("private".into()),
+            offline: Some("private".into()),
         };
         for profile in ["first", "second"] {
             input.document_profile = Some(profile.into());
             let mut expected = serde_json::to_value(&input).unwrap();
             assert!(expected.get("archive_offline").is_none());
-            assert_eq!(guest_input(&input, &Compatibility::default()).unwrap(), serde_json::to_vec(&input).unwrap());
+            assert_eq!(
+                guest_input(&input, &Compatibility::default()).unwrap(),
+                serde_json::to_vec(&input).unwrap()
+            );
             expected["old_profile"] = profile.into();
-            assert_eq!(guest_input(&input, &policy).unwrap(), serde_json::to_vec(&expected).unwrap());
+            assert_eq!(
+                guest_input(&input, &policy).unwrap(),
+                serde_json::to_vec(&expected).unwrap()
+            );
         }
         for reserved in ["archive_query", "settings"] {
             policy.profile_alias = Some(reserved.into());
             assert!(guest_input(&input, &policy).is_err());
         }
         input.document_profile = None;
-        assert_eq!(guest_input(&input, &policy).unwrap(), serde_json::to_vec(&input).unwrap());
+        assert_eq!(
+            guest_input(&input, &policy).unwrap(),
+            serde_json::to_vec(&input).unwrap()
+        );
     }
 
     #[test]

@@ -56,33 +56,51 @@ fn pagination_sends_only_new_rows_and_reuses_fifty_thousand_line_document() {
 #[test]
 fn replacing_large_history_reclaims_obsolete_rows_in_finite_small_steps() {
     use std::sync::Arc;
-    let owner=OwnerContext::new(95,1);
-    let mut store=SceneStore::default();
-    let surface=store.open(owner,1).unwrap();
-    let mut publisher=PanelPublisher::new(surface);
-    let first=publisher.update(panel(16_534),vec![]).unwrap().unwrap();
-    let old_rows=first.resources.iter().find_map(|change| match change {
-        ResourceChange::Provide { content:ResourceContent::Rows(rows),.. } => Some(Arc::downgrade(rows.single_page().unwrap())),
-        _=>None
-    }).unwrap();
+    let owner = OwnerContext::new(95, 1);
+    let mut store = SceneStore::default();
+    let surface = store.open(owner, 1).unwrap();
+    let mut publisher = PanelPublisher::new(surface);
+    let first = publisher.update(panel(16_534), vec![]).unwrap().unwrap();
+    let old_rows = first
+        .resources
+        .iter()
+        .find_map(|change| match change {
+            ResourceChange::Provide {
+                content: ResourceContent::Rows(rows),
+                ..
+            } => Some(Arc::downgrade(rows.single_page().unwrap())),
+            _ => None,
+        })
+        .unwrap();
     // Host and guest have separate allocations across the real wire.
-    let wire:UiTransaction=serde_json::from_slice(&serde_json::to_vec(&first).unwrap()).unwrap();
-    let receipt=store.apply(owner,&wire);
+    let wire: UiTransaction = serde_json::from_slice(&serde_json::to_vec(&first).unwrap()).unwrap();
+    let receipt = store.apply(owner, &wire);
     publisher.acknowledge(&receipt).unwrap();
     drop(first);
-    let mut next=panel(100);
-    next.list_snapshots.get_mut("history").unwrap().revision=2;
-    let Content::List { rows,.. }=&mut next.panes[0].content else { panic!() };
-    for row in rows.iter_mut() { row.id.insert_str(0,"other:"); }
-    let changed=publisher.update(next,vec![]).unwrap().unwrap();
+    let mut next = panel(100);
+    next.list_snapshots.get_mut("history").unwrap().revision = 2;
+    let Content::List { rows, .. } = &mut next.panes[0].content else {
+        panic!()
+    };
+    for row in rows.iter_mut() {
+        row.id.insert_str(0, "other:");
+    }
+    let changed = publisher.update(next, vec![]).unwrap().unwrap();
     assert!(publisher.maintenance_pending());
-    let receipt=store.apply(owner,&changed);
-    assert!(matches!(receipt,UiReceipt::Accepted {..}),"{receipt:?}");
+    let receipt = store.apply(owner, &changed);
+    assert!(matches!(receipt, UiReceipt::Accepted { .. }), "{receipt:?}");
     publisher.acknowledge(&receipt).unwrap();
-    assert!(old_rows.upgrade().is_some(),"receipt must not destroy the old history");
-    let mut turns=0;
-    while publisher.maintenance_pending() { publisher.maintain(); turns+=1; assert!(turns<132); }
-    assert_eq!(turns,130);
+    assert!(
+        old_rows.upgrade().is_some(),
+        "receipt must not destroy the old history"
+    );
+    let mut turns = 0;
+    while publisher.maintenance_pending() {
+        publisher.maintain();
+        turns += 1;
+        assert!(turns < 132);
+    }
+    assert_eq!(turns, 130);
     assert!(old_rows.upgrade().is_none());
     assert!(!publisher.maintain());
 }

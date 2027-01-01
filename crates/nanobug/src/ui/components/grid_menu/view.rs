@@ -48,9 +48,15 @@ impl GridMenu {
             );
             if body.h + 2 < area.h
                 && let Some(tip) = level
-                    .hovered.or(level.selected)
+                    .hovered
+                    .or(level.selected)
                     .and_then(|row| declaration.items.get(row))
-                    .and_then(|entry| entry.tooltip.as_deref().or(entry.disabled_reason.as_deref()))
+                    .and_then(|entry| {
+                        entry
+                            .tooltip
+                            .as_deref()
+                            .or(entry.disabled_reason.as_deref())
+                    })
             {
                 chrome.styled_label(
                     body.h + 1,
@@ -130,7 +136,8 @@ impl GridMenu {
         Some(MenuViewport {
             panel: &level.panels.as_ref()?[1],
             area: self.body(self.active, *self.painted_areas.get(self.active)?),
-            scroll: level.scroll.y(), rows: self.items(self.active).len(),
+            scroll: level.scroll.y(),
+            rows: self.items(self.active).len(),
         })
     }
 
@@ -148,12 +155,21 @@ impl GridMenu {
 
     /// Identify foreground layers independently from clipped underlay fragments.
     pub(crate) fn owns_layer(&self, layer: &GridLayer) -> bool {
-        self.levels.iter().any(|level| level.panels.as_ref()
-            .is_some_and(|panels| panels.contains(&layer.panel)))
+        self.levels.iter().any(|level| {
+            level
+                .panels
+                .as_ref()
+                .is_some_and(|panels| panels.contains(&layer.panel))
+        })
     }
 
     /// Keep the same edge labels and corners when the workspace draws below these levels.
-    pub(crate) fn masks(&self, metrics: Metrics, window: &gpui::Window, cx: &App) -> Vec<PopupMask> {
+    pub(crate) fn masks(
+        &self,
+        metrics: Metrics,
+        window: &gpui::Window,
+        cx: &App,
+    ) -> Vec<PopupMask> {
         self.level_masks(&self.painted_areas, metrics, window, cx)
     }
 
@@ -164,9 +180,17 @@ impl GridMenu {
         window: &gpui::Window,
         cx: &App,
     ) -> Vec<PopupMask> {
-        let mut masks: Vec<_> = areas.iter().zip(&self.levels).map_while(|(area, level)| {
-            Some(level.panels.as_ref()?[0].read(cx).popup_mask(area.pixels(metrics), window, cx))
-        }).collect();
+        let mut masks: Vec<_> = areas
+            .iter()
+            .zip(&self.levels)
+            .map_while(|(area, level)| {
+                Some(level.panels.as_ref()?[0].read(cx).popup_mask(
+                    area.pixels(metrics),
+                    window,
+                    cx,
+                ))
+            })
+            .collect();
         PopupMask::separate(&mut masks);
         masks
     }

@@ -112,7 +112,8 @@ fn native_rust_hover_on_std_write() -> Result<()> {
                     .visible_region(workspace.layout.pane_area());
                 let bounds = area.pixels(workspace.metrics);
                 ensure!(
-                    (f32::from(bounds.right() - layer.bounds.right()) - 3. * workspace.metrics.cw).abs()
+                    (f32::from(bounds.right() - layer.bounds.right()) - 3. * workspace.metrics.cw)
+                        .abs()
                         < 0.1
                 );
                 ensure!(

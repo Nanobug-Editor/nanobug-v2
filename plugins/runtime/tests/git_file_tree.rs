@@ -1,8 +1,11 @@
 //! Real Git WASM file-tree interaction under the runtime's ordinary interactive fuel limit.
 
 use anyhow::{Context, Result, bail, ensure};
+use nanobug_plugin_sdk::{
+    Input, Instance, Output, PluginEvent, ServiceResult,
+    panel::{Content, Panel},
+};
 use nanobug_plugin_wire::{Reply, Request, WIRE, receive, send};
-use nanobug_plugin_sdk::{Input, Instance, Output, PluginEvent, ServiceResult, panel::{Content, Panel}};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -227,7 +230,9 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
         "snapshot must keep the panel open"
     );
     let mut baselines = nanobug_ui_model::panel::ListSnapshotCache::default();
-    baselines.resolve(&mut panel(&snapshot)?.clone()).map_err(anyhow::Error::msg)?;
+    baselines
+        .resolve(&mut panel(&snapshot)?.clone())
+        .map_err(anyhow::Error::msg)?;
 
     let work = worker.call(
         3,
@@ -237,7 +242,10 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
         },
     )?;
     let mut work = panel(&work)?.clone();
-    ensure!(work.list_snapshots["work-files"].retain_rows, "entry must reuse the data callback's baseline");
+    ensure!(
+        work.list_snapshots["work-files"].retain_rows,
+        "entry must reuse the data callback's baseline"
+    );
     baselines.resolve(&mut work).map_err(anyhow::Error::msg)?;
     ensure!(
         !work.closed,
@@ -304,24 +312,41 @@ fn real_git_file_tree_and_escape_fit_the_interactive_fuel_budget() -> Result<()>
         },
     )?;
     let mut marked = panel(&marked)?.clone();
-    ensure!(marked.list_snapshots["work-files"].retain_rows, "selection must not republish file geometry");
+    ensure!(
+        marked.list_snapshots["work-files"].retain_rows,
+        "selection must not republish file geometry"
+    );
     baselines.resolve(&mut marked).map_err(anyhow::Error::msg)?;
     ensure!(marked.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
         Content::List { rows, .. } if rows.iter().any(|row| row.checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked) && row.id == format!("unstaged:{}", paths[0])))),
         "marking a file must fit the same interactive budget");
-    let all = worker.call(6, PluginEvent::Ui { action: "check-directory".into(),
-        argument: json!({"pane":"work-files","id":"group:unstaged"}) })?;
+    let all = worker.call(
+        6,
+        PluginEvent::Ui {
+            action: "check-directory".into(),
+            argument: json!({"pane":"work-files","id":"group:unstaged"}),
+        },
+    )?;
     let mut all = panel(&all)?.clone();
     baselines.resolve(&mut all).map_err(anyhow::Error::msg)?;
     ensure!(all.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
         Content::List { rows, .. } if rows.iter().filter(|row| row.expanded.is_none() && row.checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked)).count() == paths.len())),
         "selecting a directory must include all descendants without exhausting the UI budget");
-    let cleared = worker.call(7, PluginEvent::Ui { action: "check-directory".into(),
-        argument: json!({"pane":"work-files","id":"group:unstaged"}) })?;
+    let cleared = worker.call(
+        7,
+        PluginEvent::Ui {
+            action: "check-directory".into(),
+            argument: json!({"pane":"work-files","id":"group:unstaged"}),
+        },
+    )?;
     let mut cleared = panel(&cleared)?.clone();
-    ensure!(cleared.list_snapshots["work-files"].retain_rows,
-        "deselecting a directory must reuse the published file geometry");
-    baselines.resolve(&mut cleared).map_err(anyhow::Error::msg)?;
+    ensure!(
+        cleared.list_snapshots["work-files"].retain_rows,
+        "deselecting a directory must reuse the published file geometry"
+    );
+    baselines
+        .resolve(&mut cleared)
+        .map_err(anyhow::Error::msg)?;
     ensure!(cleared.panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content,
         Content::List { rows, .. } if rows.iter().all(|row| row.checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Unchecked)))),
         "a second directory toggle must clear all descendants within the UI budget");
@@ -402,10 +427,7 @@ fn real_git_deleted_file_in_large_commit_keeps_ui_responsive() -> Result<()> {
     call(
         &mut worker,
         3,
-        response(
-            history.services[0].token,
-            initial_history(&commit),
-        ),
+        response(history.services[0].token, initial_history(&commit)),
     )?;
     let detail = call(
         &mut worker,
@@ -574,7 +596,9 @@ fn open_history_diff(
     path: &str,
     response: String,
 ) -> Result<Output> {
-    let oid = diff["source"]["commit"].as_str().context("history commit")?;
+    let oid = diff["source"]["commit"]
+        .as_str()
+        .context("history commit")?;
     let commit = json!({"oid":oid,"subject":"large diff","message":"large diff", "author":"Test",
         "time":"2026-12-02 00:00:00", "references":"", "parents":[]});
     let history = worker.call(
@@ -584,9 +608,16 @@ fn open_history_diff(
             argument: json!({"pane":"local", "id":"refs/heads/main"}),
         },
     )?;
-    worker.call(3, PluginEvent::ServiceResult { result: ServiceResult {
-        token: history.services[0].token, value: Ok(json!({"code":0, "truncated":false,"stderr":"",
-            "stdout":json!({"result":{"Ok":initial_history(&commit)}}).to_string()})) } })?;
+    worker.call(
+        3,
+        PluginEvent::ServiceResult {
+            result: ServiceResult {
+                token: history.services[0].token,
+                value: Ok(json!({"code":0, "truncated":false,"stderr":"",
+            "stdout":json!({"result":{"Ok":initial_history(&commit)}}).to_string()})),
+            },
+        },
+    )?;
     let detail = worker.call(
         4,
         PluginEvent::Ui {
@@ -636,7 +667,10 @@ fn replay_real_diff(omitted: Option<std::ops::Range<usize>>) -> Result<()> {
     let path = diff["path"].as_str().context("diff path")?;
     let source = diff["source"]["kind"].as_str().context("diff source")?;
     let working = matches!(source, "unstaged" | "staged");
-    ensure!(omitted.is_none() || working, "line selection requires a working diff");
+    ensure!(
+        omitted.is_none() || working,
+        "line selection requires a working diff"
+    );
     let (pane, row) = if working {
         ("work-files", format!("{source}:{path}"))
     } else {
@@ -825,7 +859,9 @@ fn replay_real_diff(omitted: Option<std::ops::Range<usize>>) -> Result<()> {
                 && selections[0]["version"] == diff["version"],
             "selection no longer identifies the displayed file version"
         );
-        let changes = selections[0]["changes"].as_str().context("compact selection")?;
+        let changes = selections[0]["changes"]
+            .as_str()
+            .context("compact selection")?;
         let expected = if omitted.end == 50_000 {
             format!("r:0-{}", omitted.start)
         } else {
@@ -835,7 +871,11 @@ fn replay_real_diff(omitted: Option<std::ops::Range<usize>>) -> Result<()> {
             changes == expected,
             "selection must omit exactly {omitted:?}"
         );
-        eprintln!("{} selected lines: helper input {} bytes", 50_000 - omitted.len(), stdin.len());
+        eprintln!(
+            "{} selected lines: helper input {} bytes",
+            50_000 - omitted.len(),
+            stdin.len()
+        );
     }
     let target = if working { "commit" } else { "history" };
     for (id, focus, expected) in [(16, "new", pane), (17, pane, target)] {

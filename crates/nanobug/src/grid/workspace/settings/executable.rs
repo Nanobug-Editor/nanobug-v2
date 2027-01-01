@@ -112,10 +112,13 @@ impl Workspace {
         if declaration.windows_search.is_none()
             && let Some(source) = self.plugins.settings_sources.get(&field.page)
             && let Some(session) = self.plugins.session.as_ref()
-            && let Some(record) = session.view().installed.iter()
-                .find(|r| r.release.manifest.identity().namespace() == source.namespace && r.release.digest == source.digest)
+            && let Some(record) = session.view().installed.iter().find(|r| {
+                r.release.manifest.identity().namespace() == source.namespace
+                    && r.release.digest == source.digest
+            })
         {
-            declaration.windows_search = record.release.manifest.executable_search(&declaration.name);
+            declaration.windows_search =
+                record.release.manifest.executable_search(&declaration.name);
         }
         let check = cx.background_executor().spawn(async move {
             match candidate {

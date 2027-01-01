@@ -40,18 +40,30 @@ impl NativePanel {
                     version: (doc.opening, doc.revision),
                     filetype: syntax_filetype(&self.frame, &pane.id),
                     bytes: doc.text.len(),
-                    ranges: if doc.text.len() > nanobug_plugin_sdk::syntax::MAX_TEXT_BYTES { editor.comparison_syntax_ranges() } else { Vec::new() },
+                    ranges: if doc.text.len() > nanobug_plugin_sdk::syntax::MAX_TEXT_BYTES {
+                        editor.comparison_syntax_ranges()
+                    } else {
+                        Vec::new()
+                    },
                 })
             })
             .collect()
     }
 
     /// Pin native source bytes in O(1) for background syntax; no UI-thread full text clone.
-    pub(in crate::grid) fn syntax_snapshot(&self, stamp: &NativeSyntaxStamp) -> Option<nanobug::plugins::session::SnapshotSyntax> {
+    pub(in crate::grid) fn syntax_snapshot(
+        &self,
+        stamp: &NativeSyntaxStamp,
+    ) -> Option<nanobug::plugins::session::SnapshotSyntax> {
         let doc = &self.panes.get(&stamp.pane)?.editor.as_ref()?.vim().doc;
-        ((doc.opening, doc.revision) == stamp.version).then(|| nanobug::plugins::session::SnapshotSyntax {
-            source: doc.content_snapshot(), path: Some(stamp.path.clone()), opening: doc.opening,
-            filetype: stamp.filetype.clone(), ranges: stamp.ranges.clone(),
+        ((doc.opening, doc.revision) == stamp.version).then(|| {
+            nanobug::plugins::session::SnapshotSyntax {
+                source: doc.content_snapshot(),
+                path: Some(stamp.path.clone()),
+                opening: doc.opening,
+                filetype: stamp.filetype.clone(),
+                ranges: stamp.ranges.clone(),
+            }
         })
     }
 

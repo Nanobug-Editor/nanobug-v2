@@ -6,17 +6,44 @@ use super::*;
 #[test]
 fn async_large_comparison_shows_layout_then_complete_folded_result() {
     use nanobug_plugin_sdk::comparison::two_way_async;
-    let pane = |id: &str, text: String| ComparisonPane::new(id,id,TextDocument{id:id.into(),text,read_only:true,..Default::default()});
-    let old = (0..60_000).map(|n|format!("line {n}\n")).collect::<String>();
+    let pane = |id: &str, text: String| {
+        ComparisonPane::new(
+            id,
+            id,
+            TextDocument {
+                id: id.into(),
+                text,
+                read_only: true,
+                ..Default::default()
+            },
+        )
+    };
+    let old = (0..60_000)
+        .map(|n| format!("line {n}\n"))
+        .collect::<String>();
     let new = old.replace("line 59999", "changed at end");
-    let view = two_way_async(pane("new",new),pane("old",old),"async-large").with_unchanged_folding("Alt+z",3);
-    let frame = Panel { id:"async-large".into(),focus:Some("new".into()),layout:view.layout,panes:view.panes,..Default::default() };
-    let mut native = NativePanel::new(&frame,1,"");
-    native.layout(Rect { w:120,h:40,..Default::default() });
+    let view = two_way_async(pane("new", new), pane("old", old), "async-large")
+        .with_unchanged_folding("Alt+z", 3);
+    let frame = Panel {
+        id: "async-large".into(),
+        focus: Some("new".into()),
+        layout: view.layout,
+        panes: view.panes,
+        ..Default::default()
+    };
+    let mut native = NativePanel::new(&frame, 1, "");
+    native.layout(Rect {
+        w: 120,
+        h: 40,
+        ..Default::default()
+    });
     assert!(native.comparisons.busy());
-    assert_eq!(native.editor().unwrap().vim().doc.starts.len(),60_001);
+    assert_eq!(native.editor().unwrap().vim().doc.starts.len(), 60_001);
     native.finish_comparisons();
-    assert_eq!(native.hunks["async-large"].changes.last().unwrap().new.end,60_000);
+    assert_eq!(
+        native.hunks["async-large"].changes.last().unwrap().new.end,
+        60_000
+    );
     assert!(!native.editor().unwrap().vim().doc.hidden_rows().is_empty());
 }
 use nanobug_plugin_sdk::{
@@ -28,28 +55,78 @@ use nanobug_plugin_sdk::{
 #[test]
 fn comparison_horizontal_focus_keeps_aligned_caret_and_uses_nearest_text() {
     let new = "0123456789 head\n0123456789 tail".to_owned();
-    let old = "0123456789 head\n0123456789 removed-a\n0123456789 removed-b\n0123456789 tail".to_owned();
+    let old =
+        "0123456789 head\n0123456789 removed-a\n0123456789 removed-b\n0123456789 tail".to_owned();
     let diff = nanobug_comparison::compare(&old, &new);
-    let pane = |id: &str, text| ComparisonPane::new(id, id,
-        TextDocument { id:id.into(), text, read_only:true, ..Default::default() });
+    let pane = |id: &str, text| {
+        ComparisonPane::new(
+            id,
+            id,
+            TextDocument {
+                id: id.into(),
+                text,
+                read_only: true,
+                ..Default::default()
+            },
+        )
+    };
     let view = two_way(pane("new", new), pane("old", old), &diff.rows, "diff");
-    let frame = Panel { id:"caret-transfer".into(), focus:Some("old".into()),
-        layout:view.layout, panes:view.panes, ..Default::default() };
+    let frame = Panel {
+        id: "caret-transfer".into(),
+        focus: Some("old".into()),
+        layout: view.layout,
+        panes: view.panes,
+        ..Default::default()
+    };
     let mut panel = NativePanel::new(&frame, 1, "");
-    panel.layout(Rect { w:100, h:20, ..Default::default() });
-    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    panel.layout(Rect {
+        w: 100,
+        h: 20,
+        ..Default::default()
+    });
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
     for (old_row, new_row) in [(3, 1), (1, 0), (2, 1)] {
         panel.focus = "old".into();
         let editor = panel.editor_mut().unwrap();
         editor.jump_to(editor.vim().doc.offset(old_row, 7));
-        assert!(panel.key(&Keystroke::parse("ctrl-h").unwrap(), &spacing, Path::new("."), 0.).is_empty());
+        assert!(
+            panel
+                .key(
+                    &Keystroke::parse("ctrl-h").unwrap(),
+                    &spacing,
+                    Path::new("."),
+                    0.
+                )
+                .is_empty()
+        );
         assert_eq!(panel.focus(), "new");
         let doc = &panel.editor().unwrap().vim().doc;
-        assert_eq!(doc.location(doc.cursor), (new_row, 7), "source row {old_row}");
-        assert!(panel.key(&Keystroke::parse("ctrl-l").unwrap(), &spacing, Path::new("."), 0.).is_empty());
+        assert_eq!(
+            doc.location(doc.cursor),
+            (new_row, 7),
+            "source row {old_row}"
+        );
+        assert!(
+            panel
+                .key(
+                    &Keystroke::parse("ctrl-l").unwrap(),
+                    &spacing,
+                    Path::new("."),
+                    0.
+                )
+                .is_empty()
+        );
         assert_eq!(panel.focus(), "old");
         let doc = &panel.editor().unwrap().vim().doc;
-        assert_eq!(doc.location(doc.cursor), (if new_row == 0 { 0 } else { 3 }, 7));
+        assert_eq!(
+            doc.location(doc.cursor),
+            (if new_row == 0 { 0 } else { 3 }, 7)
+        );
     }
 }
 
@@ -57,42 +134,100 @@ fn comparison_horizontal_focus_keeps_aligned_caret_and_uses_nearest_text() {
 #[test]
 fn comparison_focus_reveals_long_line_caret_without_another_key() {
     let text = "x".repeat(32_768);
-    let pane = |id: &str| ComparisonPane::new(id, id,
-        TextDocument { id:id.into(), text:text.clone(), read_only:true, ..Default::default() });
-    let view = nanobug_plugin_sdk::comparison::two_way_async(pane("new"), pane("old"), "long-focus");
-    let frame = Panel { id:"long-focus".into(), focus:Some("new".into()),
-        layout:view.layout, panes:view.panes, ..Default::default() };
+    let pane = |id: &str| {
+        ComparisonPane::new(
+            id,
+            id,
+            TextDocument {
+                id: id.into(),
+                text: text.clone(),
+                read_only: true,
+                ..Default::default()
+            },
+        )
+    };
+    let view =
+        nanobug_plugin_sdk::comparison::two_way_async(pane("new"), pane("old"), "long-focus");
+    let frame = Panel {
+        id: "long-focus".into(),
+        focus: Some("new".into()),
+        layout: view.layout,
+        panes: view.panes,
+        ..Default::default()
+    };
     let mut panel = NativePanel::new(&frame, 1, "");
-    panel.layout(Rect { w:100, h:20, ..Default::default() });
+    panel.layout(Rect {
+        w: 100,
+        h: 20,
+        ..Default::default()
+    });
     panel.finish_comparisons();
-    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
     panel.editor_mut().unwrap().jump_to(text.len() - 1);
-    panel.key(&Keystroke::parse("ctrl-l").unwrap(), &spacing, Path::new("."), 0.);
+    panel.key(
+        &Keystroke::parse("ctrl-l").unwrap(),
+        &spacing,
+        Path::new("."),
+        0.,
+    );
     assert_eq!(panel.focus(), "old");
     panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 0.1);
     let editor = panel.editor().unwrap();
     assert_eq!(editor.vim().doc.cursor, text.len() - 1);
-    assert_eq!(editor.buffer().scroll.x().target(),
-        panel.panes["new"].editor.as_ref().unwrap().buffer().scroll.x().target());
-    assert!(editor.buffer().scroll.x().target() > 32_000,
-        "focus transfer must reveal the horizontal caret without a subsequent movement key");
+    assert_eq!(
+        editor.buffer().scroll.x().target(),
+        panel.panes["new"]
+            .editor
+            .as_ref()
+            .unwrap()
+            .buffer()
+            .scroll
+            .x()
+            .target()
+    );
+    assert!(
+        editor.buffer().scroll.x().target() > 32_000,
+        "focus transfer must reveal the horizontal caret without a subsequent movement key"
+    );
 }
 
 /// Wheel events on either side use the longer visible source, even with focus outside the pair.
 #[test]
 fn comparison_horizontal_wheel_shares_motion_and_limits() {
-    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
     let metrics = Metrics {
         origin: gpui::point(gpui::px(0.), gpui::px(0.)),
-        cw: 10., lh: 20., font_size: 16.,
+        cw: 10.,
+        lh: 20.,
+        font_size: 16.,
     };
     for (new, old, focus) in [
         ("x".repeat(180), "short".into(), "new"),
         (String::new(), "y".repeat(180), "files"),
     ] {
         let diff = nanobug_comparison::compare(&old, &new);
-        let pane = |id: &str, text| ComparisonPane::new(id, id,
-            TextDocument { id: id.into(), text, read_only: true, ..Default::default() });
+        let pane = |id: &str, text| {
+            ComparisonPane::new(
+                id,
+                id,
+                TextDocument {
+                    id: id.into(),
+                    text,
+                    read_only: true,
+                    ..Default::default()
+                },
+            )
+        };
         let view = two_way(pane("new", new), pane("old", old), &diff.rows, "pair");
         let mut panes = view.panes;
         panes.push(serde_json::from_value(json!({
@@ -101,12 +236,29 @@ fn comparison_horizontal_wheel_shares_motion_and_limits() {
         let layout = serde_json::from_value(json!({"type":"split","axis":"horizontal","children":[
             {"size":{"type":"fixed","value":16},"node":{"type":"pane","id":"files"}},
             {"size":{"type":"flex","value":1},"node":view.layout}
-        ]})).unwrap();
-        let frame = Panel { id: "wheel".into(), focus: Some(focus.into()), layout, panes, ..Default::default() };
+        ]}))
+        .unwrap();
+        let frame = Panel {
+            id: "wheel".into(),
+            focus: Some(focus.into()),
+            layout,
+            panes,
+            ..Default::default()
+        };
         let mut panel = NativePanel::new(&frame, 1, "");
-        panel.layout(Rect { w: 101, h: 18, ..Default::default() });
+        panel.layout(Rect {
+            w: 101,
+            h: 18,
+            ..Default::default()
+        });
         let area = panel.editor_area("new").unwrap();
-        let maximum = 181 - panel.panes["new"].editor.as_ref().unwrap().text_area(area).w;
+        let maximum = 181
+            - panel.panes["new"]
+                .editor
+                .as_ref()
+                .unwrap()
+                .text_area(area)
+                .w;
         let point = |id: &str| metrics.at(panel.editor_area(id).unwrap().x as f32 + 6., 4.);
         let left = point("new");
         let right = point("old");
@@ -122,14 +274,24 @@ fn comparison_horizontal_wheel_shares_motion_and_limits() {
                 _ => None,
             };
             if let Some((at, delta)) = wheel {
-                panel.scroll_at(at, metrics, &spacing, ScrollInput::Advance, ScrollInput::Wheel(delta), now);
+                panel.scroll_at(
+                    at,
+                    metrics,
+                    &spacing,
+                    ScrollInput::Advance,
+                    ScrollInput::Wheel(delta),
+                    now,
+                );
             } else {
                 panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, now);
             }
             assert_eq!(panel.focus(), focus);
             let x = |id: &str| panel.panes[id].editor.as_ref().unwrap().buffer().scroll.x();
             let (a, b) = (x("new"), x("old"));
-            assert_eq!((a.position(), a.target(), a.velocity()), (b.position(), b.target(), b.velocity()));
+            assert_eq!(
+                (a.position(), a.target(), a.velocity()),
+                (b.position(), b.target(), b.velocity())
+            );
             match tick {
                 9 => assert_eq!(a.target(), 50),
                 10 => assert!(a.target() < 50),
@@ -144,10 +306,20 @@ fn comparison_horizontal_wheel_shares_motion_and_limits() {
 /// Closed unchanged regions count once; measured columns survive tabs, Unicode and short targets.
 #[test]
 fn comparison_horizontal_focus_handles_folded_unicode_short_and_empty_text() {
-    let spacing = TextSpacing::new(std::sync::Arc::new(gpui::NoopTextSystem::new()), gpui::FontId(0), 16., 9.);
+    let spacing = TextSpacing::new(
+        std::sync::Arc::new(gpui::NoopTextSystem::new()),
+        gpui::FontId(0),
+        16.,
+        9.,
+    );
     for (source, target, source_byte, target_byte) in [
         ("\tαβZ end", "    αβZ end", "\tαβ".len(), "    αβ".len()),
-        ("\t中a\u{301}Z end", "    中a\u{301}Z end", "\t中a\u{301}".len(), "    中a\u{301}".len()),
+        (
+            "\t中a\u{301}Z end",
+            "    中a\u{301}Z end",
+            "\t中a\u{301}".len(),
+            "    中a\u{301}".len(),
+        ),
         ("0123456789 source", "x", 8, 0),
         ("0123456789 source", "", 8, 0),
     ] {
@@ -158,24 +330,71 @@ fn comparison_horizontal_focus_handles_folded_unicode_short_and_empty_text() {
         let new = new.join("\n");
         let old = old.join("\n");
         let diff = nanobug_comparison::compare(&old, &new);
-        let pane = |id: &str, text| ComparisonPane::new(id, id,
-            TextDocument { id:id.into(), text, read_only:true, ..Default::default() });
+        let pane = |id: &str, text| {
+            ComparisonPane::new(
+                id,
+                id,
+                TextDocument {
+                    id: id.into(),
+                    text,
+                    read_only: true,
+                    ..Default::default()
+                },
+            )
+        };
         let view = two_way(pane("new", new), pane("old", old), &diff.rows, "diff")
             .with_unchanged_folding("Alt+z", 3);
-        let frame = Panel { id:"folded-caret".into(), focus:Some("old".into()),
-            layout:view.layout, panes:view.panes, ..Default::default() };
+        let frame = Panel {
+            id: "folded-caret".into(),
+            focus: Some("old".into()),
+            layout: view.layout,
+            panes: view.panes,
+            ..Default::default()
+        };
         let mut panel = NativePanel::new(&frame, 1, "");
-        panel.layout(Rect { w:120, h:22, ..Default::default() });
+        panel.layout(Rect {
+            w: 120,
+            h: 22,
+            ..Default::default()
+        });
         let editor = panel.editor_mut().unwrap();
         assert!(!editor.vim().doc.hidden_rows().is_empty());
         editor.jump_to(editor.vim().doc.starts[102] + source_byte);
-        panel.key(&Keystroke::parse("ctrl-h").unwrap(), &spacing, Path::new("."), 0.);
+        panel.key(
+            &Keystroke::parse("ctrl-h").unwrap(),
+            &spacing,
+            Path::new("."),
+            0.,
+        );
         let editor = panel.editor().unwrap();
-        assert_eq!(editor.vim().doc.cursor, editor.vim().doc.starts[102] + target_byte, "{target:?}");
-        assert!(!editor.vim().doc.hidden_rows().is_empty(), "switch must not unfold text");
+        assert_eq!(
+            editor.vim().doc.cursor,
+            editor.vim().doc.starts[102] + target_byte,
+            "{target:?}"
+        );
+        assert!(
+            !editor.vim().doc.hidden_rows().is_empty(),
+            "switch must not unfold text"
+        );
         panel.advance(&spacing, ScrollInput::Advance, ScrollInput::Advance, 0.1);
-        assert_eq!(panel.panes["new"].editor.as_ref().unwrap().buffer().scroll.y().target(),
-            panel.panes["old"].editor.as_ref().unwrap().buffer().scroll.y().target());
+        assert_eq!(
+            panel.panes["new"]
+                .editor
+                .as_ref()
+                .unwrap()
+                .buffer()
+                .scroll
+                .y()
+                .target(),
+            panel.panes["old"]
+                .editor
+                .as_ref()
+                .unwrap()
+                .buffer()
+                .scroll
+                .y()
+                .target()
+        );
     }
 }
 
@@ -269,7 +488,11 @@ fn bound_markdown_comparison_uses_the_full_pane() {
     };
     frame.validate().unwrap();
     let mut panel = NativePanel::new(&frame, 1, "");
-    panel.layout(Rect { w: 186, h: 24, ..Default::default() });
+    panel.layout(Rect {
+        w: 186,
+        h: 24,
+        ..Default::default()
+    });
     panel.bind_document("new", 7, Some(doc.shared_view()));
     let area = panel.editor_area("new").unwrap();
     let width = |panel: &NativePanel, id: &str| {
@@ -296,10 +519,16 @@ fn three_way_and_embedded_views_can_share_an_editable_source_without_layout_leak
     for id in ["current", "result", "incoming"] {
         let editor = panel.panes[id].editor.as_ref().unwrap();
         assert_eq!(editor.view_policy().0, ViewContext::Merge);
-        assert!(!editor.view_policy().allows(nanobug::view::ViewCapability::Split));
+        assert!(
+            !editor
+                .view_policy()
+                .allows(nanobug::view::ViewCapability::Split)
+        );
     }
     frame.panes.retain(|pane| pane.id == "result");
-    frame.layout = Layout::Pane { id: "result".into() };
+    frame.layout = Layout::Pane {
+        id: "result".into(),
+    };
     if let Content::Text { document } = &mut frame.panes[0].content {
         document.presentation = Default::default();
         document.presentation.soft_wrap = true;
@@ -309,7 +538,11 @@ fn three_way_and_embedded_views_can_share_an_editable_source_without_layout_leak
     panel.sync(&frame, 1, "");
     let editor = panel.editor().unwrap();
     assert_eq!(editor.view_policy().0, ViewContext::Embedded);
-    assert!(editor.view_policy().allows(nanobug::view::ViewCapability::SoftWrap));
+    assert!(
+        editor
+            .view_policy()
+            .allows(nanobug::view::ViewCapability::SoftWrap)
+    );
     assert!(!editor.has_comparison_view());
     assert!(!editor.vim().is_read_only());
     assert_eq!(editor.vim().doc.text, "head\ntail\n");

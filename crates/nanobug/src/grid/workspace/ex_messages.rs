@@ -1,9 +1,9 @@
 //! Apply Ex message modifiers around native command execution.
 
-use nanobug::filesystem::display_path;
 use super::Workspace;
 use anyhow::Context as _;
 use gpui::{Context, Window};
+use nanobug::filesystem::display_path;
 use nanobug::vim::{Action, ExMessageOutput, MessageModifier, RedirectMode};
 use std::path::PathBuf;
 

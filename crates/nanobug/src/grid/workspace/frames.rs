@@ -1,6 +1,5 @@
 //! Compose the workspace chrome with frames supplied by the concrete grid windows.
 
-use nanobug::filesystem::display_path;
 use super::{
     Workspace,
     editor_splits::PaneId,
@@ -18,19 +17,15 @@ use crate::{
             editor::{EditorLayers, MarkdownCache, MarkdownViewMode},
         },
     },
-    ui::{
-        theme::{
-            ACCENT, CURRENT, CURSOR_TEXT, FOOTER_BLUE, FOOTER_DETAILS, FOOTER_INSERT,
-            FOOTER_VISUAL, GOLD, MUTED, TEXT, ThemeComponent, WARNING_TEXT,
-        },
+    ui::theme::{
+        ACCENT, CURRENT, CURSOR_TEXT, FOOTER_BLUE, FOOTER_DETAILS, FOOTER_INSERT, FOOTER_VISUAL,
+        GOLD, MUTED, TEXT, ThemeComponent, WARNING_TEXT,
     },
 };
 use gpui::{App, AppContext, Context, Entity, px};
+use nanobug::filesystem::display_path;
 use nanobug::{
-    animation::scroll::ScrollInput,
-    i18n,
-    plugins::session::LanguageServerPhase,
-    vim::Mode,
+    animation::scroll::ScrollInput, i18n, plugins::session::LanguageServerPhase, vim::Mode,
 };
 use std::{
     collections::HashMap,
@@ -138,8 +133,12 @@ impl Workspace {
             for page in 0..project.page_count() {
                 let (_, region) = project.pane_regions_for_tabpage(page, self.layout);
                 let rects = if self.fullscreen_editor().is_some()
-                    && self.projects.active_project().is_some_and(|active| active.plugin_scope == project.plugin_scope)
-                    && page == project.active_page() {
+                    && self
+                        .projects
+                        .active_project()
+                        .is_some_and(|active| active.plugin_scope == project.plugin_scope)
+                    && page == project.active_page()
+                {
                     self.editor_rects()
                 } else {
                     project.editor_rects_for_tabpage(page, self.layout, region)
@@ -261,7 +260,9 @@ impl Workspace {
                 },
                 self.layout.visible_cols,
                 &self.input_mappings,
-                self.hovered_tab_close.filter(|(id, _)| *id == pane).map(|(_, buffer)| buffer),
+                self.hovered_tab_close
+                    .filter(|(id, _)| *id == pane)
+                    .map(|(_, buffer)| buffer),
                 |path| self.plugins.file_status(project.plugin_scope, path),
             );
             let (top, bottom) = pane_border_offsets(area, &pane_areas, metrics);
@@ -462,7 +463,8 @@ impl Workspace {
             return footer;
         }
         if self.docked_plugins() {
-            self.plugin_manager_view().draw_plugin_hints(&mut footer, 0, cols);
+            self.plugin_manager_view()
+                .draw_plugin_hints(&mut footer, 0, cols);
             return footer;
         }
         if !modal_open && let Some(panel) = self.native_overlay() {
@@ -577,7 +579,10 @@ impl Workspace {
         }
         let mut message_end = slots.left.end;
         if let Some(selection) = language_profile {
-            let label = selection.definition.label(i18n::locale().tag(), &selection.id, selection.source);
+            let label =
+                selection
+                    .definition
+                    .label(i18n::locale().tag(), &selection.id, selection.source);
             let width = self.spacing.columns(&label) + FOOTER_LABEL_GAP;
             if width < message_end - message_start {
                 let left = footer.right_label(0, message_end, &label, TEXT, &self.spacing);
@@ -664,7 +669,10 @@ impl Workspace {
                 },
             );
         let editor_area = self.active_editor_area();
-        self.projects.active().editor.set_tab_close_buttons(self.appearance.tab_close_buttons);
+        self.projects
+            .active()
+            .editor
+            .set_tab_close_buttons(self.appearance.tab_close_buttons);
         let mut editor = self.projects.active().editor.frames_with_tab_hover(
             context(Focus::Editor, editor_area),
             layout.visible_cols,
@@ -672,7 +680,10 @@ impl Workspace {
             self.hovered_tab_close
                 .filter(|(id, _)| *id == self.projects.active().active_editor_id())
                 .map(|(_, buffer)| buffer),
-            |path| self.plugins.file_status(self.projects.active().plugin_scope, path),
+            |path| {
+                self.plugins
+                    .file_status(self.projects.active().plugin_scope, path)
+            },
         );
         let (top, bottom) = pane_border_offsets(editor_area, &pane_areas, self.metrics);
         editor.chrome.offset_pane_borders(top, bottom);

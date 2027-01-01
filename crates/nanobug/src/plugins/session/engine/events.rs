@@ -8,7 +8,12 @@ pub(super) enum ResultEvent {
     Started(String, u64, anyhow::Result<Worker>),
     Asset(Key, u64, anyhow::Result<PathBuf>),
     /// Prepared scene still needs current ownership/layout guards and atomic acceptance.
-    UiCanvas(Key, u64, nanobug_plugin_sdk::ui::Publication, Result<ui_publication::canvas::Prepared, String>),
+    UiCanvas(
+        Key,
+        u64,
+        nanobug_plugin_sdk::ui::Publication,
+        Result<ui_publication::canvas::Prepared, String>,
+    ),
     Frame(
         Key,
         u64,
@@ -46,7 +51,13 @@ pub(super) enum ResultEvent {
     LanguageService(language::Pending, Result<serde_json::Value, String>),
     Analyzer(Key, u64, tools::lsp::Event),
     Tool(Key, u64, ServiceResult),
-    Comparison(Key, u64, u64, ServiceResult, Option<Arc<crate::comparison_service::Captured>>),
+    Comparison(
+        Key,
+        u64,
+        u64,
+        ServiceResult,
+        Option<Arc<crate::comparison_service::Captured>>,
+    ),
     BackgroundToolStarted(
         Key,
         String,
@@ -77,7 +88,10 @@ impl Engine {
                     self.view.catalog = Arc::new(entries);
                     self.changed = true;
                 }
-                Err(error) => self.message(crate::i18n::format("plugin_feedback.read_marketplace", &[("error", &format!("{error:#}"))])),
+                Err(error) => self.message(crate::i18n::format(
+                    "plugin_feedback.read_marketplace",
+                    &[("error", &format!("{error:#}"))],
+                )),
             },
             ResultEvent::Prepared(id, result) if self.installation.inspecting == Some(id) => {
                 self.installation.inspecting = None;
@@ -96,7 +110,10 @@ impl Engine {
                         }
                     }
                     Err(error) => {
-                        self.message(crate::i18n::format("plugin_feedback.install_rejected", &[("error", &format!("{error:#}"))]));
+                        self.message(crate::i18n::format(
+                            "plugin_feedback.install_rejected",
+                            &[("error", &format!("{error:#}"))],
+                        ));
                         self.finish_direct_install(Err(format!("{error:#}")));
                         self.installation
                             .finish_change(Err(crate::commands::Failure::failed(
@@ -141,13 +158,29 @@ impl Engine {
                             key.namespace != record.release.manifest.identity().namespace()
                         });
                         self.frames.remove_plugin(&key);
-                        self.message(crate::i18n::format("plugin_feedback.installed", &[("name", &record.release.manifest.display(crate::i18n::locale().tag()).0), ("version", &record.release.manifest.version)]));
+                        self.message(crate::i18n::format(
+                            "plugin_feedback.installed",
+                            &[
+                                (
+                                    "name",
+                                    &record
+                                        .release
+                                        .manifest
+                                        .display(crate::i18n::locale().tag())
+                                        .0,
+                                ),
+                                ("version", &record.release.manifest.version),
+                            ],
+                        ));
                     }
                     Err(error) if development => {
                         self.log(&key, &format!("Development reload: {error:#}"));
                         self.message(crate::i18n::text("plugin_feedback.reload_skipped"));
                     }
-                    Err(error) => self.message(crate::i18n::format("plugin_feedback.install_failed", &[("error", &format!("{error:#}"))])),
+                    Err(error) => self.message(crate::i18n::format(
+                        "plugin_feedback.install_failed",
+                        &[("error", &format!("{error:#}"))],
+                    )),
                 }
                 self.reload();
                 if let Some(receipt) = receipt {
@@ -177,7 +210,9 @@ impl Engine {
                 }
             }
             ResultEvent::Asset(key, generation, result) => self.open_asset(key, generation, result),
-            ResultEvent::UiCanvas(key, generation, publication, result) => self.ui_canvas_prepared(key, generation, publication, result),
+            ResultEvent::UiCanvas(key, generation, publication, result) => {
+                self.ui_canvas_prepared(key, generation, publication, result)
+            }
             ResultEvent::Frame(key, generation, revision, frame, result, prepare_us) => {
                 self.last_canvas_prepare_us
                     .insert(key.namespace.clone(), prepare_us);
@@ -259,15 +294,6 @@ impl Engine {
             }
             ResultEvent::ServiceDenied(key, generation, result) => {
                 self.finish_service(&key.namespace);
-                if self.lifecycle.wanted.contains_key(&key) && self.lifecycle.runtimes.get(&key.namespace)
-                    .is_some_and(|runtime|runtime.generation==generation && runtime.worker.is_some()) {
-                    self.invoke_with_kind(key,PluginEvent::ServiceResult{result},None,Duration::from_secs(2),CallKind::RejectedService,None);
-                }
-            }
-            ResultEvent::Command(id, result) => self.command_result(id, result),
-            ResultEvent::Service(key, generation, result) => {
-                self.finish_service(&key.namespace);
-                let authority = self.requests.continuations.remove(&(key.clone(), generation, result.token)).flatten();
                 if self.lifecycle.wanted.contains_key(&key)
                     && self
                         .lifecycle
@@ -282,8 +308,42 @@ impl Engine {
                         PluginEvent::ServiceResult { result },
                         None,
                         Duration::from_secs(2),
-                        authority.filter(|(_,_, expires)| *expires > Instant::now())
-                            .map_or(CallKind::Service, |(user, remaining, expires)| if user {CallKind::UserContinuation { remaining, expires }} else {CallKind::ReadContinuation { remaining, expires }}),
+                        CallKind::RejectedService,
+                        None,
+                    );
+                }
+            }
+            ResultEvent::Command(id, result) => self.command_result(id, result),
+            ResultEvent::Service(key, generation, result) => {
+                self.finish_service(&key.namespace);
+                let authority = self
+                    .requests
+                    .continuations
+                    .remove(&(key.clone(), generation, result.token))
+                    .flatten();
+                if self.lifecycle.wanted.contains_key(&key)
+                    && self
+                        .lifecycle
+                        .runtimes
+                        .get(&key.namespace)
+                        .is_some_and(|runtime| {
+                            runtime.generation == generation && runtime.worker.is_some()
+                        })
+                {
+                    self.invoke_with_kind(
+                        key,
+                        PluginEvent::ServiceResult { result },
+                        None,
+                        Duration::from_secs(2),
+                        authority
+                            .filter(|(_, _, expires)| *expires > Instant::now())
+                            .map_or(CallKind::Service, |(user, remaining, expires)| {
+                                if user {
+                                    CallKind::UserContinuation { remaining, expires }
+                                } else {
+                                    CallKind::ReadContinuation { remaining, expires }
+                                }
+                            }),
                         None,
                     );
                 }
@@ -306,27 +366,69 @@ impl Engine {
                 }
                 self.event(ResultEvent::Service(key, generation, result));
             }
-            ResultEvent::Comparison(key,generation,handle,mut result,data) => {
-                let current = self.lifecycle.runtimes.get(&key.namespace)
-                    .is_some_and(|runtime| runtime.generation == generation && runtime.worker.is_some())
+            ResultEvent::Comparison(key, generation, handle, mut result, data) => {
+                let current = self
+                    .lifecycle
+                    .runtimes
+                    .get(&key.namespace)
+                    .is_some_and(|runtime| {
+                        runtime.generation == generation && runtime.worker.is_some()
+                    })
                     && self.lifecycle.wanted.contains_key(&key)
-                    && self.projects.get(&key.instance.project)
+                    && self
+                        .projects
+                        .get(&key.instance.project)
                         .is_some_and(|project| self.trust.decision(&project.root) == Some(true))
-                    && self.comparison_previews.finish(&key, generation, handle, &result, data.as_ref());
+                    && self.comparison_previews.finish(
+                        &key,
+                        generation,
+                        handle,
+                        &result,
+                        data.as_ref(),
+                    );
                 if current {
-                    if let Some(data)=data {
-                        let previous=self.view.comparison_bindings.iter().filter(|(_,grant)|grant.owner==key).map(|(id,_)|*id).collect::<Vec<_>>();
-                        for id in previous.iter().take(previous.len().saturating_sub(3)) {self.view.comparison_bindings.remove(id);}
-                        self.view.comparison_bindings.insert(handle,super::super::ComparisonBinding{owner:key.clone(),generation,data});
+                    if let Some(data) = data {
+                        let previous = self
+                            .view
+                            .comparison_bindings
+                            .iter()
+                            .filter(|(_, grant)| grant.owner == key)
+                            .map(|(id, _)| *id)
+                            .collect::<Vec<_>>();
+                        for id in previous.iter().take(previous.len().saturating_sub(3)) {
+                            self.view.comparison_bindings.remove(id);
+                        }
+                        self.view.comparison_bindings.insert(
+                            handle,
+                            super::super::ComparisonBinding {
+                                owner: key.clone(),
+                                generation,
+                                data,
+                            },
+                        );
                         // Retain recent grants, bounded globally as well as by owner. Existing native
                         // panes pin their shared sources independently until they close.
-                        while self.view.comparison_bindings.len() > 1 && self.view.comparison_bindings.values()
-                            .map(|g| g.data.documents.iter().map(|d| d.text.len()).sum::<usize>()
-                                + g.data.files.iter().flatten().map(|(_, bytes)| bytes.len()).sum::<usize>()).sum::<usize>() > 192 * 1024 * 1024 {
+                        while self.view.comparison_bindings.len() > 1
+                            && self
+                                .view
+                                .comparison_bindings
+                                .values()
+                                .map(|g| {
+                                    g.data.documents.iter().map(|d| d.text.len()).sum::<usize>()
+                                        + g.data
+                                            .files
+                                            .iter()
+                                            .flatten()
+                                            .map(|(_, bytes)| bytes.len())
+                                            .sum::<usize>()
+                                })
+                                .sum::<usize>()
+                                > 192 * 1024 * 1024
+                        {
                             let oldest = *self.view.comparison_bindings.keys().next().unwrap();
                             self.view.comparison_bindings.remove(&oldest);
                         }
-                        self.changed=true;
+                        self.changed = true;
                     }
                     self.event(ResultEvent::Tool(key, generation, result));
                 } else {
@@ -372,18 +474,20 @@ impl Engine {
                             self.view.tool_operations = Some((namespace.clone(), operations));
                             self.changed = true;
                         }
-                        Err(error) => {
-                            self.message(crate::i18n::format("plugin_feedback.read_tools", &[("error", &format!("{error:#}"))]))
-                        }
+                        Err(error) => self.message(crate::i18n::format(
+                            "plugin_feedback.read_tools",
+                            &[("error", &format!("{error:#}"))],
+                        )),
                     }
                     match result.files {
                         Ok(operations) => {
                             self.view.file_operations = Some((namespace, operations));
                             self.changed = true;
                         }
-                        Err(error) => {
-                            self.message(crate::i18n::format("plugin_feedback.read_files", &[("error", &format!("{error:#}"))]))
-                        }
+                        Err(error) => self.message(crate::i18n::format(
+                            "plugin_feedback.read_files",
+                            &[("error", &format!("{error:#}"))],
+                        )),
                     }
                 }
             }
@@ -433,9 +537,8 @@ impl Engine {
                                         },
                                     ));
                                 }
-                                Ok(_) => self.message(
-                                    crate::i18n::text("plugin_feedback.build_unchanged"),
-                                ),
+                                Ok(_) => self
+                                    .message(crate::i18n::text("plugin_feedback.build_unchanged")),
                                 Err(error) => {
                                     self.log(&namespace, &format!("Development build: {error:#}"))
                                 }

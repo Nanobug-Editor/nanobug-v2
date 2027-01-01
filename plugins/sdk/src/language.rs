@@ -1,7 +1,7 @@
 //! Version-bound language results exchanged with the editor.
 
-pub mod registration;
 pub mod adapter;
+pub mod registration;
 
 use crate::{Diagnostic, Edit};
 use serde::{Deserialize, Serialize};
@@ -18,8 +18,8 @@ pub struct ByteRange {
 /// Prefix for presentation queries that request the bundled grammar's fine-grained roles.
 /// A legacy runtime treats the prefix as an ordinary Tree-sitter query comment.
 pub const HIGHLIGHT_QUERY_PREFIX: &str = "; nanobug:highlights\n";
-mod highlight;
 pub mod extension;
+mod highlight;
 pub mod policy;
 pub use highlight::{SyntaxKind, SyntaxModifiers};
 

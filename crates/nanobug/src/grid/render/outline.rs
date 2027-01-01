@@ -27,7 +27,11 @@ pub(in crate::grid) enum OutlineStyle {
 
 impl OutlineStyle {
     /// Fallback for a grid viewport whose panel has no retained outline.
-    pub(in crate::grid) fn interior(self, grid: Bounds<Pixels>, metrics: Metrics) -> Bounds<Pixels> {
+    pub(in crate::grid) fn interior(
+        self,
+        grid: Bounds<Pixels>,
+        metrics: Metrics,
+    ) -> Bounds<Pixels> {
         cell_center_bounds(grid, metrics).inset(self.stroke_width(metrics.font_size) * 0.5)
     }
 
@@ -39,7 +43,11 @@ impl OutlineStyle {
     }
 
     /// Hide underlying ink up to the outer edge, including the translucent border itself.
-    pub(in crate::grid) fn popup_mask(self, bounds: Bounds<Pixels>, metrics: Metrics) -> super::PopupMask {
+    pub(in crate::grid) fn popup_mask(
+        self,
+        bounds: Bounds<Pixels>,
+        metrics: Metrics,
+    ) -> super::PopupMask {
         let half = self.stroke_width(metrics.font_size) * 0.5;
         super::PopupMask::new(bounds.dilate(half), metrics.cw)
             .with_radius(corner_radius(bounds, self) + half)
@@ -75,7 +83,8 @@ pub(super) struct Outline {
 impl Outline {
     /// Match the actual painted path, including a shifted top seam and the full stroke.
     pub(super) fn interior(&self, grid: Bounds<Pixels>, metrics: Metrics) -> Bounds<Pixels> {
-        self.bounds(grid, metrics).inset(self.style.stroke_width(metrics.font_size) * 0.5)
+        self.bounds(grid, metrics)
+            .inset(self.style.stroke_width(metrics.font_size) * 0.5)
     }
 
     /// Stroke centerline including the offsets of a popup aligned with a docked pane.

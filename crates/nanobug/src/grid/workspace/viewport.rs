@@ -261,7 +261,11 @@ impl Workspace {
         } else if let Some(page) = self.projects.start() {
             CursorSpace::Start(page.cursor_focus())
         } else if let Some(nav) = self.hover_navigation() {
-            if nav.composition().is_some() { CursorSpace::HoverSearch } else { CursorSpace::HoverBody }
+            if nav.composition().is_some() {
+                CursorSpace::HoverSearch
+            } else {
+                CursorSpace::HoverBody
+            }
         } else if self.projects.active().focus == Focus::Manager {
             CursorSpace::Manager
         } else if matches!(
@@ -587,7 +591,12 @@ impl Workspace {
             .zip(self.projects.start())
             .map(|(layout, page)| page.caret(layout, metrics, &self.spacing));
         let (target, width, insert, visible) = if let Some((bounds, _, _)) = &hover {
-            (bounds.origin, f32::from(bounds.size.width) / metrics.cw, space == CursorSpace::HoverSearch, true)
+            (
+                bounds.origin,
+                f32::from(bounds.size.width) / metrics.cw,
+                space == CursorSpace::HoverSearch,
+                true,
+            )
         } else if let Some((cell, width)) = start_caret {
             (
                 cell.origin,
@@ -761,7 +770,11 @@ impl Workspace {
             .or_else(|| self.palette_area())
             .or_else(|| self.manager_dialog_area())
         {
-            (Some(self.popup_panel.clone()), Some(area.pixels(metrics)), None)
+            (
+                Some(self.popup_panel.clone()),
+                Some(area.pixels(metrics)),
+                None,
+            )
         } else if let Some(session) = &self.file_picker
             && matches!(
                 space,

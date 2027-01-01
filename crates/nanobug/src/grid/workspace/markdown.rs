@@ -1,7 +1,7 @@
 //! Route scrolling and link activation to the visible Markdown preview.
 
-use nanobug::filesystem::display_path;
 use gpui::{Context, Pixels, Point, Window, px};
+use nanobug::filesystem::display_path;
 use nanobug::{animation::scroll::ScrollInput, i18n};
 use std::path::{Path, PathBuf};
 use url::{ParseError, Url};
@@ -65,10 +65,14 @@ impl Workspace {
     /// Background parser completion wakes the existing frame loop, never a polling timer.
     pub(super) fn prepare_markdown_sources(&mut self, cx: &mut Context<Self>) -> bool {
         let panes = self.editor_rects();
-        let Some(project) = self.projects.active_project_mut() else { return false; };
+        let Some(project) = self.projects.active_project_mut() else {
+            return false;
+        };
         let mut changed = false;
         for (pane, _) in panes {
-            if let Some(editor) = project.editor_by_id_mut(pane) { changed |= editor.prepare_markdown_source(cx); }
+            if let Some(editor) = project.editor_by_id_mut(pane) {
+                changed |= editor.prepare_markdown_source(cx);
+            }
         }
         changed
     }
@@ -128,9 +132,15 @@ impl Workspace {
                 Some((pane, preview))
             })
             .collect();
-        if self.projects.active_project().is_none_or(|project|
-            !previews.iter().any(|(pane, _)| *pane == project.active_editor_id()))
-            && self.projects.active_project().is_none_or(|project| project.editor.markdown_view_mode().is_none()) {
+        if self.projects.active_project().is_none_or(|project| {
+            !previews
+                .iter()
+                .any(|(pane, _)| *pane == project.active_editor_id())
+        }) && self
+            .projects
+            .active_project()
+            .is_none_or(|project| project.editor.markdown_view_mode().is_none())
+        {
             self.markdown_cache.clear();
         }
         if !previews.is_empty() {

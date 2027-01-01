@@ -165,16 +165,26 @@ impl PanelPublisher {
                     };
                     node.resources
                         .insert(ResourceSlot::Content, reference.clone());
-                    if snapshot.retain_rows && let Some((_, changes)) = states.iter().find(|(id, _)| *id == pane.id) {
-                        if !snapshot.row_states.is_empty() { return Err("retained row states also supplied a full map".into()); }
-                        let old = self.desired.as_ref().and_then(|view| crate::structure::find(&view.root, &pane.id))
+                    if snapshot.retain_rows
+                        && let Some((_, changes)) = states.iter().find(|(id, _)| *id == pane.id)
+                    {
+                        if !snapshot.row_states.is_empty() {
+                            return Err("retained row states also supplied a full map".into());
+                        }
+                        let old = self
+                            .desired
+                            .as_ref()
+                            .and_then(|view| crate::structure::find(&view.root, &pane.id))
                             .ok_or("missing retained row states")?;
                         if old.resources.get(&ResourceSlot::Content) != Some(&reference) {
                             return Err("retained row states changed their baseline".into());
                         }
-                        node.row_states = old.row_states.patched_with(|index| baseline.get(index), changes)?;
+                        node.row_states = old
+                            .row_states
+                            .patched_with(|index| baseline.get(index), changes)?;
                     } else {
-                        node.row_states = RowStates::from_map(std::mem::take(&mut snapshot.row_states));
+                        node.row_states =
+                            RowStates::from_map(std::mem::take(&mut snapshot.row_states));
                         node.row_states.validate_with(|index| baseline.get(index))?;
                     }
                     row_cache.insert(pane.id.clone(), (snapshot.revision, reference, baseline));
@@ -330,7 +340,9 @@ impl PanelPublisher {
                         if let UiOp::PatchRows { edits, .. } = operation {
                             for edit in edits {
                                 if !edit.rows.is_empty() {
-                                    self.retired.retire(RetainedRows::from_rows(std::mem::take(&mut edit.rows)));
+                                    self.retired.retire(RetainedRows::from_rows(std::mem::take(
+                                        &mut edit.rows,
+                                    )));
                                 }
                             }
                         }
@@ -349,7 +361,10 @@ impl PanelPublisher {
         {
             let (_, declaration) = self.pending.take().unwrap();
             // An old rejection must not suppress a newer coalesced user intent.
-            let newer_target = self.desired.as_ref().is_some_and(|desired| desired.root != declaration.root)
+            let newer_target = self
+                .desired
+                .as_ref()
+                .is_some_and(|desired| desired.root != declaration.root)
                 || self.guards != self.pending_guards;
             if matches!(
                 receipt,
@@ -372,8 +387,9 @@ impl PanelPublisher {
                 if matches!(receipt, UiReceipt::NeedSnapshot { .. }) {
                     self.accepted = None;
                 }
-                self.blocked = !newer_target &&
-                    (!matches!(receipt, UiReceipt::NeedSnapshot { .. }) || self.resync_attempted);
+                self.blocked = !newer_target
+                    && (!matches!(receipt, UiReceipt::NeedSnapshot { .. })
+                        || self.resync_attempted);
                 self.resync_attempted = matches!(receipt, UiReceipt::NeedSnapshot { .. });
             }
         }

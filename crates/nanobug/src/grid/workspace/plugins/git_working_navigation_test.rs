@@ -22,7 +22,11 @@ fn native_git_file_colors_without_opening_the_panel() -> Result<()> {
     working_files(Scenario::FileColors)
 }
 
-enum Scenario { Reenter, FirstPreview, FileColors }
+enum Scenario {
+    Reenter,
+    FirstPreview,
+    FileColors,
+}
 
 fn working_files(scenario: Scenario) -> Result<()> {
     let temp = tempfile::tempdir()?;
@@ -130,20 +134,42 @@ fn working_files(scenario: Scenario) -> Result<()> {
             if matches!(scenario, Scenario::FileColors) {
                 use nanobug_plugin_sdk::panel::FileStatus::*;
                 let added = ".codex/work/before-0/src/grid/windows/module-000.rs";
-                until(app, window, "initial file colors without a Git command", |ws| {
-                    let active = ws.projects.active();
-                    let status = |path: &str| ws.plugins.view.file_status(active.plugin_scope, &active.root.join(path));
-                    Ok(status("base.txt") == Some(Modified) && status("deleted.txt") == Some(Deleted)
-                        && status(added) == Some(Added))
-                }).await?;
+                until(
+                    app,
+                    window,
+                    "initial file colors without a Git command",
+                    |ws| {
+                        let active = ws.projects.active();
+                        let status = |path: &str| {
+                            ws.plugins
+                                .view
+                                .file_status(active.plugin_scope, &active.root.join(path))
+                        };
+                        Ok(status("base.txt") == Some(Modified)
+                            && status("deleted.txt") == Some(Deleted)
+                            && status(added) == Some(Added))
+                    },
+                )
+                .await?;
                 fs::write(project.join("base.txt"), "base\n")?;
                 fixture_git(&project, &["add", added])?;
-                until(app, window, "reverted and staged files after a disk change", |ws| {
-                    let active = ws.projects.active();
-                    let status = |path: &str| ws.plugins.view.file_status(active.plugin_scope, &active.root.join(path));
-                    Ok(status("base.txt").is_none() && status(added) == Some(Added)
-                        && status("deleted.txt") == Some(Deleted))
-                }).await?;
+                until(
+                    app,
+                    window,
+                    "reverted and staged files after a disk change",
+                    |ws| {
+                        let active = ws.projects.active();
+                        let status = |path: &str| {
+                            ws.plugins
+                                .view
+                                .file_status(active.plugin_scope, &active.root.join(path))
+                        };
+                        Ok(status("base.txt").is_none()
+                            && status(added) == Some(Added)
+                            && status("deleted.txt") == Some(Deleted))
+                    },
+                )
+                .await?;
                 return Ok(());
             }
             if matches!(scenario, Scenario::FirstPreview) {
@@ -254,25 +280,40 @@ fn working_files(scenario: Scenario) -> Result<()> {
                     // revert the whole block in the shared buffer, with one undo.
                     until(app, window, "editable preview settled", |workspace| {
                         Ok(workspace.plugins.surface.native().is_some_and(|panel| {
-                            !panel.scrolling() && panel.editor().is_some_and(|e| !e.vim().is_read_only())
+                            !panel.scrolling()
+                                && panel.editor().is_some_and(|e| !e.vim().is_read_only())
                         }))
-                    }).await?;
+                    })
+                    .await?;
                     observe_native_hit_frame(app, window).await?;
                     step(app, window, |workspace, native, cx| {
                         let panel = workspace.plugins.surface.native().context("Git pane")?;
                         let area = panel.pane_area("new").context("local preview")?;
                         let before = panel.pane_text("new").context("working text")?.to_owned();
-                        let position = workspace.metrics.at(
-                            (area.x + area.w) as f32 + 0.5, area.y as f32 + 1.5,
+                        let position = workspace
+                            .metrics
+                            .at((area.x + area.w) as f32 + 0.5, area.y as f32 + 1.5);
+                        workspace.mouse_down(
+                            &MouseDownEvent {
+                                button: MouseButton::Left,
+                                position,
+                                click_count: 1,
+                                ..Default::default()
+                            },
+                            native,
+                            cx,
                         );
-                        workspace.mouse_down(&MouseDownEvent {
-                            button: MouseButton::Left, position, click_count: 1, ..Default::default()
-                        }, native, cx);
                         let panel = workspace.plugins.surface.native().context("Git pane")?;
-                        ensure!(panel.pane_text("new") == Some(""), "first-row arrow did not revert the addition");
+                        ensure!(
+                            panel.pane_text("new") == Some(""),
+                            "first-row arrow did not revert the addition"
+                        );
                         native_key(workspace, "u", native, cx)?;
                         let panel = workspace.plugins.surface.native().context("Git pane")?;
-                        ensure!(panel.pane_text("new") == Some(before.as_str()), "one undo must restore all lines");
+                        ensure!(
+                            panel.pane_text("new") == Some(before.as_str()),
+                            "one undo must restore all lines"
+                        );
                         Ok(())
                     })?;
                 }
@@ -316,12 +357,22 @@ fn working_files(scenario: Scenario) -> Result<()> {
                 .await?;
             }
             // Directory s/S applies to hidden descendants and repaints without a movement key.
-            step(app, window, |workspace, native, cx| native_key(workspace, "h", native, cx))?;
+            step(app, window, |workspace, native, cx| {
+                native_key(workspace, "h", native, cx)
+            })?;
             let directory = "file-dir:unstaged:.codex/work/before-0/src/grid/windows";
-            observe_publication(app, window, "collapsed directory cursor", |workspace| workspace.plugins.surface.native()
-                .is_some_and(|panel| panel.list_navigation("work-files").is_some_and(|navigation| navigation.0.as_deref() == Some(directory)))).await?;
+            observe_publication(app, window, "collapsed directory cursor", |workspace| {
+                workspace.plugins.surface.native().is_some_and(|panel| {
+                    panel
+                        .list_navigation("work-files")
+                        .is_some_and(|navigation| navigation.0.as_deref() == Some(directory))
+                })
+            })
+            .await?;
             for (token, checked) in [("s", true), ("S", false), ("s", true)] {
-                step(app, window, |workspace, native, cx| native_key(workspace, token, native, cx))?;
+                step(app, window, |workspace, native, cx| {
+                    native_key(workspace, token, native, cx)
+                })?;
                 observe_publication(app, window, "recursive directory checks without further input", |workspace| workspace.plugins.surface.native()
                     .is_some_and(|panel| panel.list_navigation("work-files").is_some_and(|navigation| navigation.0.as_deref() == Some(directory))
                         && panel.frame().panes.iter().any(|pane| pane.id == "work-files" && matches!(&pane.content, Content::List { rows, .. } if
@@ -331,20 +382,49 @@ fn working_files(scenario: Scenario) -> Result<()> {
                                 } else { nanobug_plugin_sdk::panel::CheckState::Unchecked })))))).await?;
             }
             // Clicking the leading group checkbox selects/clears all 252 files without opening it.
-            step(app, window, |workspace, native, cx| native_key(workspace, "home", native, cx))?;
-            until(app, window, "group checkbox scrolled into its displayed hit position", |workspace| Ok(workspace.plugins.surface.native()
-                .and_then(|panel| panel.list_navigation("work-files"))
-                .is_some_and(|(selected, position, target)| selected.as_deref() == Some("group:unstaged")
-                    && position.abs() < 0.01 && target == 0))).await?;
+            step(app, window, |workspace, native, cx| {
+                native_key(workspace, "home", native, cx)
+            })?;
+            until(
+                app,
+                window,
+                "group checkbox scrolled into its displayed hit position",
+                |workspace| {
+                    Ok(workspace
+                        .plugins
+                        .surface
+                        .native()
+                        .and_then(|panel| panel.list_navigation("work-files"))
+                        .is_some_and(|(selected, position, target)| {
+                            selected.as_deref() == Some("group:unstaged")
+                                && position.abs() < 0.01
+                                && target == 0
+                        }))
+                },
+            )
+            .await?;
             for checked in [true, false] {
                 observe_native_hit_frame(app, window).await?;
                 step(app, window, |workspace, native, cx| {
-                    let area = workspace.plugins.surface.native().context("Git pane")?.pane_area("work-files").context("working files")?;
-                    workspace.mouse_down(&MouseDownEvent {
-                        button: MouseButton::Left,
-                        position: workspace.metrics.at(area.x as f32 + 2.5, area.y as f32 + 1.5),
-                        click_count: 1, ..Default::default()
-                    }, native, cx);
+                    let area = workspace
+                        .plugins
+                        .surface
+                        .native()
+                        .context("Git pane")?
+                        .pane_area("work-files")
+                        .context("working files")?;
+                    workspace.mouse_down(
+                        &MouseDownEvent {
+                            button: MouseButton::Left,
+                            position: workspace
+                                .metrics
+                                .at(area.x as f32 + 2.5, area.y as f32 + 1.5),
+                            click_count: 1,
+                            ..Default::default()
+                        },
+                        native,
+                        cx,
+                    );
                     Ok(())
                 })?;
                 until(app, window, if checked { "mouse checks all files" } else { "mouse clears all files" }, |workspace| Ok(workspace.plugins.surface.native()

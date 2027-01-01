@@ -403,24 +403,37 @@ pub struct Panel {
     controls: controls::ControlMotion,
 }
 
+mod controls;
 mod publication;
 mod selection;
-mod controls;
 
 impl Panel {
     /// Keep a paint-only snapshot for an exit, never the view's events or publication callbacks.
-    pub(in crate::grid) fn picture(&self, bounds: Bounds<Pixels>, clip: Option<Bounds<Pixels>>) -> Rc<dyn Fn() -> gpui::AnyElement> {
+    pub(in crate::grid) fn picture(
+        &self,
+        bounds: Bounds<Pixels>,
+        clip: Option<Bounds<Pixels>>,
+    ) -> Rc<dyn Fn() -> gpui::AnyElement> {
         let snapshot = Rc::new(RefCell::new(self.data.borrow().clone()));
         Rc::new(move || {
             let data = snapshot.clone();
-            canvas(|_,_,_| (), move |area,_,window,cx| {
-                let mut data = data.borrow_mut();
-                data.prepare(window,cx);
-                let mask = clip.map(|clip| ContentMask { bounds: Bounds::new(
-                    clip.origin + (area.origin - bounds.origin), clip.size
-                )});
-                window.with_content_mask(mask, |window| data.paint(area, window, cx, &[]));
-            }).absolute().left(bounds.left()).top(bounds.top()).w(bounds.size.width).h(bounds.size.height).into_any_element()
+            canvas(
+                |_, _, _| (),
+                move |area, _, window, cx| {
+                    let mut data = data.borrow_mut();
+                    data.prepare(window, cx);
+                    let mask = clip.map(|clip| ContentMask {
+                        bounds: Bounds::new(clip.origin + (area.origin - bounds.origin), clip.size),
+                    });
+                    window.with_content_mask(mask, |window| data.paint(area, window, cx, &[]));
+                },
+            )
+            .absolute()
+            .left(bounds.left())
+            .top(bounds.top())
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .into_any_element()
         })
     }
 
@@ -431,9 +444,9 @@ impl Panel {
         anchor: Point<Pixels>,
     ) -> Option<Bounds<Pixels>> {
         let data = self.data.borrow();
-        data.panes(bounds).rev().find_map(|(grid, inside)| {
-            grid.contains(&anchor).then_some(inside)
-        })
+        data.panes(bounds)
+            .rev()
+            .find_map(|(grid, inside)| grid.contains(&anchor).then_some(inside))
     }
 
     pub(in crate::grid) fn fit_popup(
@@ -442,21 +455,34 @@ impl Panel {
         clip: Option<Bounds<Pixels>>,
         mask: super::PopupMask,
     ) -> super::PopupMask {
-        self.data.borrow().panes(bounds).fold(mask, |mask, (grid, inside)| {
-            let visible = clip.map_or(grid, |clip| grid.intersect(&clip));
-            if visible.is_empty() {
-                mask
-            } else {
-                mask.fit_pane(visible, inside)
-            }
-        })
+        self.data
+            .borrow()
+            .panes(bounds)
+            .fold(mask, |mask, (grid, inside)| {
+                let visible = clip.map_or(grid, |clip| grid.intersect(&clip));
+                if visible.is_empty() {
+                    mask
+                } else {
+                    mask.fit_pane(visible, inside)
+                }
+            })
     }
 
     /// Match the visible outer border, keeping the allocation unchanged for layout and input.
-    pub(crate) fn popup_mask(&self, bounds: Bounds<Pixels>, window: &Window, cx: &App) -> super::PopupMask {
+    pub(crate) fn popup_mask(
+        &self,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> super::PopupMask {
         let mut data = self.data.borrow_mut();
         let area = data.frame_area();
-        if data.frame.outlines.iter().any(|o| o.area == area && !o.title.is_empty()) {
+        if data
+            .frame
+            .outlines
+            .iter()
+            .any(|o| o.area == area && !o.title.is_empty())
+        {
             let scoped = data.frame.theme_style(style(cx));
             data.set_style(scoped);
             // Resolve the heading before its first paint, including after a DPI or locale change.
@@ -466,29 +492,48 @@ impl Panel {
                 data.prepare_row(0, window.text_system());
             }
         }
-        data.frame.popup_mask(bounds, data.metrics, |outline| {
-            data.title_ink(outline, window, cx)
-        }).with_feather(cx.try_global::<crate::ui::components::grid_dialog::FeatherSettings>()
-            .copied().unwrap_or_default().popup)
+        data.frame
+            .popup_mask(bounds, data.metrics, |outline| {
+                data.title_ink(outline, window, cx)
+            })
+            .with_feather(
+                cx.try_global::<crate::ui::components::grid_dialog::FeatherSettings>()
+                    .copied()
+                    .unwrap_or_default()
+                    .popup,
+            )
     }
 
     /// Inspect the document identity acknowledged by actual paint, never by preparation alone.
     #[cfg(all(test, windows))]
     pub(in crate::grid) fn presented_document(&self) -> Option<super::DocumentBinding> {
-        self.publication.displayed().and_then(|data| data.frame.document)
+        self.publication
+            .displayed()
+            .and_then(|data| data.frame.document)
     }
     /// Read-only test observation; never requests a frame or a GPU readback.
     #[cfg(all(test, windows))]
-    pub(in crate::grid) fn presented_terminal(&self) -> Option<((u64,u64),std::time::Instant)> {
-        Some((self.publication.displayed()?.frame.terminal?,self.publication.painted_at()?))
+    pub(in crate::grid) fn presented_terminal(&self) -> Option<((u64, u64), std::time::Instant)> {
+        Some((
+            self.publication.displayed()?.frame.terminal?,
+            self.publication.painted_at()?,
+        ))
     }
     #[cfg(all(test, windows))]
-    pub(in crate::grid) fn presented_at(&self) -> Option<std::time::Instant> { self.publication.painted_at() }
+    pub(in crate::grid) fn presented_at(&self) -> Option<std::time::Instant> {
+        self.publication.painted_at()
+    }
     #[cfg(all(test, windows))]
-    pub(in crate::grid) fn presented_times(&self) -> Option<(std::time::Instant,std::time::Instant)> { self.publication.presented_times() }
+    pub(in crate::grid) fn presented_times(
+        &self,
+    ) -> Option<(std::time::Instant, std::time::Instant)> {
+        self.publication.presented_times()
+    }
     #[cfg(all(test, windows))]
     pub(in crate::grid) fn presented_contains(&self, text: &str) -> bool {
-        self.publication.displayed().is_some_and(|data| (0..data.frame.rows.len()).any(|row| data.frame.row_text(row).contains(text)))
+        self.publication.displayed().is_some_and(|data| {
+            (0..data.frame.rows.len()).any(|row| data.frame.row_text(row).contains(text))
+        })
     }
     pub(in crate::grid) fn glyphs(cx: &App) -> &dyn PlatformTextSystem {
         cx.global::<TitleTextSystem>().native.as_ref()
@@ -602,7 +647,9 @@ impl Panel {
         let next_style = frame.theme_style(style(cx));
         let mut data = self.data.borrow_mut();
         let changed = data.set_frame(frame);
-        if changed { self.selection.accept(&data.frame, cx.reduce_motion()); }
+        if changed {
+            self.selection.accept(&data.frame, cx.reduce_motion());
+        }
         if data.set_style(next_style) || changed {
             self.publication.publish(&data);
             cx.notify();
@@ -674,7 +721,9 @@ impl Panel {
         data.prepare(window, cx);
         let metrics = data.metrics;
         let clip = clip.intersect(&bounds);
-        if clip.is_empty() { return; }
+        if clip.is_empty() {
+            return;
+        }
         let source_clip = data.horizontal_grapheme_clip(window);
         data.paint_theme_background(bounds, |area, color| {
             raster.fill(area.intersect(&clip), color)
@@ -695,7 +744,9 @@ impl Panel {
             }
         }
         for outline in &data.frame.outlines {
-            let title_ink = data.title_ink(outline, window, cx).map(|ink| ink.left()..ink.right());
+            let title_ink = data
+                .title_ink(outline, window, cx)
+                .map(|ink| ink.left()..ink.right());
             if let Some(path) = outline.path(
                 bounds.origin,
                 metrics,
@@ -709,7 +760,9 @@ impl Panel {
         for (row, prepared) in data.cache.iter().enumerate() {
             let Some(prepared) = prepared else { continue };
             let y = bounds.origin.y + px(row as f32 * metrics.lh);
-            if y + px(metrics.lh * 2.) < clip.top() || y - px(metrics.lh) > clip.bottom() { continue; }
+            if y + px(metrics.lh * 2.) < clip.top() || y - px(metrics.lh) > clip.bottom() {
+                continue;
+            }
             for &(x, width, color) in &prepared.backgrounds {
                 let area = data
                     .frame
@@ -724,7 +777,8 @@ impl Panel {
                 raster.fill(area.intersect(&clip), color);
             }
             for run in prepared.runs.iter().chain(&prepared.label_runs) {
-                let clip = super::clipping::horizontal_clip(bounds, run.clip.as_ref()).intersect(&clip);
+                let clip =
+                    super::clipping::horizontal_clip(bounds, run.clip.as_ref()).intersect(&clip);
                 let origin = point(bounds.origin.x + run.x, y);
                 let baseline = origin + point(px(0.), run.baseline(metrics.lh));
                 run.paint_decorations(origin, metrics.lh, source_clip.as_ref(), |area, color| {
@@ -756,7 +810,11 @@ impl Panel {
             }
         }
         for (path, area) in data.frame.hatch_paths(bounds.origin, metrics, clip) {
-            raster.path(&path, area, (data.style.foreground(crate::ui::theme::TEXT) << 8) | super::hatch::OPACITY);
+            raster.path(
+                &path,
+                area,
+                (data.style.foreground(crate::ui::theme::TEXT) << 8) | super::hatch::OPACITY,
+            );
         }
         for &chevron in &data.frame.chevrons {
             let area = data.frame.chevron_bounds(chevron, bounds.origin, metrics);
@@ -776,17 +834,27 @@ impl Panel {
         }
         for graph in &data.frame.graphs {
             if let Some(path) = graph.path(bounds.origin, metrics) {
-                raster.path(&path, graph.clip(bounds.origin, metrics).intersect(&clip),
-                    (data.style.foreground(graph.color) << 8) | 0xff);
+                raster.path(
+                    &path,
+                    graph.clip(bounds.origin, metrics).intersect(&clip),
+                    (data.style.foreground(graph.color) << 8) | 0xff,
+                );
             }
         }
         for icon in &data.frame.icons {
             let origin = bounds.origin + point(px(0.), data.frame.title_offset(icon.row));
-            raster.icon(icon.icon.clone(), icon.bounds(origin, metrics, scale),
-                icon.clip_bounds(bounds, metrics).intersect(&clip));
+            raster.icon(
+                icon.icon.clone(),
+                icon.bounds(origin, metrics, scale),
+                icon.clip_bounds(bounds, metrics).intersect(&clip),
+            );
         }
         for (path, checkbox) in data.frame.checkbox_paths(bounds.origin, metrics) {
-            raster.path(&path, clip, (data.style.foreground(checkbox.ink()) << 8) | checkbox.alpha());
+            raster.path(
+                &path,
+                clip,
+                (data.style.foreground(checkbox.ink()) << 8) | checkbox.alpha(),
+            );
         }
     }
 
@@ -857,7 +925,10 @@ impl PanelData {
         &self,
         bounds: Bounds<Pixels>,
     ) -> impl DoubleEndedIterator<Item = (Bounds<Pixels>, Bounds<Pixels>)> + '_ {
-        let metrics = Metrics { origin: bounds.origin, ..self.metrics };
+        let metrics = Metrics {
+            origin: bounds.origin,
+            ..self.metrics
+        };
         self.frame.outlines.iter().map(move |outline| {
             let mut grid = outline.area.pixels(metrics);
             if let Some(size) = self.outline_pixel_size(outline, bounds) {
@@ -931,9 +1002,9 @@ impl PanelData {
             let bounds = icon.bounds(point(px(0.), px(0.)), self.metrics, window.scale_factor());
             first_anchor = first_anchor.min(anchor);
             last_edge = last_edge.max(bounds.right());
-            let visible = cx
-                .try_global::<IconCache>()?
-                .ink_bounds(icon.icon.clone(), bounds, window, cx)?;
+            let visible =
+                cx.try_global::<IconCache>()?
+                    .ink_bounds(icon.icon.clone(), bounds, window, cx)?;
             parts.push(visible);
         }
         let union = parts.iter().copied().reduce(|a, b| a.union(&b))?;
@@ -1046,13 +1117,13 @@ impl PanelData {
                     // The native painter adds a one-pixel downward text shadow.
                     let next = baseline + bounds.top()..baseline + bounds.bottom() + px(1.);
                     ink = Some(match ink {
-                        Some(previous) => previous.start.min(next.start)..previous.end.max(next.end),
+                        Some(previous) => {
+                            previous.start.min(next.start)..previous.end.max(next.end)
+                        }
                         None => next,
                     });
                 }
-                if measurable
-                    && let Some(ink) = ink
-                {
+                if measurable && let Some(ink) = ink {
                     let shift = (px(self.metrics.lh) - ink.start - ink.end) / 2.;
                     for run in &mut prepared.label_runs {
                         if run.x >= left && run.x < right {
@@ -1398,7 +1469,13 @@ impl PanelData {
     }
 
     /// Paint rows at `bounds` in `window` using `cx`.
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App, selection: &[(usize, f32)]) {
+    fn paint(
+        &self,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        selection: &[(usize, f32)],
+    ) {
         let source_clip = self.horizontal_grapheme_clip(window);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             self.paint_theme_background(bounds, |area, color| {
@@ -1411,14 +1488,19 @@ impl PanelData {
         let clip = text_bounds(bounds, source_clip.as_ref());
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             for outline in &self.frame.outlines {
-                let title_ink = self.title_ink(outline, window, cx).map(|ink| ink.left()..ink.right());
+                let title_ink = self
+                    .title_ink(outline, window, cx)
+                    .map(|ink| ink.left()..ink.right());
                 if let Some(path) = outline.path(
                     bounds.origin,
                     self.metrics,
                     title_ink,
                     self.outline_pixel_size(outline, bounds),
                 ) {
-                    window.paint_path(path.to_gpui(Default::default()), rgb(self.style.foreground(outline.color)));
+                    window.paint_path(
+                        path.to_gpui(Default::default()),
+                        rgb(self.style.foreground(outline.color)),
+                    );
                 }
             }
             // Paint both ends before any glyphs, regardless of the direction of selection.
@@ -1433,7 +1515,11 @@ impl PanelData {
                             let alpha = ((color & 0xff) as f32 * opacity).round() as u32;
                             let top = bounds.origin.y + px(index as f32 * self.metrics.lh);
                             window.paint_quad(fill(
-                                self.frame.tint_bounds(point(bounds.origin.x + x, top), width, self.metrics.lh),
+                                self.frame.tint_bounds(
+                                    point(bounds.origin.x + x, top),
+                                    width,
+                                    self.metrics.lh,
+                                ),
                                 rgba((color & !0xff) | alpha),
                             ));
                         }
@@ -1532,7 +1618,13 @@ impl PanelData {
             }
             for (path, area) in self.frame.hatch_paths(bounds.origin, self.metrics, clip) {
                 window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                    window.paint_path(path.to_gpui(Default::default()), rgba((self.style.foreground(crate::ui::theme::TEXT) << 8) | super::hatch::OPACITY));
+                    window.paint_path(
+                        path.to_gpui(Default::default()),
+                        rgba(
+                            (self.style.foreground(crate::ui::theme::TEXT) << 8)
+                                | super::hatch::OPACITY,
+                        ),
+                    );
                 });
             }
             for &chevron in &self.frame.chevrons {
@@ -1564,7 +1656,10 @@ impl PanelData {
                 if let Some(path) = graph.path(bounds.origin, self.metrics) {
                     let graph_clip = graph.clip(bounds.origin, self.metrics).intersect(&clip);
                     window.with_content_mask(Some(ContentMask { bounds: graph_clip }), |window| {
-                        window.paint_path(path.to_gpui(Default::default()), rgb(self.style.foreground(graph.color)));
+                        window.paint_path(
+                            path.to_gpui(Default::default()),
+                            rgb(self.style.foreground(graph.color)),
+                        );
                     });
                 }
             }
@@ -1579,15 +1674,21 @@ impl PanelData {
                     );
                 };
                 if icon.clip.is_some() {
-                    window.with_content_mask(Some(ContentMask {
-                        bounds: icon.clip_bounds(bounds, self.metrics),
-                    }), paint_icon);
+                    window.with_content_mask(
+                        Some(ContentMask {
+                            bounds: icon.clip_bounds(bounds, self.metrics),
+                        }),
+                        paint_icon,
+                    );
                 } else {
                     paint_icon(window);
                 }
             }
             for (path, checkbox) in self.frame.checkbox_paths(bounds.origin, self.metrics) {
-                window.paint_path(path.to_gpui(Default::default()), rgba((self.style.foreground(checkbox.ink()) << 8) | checkbox.alpha()));
+                window.paint_path(
+                    path.to_gpui(Default::default()),
+                    rgba((self.style.foreground(checkbox.ink()) << 8) | checkbox.alpha()),
+                );
             }
         });
     }
@@ -1718,7 +1819,12 @@ impl Render for Panel {
             content.into_any_element()
         } else {
             use gpui::ParentElement;
-            gpui::div().relative().size_full().child(content).children(controls).into_any_element()
+            gpui::div()
+                .relative()
+                .size_full()
+                .child(content)
+                .children(controls)
+                .into_any_element()
         }
     }
 }

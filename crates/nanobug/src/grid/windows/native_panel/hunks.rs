@@ -153,7 +153,11 @@ impl NativePanel {
             return false;
         };
         for id in &group.columns {
-            if let Some(editor) = self.panes.get_mut(id).and_then(|state| state.editor.as_mut()) {
+            if let Some(editor) = self
+                .panes
+                .get_mut(id)
+                .and_then(|state| state.editor.as_mut())
+            {
                 editor.refresh_shared_documents();
             }
         }
@@ -170,12 +174,14 @@ impl NativePanel {
             return false;
         };
         let source = &editors[1].vim().doc;
-        let boundary = |doc: &Document, line: usize| doc.starts.get(line).copied().unwrap_or(doc.text.len());
+        let boundary =
+            |doc: &Document, line: usize| doc.starts.get(line).copied().unwrap_or(doc.text.len());
         if append && change.old.is_empty() {
             return false;
         }
-        let mut replacement =
-            source.text[boundary(source, change.old.start)..boundary(source, change.old.end)].to_string();
+        let mut replacement = source.text
+            [boundary(source, change.old.start)..boundary(source, change.old.end)]
+            .to_string();
         let target = self
             .panes
             .get_mut(&group.columns[0])
@@ -307,7 +313,12 @@ impl NativePanel {
             }
             let panel = &self.hunk_panels[slot];
             panel.update(cx, |panel, cx| panel.set(frame, cx));
-            layers.push(GridLayer::scrolled(panel, strip.area, strip.fraction, metrics));
+            layers.push(GridLayer::scrolled(
+                panel,
+                strip.area,
+                strip.fraction,
+                metrics,
+            ));
         }
         layers
     }
@@ -396,7 +407,11 @@ mod tests {
             ("same", "same\n"),
         ] {
             let (mut panel, mut peer) = panel(local, source);
-            assert_eq!(panel.hunks["diff"].changes.len(), 1, "{local:?} -> {source:?}");
+            assert_eq!(
+                panel.hunks["diff"].changes.len(),
+                1,
+                "{local:?} -> {source:?}"
+            );
             panel.hunk_hits = panel.hunk_strips();
             let strip = &panel.hunk_hits[0];
             let position = metrics().at(
@@ -408,7 +423,12 @@ mod tests {
             assert!(panel.hunk_strips().is_empty());
             peer.refresh_shared();
             assert_eq!(peer.text, source);
-            panel.key(&Keystroke::parse("u").unwrap(), &spacing, Path::new("."), 0.);
+            panel.key(
+                &Keystroke::parse("u").unwrap(),
+                &spacing,
+                Path::new("."),
+                0.,
+            );
             peer.refresh_shared();
             assert_eq!(peer.text, local, "one undo restores complete original");
         }
@@ -510,7 +530,9 @@ mod tests {
             let now = tick as f64 / 120.;
             if matches!(tick, 1 | 12 | 18 | 26) {
                 let down = matches!(tick, 1 | 18);
-                let area = panel.content_area(if down { "local" } else { "source" }).unwrap();
+                let area = panel
+                    .content_area(if down { "local" } else { "source" })
+                    .unwrap();
                 panel.scroll_at(
                     metrics().at(area.x as f32 + 2., area.y as f32 + 2.),
                     metrics(),

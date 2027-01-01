@@ -1,7 +1,7 @@
 //! Show valid language results as each active provider replies.
 
-use nanobug::filesystem::display_path;
 use crate::ui::components::grid_view::GridView;
+use nanobug::filesystem::display_path;
 
 use super::{
     Workspace,
@@ -371,7 +371,11 @@ impl LanguageResults {
         }));
         rows.extend(self.definitions.iter().map(|(source, item)| {
             row(
-                format!("{}  ·  {}", display_path(&item.path), u64::from(item.line) + 1),
+                format!(
+                    "{}  ·  {}",
+                    display_path(&item.path),
+                    u64::from(item.line) + 1
+                ),
                 source,
                 Target::Definition(item.clone()),
             )

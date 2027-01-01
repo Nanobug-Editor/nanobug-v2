@@ -334,8 +334,17 @@ fn actual_sql_package_colors_preview_without_ordinary_sql_activation() {
         let result = highlight(&session, document)
             .unwrap()
             .expect("SQL plugin syntax");
-        for role in [nanobug_plugin_sdk::language::SyntaxKind::extension("sql.table").unwrap(), nanobug_plugin_sdk::language::SyntaxKind::extension("sql.column").unwrap(), nanobug_plugin_sdk::language::SyntaxKind::extension("sql.alias").unwrap(), nanobug_plugin_sdk::language::SyntaxKind::extension("sql.parameter").unwrap(), SyntaxKind::Float] {
-            assert!(result.highlights.iter().any(|span| span.kind == role), "{name}: missing {role:?}");
+        for role in [
+            nanobug_plugin_sdk::language::SyntaxKind::extension("sql.table").unwrap(),
+            nanobug_plugin_sdk::language::SyntaxKind::extension("sql.column").unwrap(),
+            nanobug_plugin_sdk::language::SyntaxKind::extension("sql.alias").unwrap(),
+            nanobug_plugin_sdk::language::SyntaxKind::extension("sql.parameter").unwrap(),
+            SyntaxKind::Float,
+        ] {
+            assert!(
+                result.highlights.iter().any(|span| span.kind == role),
+                "{name}: missing {role:?}"
+            );
         }
         assert!(
             result
@@ -415,8 +424,12 @@ fn installed_wasm_grammar_is_used_by_preview_and_selection_until_uninstalled() {
     let profile = root.join("profile");
     let zip = root.join("parser.zip");
     let mut archive = ZipWriter::new(File::create(&zip).unwrap());
-    archive.start_file("nanobug-plugin.toml",SimpleFileOptions::default()).unwrap();
-    archive.write_all(br#"name = "Example grammar"
+    archive
+        .start_file("nanobug-plugin.toml", SimpleFileOptions::default())
+        .unwrap();
+    archive
+        .write_all(
+            br#"name = "Example grammar"
 id = "example-grammar"
 version = "1.0.0"
 permissions = ["read_document"]
@@ -427,23 +440,60 @@ filetype = "custom"
 extensions = ["custom"]
 grammar = "custom"
 parser = { wasm = "parser.wasm", symbol = "json", highlights = "(number) @number" }
-"#).unwrap();
-    archive.start_file("parser.wasm",SimpleFileOptions::default()).unwrap();
+"#,
+        )
+        .unwrap();
+    archive
+        .start_file("parser.wasm", SimpleFileOptions::default())
+        .unwrap();
     archive.write_all(&bytes).unwrap();
     archive.finish().unwrap();
     let store = InstallStore::new(profile.clone());
-    let installed=store.install(store.prepare(&zip).unwrap(),&[Permission::ReadDocument].into()).unwrap();
-    let options = Options::take(&mut vec!["--plugin-profile".into(),profile.into_os_string()],root).unwrap();
-    let (session,_) = Session::start(options);
-    session.projects(Some(1),vec![Project{id:1,root:root.to_owned(),document:None,open_documents:Vec::new()}]);
-    wait(|| (session.view().installed.len()==1).then_some(()));
-    let doc=DocumentSnapshot{path:Some(root.join("a.custom")),opening:5,revision:1,text:"[17]".into()};
-    let nodes = session.syntax_nodes("custom",doc.clone()).unwrap();
-    assert!(wait(||nodes.try_recv().ok()).unwrap().contains(&(1..3)));
-    let syntax=highlight(&session,doc.clone()).unwrap().expect("custom parser");
-    assert!(syntax.highlights.iter().any(|s|s.kind==SyntaxKind::Number && s.range.start==1));
-    session.send(Action::Uninstall(installed.release.manifest.identity().namespace())).unwrap();
-    wait(||session.view().installed.is_empty().then_some(()));
-    let nodes = session.syntax_nodes("custom",doc).unwrap();
-    assert!(wait(||nodes.try_recv().ok()).is_err());
+    let installed = store
+        .install(
+            store.prepare(&zip).unwrap(),
+            &[Permission::ReadDocument].into(),
+        )
+        .unwrap();
+    let options = Options::take(
+        &mut vec!["--plugin-profile".into(), profile.into_os_string()],
+        root,
+    )
+    .unwrap();
+    let (session, _) = Session::start(options);
+    session.projects(
+        Some(1),
+        vec![Project {
+            id: 1,
+            root: root.to_owned(),
+            document: None,
+            open_documents: Vec::new(),
+        }],
+    );
+    wait(|| (session.view().installed.len() == 1).then_some(()));
+    let doc = DocumentSnapshot {
+        path: Some(root.join("a.custom")),
+        opening: 5,
+        revision: 1,
+        text: "[17]".into(),
+    };
+    let nodes = session.syntax_nodes("custom", doc.clone()).unwrap();
+    assert!(wait(|| nodes.try_recv().ok()).unwrap().contains(&(1..3)));
+    let syntax = highlight(&session, doc.clone())
+        .unwrap()
+        .expect("custom parser");
+    assert!(
+        syntax
+            .highlights
+            .iter()
+            .any(|s| s.kind == SyntaxKind::Number && s.range.start == 1)
+    );
+    session
+        .send(Action::Uninstall(
+            installed.release.manifest.identity().namespace(),
+        ))
+        .unwrap();
+    wait(|| session.view().installed.is_empty().then_some(()));
+    let nodes = session.syntax_nodes("custom", doc).unwrap();
+    assert!(wait(|| nodes.try_recv().ok()).is_err());
 }

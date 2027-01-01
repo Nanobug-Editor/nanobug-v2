@@ -42,7 +42,8 @@ fn attach(workspace: &mut Workspace, frame: Panel) {
         },
     };
     let surface = Surface {
-        publication: None, generation: 1,
+        publication: None,
+        generation: 1,
         revision: frame.revision,
         frame: Arc::new(GridSurface {
             panel: Some(frame),

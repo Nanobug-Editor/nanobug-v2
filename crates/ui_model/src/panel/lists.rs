@@ -281,8 +281,7 @@ impl ListSnapshotCache {
             } else if let Some(previous) = staged.panes.get(&pane.id)
                 && snapshot.revision <= previous.revision
             {
-                if snapshot.revision != previous.revision || !rows.iter().eq(previous.rows.iter())
-                {
+                if snapshot.revision != previous.revision || !rows.iter().eq(previous.rows.iter()) {
                     return Err("Native list row revision was reused for different content or moved backwards".into());
                 }
             } else {
@@ -403,7 +402,9 @@ fn rows_bytes(rows: &Vec<Row>) -> usize {
                         .as_ref()
                         .map_or(0, |file| file.path.capacity() + file.decoration.capacity())
                     + row.graph.as_ref().map_or(0, |graph| {
-                        (graph.incoming.capacity() + graph.outgoing.capacity() + graph.cuts.capacity())
+                        (graph.incoming.capacity()
+                            + graph.outgoing.capacity()
+                            + graph.cuts.capacity())
                             * size_of::<super::GraphEdge>()
                     })
             })
@@ -720,7 +721,10 @@ mod tests {
                 .map(|text| ListColumn { text, weight: 1 })
                 .collect(),
                 graph: Some(GraphRow {
-                    cuts:vec![],reserved_lanes:0,omitted: false, shallow:false,
+                    cuts: vec![],
+                    reserved_lanes: 0,
+                    omitted: false,
+                    shallow: false,
                     lanes: 4,
                     node: 0,
                     color: 0,
@@ -789,7 +793,8 @@ mod tests {
                     id: "sibling".into(),
                     ..Default::default()
                 },
-            ].into();
+            ]
+            .into();
         }
         value
     }

@@ -2,13 +2,11 @@
 //! Child modules implement input, commands, layout and rendering against this single state.
 
 mod activity;
-mod software_update;
 #[cfg(windows)]
 mod alt_escape;
 mod app_commands;
 mod argument_list;
 mod buffer_management;
-mod tab_menu;
 mod command_bus;
 mod command_window;
 mod commands;
@@ -33,8 +31,8 @@ mod explorer;
 mod file_changes;
 mod file_commands;
 mod file_history;
-mod file_picker;
 mod file_operations;
+mod file_picker;
 #[cfg(all(test, windows))]
 mod file_sync_tests;
 mod frames;
@@ -48,11 +46,11 @@ mod keymap;
 mod language;
 mod layout;
 mod layout_motion;
-mod motion;
 mod leader_hint;
 mod literal_input;
 mod macros;
 mod markdown;
+mod motion;
 #[cfg(all(test, windows))]
 mod native_test;
 mod notifications;
@@ -74,7 +72,9 @@ mod session_export;
 mod settings;
 mod shortcut_help;
 mod sleep;
+mod software_update;
 mod start_page;
+mod tab_menu;
 mod tabs;
 mod terminal;
 mod ui_updates;
@@ -569,7 +569,9 @@ impl Workspace {
                 cx,
             ),
             #[cfg(feature = "plugin-probe")]
-            probe: plugins.probe.map(|options| probe::Probe::new(options, metrics, cx)),
+            probe: plugins
+                .probe
+                .map(|options| probe::Probe::new(options, metrics, cx)),
         };
         workspace.start_keymaps(keymap_data, shortcut_journal, window, cx);
         workspace.load_vim_config();

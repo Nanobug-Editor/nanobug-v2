@@ -23,12 +23,16 @@ impl Settings {
             pending += usize::from(dirty[self.row]);
         }
         // Settings providers may have arbitrarily many fields; only visible controls are nodes.
-        let visible: std::collections::BTreeSet<_> = self.body_rows().into_iter()
-            .skip(self.form_scroll.y().first_cell()).take(height.saturating_add(1).min(2048))
+        let visible: std::collections::BTreeSet<_> = self
+            .body_rows()
+            .into_iter()
+            .skip(self.form_scroll.y().first_cell())
+            .take(height.saturating_add(1).min(2048))
             .filter_map(|row| match row {
                 view::BodyRow::Field(index) | view::BodyRow::Notice(index, _) => Some(index),
                 _ => None,
-            }).collect();
+            })
+            .collect();
         let mut nodes = Vec::with_capacity(visible.len() + 1);
         for index in visible {
             let field = &form.page.fields[index];

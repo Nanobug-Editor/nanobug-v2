@@ -81,11 +81,7 @@ impl ManagerWindow {
 
 impl ListLayout {
     /// Keep the right-hand tabs stable across packages and detail pages.
-    pub(in crate::grid) fn new(
-        area: Rect,
-        spacing: &TextSpacing,
-        prompt: Option<&Prompt>,
-    ) -> Self {
+    pub(in crate::grid) fn new(area: Rect, spacing: &TextSpacing, prompt: Option<&Prompt>) -> Self {
         let version_width = spacing
             .columns(i18n::text("plugin_manager.column_version"))
             .clamp(6, 10);

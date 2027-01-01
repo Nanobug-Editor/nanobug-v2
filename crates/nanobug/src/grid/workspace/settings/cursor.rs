@@ -1,10 +1,10 @@
 //! Bind the active cursor preset and project timing overrides to the native settings dialog.
 
-use nanobug::filesystem::display_path;
 use super::super::Workspace;
 use crate::grid::windows::settings::{Choice, Field, Kind, Page};
 use anyhow::{Context as _, Result, bail, ensure};
 use gpui::{Context, Window};
+use nanobug::filesystem::display_path;
 use nanobug::{
     animation::cursor::{CursorConfig, Effect},
     app_data::settings::{self, OverrideFile},

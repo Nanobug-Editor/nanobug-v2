@@ -175,7 +175,7 @@ impl Workspace {
             .child(self.caption_icon(menu.left()));
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         #[cfg(windows)]
-        let native_height=self.native_caption_height();
+        let native_height = self.native_caption_height();
         let mut make = |kind: Button, left: Pixels, width: Pixels| {
             let close = kind == Button::Close;
             let recent = kind == Button::Recent;
@@ -207,11 +207,22 @@ impl Workspace {
             let button = if recent {
                 button
             } else {
-                let hovered = window.is_window_hovered() && Bounds::new(point(left,px(0.)),size(width,height)).contains(&window.mouse_position());
-                let amount = super::super::motion::control(&mut self.motion.caption[kind as usize],hovered,now,window,cx);
-                let color = if close {0xe81123ff} else {(ink << 8) | 0x14};
-                button.on_hover(cx.listener(|_,_:&bool,_,cx|cx.notify()))
-                    .bg(rgba((color & !255) | (amount*(color & 255) as f32).round() as u32))
+                let hovered = window.is_window_hovered()
+                    && Bounds::new(point(left, px(0.)), size(width, height))
+                        .contains(&window.mouse_position());
+                let amount = super::super::motion::control(
+                    &mut self.motion.caption[kind as usize],
+                    hovered,
+                    now,
+                    window,
+                    cx,
+                );
+                let color = if close { 0xe81123ff } else { (ink << 8) | 0x14 };
+                button
+                    .on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify()))
+                    .bg(rgba(
+                        (color & !255) | (amount * (color & 255) as f32).round() as u32,
+                    ))
             };
             if matches!(kind, Button::Menu | Button::Recent) {
                 return button

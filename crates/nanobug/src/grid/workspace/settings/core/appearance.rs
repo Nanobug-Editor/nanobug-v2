@@ -134,7 +134,11 @@ impl Workspace {
             }
             pages.push(page(
                 &format!("core.appearance.{group}_feather"),
-                &["settings_core.appearance", "settings_core.feathering", label],
+                &[
+                    "settings_core.appearance",
+                    "settings_core.feathering",
+                    label,
+                ],
                 fields,
             ));
         }

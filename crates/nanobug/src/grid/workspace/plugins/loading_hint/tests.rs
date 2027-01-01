@@ -198,7 +198,8 @@ fn native_language_loading_hint_is_passive_and_closes_when_ready() -> anyhow::Re
                         ensure!(area.h == if count == 1 { 3 } else { 8 });
                         let mask = workspace.prepare_loading_hint(area, window, cx);
                         ensure!(mask.bounds.top() > area.pixels(workspace.metrics).top());
-                        let line = area.pixels(workspace.metrics).top() + px(workspace.metrics.lh * 0.5);
+                        let line =
+                            area.pixels(workspace.metrics).top() + px(workspace.metrics.lh * 0.5);
                         ensure!(mask.bounds.top() < line, "missing heading for {locale:?}");
                         let panel = workspace.plugins.loading_panel.read(cx);
                         ensure!(
@@ -256,19 +257,22 @@ fn native_language_loading_hint_is_passive_and_closes_when_ready() -> anyhow::Re
                             );
                         }
                         cx.notify();
-                        let device = |p: gpui::Pixels| {
-                            (f32::from(p) * window.scale_factor()).round() as u32
-                        };
+                        let device =
+                            |p: gpui::Pixels| (f32::from(p) * window.scale_factor()).round() as u32;
                         Ok((
-                            device(mask.bounds.left() - px(workspace.metrics.cw * 0.5))..device(mask.bounds.left()),
+                            device(mask.bounds.left() - px(workspace.metrics.cw * 0.5))
+                                ..device(mask.bounds.left()),
                             // Sample the straight side beyond the rounded title corner.
-                            device(mask.bounds.top() + px(10.))..device(mask.bounds.bottom() - px(10.)),
+                            device(mask.bounds.top() + px(10.))
+                                ..device(mask.bounds.bottom() - px(10.)),
                         ))
                     })?
                 })?;
                 // Measure only after the entrance animation settles.
                 app.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))?;
-                app.background_executor().timer(Duration::from_millis(160)).await;
+                app.background_executor()
+                    .timer(Duration::from_millis(160))
+                    .await;
                 let frame = app.update_window(handle.into(), |_, window, cx| {
                     window.draw(cx).clear(cx);
                     window.render_to_image()
@@ -277,10 +281,15 @@ fn native_language_loading_hint_is_passive_and_closes_when_ready() -> anyhow::Re
                 // Solid glyphs remain intact up to the half-column gutter.
                 let mut rows = 0;
                 for y in y_range {
-                    if frame.get_pixel(x_range.start - 1, y)[0] < 160 { continue; }
+                    if frame.get_pixel(x_range.start - 1, y)[0] < 160 {
+                        continue;
+                    }
                     rows += 1;
                     for x in x_range.start + 1..x_range.end - 2 {
-                        ensure!(frame.get_pixel(x, y)[0] < 110, "ink inside the {locale:?} gutter at {x},{y}");
+                        ensure!(
+                            frame.get_pixel(x, y)[0] < 110,
+                            "ink inside the {locale:?} gutter at {x},{y}"
+                        );
                     }
                 }
                 ensure!(rows > 0, "missing solid block glyph");

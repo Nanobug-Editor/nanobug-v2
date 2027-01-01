@@ -9,8 +9,8 @@ use crate::plugins::{
     pipe::Worker,
     query::{self, ContextData, Dependency, FileCheck},
 };
+use nanobug_plugin_sdk::Permission;
 use nanobug_plugin_wire::{ErrorKind, Reply, Request};
-use nanobug_plugin_sdk::{Permission};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -593,11 +593,17 @@ impl Rules {
                     json!({ "project": job.input.root, "platform": std::env::consts::OS });
                 if let Some(profile) = &job.project_profile {
                     context["projectProfile"] = json!(profile);
-                    if let Some(Source::Package(release, _)) = self.entries.get(&job.key).map(|e| &e.source)
+                    if let Some(Source::Package(release, _)) =
+                        self.entries.get(&job.key).map(|e| &e.source)
                         && release.manifest.profiles.is_none()
                         && crate::plugins::profiles::previous(&release.manifest).is_some()
-                        && let Some(old) = crate::plugins::profiles::PREVIOUS.packages.iter()
-                            .find(|(owner, old)| release.manifest.id == **owner || old.profiles.choices.contains_key(&release.manifest.id))
+                        && let Some(old) = crate::plugins::profiles::PREVIOUS
+                            .packages
+                            .iter()
+                            .find(|(owner, old)| {
+                                release.manifest.id == **owner
+                                    || old.profiles.choices.contains_key(&release.manifest.id)
+                            })
                             .map(|(_, old)| old)
                     {
                         context[&old.context_key] = json!(profile);

@@ -73,12 +73,18 @@ impl NativePanel {
         if self.menu_open() {
             return Vec::new();
         }
-        let areas = self.panes.keys()
+        let areas = self
+            .panes
+            .keys()
             .filter_map(|id| self.content_area(id).map(|area| (id.clone(), area)))
             .collect::<Vec<_>>();
         let mut scenes = Vec::new();
         for (id, area) in areas {
-            if let Some(surface) = self.panes.get_mut(&id).and_then(|state| state.surface.as_mut()) {
+            if let Some(surface) = self
+                .panes
+                .get_mut(&id)
+                .and_then(|state| state.surface.as_mut())
+            {
                 surface.bind_snapshot(providers, project);
                 scenes.push(surface.prepare(area.pixels(metrics), now, dpi, cx));
                 if let Some(error) = surface.take_error() {
@@ -117,13 +123,27 @@ impl NativePanel {
         cx: &App,
     ) -> Option<std::time::Instant> {
         let panel = self.panes.get(pane)?.layers.as_ref()?.text.read(cx);
-        panel.presented_contains(needle).then(|| panel.presented_at())?
+        panel
+            .presented_contains(needle)
+            .then(|| panel.presented_at())?
     }
 
     /// Observe the actual title runs independently of the pane's scrolling body.
     #[cfg(all(test, windows))]
-    pub(in crate::grid) fn rendered_title_labels(&self, pane: &str, cx: &App) -> Option<Vec<String>> {
-        Some(self.panes.get(pane)?.layers.as_ref()?.chrome.read(cx).row_labels(0))
+    pub(in crate::grid) fn rendered_title_labels(
+        &self,
+        pane: &str,
+        cx: &App,
+    ) -> Option<Vec<String>> {
+        Some(
+            self.panes
+                .get(pane)?
+                .layers
+                .as_ref()?
+                .chrome
+                .read(cx)
+                .row_labels(0),
+        )
     }
 
     /// Fixed headings from the actual retained chrome layer, excluding scrolling row labels.
@@ -158,19 +178,37 @@ impl NativePanel {
 
     pub(in crate::grid) fn is_menu_layer(&self, layer: &GridLayer) -> bool {
         if self.context_open() {
-            self.context_menu.as_ref().is_some_and(|menu|menu.owns_layer(layer))
+            self.context_menu
+                .as_ref()
+                .is_some_and(|menu| menu.owns_layer(layer))
         } else {
-            self.menu_open() && [self.menu_panel.as_ref(),self.menu_text_panel.as_ref()].contains(&Some(&layer.panel))
+            self.menu_open()
+                && [self.menu_panel.as_ref(), self.menu_text_panel.as_ref()]
+                    .contains(&Some(&layer.panel))
         }
     }
 
-    pub(in crate::grid) fn menu_masks(&self, metrics: Metrics, window: &gpui::Window, cx:&App)
-        -> Vec<crate::grid::render::PopupMask> {
+    pub(in crate::grid) fn menu_masks(
+        &self,
+        metrics: Metrics,
+        window: &gpui::Window,
+        cx: &App,
+    ) -> Vec<crate::grid::render::PopupMask> {
         if self.context_open() {
-            return self.context_menu.as_ref().map(|menu| menu.masks(metrics,window,cx)).unwrap_or_default();
+            return self
+                .context_menu
+                .as_ref()
+                .map(|menu| menu.masks(metrics, window, cx))
+                .unwrap_or_default();
         }
-        if self.menu_open() && let Some(panel)=&self.menu_panel {
-            return vec![panel.read(cx).popup_mask(self.menu_area().pixels(metrics),window,cx)];
+        if self.menu_open()
+            && let Some(panel) = &self.menu_panel
+        {
+            return vec![
+                panel
+                    .read(cx)
+                    .popup_mask(self.menu_area().pixels(metrics), window, cx),
+            ];
         }
         Vec::new()
     }
@@ -184,12 +222,22 @@ impl NativePanel {
         window: Option<&gpui::Window>,
         cx: &mut App,
     ) -> Vec<GridLayer> {
-        self.animated_layers(metrics, spacing, mappings, window.map(|w|(w,nanobug::animation::transition::Effect::Menu.pose(1.))), cx)
+        self.animated_layers(
+            metrics,
+            spacing,
+            mappings,
+            window.map(|w| (w, nanobug::animation::transition::Effect::Menu.pose(1.))),
+            cx,
+        )
     }
 
     pub(in crate::grid) fn animated_layers(
-        &mut self, metrics: Metrics, spacing: &TextSpacing, mappings: &InputMappings,
-        presentation: Option<(&gpui::Window,nanobug::animation::transition::Pose)>, cx: &mut App,
+        &mut self,
+        metrics: Metrics,
+        spacing: &TextSpacing,
+        mappings: &InputMappings,
+        presentation: Option<(&gpui::Window, nanobug::animation::transition::Pose)>,
+        cx: &mut App,
     ) -> Vec<GridLayer> {
         let mut result = Vec::new();
         let mut name_preview = None;
@@ -232,7 +280,9 @@ impl NativePanel {
                     .find(|slot| !slot.columns.is_empty())
                     .map(|slot| slot.columns.start);
                 chrome.border_with_title(selected, false, false, |frame, mut columns, color| {
-                    if let Some(x) = first { columns.end = x.saturating_sub(2).max(columns.start); }
+                    if let Some(x) = first {
+                        columns.end = x.saturating_sub(2).max(columns.start);
+                    }
                     frame.label(0, columns, &container.title, color, spacing)
                 });
                 if let Some(x) = first {
@@ -273,7 +323,11 @@ impl NativePanel {
             });
         }
         for pane in &self.frame.panes {
-            if self.frames.iter().any(|frame| frame.toolbar.as_ref() == Some(&pane.id)) {
+            if self
+                .frames
+                .iter()
+                .any(|frame| frame.toolbar.as_ref() == Some(&pane.id))
+            {
                 continue;
             }
             let Some(area) = self
@@ -288,7 +342,11 @@ impl NativePanel {
             let content = self.content_area(&pane.id).unwrap_or_default();
             let body = self.body_area(&pane.id).unwrap_or_default();
             let editor_area = self.editor_area(&pane.id).unwrap_or(area);
-            let selection_members=self.frame.selection_groups.get(&pane.id).and_then(|group|self.selections.get(group));
+            let selection_members = self
+                .frame
+                .selection_groups
+                .get(&pane.id)
+                .and_then(|group| self.selections.get(group));
             let state = self.panes.get_mut(&pane.id).unwrap();
             let list_rows = match &pane.content {
                 Content::List { rows, .. } => Some(state.visible_rows(rows)),
@@ -312,8 +370,9 @@ impl NativePanel {
             });
             let selected = pane.id == self.focus && !modal;
             // Context lists retain their selected row without a second cursor or active border.
-            let row_selected =
-                selected || (!modal && self.frame.retained_selections.contains(&pane.id)) || selection_members.is_some();
+            let row_selected = selected
+                || (!modal && self.frame.retained_selections.contains(&pane.id))
+                || selection_members.is_some();
             if let Content::Buttons { items } = &pane.content {
                 // Standalone panes keep content margins; inline footers already exclude their frame.
                 let mut frame = Frame::new(content.w, content.h);
@@ -472,7 +531,11 @@ impl NativePanel {
                         .as_ref()
                         .map(|tree| tree.visible_rows(first, body.h));
                     for (offset, row) in rows.iter().skip(first).take(body.h + 1).enumerate() {
-                        let overlay = self.frame.row_overlays.get(&pane.id).map(|states| states.row(first + offset, row));
+                        let overlay = self
+                            .frame
+                            .row_overlays
+                            .get(&pane.id)
+                            .map(|states| states.row(first + offset, row));
                         let row = overlay.as_deref().unwrap_or(row);
                         if let Some((_, tree_row)) = tree_rows.as_mut().and_then(Iterator::next) {
                             if selected
@@ -492,8 +555,10 @@ impl NativePanel {
                                     h: 1,
                                 };
                                 let mut bounds = area.pixels(metrics);
-                                bounds.origin.x += gpui::px(inset as f32
-                                    / crate::ui::text::UNITS_PER_COLUMN as f32 * metrics.cw);
+                                bounds.origin.x += gpui::px(
+                                    inset as f32 / crate::ui::text::UNITS_PER_COLUMN as f32
+                                        * metrics.cw,
+                                );
                                 bounds.origin.y -=
                                     gpui::px(state.scroll.y().fraction() * metrics.lh);
                                 let viewport = body.pixels(metrics);
@@ -523,7 +588,8 @@ impl NativePanel {
                         if row_selected
                             && selection_members.map_or_else(
                                 || state.selected.as_ref() == Some(&row.id),
-                                |selection| selection.ids.contains(&row.id))
+                                |selection| selection.ids.contains(&row.id),
+                            )
                             && let Some(tint) = FileRowState::selection(true).tint()
                         {
                             frame.tint(offset, 0, body.w, tint);
@@ -657,18 +723,21 @@ impl NativePanel {
                 feather: Default::default(),
             });
         }
-        result.extend(self.hunk_layers(metrics,spacing,cx));
+        result.extend(self.hunk_layers(metrics, spacing, cx));
         if self.context_open() {
             self.anchor_context_menu();
             let viewport = self.context_viewport();
             let menu = self.context_menu.as_mut().unwrap();
             menu.refresh(viewport, spacing, metrics, cx);
             if let Some((window, pose)) = presentation {
-                for mask in menu.masks(metrics,window,cx) {
+                for mask in menu.masks(metrics, window, cx) {
                     let mask = GridLayer::fit_popup(&result, mask.motion(pose), cx);
-                    result = result.into_iter().flat_map(|layer|layer.excluding(&mask, window.scale_factor(), cx)).collect();
+                    result = result
+                        .into_iter()
+                        .flat_map(|layer| layer.excluding(&mask, window.scale_factor(), cx))
+                        .collect();
                 }
-                result.extend(menu.layers(viewport,spacing,metrics,window,cx));
+                result.extend(menu.layers(viewport, spacing, metrics, window, cx));
             }
         } else if modal {
             let area = self.menu_area();
@@ -716,9 +785,13 @@ impl NativePanel {
                 panel.set(frame, cx);
             });
             if let Some((window, pose)) = presentation {
-                let mask = panel.read(cx).popup_mask(area.pixels(metrics), window, cx).motion(pose);
+                let mask = panel
+                    .read(cx)
+                    .popup_mask(area.pixels(metrics), window, cx)
+                    .motion(pose);
                 let mask = GridLayer::fit_popup(&result, mask, cx);
-                result = result.into_iter()
+                result = result
+                    .into_iter()
                     .flat_map(|layer| layer.excluding(&mask, window.scale_factor(), cx))
                     .collect();
             }

@@ -170,13 +170,21 @@ impl Options {
             !overlap(&state, &installation),
             "Plugin data directory overlaps the installation"
         );
-        let root = bind_profile_mode(&installation, false)
-            .with_context(|| format!("Open plugin installation at {}", display_path(&installation)))?;
+        let root = bind_profile_mode(&installation, false).with_context(|| {
+            format!(
+                "Open plugin installation at {}",
+                display_path(&installation)
+            )
+        })?;
         let state = bind_profile_mode(&state, false)
             .with_context(|| format!("Open plugin data at {}", display_path(&state)))?;
         let store = InstallStore::new(root).with_state_root(state);
-        migration::import(legacy, &store)
-            .with_context(|| format!("Import plugin data into {}", display_path(store.state_root())))?;
+        migration::import(legacy, &store).with_context(|| {
+            format!(
+                "Import plugin data into {}",
+                display_path(store.state_root())
+            )
+        })?;
         Ok(store)
     }
 }

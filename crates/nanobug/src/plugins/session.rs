@@ -13,7 +13,6 @@ mod profile;
 mod rules;
 mod trace;
 mod trust;
-pub use trust::{ProjectTrust, TrustChoice};
 pub use super::pipe::PROCESS_MEMORY_LABEL;
 pub use super::tools::lsp::ScanOverride;
 pub use super::tools::{
@@ -27,6 +26,7 @@ pub use engine::config::{
 pub use engine::developer::DeveloperSettings;
 pub use engine::profiles::ActiveProfile;
 pub use trace::Trace;
+pub use trust::{ProjectTrust, TrustChoice};
 
 use super::{
     package::{Identity, Installed, Manifest, Module, Release},
@@ -115,13 +115,17 @@ pub struct CatalogEntry {
 impl CatalogEntry {
     /// Match installed-package fallbacks for marketplace names and descriptions.
     pub fn display(&self, language: &str) -> (&str, &str) {
-        let name = [language, "en"].into_iter()
+        let name = [language, "en"]
+            .into_iter()
             .filter_map(|language| self.translations.get(language))
-            .map(|text| text.name.as_str()).find(|text| !text.trim().is_empty())
+            .map(|text| text.name.as_str())
+            .find(|text| !text.trim().is_empty())
             .unwrap_or(&self.identity.name);
-        let description = [language, "en"].into_iter()
+        let description = [language, "en"]
+            .into_iter()
             .filter_map(|language| self.translations.get(language))
-            .map(|text| text.description.as_str()).find(|text| !text.trim().is_empty())
+            .map(|text| text.description.as_str())
+            .find(|text| !text.trim().is_empty())
             .unwrap_or(&self.description);
         (name, description)
     }
@@ -250,13 +254,13 @@ impl RepositoryTool {
 }
 
 /// One host-owned chooser or project-opening request; acknowledgments consume the captured owner.
-#[derive(Clone,Debug)]
+#[derive(Clone, Debug)]
 pub struct WorkspaceRequest {
-    pub project:u64,
-    pub request:nanobug_plugin_sdk::WorkspaceRequest,
-    pub(super) owner:Key,
-    pub(super) generation:u64,
-    pub(super) token:u32,
+    pub project: u64,
+    pub request: nanobug_plugin_sdk::WorkspaceRequest,
+    pub(super) owner: Key,
+    pub(super) generation: u64,
+    pub(super) token: u32,
 }
 
 impl WorkspaceRequest {
@@ -424,8 +428,9 @@ impl LanguageServerConfig<'_> {
 /// Read the current declaration or the archived boolean selector.
 fn declared_server(module: &Module) -> Option<Server> {
     module
-        .language_server.clone()
-        .or_else(||module.legacy_server.then(Server::original))
+        .language_server
+        .clone()
+        .or_else(|| module.legacy_server.then(Server::original))
 }
 
 /// Enumerate the native language server declarations available in `project`.
@@ -476,7 +481,10 @@ pub struct View {
     /// Authenticated command requests are removed only by a one-shot response or revocation.
     pub command_requests: BTreeMap<u64, Arc<CommandRequest>>,
     /// Live name decorations, scoped to their provider and project. No paths are opened here.
-    pub file_statuses: BTreeMap<Key, Arc<std::collections::HashMap<PathBuf, nanobug_plugin_sdk::panel::FileStatus>>>,
+    pub file_statuses: BTreeMap<
+        Key,
+        Arc<std::collections::HashMap<PathBuf, nanobug_plugin_sdk::panel::FileStatus>>,
+    >,
     /// Immutable large comparison data never serialized through the plugin runtime.
     pub comparison_bindings: BTreeMap<u64, ComparisonBinding>,
     /// Generation-bound file grants; guest text can never replace a bound shared document.
@@ -520,9 +528,10 @@ pub struct View {
     /// The latest valid presentation of the current document from each provider.
     pub document_presentations: BTreeMap<Key, Arc<DocumentPresentation>>,
     /// Read-only row labels owned by one live plugin generation and an exact open document.
-    pub document_annotations: BTreeMap<(Key,u64), (u64,Arc<nanobug_plugin_sdk::panel::DocumentAnnotations>)>,
+    pub document_annotations:
+        BTreeMap<(Key, u64), (u64, Arc<nanobug_plugin_sdk::panel::DocumentAnnotations>)>,
     /// Read-only surface capabilities, scoped to a live module and project generation.
-    pub preview_providers:BTreeMap<Key,Arc<super::preview::SurfaceProvider>>,
+    pub preview_providers: BTreeMap<Key, Arc<super::preview::SurfaceProvider>>,
     /// Preview policies for all open files, indexed by provider and document opening.
     pub file_previews: BTreeMap<(Key, u64), Arc<FilePreviewPresentation>>,
     /// Lexical results for visible documents, indexed by project scope and opening.
@@ -552,7 +561,7 @@ pub struct View {
     pub sampling: BTreeSet<String>,
     pub text_measurements: BTreeMap<u64, TextMeasurement>,
     pub repository_tools: BTreeMap<u64, RepositoryTool>,
-    pub workspace_requests:BTreeMap<u64,WorkspaceRequest>,
+    pub workspace_requests: BTreeMap<u64, WorkspaceRequest>,
     pub logs: BTreeMap<String, Vec<String>>,
     pub review: Option<InstallReview>,
     pub message: String,
@@ -566,8 +575,14 @@ pub struct View {
 
 impl View {
     /// Match a path even after deletion, without canonicalization or disk access during paint.
-    pub fn file_status(&self, project: u64, path: &std::path::Path) -> Option<nanobug_plugin_sdk::panel::FileStatus> {
-        self.file_statuses.iter().filter(|(key, _)| key.instance.project == project)
+    pub fn file_status(
+        &self,
+        project: u64,
+        path: &std::path::Path,
+    ) -> Option<nanobug_plugin_sdk::panel::FileStatus> {
+        self.file_statuses
+            .iter()
+            .filter(|(key, _)| key.instance.project == project)
             .find_map(|(_, values)| values.get(path).copied())
     }
 
@@ -776,11 +791,29 @@ pub enum Action {
     InvokeCommand(Box<CommandInvocation>),
     CommandResult(u64, crate::commands::CommandResult<serde_json::Value>),
     /// Highlight a host-owned large snapshot; receiver lifetime cancels obsolete viewport jobs.
-    HighlightSnapshot { request: SnapshotSyntax, reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse> },
-    OpenFileHandled { key: Key, generation: u64, token: u64 },
-    LanguageFilesChanged { key: Key, server: u64, revision: u64, changes: Vec<crate::filesystem::changes::ScopeChange> },
+    HighlightSnapshot {
+        request: SnapshotSyntax,
+        reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse>,
+    },
+    OpenFileHandled {
+        key: Key,
+        generation: u64,
+        token: u64,
+    },
+    LanguageFilesChanged {
+        key: Key,
+        server: u64,
+        revision: u64,
+        changes: Vec<crate::filesystem::changes::ScopeChange>,
+    },
     /// Confirmed disk invalidations; a late batch cannot cross instance/subscription lifetimes.
-    FilesChanged { key: Key, generation: u64, revision: u64, root: PathBuf, batch: nanobug_plugin_sdk::files::Batch },
+    FilesChanged {
+        key: Key,
+        generation: u64,
+        revision: u64,
+        root: PathBuf,
+        batch: nanobug_plugin_sdk::files::Batch,
+    },
     /// Highlight caller-owned text with installed or built-in providers, even without a project.
     HighlightSyntax {
         context: crate::view::ViewContext,
@@ -847,7 +880,7 @@ pub enum Action {
     SampleRuntime(String, bool),
     TextMeasured(u64, serde_json::Value),
     RepositorySaved(u64, Result<(), String>),
-    WorkspaceResult(u64,Result<serde_json::Value,String>),
+    WorkspaceResult(u64, Result<serde_json::Value, String>),
     SetProjectExecution(u64, bool),
     /// Request the initial trust decision for an open project without repeating a saved refusal.
     RequestProjectTrust(u64),
@@ -1077,10 +1110,18 @@ pub struct Session {
 
 impl Session {
     /// Shared large-source syntax lane. Callers validate version/ranges before presenting the reply.
-    pub fn highlight_snapshot(&self, request: SnapshotSyntax,
-        reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse>) -> anyhow::Result<()> {
+    pub fn highlight_snapshot(
+        &self,
+        request: SnapshotSyntax,
+        reply: async_channel::Sender<nanobug_plugin_sdk::syntax::SyntaxResponse>,
+    ) -> anyhow::Result<()> {
         use nanobug_plugin_sdk::syntax::{SyntaxResponse, SyntaxStatus};
-        let doc = DocumentSnapshot { path: None, opening: request.opening, revision: request.source.revision, text: String::new() };
+        let doc = DocumentSnapshot {
+            path: None,
+            opening: request.opening,
+            revision: request.source.revision,
+            text: String::new(),
+        };
         let busy = SyntaxResponse::empty(&doc, SyntaxStatus::Busy);
         let on_busy = reply.clone();
         match self
@@ -1088,8 +1129,12 @@ impl Session {
             .try_send(Action::HighlightSnapshot { request, reply }.into())
         {
             Ok(()) => self.wake.unpark(),
-            Err(mpsc::TrySendError::Full(_)) => { let _ = on_busy.try_send(busy); }
-            Err(mpsc::TrySendError::Disconnected(_)) => anyhow::bail!("Plugin manager is unavailable"),
+            Err(mpsc::TrySendError::Full(_)) => {
+                let _ = on_busy.try_send(busy);
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                anyhow::bail!("Plugin manager is unavailable")
+            }
         }
         Ok(())
     }
@@ -1126,8 +1171,12 @@ impl Session {
             .into(),
         ) {
             Ok(()) => self.wake.unpark(),
-            Err(mpsc::TrySendError::Full(_)) => { let _ = on_busy.try_send(busy); }
-            Err(mpsc::TrySendError::Disconnected(_)) => anyhow::bail!("Plugin manager is unavailable"),
+            Err(mpsc::TrySendError::Full(_)) => {
+                let _ = on_busy.try_send(busy);
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                anyhow::bail!("Plugin manager is unavailable")
+            }
         }
         Ok(())
     }

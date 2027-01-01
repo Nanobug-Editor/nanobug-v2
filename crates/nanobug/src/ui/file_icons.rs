@@ -63,7 +63,11 @@ pub(crate) struct EntryIcon(&'static str);
 impl EntryIcon {
     /// Return the ordinary directory artwork for `expanded`, without filename classification.
     pub(crate) fn folder(expanded: bool) -> Self {
-        Self(if expanded { &THEME.folder_expanded } else { &THEME.folder })
+        Self(if expanded {
+            &THEME.folder_expanded
+        } else {
+            &THEME.folder
+        })
     }
 
     /// Resolve `path` by its name and, for files, its longest matching suffix.

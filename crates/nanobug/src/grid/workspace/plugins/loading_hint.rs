@@ -121,7 +121,9 @@ impl Workspace {
             panel.set_appearance(self.metrics, cx);
             panel.set(frame, cx);
         });
-        panel.read(cx).popup_mask(area.pixels(self.metrics), window, cx)
+        panel
+            .read(cx)
+            .popup_mask(area.pixels(self.metrics), window, cx)
     }
 
     pub(in crate::grid::workspace) fn language_loading_hint_element(
@@ -135,8 +137,16 @@ impl Workspace {
         let bounds = area.pixels(self.metrics);
         // Paint the freshly updated retained frame in this pass, without borrowing popup focus.
         let clips = popup.map_or_else(
-            || vec![crate::ui::components::grid_dialog::PopupRegion::opaque(bounds)],
-            |popup| popup.align_rows(bounds.top(), panel.read(cx).metrics().lh).regions(bounds, window.scale_factor()),
+            || {
+                vec![crate::ui::components::grid_dialog::PopupRegion::opaque(
+                    bounds,
+                )]
+            },
+            |popup| {
+                popup
+                    .align_rows(bounds.top(), panel.read(cx).metrics().lh)
+                    .regions(bounds, window.scale_factor())
+            },
         );
         div().absolute().left_0().top_0().size_full().children(
             clips
@@ -146,27 +156,38 @@ impl Workspace {
                 .filter_map(|(index, part)| {
                     let clip = part.bounds;
                     if !part.feather.is_empty() {
-                        return part.feather.element(clip, self.glyphs.as_ref(), window, cx, |raster| {
-                            panel.read(cx).stamp_backdrop(bounds, clip, raster, window, cx);
-                        });
+                        return part.feather.element(
+                            clip,
+                            self.glyphs.as_ref(),
+                            window,
+                            cx,
+                            |raster| {
+                                panel
+                                    .read(cx)
+                                    .stamp_backdrop(bounds, clip, raster, window, cx);
+                            },
+                        );
                     }
-                    Some(div()
-                        .id(("language-loading-region", index))
-                        .absolute()
-                        .left(clip.left())
-                        .top(clip.top())
-                        .w(clip.size.width)
-                        .h(clip.size.height)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .absolute()
-                                .left(bounds.left() - clip.left())
-                                .top(bounds.top() - clip.top())
-                                .w(bounds.size.width)
-                                .h(bounds.size.height)
-                                .child(panel.clone()),
-                        ).into_any_element())
+                    Some(
+                        div()
+                            .id(("language-loading-region", index))
+                            .absolute()
+                            .left(clip.left())
+                            .top(clip.top())
+                            .w(clip.size.width)
+                            .h(clip.size.height)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(bounds.left() - clip.left())
+                                    .top(bounds.top() - clip.top())
+                                    .w(bounds.size.width)
+                                    .h(bounds.size.height)
+                                    .child(panel.clone()),
+                            )
+                            .into_any_element(),
+                    )
                 }),
         )
     }

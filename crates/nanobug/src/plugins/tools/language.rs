@@ -154,7 +154,8 @@ mod tests {
         };
         let profile = tempfile::tempdir()?;
         let store = crate::plugins::package::InstallStore::new(profile.path().into());
-        let (spec, adapter) = if let Some(archives) = std::env::var_os("NANOBUG_TEST_PROVIDER_ZIPS") {
+        let (spec, adapter) = if let Some(archives) = std::env::var_os("NANOBUG_TEST_PROVIDER_ZIPS")
+        {
             let id = match tool {
                 "prettier" => "typescript",
                 "gofmt" => "go",

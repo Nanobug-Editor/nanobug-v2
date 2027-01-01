@@ -411,8 +411,12 @@ impl NativePanel {
     pub(super) fn content_area(&self, id: &str) -> Option<Rect> {
         let area = self.editor_area(id)?;
         // Legacy packages use one/two-row Pane button bars without an Inline declaration.
-        let compact_buttons = area.h <= 2 && self.frame.panes.iter().any(|pane|
-            pane.id == id && matches!(pane.content, Content::Buttons { .. }));
+        let compact_buttons = area.h <= 2
+            && self
+                .frame
+                .panes
+                .iter()
+                .any(|pane| pane.id == id && matches!(pane.content, Content::Buttons { .. }));
         Some(if self.inline.contains(id) || compact_buttons {
             area
         } else {

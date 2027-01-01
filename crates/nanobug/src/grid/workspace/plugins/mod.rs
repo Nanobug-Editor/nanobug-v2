@@ -24,12 +24,12 @@ mod file_ops;
 mod filetype_test;
 mod formatting;
 use super::deadline;
-#[cfg(all(test, windows))]
-mod git_native_panel_test;
+mod file_surface;
 #[cfg(all(test, windows))]
 mod file_sync_test;
+#[cfg(all(test, windows))]
+mod git_native_panel_test;
 pub(super) mod hover;
-mod file_surface;
 mod interaction;
 pub(super) mod language;
 mod loading_hint;
@@ -37,39 +37,40 @@ mod save_hooks;
 pub(super) mod surface_commands;
 
 mod closing;
+#[cfg(all(test, windows))]
+mod legacy_surface_tests;
 mod manager_browser;
 pub(super) mod manager_commands;
 mod manager_input;
 #[cfg(all(test, windows))]
 mod native_checkbox_tests;
 #[cfg(all(test, windows))]
-mod ui_update_baseline;
-#[cfg(all(test, windows))]
-mod ui_publication_test;
-#[cfg(all(test, windows))]
-mod ui_delivery_tests;
-#[cfg(all(test, windows))]
-mod legacy_surface_tests;
-#[cfg(all(test, windows))]
 mod native_editing_tests;
 mod native_field;
 mod native_panel;
+#[cfg(all(test, windows))]
+mod ui_delivery_tests;
+#[cfg(all(test, windows))]
+mod ui_publication_test;
+#[cfg(all(test, windows))]
+mod ui_update_baseline;
 pub(in crate::grid::workspace) use native_panel::commands as panel_commands;
 #[cfg(all(test, windows))]
 mod fullscreen_tests;
-mod navigation;
 #[cfg(all(test, windows))]
 mod native_notice_tests;
 mod native_syntax;
-mod readme_syntax;
 #[cfg(all(test, windows))]
 mod native_syntax_tests;
+mod navigation;
 mod outline;
 mod presentation;
+mod readme_syntax;
 pub(super) use presentation::ManagerRecipient;
 mod project_session;
 mod prompts;
 pub(super) use prompts::register_credentials;
+mod profiles;
 #[cfg(all(test, windows))]
 mod rust_analyzer_test;
 #[cfg(all(test, windows))]
@@ -79,13 +80,12 @@ pub(super) mod settings_data;
 #[cfg(all(test, windows))]
 mod shortcut_io;
 pub(super) mod shortcuts;
-mod profiles;
 mod surface_link;
 mod syntax_selection;
-mod workflow;
 pub(super) mod trust;
 #[cfg(all(test, windows))]
 mod trust_tests;
+mod workflow;
 
 use super::{Workspace, editor_close::CloseTarget};
 use crate::grid::windows::plugin_manager::{
@@ -344,7 +344,11 @@ impl PluginCoordinator {
         if self.open {
             self.manager_accepts_text()
         } else {
-            self.surface.focused && self.surface.native().is_none_or(|panel| panel.accepts_text())
+            self.surface.focused
+                && self
+                    .surface
+                    .native()
+                    .is_none_or(|panel| panel.accepts_text())
         }
     }
 
@@ -386,14 +390,18 @@ impl PluginCoordinator {
         let Some(session) = &self.session else {
             return;
         };
-        let next=session.view();
+        let next = session.view();
         if self.view.profile_definitions != next.profile_definitions {
-            mappings.set_profile_commands(next.profile_definitions.values().map(|p| p.command.clone()));
+            mappings
+                .set_profile_commands(next.profile_definitions.values().map(|p| p.command.clone()));
         }
-        if next.installations_loaded && (!self.view.installations_loaded || !Arc::ptr_eq(&next.installed,&self.view.installed)) {
+        if next.installations_loaded
+            && (!self.view.installations_loaded
+                || !Arc::ptr_eq(&next.installed, &self.view.installed))
+        {
             nanobug::plugins::preview::bind_extensions(&next.installed);
         }
-        self.view=next;
+        self.view = next;
         let review = self.view.review.as_ref().map(|review| review.token);
         if self.manager.review_token != review {
             self.manager.review_token = review;

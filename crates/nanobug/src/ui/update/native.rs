@@ -4,7 +4,11 @@
 use super::UiRuntime;
 use nanobug_plugin_sdk::panel::{Content, Panel};
 use nanobug_ui_model::*;
-use std::{cell::RefCell, collections::BTreeMap, sync::{Arc, Mutex, Weak}};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    sync::{Arc, Mutex, Weak},
+};
 
 struct Baseline {
     runtime: Arc<Mutex<UiRuntime>>,
@@ -29,7 +33,9 @@ pub(crate) struct PaintCompletion {
 
 impl PaintCompletion {
     /// The new protocol already accepted and prepared the exact frame on its authenticated channel.
-    pub fn shared(frame: Arc<PublishedFrame>) -> Self { Self { frame } }
+    pub fn shared(frame: Arc<PublishedFrame>) -> Self {
+        Self { frame }
+    }
     pub fn finish(&self) -> bool {
         self.frame.finish();
         false
@@ -40,8 +46,16 @@ impl NativePublication {
     #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.baselines.values().all(|baseline| {
-            !baseline.runtime.lock().expect("native UI runtime").needs_frame()
-                && baseline.painted.borrow().as_ref().and_then(Weak::upgrade)
+            !baseline
+                .runtime
+                .lock()
+                .expect("native UI runtime")
+                .needs_frame()
+                && baseline
+                    .painted
+                    .borrow()
+                    .as_ref()
+                    .and_then(Weak::upgrade)
                     .is_none_or(|frame| frame.is_presented())
         })
     }
@@ -53,7 +67,9 @@ impl NativePublication {
         panel: &Panel,
     ) -> Result<bool, String> {
         if let Some(baseline) = self.baselines.get(&owner) {
-            if baseline.source == (revision, panel.revision) { return Ok(false); }
+            if baseline.source == (revision, panel.revision) {
+                return Ok(false);
+            }
             if baseline.sequence != 0 && revision <= baseline.source.0 {
                 return Err("忽略已过期的插件视图，保留当前内容".into());
             }
@@ -66,13 +82,14 @@ impl NativePublication {
                 let mut runtime = UiRuntime::default();
                 let handle = runtime.open(owner, 1)?;
                 entry.insert(Baseline {
-                handle,
-                runtime: Arc::new(Mutex::new(runtime)),
-                painted: RefCell::default(),
-                sequence: 0,
-                source: (u64::MAX, u64::MAX),
-                resource: None,
-            }) },
+                    handle,
+                    runtime: Arc::new(Mutex::new(runtime)),
+                    painted: RefCell::default(),
+                    sequence: 0,
+                    source: (u64::MAX, u64::MAX),
+                    resource: None,
+                })
+            }
         };
         let mut runtime = baseline.runtime.lock().expect("native UI runtime");
         if baseline.source == (revision, panel.revision) {
@@ -164,13 +181,21 @@ impl NativePublication {
     /// Local selection, folds, widths and input reuse the accepted declaration and its owner.
     pub fn invalidate_local(&self, owner: OwnerContext) {
         if let Some(baseline) = self.baselines.get(&owner) {
-            let _ = baseline.runtime.lock().expect("native UI runtime").invalidate_local(owner, baseline.handle);
+            let _ = baseline
+                .runtime
+                .lock()
+                .expect("native UI runtime")
+                .invalidate_local(owner, baseline.handle);
         }
     }
 
     pub fn close_owner(&mut self, owner: OwnerContext) {
         if let Some(baseline) = self.baselines.remove(&owner) {
-            baseline.runtime.lock().expect("native UI runtime").close_owner(owner);
+            baseline
+                .runtime
+                .lock()
+                .expect("native UI runtime")
+                .close_owner(owner);
         }
     }
 }
@@ -183,7 +208,8 @@ mod tests {
         let panel: Panel = serde_json::from_value(serde_json::json!({
             "id":"fixture", "layout":{"type":"pane","id":"label"},
             "panes":[{"id":"label","title":"Value","content":{"type":"label","text":"ready"}}]
-        })).unwrap();
+        }))
+        .unwrap();
         let mut publication = NativePublication::default();
         let a = OwnerContext::new(1, 1);
         let b = OwnerContext::new(2, 1);
@@ -194,7 +220,10 @@ mod tests {
         first.finish();
         assert!(!publication.settled(), "hidden window remains pending");
         let hidden = publication.begin_frame(b).unwrap();
-        assert!(!publication.settled(), "preparation is not a paint acknowledgement");
+        assert!(
+            !publication.settled(),
+            "preparation is not a paint acknowledgement"
+        );
         hidden.finish();
         assert!(publication.settled());
         publication.publish(a, 2, &panel).unwrap();

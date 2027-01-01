@@ -2,23 +2,20 @@
 
 use crate::ui::components::grid_view::GridView;
 
-
-mod parser;
 mod code;
+mod parser;
 mod render;
 mod source;
 pub(super) use source::BACKGROUND_BYTES;
-mod sync;
-mod publication;
 mod preparation;
-pub(in crate::grid) use render::{dependencies as markdown_dependencies, invalidate as invalidate_markdown_resource, take_error as take_markdown_resource_error};
-
-use std::{
-    cell::RefCell,
-    path::PathBuf,
-    rc::Rc,
-    sync::Arc,
+mod publication;
+mod sync;
+pub(in crate::grid) use render::{
+    dependencies as markdown_dependencies, invalidate as invalidate_markdown_resource,
+    take_error as take_markdown_resource_error,
 };
+
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{AnyElement, App, Bounds, Pixels, Point, Window, point, px};
 use nanobug::{
@@ -35,9 +32,9 @@ use crate::{
         theme::{Style, style},
     },
 };
-use sync::ScrollMap;
 pub(in crate::grid::windows) use render::PreviewLayout;
 pub(super) use source::MarkdownSource;
+use sync::ScrollMap;
 
 pub(super) use nanobug::syntax::markdown::{MARKDOWN_OPTIONS, is_markdown};
 
@@ -130,10 +127,14 @@ impl MarkdownCache {
     pub(in crate::grid) fn foreground_of(&self, needle: &str) -> Option<gpui::Hsla> {
         self.layout.as_ref()?.1.foreground_of(needle)
     }
-    pub(in crate::grid) fn take_error(&self) -> Option<String> { self.publication.borrow_mut().take_error() }
+    pub(in crate::grid) fn take_error(&self) -> Option<String> {
+        self.publication.borrow_mut().take_error()
+    }
     /// Release closed/hidden preview resources and invalidate any weak asynchronous recipient.
     pub(in crate::grid) fn clear(&mut self) {
-        if self.parsed.is_some() || self.layout.is_some() { *self = Self::default(); }
+        if self.parsed.is_some() || self.layout.is_some() {
+            *self = Self::default();
+        }
     }
 
     #[cfg(all(test, windows))]
@@ -317,9 +318,20 @@ impl MarkdownPreview {
     /// Paint the preview inside the optional workspace overlay clip.
     pub(in crate::grid) fn element(&self, clip: Option<Bounds<Pixels>>) -> Option<AnyElement> {
         let clip = clip.map_or(self.bounds, |clip| self.bounds.intersect(&clip));
-        if clip.is_empty() { return None; }
+        if clip.is_empty() {
+            return None;
+        }
         let frame = self.publication.borrow_mut().frame(self).ok()?;
-        Some(self.layout.element(self.bounds, clip, self.offset, Some(Box::new(move || { if let Some(frame) = &frame { frame.finish(); } }))))
+        Some(self.layout.element(
+            self.bounds,
+            clip,
+            self.offset,
+            Some(Box::new(move || {
+                if let Some(frame) = &frame {
+                    frame.finish();
+                }
+            })),
+        ))
     }
 
     /// Return a parsed link destination under the workspace pointer `position`.
@@ -331,7 +343,9 @@ impl MarkdownPreview {
             .link_at(position - self.bounds.origin + point(px(0.), self.offset))
     }
 
-    pub(in crate::grid) fn document_version(&self) -> (u64, u64) { self.document }
+    pub(in crate::grid) fn document_version(&self) -> (u64, u64) {
+        self.document
+    }
 
     /// Resolve a URL `fragment` to the preview scroll offset in logical pixels.
     pub(in crate::grid) fn anchor_top(&self, fragment: &str) -> Option<usize> {
@@ -347,7 +361,11 @@ impl EditorWindow {
 
     /// Comparison panes own the full source viewport, even for editable Markdown files.
     pub(in crate::grid) fn markdown_view_mode(&self) -> Option<MarkdownViewMode> {
-        if self.vim().is_read_only() || !self.view_policy().allows(nanobug::view::ViewCapability::Split) {
+        if self.vim().is_read_only()
+            || !self
+                .view_policy()
+                .allows(nanobug::view::ViewCapability::Split)
+        {
             return None;
         }
         is_markdown(self.vim().doc.path.as_deref()?).then_some(self.buffer().markdown.mode)
@@ -447,12 +465,22 @@ impl EditorWindow {
                 .is_none_or(|(old, _)| *old != key.document)
             {
                 cache.parsed = if doc.text.len() >= source::BACKGROUND_BYTES {
-                    buffer.markdown_source.preview(key.document).map(|parsed| (key.document, parsed))
-                } else { Some((key.document, Arc::new(parser::parse(&doc.text)))) };
+                    buffer
+                        .markdown_source
+                        .preview(key.document)
+                        .map(|parsed| (key.document, parsed))
+                } else {
+                    Some((key.document, Arc::new(parser::parse(&doc.text))))
+                };
             }
             if let Some((_, blocks)) = &cache.parsed {
                 let syntax = code::CodeSyntax {
-                    document: buffer.syntax_layers[0].as_ref().filter(|data| data.version == key.document && Some(&data.path) == doc.path.as_ref()).cloned(),
+                    document: buffer.syntax_layers[0]
+                        .as_ref()
+                        .filter(|data| {
+                            data.version == key.document && Some(&data.path) == doc.path.as_ref()
+                        })
+                        .cloned(),
                     styles: key.syntax_styles.clone(),
                 };
                 let prepared = if doc.text.len() >= source::BACKGROUND_BYTES {
@@ -468,7 +496,9 @@ impl EditorWindow {
             }
         }
         let (displayed_key, layout) = cache.layout.as_ref()?;
-        if displayed_key.document.0 != doc.opening { return None; }
+        if displayed_key.document.0 != doc.opening {
+            return None;
+        }
         let maximum = f32::from(layout.height() - bounds.size.height).ceil() as usize;
         let preview_top = (split && !preview_leads)
             .then(|| {
@@ -494,7 +524,9 @@ impl EditorWindow {
             view.scroll.y_mut().request(target, maximum, now);
         }
         let offset = px(view.scroll.y().position());
-        let frame = cache.viewport.frame(layout, offset, bounds.size.height, window);
+        let frame = cache
+            .viewport
+            .frame(layout, offset, bounds.size.height, window);
         Some(MarkdownPreview {
             document: displayed_key.document,
             publication: cache.publication.clone(),
@@ -507,7 +539,10 @@ impl EditorWindow {
 
     /// Scroll the active preview using logical pixels after its layout has been prepared.
     pub(in crate::grid) fn track_markdown_preview(&mut self, input: ScrollInput, now: f64) {
-        if !self.view_policy().allows(nanobug::view::ViewCapability::CustomScroll) {
+        if !self
+            .view_policy()
+            .allows(nanobug::view::ViewCapability::CustomScroll)
+        {
             return;
         }
         let buffer = &mut self.buffers[self.active];

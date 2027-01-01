@@ -24,7 +24,9 @@ fn install_git(session: &Session) -> String {
     let inspection = Instant::now();
     let review = loop {
         let view = session.view();
-        if let Some(review) = &view.review { break review.clone(); }
+        if let Some(review) = &view.review {
+            break review.clone();
+        }
         assert!(
             !view.message.starts_with(super::localized_error_prefix(
                 "plugin_feedback.install_rejected"
@@ -32,7 +34,11 @@ fn install_git(session: &Session) -> String {
             "{}",
             view.message
         );
-        assert!(inspection.elapsed() < Duration::from_secs(40), "cold ZIP inspection timed out: {}",view.message);
+        assert!(
+            inspection.elapsed() < Duration::from_secs(40),
+            "cold ZIP inspection timed out: {}",
+            view.message
+        );
         std::thread::sleep(Duration::from_millis(30));
     };
     let namespace = review.manifest.identity().namespace();
@@ -74,7 +80,12 @@ fn await_count(session: &Session, key: &Key, count: usize) -> Arc<View> {
             "paging runtime error waiting for {count} rows: status={:?}, modules={:?}, logs={:?}, message={}, notices={:?}",
             view.runtime_status,
             view.modules,
-            view.logs,view.message,view.surfaces.get(key).map(|surface| (&surface.frame.lines,surface.frame.panel.as_ref().map(|panel| &panel.notice)))
+            view.logs,
+            view.message,
+            view.surfaces.get(key).map(|surface| (
+                &surface.frame.lines,
+                surface.frame.panel.as_ref().map(|panel| &panel.notice)
+            ))
         );
         if view
             .surfaces
@@ -104,39 +115,88 @@ fn verify_cold_history_and_resume(session: &Session, key: &Key, expected: &[Stri
     let mut count = restored_rows.len();
     assert!(count <= expected.len(), "cold cache contains extra commits");
     assert!(
-        restored_rows.iter().map(|row| &row.id).eq(expected[..count].iter()),
+        restored_rows
+            .iter()
+            .map(|row| &row.id)
+            .eq(expected[..count].iter()),
         "cold cache changed commit identity or order"
     );
     assert!(restored_panel.panes.iter().any(|pane| pane.id == "history"
         && matches!(&pane.content, Content::List { on_reach_end, .. }
             if on_reach_end.is_some() == (count < expected.len()))));
-    eprintln!("git-paging-cold: restored {count}/{} rows in {:?}", expected.len(), started.elapsed());
-    if count == expected.len() { return; }
+    eprintln!(
+        "git-paging-cold: restored {count}/{} rows in {:?}",
+        expected.len(),
+        started.elapsed()
+    );
+    if count == expected.len() {
+        return;
+    }
 
     // A 6 MiB checkpoint can retain less than the full history. Resume only after the user-facing
     // open command; the prefix above must come from persistence, not a replacement Git query.
-    session.send(Action::Invoke {
-        key: key.clone(),
-        event: PluginEvent::Command { id: "open".into(), argument: Value::Null },
-        reply: None,
-        timeout: Duration::from_secs(3),
-    }).unwrap();
+    session
+        .send(Action::Invoke {
+            key: key.clone(),
+            event: PluginEvent::Command {
+                id: "open".into(),
+                argument: Value::Null,
+            },
+            reply: None,
+            timeout: Duration::from_secs(3),
+        })
+        .unwrap();
     current = panel(session, key, |panel| !panel.closed);
     while count < expected.len() {
         let current_panel = current.surfaces[key].frame.panel.as_ref().unwrap();
-        let tail = rows(current_panel, "history").unwrap()[count - 1].id.clone();
-        action(session, key, "history", "history-reach-end", json!({"loaded":count, "last_id":tail}));
+        let tail = rows(current_panel, "history").unwrap()[count - 1]
+            .id
+            .clone();
+        action(
+            session,
+            key,
+            "history",
+            "history-reach-end",
+            json!({"loaded":count, "last_id":tail}),
+        );
         let next = (count + 100).min(expected.len());
         current = await_count(session, key, next);
-        let current_rows = rows(current.surfaces[key].frame.panel.as_ref().unwrap(), "history").unwrap();
+        let current_rows = rows(
+            current.surfaces[key].frame.panel.as_ref().unwrap(),
+            "history",
+        )
+        .unwrap();
         assert_eq!(current_rows.len(), next);
-        assert!(current_rows.iter().map(|row| &row.id).eq(expected[..next].iter()),
-            "resumed history skipped, duplicated or reordered commits");
+        assert!(
+            current_rows
+                .iter()
+                .map(|row| &row.id)
+                .eq(expected[..next].iter()),
+            "resumed history skipped, duplicated or reordered commits"
+        );
         count = next;
     }
-    assert!(current.surfaces[key].frame.panel.as_ref().unwrap().panes.iter().any(|pane|
-        pane.id == "history" && matches!(&pane.content, Content::List { on_reach_end: None, .. })));
-    eprintln!("git-paging-cold: resumed through {count} rows in {:?}", started.elapsed());
+    assert!(
+        current.surfaces[key]
+            .frame
+            .panel
+            .as_ref()
+            .unwrap()
+            .panes
+            .iter()
+            .any(|pane| pane.id == "history"
+                && matches!(
+                    &pane.content,
+                    Content::List {
+                        on_reach_end: None,
+                        ..
+                    }
+                ))
+    );
+    eprintln!(
+        "git-paging-cold: resumed through {count} rows in {:?}",
+        started.elapsed()
+    );
 }
 
 /// Find the expanded table composition without depending on its enclosing sidebar/frame layout.
@@ -290,10 +350,23 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
     assert_ne!(first_rows[2].id, tip);
     for index in [1, 3, 6] {
         action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
-        panel(&session, &key, |panel| panel.focus.as_deref() == Some("history"));
-        action(&session, &key, "history", "open-commit", json!({"id":first_rows[index].id}));
-        let moved = panel(&session, &key, |panel| has_detail(panel, &first_rows[index].id));
-        assert_expanded(moved.surfaces[&key].frame.panel.as_ref().unwrap(), &first_rows[index]);
+        panel(&session, &key, |panel| {
+            panel.focus.as_deref() == Some("history")
+        });
+        action(
+            &session,
+            &key,
+            "history",
+            "open-commit",
+            json!({"id":first_rows[index].id}),
+        );
+        let moved = panel(&session, &key, |panel| {
+            has_detail(panel, &first_rows[index].id)
+        });
+        assert_expanded(
+            moved.surfaces[&key].frame.panel.as_ref().unwrap(),
+            &first_rows[index],
+        );
     }
     action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
     let restored = panel(&session, &key, |panel| {
@@ -331,15 +404,24 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
         "open-commit",
         json!({"id":first_rows[97].id}),
     );
-    let boundary = panel(&session, &key, |panel| has_detail(panel, &first_rows[97].id));
+    let boundary = panel(&session, &key, |panel| {
+        has_detail(panel, &first_rows[97].id)
+    });
     let boundary_panel = boundary.surfaces[&key].frame.panel.as_ref().unwrap();
     assert_expanded(boundary_panel, &first_rows[97]);
     assert_eq!(rows(boundary_panel, "history").unwrap().len(), 100);
     assert_eq!(boundary_panel.focus.as_deref(), Some("files"));
     action(&session, &key, "@panel", "escape", json!({"focus":"files"}));
-    panel(&session, &key, |panel| panel.focus.as_deref() == Some("history"));
-    action(&session, &key, "history", "history-reach-end",
-        json!({"loaded":100, "last_id":first_rows[99].id}));
+    panel(&session, &key, |panel| {
+        panel.focus.as_deref() == Some("history")
+    });
+    action(
+        &session,
+        &key,
+        "history",
+        "history-reach-end",
+        json!({"loaded":100, "last_id":first_rows[99].id}),
+    );
     let complete = panel(&session, &key, |panel| {
         panel.focus.as_deref() == Some("history")
             && rows(panel, "history").is_some_and(|rows| rows.len() == 108)
@@ -347,7 +429,12 @@ fn installed_git_topology_survives_detail_and_anchored_pagination() {
     eprintln!("git-topology: second page ready");
     let complete_panel = complete.surfaces[&key].frame.panel.as_ref().unwrap();
     let complete_rows = rows(complete_panel, "history").unwrap();
-    assert!(complete_rows.iter().map(|row| row.id.as_str()).eq(expected_ids.iter().copied()));
+    assert!(
+        complete_rows
+            .iter()
+            .map(|row| row.id.as_str())
+            .eq(expected_ids.iter().copied())
+    );
     assert_eq!(
         serde_json::to_value(&complete_rows[..100]).unwrap(),
         first_wire

@@ -435,7 +435,8 @@ mod tests {
         });
         let mut controls = ServerControls::default();
         let binding = Binding {
-            file_watches: Vec::new(), file_revision: 0,
+            file_watches: Vec::new(),
+            file_revision: 0,
             root: PathBuf::new(),
             kind: Server::Typescript,
             automatic_exclusions: Arc::default(),

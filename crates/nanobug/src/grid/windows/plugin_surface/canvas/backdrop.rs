@@ -762,7 +762,9 @@ mod tests {
                             SvgRenderer::new(Arc::new(())),
                         );
                         stamp_backdrop(&surface, viewport, &mut raster, window, cx);
-                        let image = raster.finish_strip(&Default::default()).context("missing canvas ink")?;
+                        let image = raster
+                            .finish_strip(&Default::default())
+                            .context("missing canvas ink")?;
                         let bytes = image.as_bytes(0).context("missing raster frame")?;
                         let width = image.size(0).width.0 as usize;
                         let pixel = |x: usize, y: usize| {

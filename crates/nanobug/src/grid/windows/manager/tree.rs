@@ -84,7 +84,10 @@ impl Explorer {
 
     /// Refresh visible entries and retain the selected path when it still exists.
     pub fn refresh(&mut self) -> Result<()> {
-        let selected = self.entries.get(self.selected).map(|e| (e.path.clone(), e.directory));
+        let selected = self
+            .entries
+            .get(self.selected)
+            .map(|e| (e.path.clone(), e.directory));
         let mut entries = vec![Entry {
             path: self.root.clone(),
             depth: 0,
@@ -99,16 +102,32 @@ impl Explorer {
                 .enumerate()
                 .map(|(id, entry)| (id, entry.depth)),
         );
-        let kinds: std::collections::HashMap<_, _> = entries.iter().map(|entry| (entry.path.as_path(), entry.directory)).collect();
-        let replaced: HashSet<_> = self.entries.iter().filter(|old|
-            kinds.get(old.path.as_path()).is_some_and(|directory| *directory != old.directory))
-            .map(|old| old.path.as_path()).collect();
-        self.marked.retain(|path| !path.ancestors().any(|parent| replaced.contains(parent)));
-        self.expanded.retain(|path| !path.ancestors().any(|parent| replaced.contains(parent)));
+        let kinds: std::collections::HashMap<_, _> = entries
+            .iter()
+            .map(|entry| (entry.path.as_path(), entry.directory))
+            .collect();
+        let replaced: HashSet<_> = self
+            .entries
+            .iter()
+            .filter(|old| {
+                kinds
+                    .get(old.path.as_path())
+                    .is_some_and(|directory| *directory != old.directory)
+            })
+            .map(|old| old.path.as_path())
+            .collect();
+        self.marked
+            .retain(|path| !path.ancestors().any(|parent| replaced.contains(parent)));
+        self.expanded
+            .retain(|path| !path.ancestors().any(|parent| replaced.contains(parent)));
         self.entries = entries;
         self.scan_generation += 1;
         self.selected = selected
-            .and_then(|(path, directory)| self.entries.iter().position(|e| e.path == path && e.directory == directory))
+            .and_then(|(path, directory)| {
+                self.entries
+                    .iter()
+                    .position(|e| e.path == path && e.directory == directory)
+            })
             .unwrap_or(0);
         self.marked.retain(|path| !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound));
         Ok(())

@@ -5,47 +5,47 @@
 mod acceptance;
 #[path = "session/canvas_cases.rs"]
 mod canvas_cases;
-#[path = "session/file_preview.rs"]
-mod file_preview;
-#[path = "session/syntax_service.rs"]
-mod syntax_service;
 #[path = "session/direct_install.rs"]
 mod direct_install;
+#[path = "session/executable_settings.rs"]
+mod executable_settings;
+#[path = "session/file_preview.rs"]
+mod file_preview;
+#[path = "session/git_flows.rs"]
+mod git_flows;
+#[path = "session/git_incremental.rs"]
+mod git_incremental;
+#[path = "session/git_loading.rs"]
+mod git_loading;
+#[path = "session/git_persistence.rs"]
+mod git_persistence;
+#[path = "session/git_plugin.rs"]
+mod git_plugin;
+#[path = "session/git_topology.rs"]
+mod git_topology;
+#[path = "session/language_profiles.rs"]
+mod language_profiles;
+#[path = "session/native_pagination.rs"]
+mod native_pagination;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[path = "session/resource_lifecycle.rs"]
 mod resource_lifecycle;
 #[path = "session/rule_paths.rs"]
 mod rule_paths;
+#[path = "session/service_continuations.rs"]
+mod service_continuations;
 #[path = "session/settings_rules.rs"]
 mod settings_rules;
-#[path = "session/executable_settings.rs"]
-mod executable_settings;
-#[path = "session/git_plugin.rs"]
-mod git_plugin;
-#[path = "session/git_flows.rs"]
-mod git_flows;
-#[path = "session/git_loading.rs"]
-mod git_loading;
-#[path = "session/git_persistence.rs"]
-mod git_persistence;
-#[path = "session/git_topology.rs"]
-mod git_topology;
-#[path = "session/git_incremental.rs"]
-mod git_incremental;
-#[path = "session/native_pagination.rs"]
-mod native_pagination;
+#[path = "session/sql_dialect.rs"]
+mod sql_dialect;
+#[path = "session/syntax_service.rs"]
+mod syntax_service;
+#[path = "session/ui_canvas.rs"]
+mod ui_canvas;
 #[path = "session/ui_publication.rs"]
 mod ui_publication;
 #[path = "session/ui_recovery.rs"]
 mod ui_recovery;
-#[path = "session/ui_canvas.rs"]
-mod ui_canvas;
-#[path = "session/language_profiles.rs"]
-mod language_profiles;
-#[path = "session/sql_dialect.rs"]
-mod sql_dialect;
-#[path = "session/service_continuations.rs"]
-mod service_continuations;
 
 use nanobug::i18n;
 use nanobug::plugins::{

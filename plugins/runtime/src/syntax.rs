@@ -5,11 +5,14 @@ mod policy;
 use nanobug_plugin_sdk::language::policy::Rules;
 mod viewport;
 use crate::Output;
-pub(super) use nanobug_bundled_languages::grammar;
 use nanobug_bundled_languages::embedded_region;
+pub(super) use nanobug_bundled_languages::grammar;
 use nanobug_plugin_sdk::language::HIGHLIGHT_QUERY_PREFIX;
+use nanobug_plugin_sdk::{
+    Diagnostic, DiagnosticSeverity, DocumentSnapshot,
+    language::{ByteRange, Capture, SyntaxQuery},
+};
 use nanobug_plugin_wire::{ErrorKind, Reply, Request, receive};
-use nanobug_plugin_sdk::{Diagnostic, DiagnosticSeverity, DocumentSnapshot, language::{ByteRange, Capture, SyntaxQuery}};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -57,8 +60,15 @@ pub(super) fn serve(mut input: impl BufRead, output: Output) -> anyhow::Result<(
     let mut viewports = viewport::Viewports::default();
     while let Some(request) = receive(&mut input)? {
         let (id, result) = match request {
-            Request::LoadGrammar { id, language, symbol, bytes, highlights } => (
-                id, syntax.install(&mut viewports, language, &symbol, &bytes, &highlights)
+            Request::LoadGrammar {
+                id,
+                language,
+                symbol,
+                bytes,
+                highlights,
+            } => (
+                id,
+                syntax.install(&mut viewports, language, &symbol, &bytes, &highlights),
             ),
             Request::Parse {
                 id,
@@ -79,8 +89,24 @@ pub(super) fn serve(mut input: impl BufRead, output: Output) -> anyhow::Result<(
                 language,
                 document,
             } => (id, syntax.run(language, &document, Projection::Selection)),
-            Request::SyntaxViewport { id, language, path, opening, revision, ranges } =>
-                (id, viewports.query(&mut syntax.parser, path, language, opening, revision, ranges)),
+            Request::SyntaxViewport {
+                id,
+                language,
+                path,
+                opening,
+                revision,
+                ranges,
+            } => (
+                id,
+                viewports.query(
+                    &mut syntax.parser,
+                    path,
+                    language,
+                    opening,
+                    revision,
+                    ranges,
+                ),
+            ),
             _ => anyhow::bail!("unexpected syntax request"),
         };
         match result {
@@ -116,7 +142,12 @@ impl Syntax {
             doc.text.len() <= nanobug_plugin_sdk::syntax::MAX_TEXT_BYTES,
             "Document exceeds syntax worker limit"
         );
-        let base = self.dynamic.get(&language).cloned().or_else(|| grammar(&language)).ok_or_else(|| anyhow::anyhow!("Grammar is not available"))?;
+        let base = self
+            .dynamic
+            .get(&language)
+            .cloned()
+            .or_else(|| grammar(&language))
+            .ok_or_else(|| anyhow::anyhow!("Grammar is not available"))?;
         let deadline = Instant::now() + PARSE_BUDGET;
         let key = (language, doc.opening, doc.revision);
         let mut entry = if let Some(index) = self.trees.iter().position(|entry| entry.0 == key) {
@@ -188,7 +219,12 @@ impl Syntax {
             if self.queries.len() == MAX_CACHED {
                 self.queries.pop_front();
             }
-            (language.into(), source.into(), query, policy::Policy::read(source)?)
+            (
+                language.into(),
+                source.into(),
+                query,
+                policy::Policy::read(source)?,
+            )
         };
         let result = (|| {
             let mut result = capture(&entry.2, root, doc, deadline)?;
@@ -235,7 +271,9 @@ impl Syntax {
             name, root, text, ..
         } = parsed;
         let rules = policy.rules(name);
-        if rules.regions.is_empty() { return; }
+        if rules.regions.is_empty() {
+            return;
+        }
         let mut regions = descendants(root)
             .take_while(|_| Instant::now() < deadline)
             .filter(|node| !rules.root_only || node.parent() == Some(root))
@@ -314,7 +352,7 @@ fn selection_nodes(
     if !rules.regions.is_empty() {
         let regions = descendants(root)
             .filter(|node| !rules.root_only || node.parent() == Some(root))
-            .filter_map(|node| embedded_region(node,text,rules,true));
+            .filter_map(|node| embedded_region(node, text, rules, true));
         for (language, region) in regions {
             let grammar = grammar(language).expect("built-in embedded selection grammar");
             let tree = parse_tree(parser, &grammar, &text.as_bytes()[region.clone()], deadline)?;
@@ -391,8 +429,15 @@ fn query_captures(
 }
 
 /// Restrict query traversal without discarding the enclosing lexical tree/context.
-fn query_captures_in(query: &Query, root: Node<'_>, bytes: &[u8], offset: usize,
-    limit: usize, deadline: Instant, range: Range<usize>) -> (Vec<Capture>, bool) {
+fn query_captures_in(
+    query: &Query,
+    root: Node<'_>,
+    bytes: &[u8],
+    offset: usize,
+    limit: usize,
+    deadline: Instant,
+    range: Range<usize>,
+) -> (Vec<Capture>, bool) {
     let mut cursor = QueryCursor::new();
     cursor.set_byte_range(range);
     cursor.set_match_limit(128);
@@ -608,7 +653,11 @@ mod tests {
             ] {
                 let start = text.find(comment).unwrap();
                 for offset in start..start + comment.len() {
-                    assert_eq!(kind_at(offset), Some(expected), "{comment} at byte {offset}");
+                    assert_eq!(
+                        kind_at(offset),
+                        Some(expected),
+                        "{comment} at byte {offset}"
+                    );
                 }
             }
             for token in ["!false", "/ 2"] {
@@ -701,16 +750,40 @@ fn save<'a,T>(limit: usize) { let user = true; user.save(); user.name; println!(
             (
                 "css",
                 ".card { color: red; }",
-                &[("card", nanobug_plugin_sdk::language::SyntaxKind::extension("css.selector").unwrap()), ("color", nanobug_plugin_sdk::language::SyntaxKind::extension("css.property").unwrap())],
+                &[
+                    (
+                        "card",
+                        nanobug_plugin_sdk::language::SyntaxKind::extension("css.selector")
+                            .unwrap(),
+                    ),
+                    (
+                        "color",
+                        nanobug_plugin_sdk::language::SyntaxKind::extension("css.property")
+                            .unwrap(),
+                    ),
+                ],
             ),
             (
                 "sql",
                 "SELECT u.name AS title FROM users AS u WHERE id = $1;",
                 &[
-                    ("name", nanobug_plugin_sdk::language::SyntaxKind::extension("sql.column").unwrap()),
-                    ("title", nanobug_plugin_sdk::language::SyntaxKind::extension("sql.alias").unwrap()),
-                    ("users", nanobug_plugin_sdk::language::SyntaxKind::extension("sql.table").unwrap()),
-                    ("$1", nanobug_plugin_sdk::language::SyntaxKind::extension("sql.parameter").unwrap()),
+                    (
+                        "name",
+                        nanobug_plugin_sdk::language::SyntaxKind::extension("sql.column").unwrap(),
+                    ),
+                    (
+                        "title",
+                        nanobug_plugin_sdk::language::SyntaxKind::extension("sql.alias").unwrap(),
+                    ),
+                    (
+                        "users",
+                        nanobug_plugin_sdk::language::SyntaxKind::extension("sql.table").unwrap(),
+                    ),
+                    (
+                        "$1",
+                        nanobug_plugin_sdk::language::SyntaxKind::extension("sql.parameter")
+                            .unwrap(),
+                    ),
                 ],
             ),
             (
@@ -745,14 +818,12 @@ fn save<'a,T>(limit: usize) { let user = true; user.save(); user.name; println!(
 (field (identifier) @sql.column)
 (column_definition (identifier) @sql.column)
 (relation (object_reference (identifier) @sql.table))"#
-            } else { "" };
+            } else {
+                ""
+            };
             let query = format!("{HIGHLIGHT_QUERY_PREFIX}{query}");
             let result = worker
-                .run(
-                    language.into(),
-                    &doc,
-                    Projection::Query(&query),
-                )
+                .run(language.into(), &doc, Projection::Query(&query))
                 .unwrap();
             let result: SyntaxQuery = serde_json::from_value(result).unwrap();
             let features = DocumentFeatures::from_captures(text, result.captures);

@@ -130,9 +130,14 @@ fn native_terminal_updates_share_frames_and_stop_when_idle() -> Result<()> {
             );
             // The delivery budget applies to the shipped optimizer, not debug Markdown layout.
             if !cfg!(debug_assertions) {
-                ensure!(presents_ms[28] < 33.334,
-                    "prepared native transaction exceeded two 60Hz periods");
-                ensure!(input_us[28] <= 8_000, "local input exceeded the 60Hz budget");
+                ensure!(
+                    presents_ms[28] < 33.334,
+                    "prepared native transaction exceeded two 60Hz periods"
+                );
+                ensure!(
+                    input_us[28] <= 8_000,
+                    "local input exceeded the 60Hz budget"
+                );
             }
             // Reverse terminal review scrolling; background damage must not reveal the caret.
             for rows in [12., -6., 5.] {
@@ -155,9 +160,16 @@ fn native_terminal_updates_share_frames_and_stop_when_idle() -> Result<()> {
                             .then(|| ws.editor_panels.text.read(cx).presented_at())
                     })
                 })?;
-                if let Some(stamp) = state { break stamp; }
-                ensure!(settling.elapsed() < Duration::from_secs(5), "scroll animation never settled");
-                app.background_executor().timer(Duration::from_millis(20)).await;
+                if let Some(stamp) = state {
+                    break stamp;
+                }
+                ensure!(
+                    settling.elapsed() < Duration::from_secs(5),
+                    "scroll animation never settled"
+                );
+                app.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
             };
             app.background_executor()
                 .timer(Duration::from_millis(250))

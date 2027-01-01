@@ -14,7 +14,14 @@ impl Frame {
         color: u32,
         spacing: &TextSpacing,
     ) {
-        self.clipped_painted_label(y, origin, clip, text, CellPaint::new(color, 0, false), spacing);
+        self.clipped_painted_label(
+            y,
+            origin,
+            clip,
+            text,
+            CellPaint::new(color, 0, false),
+            spacing,
+        );
     }
 
     pub(in crate::grid) fn clipped_painted_label(

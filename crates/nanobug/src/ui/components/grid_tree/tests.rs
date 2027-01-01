@@ -33,7 +33,11 @@ fn guides_connect_descendants_without_connecting_roots() {
     assert_eq!(ids(&tree), [0, 1, 4, 5, 2, 3, 6]);
     assert_eq!(ids(&forest(false)), [0, 2, 3, 6]);
     assert_eq!(tree.parent(2), Some(1));
-    assert_eq!(tree.parent(6), Some(3), "parent is the owner's ID, not its visible position");
+    assert_eq!(
+        tree.parent(6),
+        Some(3),
+        "parent is the owner's ID, not its visible position"
+    );
     assert_eq!(tree.parent(0), None);
     assert_eq!(tree.parent(7), None);
 

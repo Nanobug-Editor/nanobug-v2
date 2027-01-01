@@ -82,7 +82,11 @@ pub fn pack_plugin(source: &Path, wasm_dir: Option<&Path>, output: &Path) -> Res
     let content = asset(&root, MANIFEST, MAX_MANIFEST)?;
     let manifest: Manifest = toml::from_str(std::str::from_utf8(&content)?)?;
     let mut assets = BTreeMap::<String, PathBuf>::new();
-    for parser in manifest.languages.iter().filter_map(|lang| lang.parser.as_ref()) {
+    for parser in manifest
+        .languages
+        .iter()
+        .filter_map(|lang| lang.parser.as_ref())
+    {
         assets.insert(parser.wasm.clone(), root.clone());
     }
     for module in &manifest.modules {

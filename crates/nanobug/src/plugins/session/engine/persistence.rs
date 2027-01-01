@@ -6,30 +6,64 @@ impl Engine {
     /// Persisted state is available only to interactive modules that explicitly declare the contract.
     pub(super) fn ui_state_enabled(&self, key: &Key) -> bool {
         self.records.get(&key.namespace).is_some_and(|record| {
-            record.release.manifest.experiments.get("ui_state").is_some_and(|value|
-                value == nanobug_plugin_sdk::ui_state::CONTRACT)
-                && record.release.manifest.modules.iter().any(|module|
-                    module.id == key.instance.module && module.interactive)
+            record
+                .release
+                .manifest
+                .experiments
+                .get("ui_state")
+                .is_some_and(|value| value == nanobug_plugin_sdk::ui_state::CONTRACT)
+                && record
+                    .release
+                    .manifest
+                    .modules
+                    .iter()
+                    .any(|module| module.id == key.instance.module && module.interactive)
         })
     }
 
     fn ui_state_slot(&self, key: &Key) -> Option<ui_state::Slot> {
         let project = self.projects.get(&key.instance.project)?;
-        Some(ui_state::Slot { namespace: key.namespace.clone(),
-            project: query::project_key(&project.root), module: key.instance.module.clone() })
+        Some(ui_state::Slot {
+            namespace: key.namespace.clone(),
+            project: query::project_key(&project.root),
+            module: key.instance.module.clone(),
+        })
     }
 
     /// Deliver a fresh host-owned snapshot only at guest startup, never on ordinary UI events.
-    pub(super) fn restore_ui_state(&self, key: &Key) -> Option<nanobug_plugin_sdk::ui_state::Snapshot> {
-        if !self.ui_state_enabled(key) { return None; }
-        Some(self.ui_state.lock().unwrap().snapshot(self.ui_state_slot(key)?))
+    pub(super) fn restore_ui_state(
+        &self,
+        key: &Key,
+    ) -> Option<nanobug_plugin_sdk::ui_state::Snapshot> {
+        if !self.ui_state_enabled(key) {
+            return None;
+        }
+        Some(
+            self.ui_state
+                .lock()
+                .unwrap()
+                .snapshot(self.ui_state_slot(key)?),
+        )
     }
 
-    pub(super) fn record_ui_state(&mut self, key: &Key, patch: BTreeMap<String, serde_json::Value>) {
-        if patch.is_empty() || !self.ui_state_enabled(key) { return; }
-        let Some(slot) = self.ui_state_slot(key) else { return; };
+    pub(super) fn record_ui_state(
+        &mut self,
+        key: &Key,
+        patch: BTreeMap<String, serde_json::Value>,
+    ) {
+        if patch.is_empty() || !self.ui_state_enabled(key) {
+            return;
+        }
+        let Some(slot) = self.ui_state_slot(key) else {
+            return;
+        };
         let result = self.ui_state.lock().unwrap().record(slot, patch);
-        if let Err(error) = result { self.message(crate::i18n::format("plugin_feedback.checkpoint", &[("error", &format!("{error:#}"))])); }
+        if let Err(error) = result {
+            self.message(crate::i18n::format(
+                "plugin_feedback.checkpoint",
+                &[("error", &format!("{error:#}"))],
+            ));
+        }
     }
 
     /// Debounced cache failures are notifications only; they never join the draft shutdown gate.
@@ -37,11 +71,17 @@ impl Engine {
         let flush = force || self.ui_state_write.elapsed() >= DRAFT_INTERVAL;
         let warnings = {
             let mut state = self.ui_state.lock().unwrap();
-            if flush { state.flush(); }
+            if flush {
+                state.flush();
+            }
             state.take_warnings()
         };
-        if flush { self.ui_state_write = Instant::now(); }
-        for warning in warnings { self.message(warning); }
+        if flush {
+            self.ui_state_write = Instant::now();
+        }
+        for warning in warnings {
+            self.message(warning);
+        }
     }
 
     pub(super) fn draft_for(&self, key: &Key) -> Option<&String> {
@@ -107,7 +147,10 @@ impl Engine {
         self.draft_write = Instant::now();
         let result = self.draft.flush(scope);
         if let Err(error) = &result {
-            self.message(crate::i18n::format("plugin_feedback.save_input", &[("error", &format!("{error:#}"))]));
+            self.message(crate::i18n::format(
+                "plugin_feedback.save_input",
+                &[("error", &format!("{error:#}"))],
+            ));
         }
         self.publish_draft_state();
         result

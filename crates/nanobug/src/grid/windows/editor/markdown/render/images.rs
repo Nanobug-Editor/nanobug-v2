@@ -1,7 +1,7 @@
 //! Keep local and remote raster images reusable across preview revisions.
 
-mod remote;
 mod local;
+mod remote;
 pub(in crate::grid) use local::{dependencies, invalidate, take_error};
 
 use gpui::{App, Global, RenderImage, Window};
@@ -85,19 +85,35 @@ impl<'a> Images<'a> {
         if url.starts_with(['/', '\\', '#', '?']) || Url::parse(url).is_ok() {
             return ImageState::Failed;
         }
-        let Some(document) = self.document else { return ImageState::Failed; };
-        let Some(directory) = document.parent().map(nanobug::filesystem::normalized_path) else { return ImageState::Failed; };
-        let Some(path) = Url::from_directory_path(&directory).ok().and_then(|base| base.join(url).ok()).and_then(|url| url.to_file_path().ok()) else { return ImageState::Failed; };
+        let Some(document) = self.document else {
+            return ImageState::Failed;
+        };
+        let Some(directory) = document.parent().map(nanobug::filesystem::normalized_path) else {
+            return ImageState::Failed;
+        };
+        let Some(path) = Url::from_directory_path(&directory)
+            .ok()
+            .and_then(|base| base.join(url).ok())
+            .and_then(|url| url.to_file_path().ok())
+        else {
+            return ImageState::Failed;
+        };
         let path = nanobug::filesystem::normalized_path(&path);
-        if !path.starts_with(&directory) { return ImageState::Failed; }
+        if !path.starts_with(&directory) {
+            return ImageState::Failed;
+        }
         local::request(document, directory, path, self.cx)
     }
 }
 
 /// Return the layout revision for completed remote requests in `cx`.
-pub(in crate::grid::windows::editor::markdown) fn image_revision(document: Option<&Path>, cx: &App) -> u64 {
+pub(in crate::grid::windows::editor::markdown) fn image_revision(
+    document: Option<&Path>,
+    cx: &App,
+) -> u64 {
     cx.try_global::<ImageCache>()
-        .map_or(0, |cache| cache.0.borrow().remote.revision).wrapping_add(local::revision(document, cx))
+        .map_or(0, |cache| cache.0.borrow().remote.revision)
+        .wrapping_add(local::revision(document, cx))
 }
 
 /// Resolve the relative `url` against its file `base`, including URL escaping and symlinks.

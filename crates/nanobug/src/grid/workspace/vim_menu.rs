@@ -10,7 +10,10 @@ use super::{
 };
 use crate::grid::{
     render::{Metrics, Rect},
-    windows::{editor::EditorWindow, vim_menu::{CaptionAction, VimMenu}},
+    windows::{
+        editor::EditorWindow,
+        vim_menu::{CaptionAction, VimMenu},
+    },
 };
 use crate::ui::components::grid_menu::GridMenu;
 use gpui::{ClipboardItem, Context, MouseDownEvent, Pixels, Point, ScrollEvent, Window, px};
@@ -59,7 +62,8 @@ impl Workspace {
     }
 
     pub(super) fn recent_project_menu(&self) -> Option<&GridMenu> {
-        self.vim_menu.as_ref()
+        self.vim_menu
+            .as_ref()
             .filter(|menu| menu.caption_recent() == Some(true))
             .map(|menu| &menu.menu)
     }
@@ -80,7 +84,11 @@ impl Workspace {
 
     /// The grid viewport below the caption and above the status line.
     pub(super) fn vim_menu_viewport(&self) -> Rect {
-        let top = if self.vim_menu.as_ref().is_some_and(|menu| menu.caption_recent().is_some() || menu.manager.is_some()) {
+        let top = if self
+            .vim_menu
+            .as_ref()
+            .is_some_and(|menu| menu.caption_recent().is_some() || menu.manager.is_some())
+        {
             self.layout.pane_area().y
         } else {
             self.layout.editor.y
@@ -91,8 +99,13 @@ impl Workspace {
             .visible_rows
             .min(self.layout.rows.saturating_sub(FOOTER_ROWS));
         // Keep the tab visible. A long menu scrolls within the space below its row.
-        let y = self.vim_menu.as_ref().and_then(|m| m.tabs.as_ref())
-            .map_or(y, |tabs| tabs.first_row.min(bottom.saturating_sub(3)).max(y));
+        let y = self
+            .vim_menu
+            .as_ref()
+            .and_then(|m| m.tabs.as_ref())
+            .map_or(y, |tabs| {
+                tabs.first_row.min(bottom.saturating_sub(3)).max(y)
+            });
         // Reserve the caption offset even for a path wider than the remaining viewport.
         let offset = self.vim_menu_metrics().origin.x - self.metrics.origin.x;
         let columns = (f32::from(offset) / self.metrics.cw).ceil() as usize;
@@ -144,15 +157,18 @@ impl Workspace {
         if viewport.w < 10 || viewport.h < 3 {
             return false;
         }
-        let commands=if path==["PopUp"] {self.plugin_context_commands()}else{vec![]};
-        let Some(project) = self
-            .projects
-            .active_project_mut()
-        else {
+        let commands = if path == ["PopUp"] {
+            self.plugin_context_commands()
+        } else {
+            vec![]
+        };
+        let Some(project) = self.projects.active_project_mut() else {
             return false;
         };
         let editor = &mut project.editor;
-        let Ok(menu) = VimMenu::with_commands(editor.vim(), editor.register(), path, anchor, commands) else {
+        let Ok(menu) =
+            VimMenu::with_commands(editor.vim(), editor.register(), path, anchor, commands)
+        else {
             return false;
         };
         editor.stop_drag();
@@ -322,7 +338,9 @@ impl Workspace {
                 return;
             }
         }
-        if !self.modal_open() && crate::grid::windows::manager::ManagerWindow::body(self.layout.tree).contains(x, y) {
+        if !self.modal_open()
+            && crate::grid::windows::manager::ManagerWindow::body(self.layout.tree).contains(x, y)
+        {
             self.open_manager_menu(Some(event), window, cx);
             cx.stop_propagation();
             return;
@@ -343,7 +361,9 @@ impl Workspace {
         }
         let Some(menu) = &self.vim_menu else { return };
         if let Some(tabs) = &menu.tabs {
-            let Some(item) = menu.menu.selected().filter(|item| item.enabled) else { return };
+            let Some(item) = menu.menu.selected().filter(|item| item.enabled) else {
+                return;
+            };
             if let Some(action) = tabs.action(&item.id) {
                 let target = tabs.target;
                 let call = call.with_target(tabs.command_target.clone());
@@ -355,7 +375,10 @@ impl Workspace {
             return;
         }
         if let Some(manager) = &menu.manager
-            && let Some(action) = menu.menu.selected().and_then(|entry| manager.action(&entry.id))
+            && let Some(action) = menu
+                .menu
+                .selected()
+                .and_then(|entry| manager.action(&entry.id))
         {
             self.activate_manager_action(action, call, window, cx);
             return;
@@ -558,9 +581,12 @@ impl Workspace {
                 cx,
             );
         } else if self.vim_menu.as_ref().is_none_or(|menu| {
-            !menu
-                .menu
-                .contains(point, self.vim_menu_viewport(), &self.spacing, self.vim_menu_metrics())
+            !menu.menu.contains(
+                point,
+                self.vim_menu_viewport(),
+                &self.spacing,
+                self.vim_menu_metrics(),
+            )
         }) {
             self.run_user_command(
                 "menu.dismiss",
@@ -615,7 +641,8 @@ impl Workspace {
     /// Advance menu scroll from the shared frame loop with the row `input`.
     pub(super) fn advance_vim_menu(&mut self, input: ScrollInput, cx: &mut Context<Self>) {
         let viewport = self.vim_menu_viewport();
-        let previous = self.cursor_menu()
+        let previous = self
+            .cursor_menu()
             .and_then(GridMenu::cursor_viewport)
             .map(|body| body.scroll.position());
         if let Some(menu) = self.vim_menu.as_mut() {

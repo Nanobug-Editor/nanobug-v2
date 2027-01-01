@@ -1,8 +1,8 @@
 //! The portable root also holds the user's projects, settings, plugins and history.
 //! Only the release manifest below participates in a swap; never unpack into the root.
-use nanobug::filesystem::display_path;
 use super::{EDITOR, MAX_PACKAGE, RUNTIME};
 use anyhow::{Context, Result, ensure};
+use nanobug::filesystem::display_path;
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -80,7 +80,10 @@ pub(super) fn install(root: &Path, stage: &Path, start: impl FnOnce() -> Result<
         }
         if failed {
             let path = backup.keep();
-            return Err(error.context(format!("Restore incomplete. Backup: {}", display_path(&path))));
+            return Err(error.context(format!(
+                "Restore incomplete. Backup: {}",
+                display_path(&path)
+            )));
         }
         return Err(error);
     }

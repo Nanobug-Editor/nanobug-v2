@@ -69,10 +69,15 @@ impl Engine {
             }
         }
 
-        for ((key,_),(_,annotations)) in &self.view.document_annotations {
-            claim(Arc::as_ptr(annotations) as usize,key,
-                std::mem::size_of_val(annotations.as_ref())+annotations.rows.len()*std::mem::size_of::<String>()
-                +annotations.rows.iter().map(String::capacity).sum::<usize>(),false);
+        for ((key, _), (_, annotations)) in &self.view.document_annotations {
+            claim(
+                Arc::as_ptr(annotations) as usize,
+                key,
+                std::mem::size_of_val(annotations.as_ref())
+                    + annotations.rows.len() * std::mem::size_of::<String>()
+                    + annotations.rows.iter().map(String::capacity).sum::<usize>(),
+                false,
+            );
         }
         let mut preparing = BTreeMap::new();
         self.frames.model_bytes(&mut preparing);
@@ -86,8 +91,12 @@ impl Engine {
                 .layout_queue_bytes += measurement_bytes(&request.lines, &request.prepared);
         }
         for request in self.view.repository_tools.values() {
-            by_scope.entry(request.owner.clone()).or_default().layout_queue_bytes += request.stdin.len()
-                + request.root.as_os_str().len()*2 + request.args.iter().map(String::len).sum::<usize>();
+            by_scope
+                .entry(request.owner.clone())
+                .or_default()
+                .layout_queue_bytes += request.stdin.len()
+                + request.root.as_os_str().len() * 2
+                + request.args.iter().map(String::len).sum::<usize>();
         }
         for (key, bytes) in self.requests.pending_measurements.values() {
             by_scope.entry(key.clone()).or_default().layout_queue_bytes += bytes;
@@ -207,8 +216,10 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
                 title.capacity() + size_of::<Layout>() + layout(child)
             }
             Layout::ExpandedRow { row, next, child } => {
-                row.capacity() + next.as_ref().map_or(0, String::capacity)
-                    + size_of::<Layout>() + layout(child)
+                row.capacity()
+                    + next.as_ref().map_or(0, String::capacity)
+                    + size_of::<Layout>()
+                    + layout(child)
             }
             Layout::Split { children, .. } => {
                 vec_bytes(children)
@@ -256,7 +267,11 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
             .map_or(0, |request| request.path.capacity())
         + vec_bytes(&panel.locked_panes)
         + vec_bytes(&panel.retained_selections)
-        + panel.retained_selections.iter().map(String::capacity).sum::<usize>()
+        + panel
+            .retained_selections
+            .iter()
+            .map(String::capacity)
+            .sum::<usize>()
         + panel
             .locked_panes
             .iter()
@@ -323,7 +338,9 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
                                                 file.path.capacity() + file.decoration.capacity()
                                             })
                                             + row.graph.as_ref().map_or(0, |graph| {
-                                                vec_bytes(&graph.incoming) + vec_bytes(&graph.outgoing) + vec_bytes(&graph.cuts)
+                                                vec_bytes(&graph.incoming)
+                                                    + vec_bytes(&graph.outgoing)
+                                                    + vec_bytes(&graph.cuts)
                                             })
                                             + vec_bytes(&row.columns)
                                             + vec_bytes(&row.dimmed_columns)
@@ -342,8 +359,14 @@ fn native_panel_bytes(panel: &nanobug_plugin_sdk::panel::Panel) -> usize {
                                 + string_bytes(&document.on_change)
                                 + vec_bytes(&document.presentation.rows)
                                 + vec_bytes(&document.presentation.marks)
-                                + document.presentation.annotations.as_ref().map_or(0,|rows|
-                                    rows.len()*std::mem::size_of::<String>()+rows.iter().map(String::capacity).sum::<usize>())
+                                + document
+                                    .presentation
+                                    .annotations
+                                    .as_ref()
+                                    .map_or(0, |rows| {
+                                        rows.len() * std::mem::size_of::<String>()
+                                            + rows.iter().map(String::capacity).sum::<usize>()
+                                    })
                                 + string_bytes(&document.presentation.scroll_group)
                         }
                     }
@@ -460,14 +483,42 @@ mod native_column_tests {
     #[test]
     fn native_topology_heap_is_included_in_resource_estimates() {
         use nanobug_plugin_sdk::panel::{GraphEdge, GraphRow};
-        let mut panel = Panel { panes: vec![Pane { id:"history".into(), title:String::new(),
-            on_focus:None, bindings:vec![], content:Content::List { rows:vec![Row::default()].into(),
-                header:vec![], selected:None, on_select:None, on_activate:None, on_reach_end:None } }], ..Default::default() };
+        let mut panel = Panel {
+            panes: vec![Pane {
+                id: "history".into(),
+                title: String::new(),
+                on_focus: None,
+                bindings: vec![],
+                content: Content::List {
+                    rows: vec![Row::default()].into(),
+                    header: vec![],
+                    selected: None,
+                    on_select: None,
+                    on_activate: None,
+                    on_reach_end: None,
+                },
+            }],
+            ..Default::default()
+        };
         let before = native_panel_bytes(&panel);
-        let Content::List { rows, .. } = &mut panel.panes[0].content else { unreachable!() };
-        rows[0].graph = Some(GraphRow { cuts:vec![],reserved_lanes:0,omitted:false, shallow:false, lanes:1, node:0, color:0,
-            incoming:Vec::<GraphEdge>::with_capacity(23), outgoing:Vec::<GraphEdge>::with_capacity(31) });
-        assert_eq!(native_panel_bytes(&panel), before + (23 + 31) * size_of::<GraphEdge>());
+        let Content::List { rows, .. } = &mut panel.panes[0].content else {
+            unreachable!()
+        };
+        rows[0].graph = Some(GraphRow {
+            cuts: vec![],
+            reserved_lanes: 0,
+            omitted: false,
+            shallow: false,
+            lanes: 1,
+            node: 0,
+            color: 0,
+            incoming: Vec::<GraphEdge>::with_capacity(23),
+            outgoing: Vec::<GraphEdge>::with_capacity(31),
+        });
+        assert_eq!(
+            native_panel_bytes(&panel),
+            before + (23 + 31) * size_of::<GraphEdge>()
+        );
     }
 
     #[test]

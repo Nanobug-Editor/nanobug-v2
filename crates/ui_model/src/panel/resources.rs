@@ -150,7 +150,10 @@ impl NativeResourceAdapter {
                 );
             }
             panel.validate_resources()?;
-            self.leases = signature.iter().filter_map(|reference| scene.resource(reference).cloned()).collect();
+            self.leases = signature
+                .iter()
+                .filter_map(|reference| scene.resource(reference).cloned())
+                .collect();
             self.cached = Some((signature, panel.clone()));
             panel
         };

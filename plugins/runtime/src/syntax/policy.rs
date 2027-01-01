@@ -4,12 +4,10 @@ use nanobug_plugin_sdk::language::policy::{INJECTIONS, Injections, RULES, Rules}
 use std::{collections::BTreeMap, sync::LazyLock};
 
 static DEFAULTS: LazyLock<BTreeMap<String, Rules>> = LazyLock::new(|| {
-    serde_json::from_str(nanobug_bundled_languages::DEFAULTS)
-        .expect("grammar profiles")
+    serde_json::from_str(nanobug_bundled_languages::DEFAULTS).expect("grammar profiles")
 });
 static EMBEDDED: LazyLock<Injections> = LazyLock::new(|| {
-    serde_json::from_str(nanobug_bundled_languages::INJECTIONS)
-        .expect("embedded profiles")
+    serde_json::from_str(nanobug_bundled_languages::INJECTIONS).expect("embedded profiles")
 });
 static EMPTY: LazyLock<Rules> = LazyLock::new(Rules::default);
 

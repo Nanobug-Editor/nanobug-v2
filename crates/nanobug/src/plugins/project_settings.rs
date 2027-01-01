@@ -1,7 +1,7 @@
 //! Files shared by the host's project-local plugin settings.
 
-use crate::filesystem::display_path;
 use super::package::{read_limited, valid_id};
+use crate::filesystem::display_path;
 use anyhow::{Context, Result, ensure};
 use std::{
     io,

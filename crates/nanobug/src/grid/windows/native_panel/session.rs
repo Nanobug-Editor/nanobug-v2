@@ -19,8 +19,8 @@ pub(in crate::grid) struct NativePanelSnapshot {
     /// Local split widths survive guest refreshes, panel reopening and editor restarts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     column_widths: Vec<resize::WidthSnapshot>,
-    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
-    selections: BTreeMap<String,super::selection::Checkpoint>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    selections: BTreeMap<String, super::selection::Checkpoint>,
 }
 
 #[cfg(test)]

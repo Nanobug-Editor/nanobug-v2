@@ -107,6 +107,9 @@ fn three_columns_align_source_only_lines_around_the_result() {
 fn three_columns_include_the_final_editable_empty_line() {
     for result in ["", "tail\n"] {
         let view = nanobug_comparison::align_three("tail", result, "tail");
-        assert_eq!(view.rows.last().unwrap().result, Some(result.bytes().filter(|byte| *byte == b'\n').count()));
+        assert_eq!(
+            view.rows.last().unwrap().result,
+            Some(result.bytes().filter(|byte| *byte == b'\n').count())
+        );
     }
 }

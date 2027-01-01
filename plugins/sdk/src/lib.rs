@@ -12,11 +12,11 @@ pub mod panel;
 pub mod preview;
 pub mod scroll;
 pub use preview::FilePreview;
+pub mod files;
 pub mod profiles;
 pub mod syntax;
-pub mod ui_state;
 pub mod ui;
-pub mod files;
+pub mod ui_state;
 pub mod view;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -85,7 +85,7 @@ macro_rules! export_plugin {
 #[macro_export]
 macro_rules! export_language_adapter {
     ($handler:path) => {
-        #[cfg(target_arch="wasm32")]
+        #[cfg(target_arch = "wasm32")]
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn nb_adapt(pointer: u32, length: u32) -> u64 {
             unsafe { $crate::guest::adapt(pointer, length, $handler) }
@@ -101,14 +101,26 @@ pub mod guest {
 
     /// # Safety
     /// The caller supplies a live input allocation and releases both buffers once.
-    pub unsafe fn adapt(pointer: u32, length: u32, handler: fn(serde_json::Value) -> serde_json::Value) -> u64 {
-        if pointer == 0 || length as usize > MAX_MESSAGE {return 0;}
+    pub unsafe fn adapt(
+        pointer: u32,
+        length: u32,
+        handler: fn(serde_json::Value) -> serde_json::Value,
+    ) -> u64 {
+        if pointer == 0 || length as usize > MAX_MESSAGE {
+            return 0;
+        }
         let input = unsafe { std::slice::from_raw_parts(pointer as *const u8, length as usize) };
-        let Ok(value)=serde_json::from_slice(input) else {return 0;};
-        let Ok(output)=serde_json::to_vec(&handler(value)) else {return 0;};
-        if output.len()>MAX_MESSAGE{return 0;}
-        let size=output.len() as u64;
-        ((Box::into_raw(output.into_boxed_slice()) as *mut u8 as u64)<<32)|size
+        let Ok(value) = serde_json::from_slice(input) else {
+            return 0;
+        };
+        let Ok(output) = serde_json::to_vec(&handler(value)) else {
+            return 0;
+        };
+        if output.len() > MAX_MESSAGE {
+            return 0;
+        }
+        let size = output.len() as u64;
+        ((Box::into_raw(output.into_boxed_slice()) as *mut u8 as u64) << 32) | size
     }
 
     pub fn allocate(length: u32) -> u32 {
@@ -125,19 +137,30 @@ pub mod guest {
             return 0;
         }
         let bytes = unsafe { std::slice::from_raw_parts(pointer as *const u8, length as usize) };
-        let bytes = serde_json::from_slice::<Input>(bytes).ok().and_then(|input| {
-            let native = input.has_native_panel_budget();
-            let state = input.ui_state_enabled;
-            let syntax = input.syntax_highlighting;
-            let grant = input.ui.clone();
-            let mut output = handler(input);
-            crate::ui::validate_output(grant.as_ref(), &output).ok()?;
-            let bytes = serde_json::to_vec(&output).ok()?;
-            if !output.validate_publication_wire_budget(grant.is_some(), state, bytes.len()).ok()? && !output.validate_syntax_wire_budget(syntax, bytes.len()).ok()? {
-                output.validate_encoded_state_wire_budget(native, state, bytes.len()).ok()?;
-            }
-            Some(bytes)
-        }).unwrap_or_else(|| br#"{"message":"Plugin could not encode its response"}"#.to_vec());
+        let bytes = serde_json::from_slice::<Input>(bytes)
+            .ok()
+            .and_then(|input| {
+                let native = input.has_native_panel_budget();
+                let state = input.ui_state_enabled;
+                let syntax = input.syntax_highlighting;
+                let grant = input.ui.clone();
+                let mut output = handler(input);
+                crate::ui::validate_output(grant.as_ref(), &output).ok()?;
+                let bytes = serde_json::to_vec(&output).ok()?;
+                if !output
+                    .validate_publication_wire_budget(grant.is_some(), state, bytes.len())
+                    .ok()?
+                    && !output
+                        .validate_syntax_wire_budget(syntax, bytes.len())
+                        .ok()?
+                {
+                    output
+                        .validate_encoded_state_wire_budget(native, state, bytes.len())
+                        .ok()?;
+                }
+                Some(bytes)
+            })
+            .unwrap_or_else(|| br#"{"message":"Plugin could not encode its response"}"#.to_vec());
         let length = bytes.len() as u64;
         let pointer = Box::into_raw(bytes.into_boxed_slice()) as *mut u8 as u64;
         (pointer << 32) | length
@@ -250,10 +273,23 @@ pub struct ProjectFileEdits {
 pub enum FileOperation {
     /// Fixed-byte file operation: None expected hash means create-only; None contents means delete.
     /// The host previews the exact path, rejects dirty buffers and records recoverable original bytes.
-    SetContents {path:String,expected_sha256:Option<String>,contents:Option<Vec<u8>>,executable:bool},
-    Create { path: String, text: String },
-    Remove { path: String },
-    Move { from: String, to: String },
+    SetContents {
+        path: String,
+        expected_sha256: Option<String>,
+        contents: Option<Vec<u8>>,
+        executable: bool,
+    },
+    Create {
+        path: String,
+        text: String,
+    },
+    Remove {
+        path: String,
+    },
+    Move {
+        from: String,
+        to: String,
+    },
 }
 
 /// Changes to a saved secret slot. The event itself never carries the secret.
@@ -269,9 +305,13 @@ pub struct CredentialChange {
 pub enum PluginEvent {
     Open,
     /// Delivered only to a negotiated UI publisher; painting and acceptance are separate events.
-    UiPublication { notice: ui::Notice },
+    UiPublication {
+        notice: ui::Notice,
+    },
     /// Separate disk channel, delivered only after the file_changes contract is negotiated.
-    FilesChanged { batch: files::Batch },
+    FilesChanged {
+        batch: files::Batch,
+    },
     DocumentChanged,
     DraftChanged,
     Command {
@@ -373,7 +413,9 @@ pub struct Input {
 impl Input {
     /// Read the host's explicit opt-in; contracts preceding passive notices retain ordinary budgets.
     pub fn has_native_panel_budget(&self) -> bool {
-        self.native_panel_contract.as_deref().is_some_and(panel::supports_large_documents)
+        self.native_panel_contract
+            .as_deref()
+            .is_some_and(panel::supports_large_documents)
     }
 }
 
@@ -451,16 +493,32 @@ pub struct Output {
 impl Output {
     /// Negotiated typed UI data owns a separate bounded envelope. Ordinary operations and services
     /// remain within 512 KiB; UI state retains its independently negotiated validation.
-    pub fn validate_publication_wire_budget(&mut self, enabled: bool, state: bool, encoded_bytes: usize) -> Result<bool, String> {
-        if self.ui.is_none() { return Ok(false); }
-        if !enabled || encoded_bytes > MAX_NATIVE_PANEL_OUTPUT { return Err("UI publication exceeds its negotiated budget".into()); }
+    pub fn validate_publication_wire_budget(
+        &mut self,
+        enabled: bool,
+        state: bool,
+        encoded_bytes: usize,
+    ) -> Result<bool, String> {
+        if self.ui.is_none() {
+            return Ok(false);
+        }
+        if !enabled || encoded_bytes > MAX_NATIVE_PANEL_OUTPUT {
+            return Err("UI publication exceeds its negotiated budget".into());
+        }
         if !self.ui_state.is_empty() {
-            if !state { return Err("Plugin UI state was not negotiated".into()); }
+            if !state {
+                return Err("Plugin UI state was not negotiated".into());
+            }
             ui_state::validate_patch(&self.ui_state)?;
         }
         let publication = self.ui.take();
         let checkpoint = std::mem::take(&mut self.ui_state);
-        let result = serde_json::to_writer(BudgetWriter { remaining:MAX_ORDINARY_MESSAGE / 2 }, &self);
+        let result = serde_json::to_writer(
+            BudgetWriter {
+                remaining: MAX_ORDINARY_MESSAGE / 2,
+            },
+            &self,
+        );
         self.ui = publication;
         self.ui_state = checkpoint;
         result.map_err(|_| "Non-UI fields exceed the ordinary budget".to_owned())?;
@@ -468,33 +526,75 @@ impl Output {
     }
     /// Large syntax sources/results receive their own bounded allowance; unrelated fields retain
     /// the ordinary budget. Returning false delegates to the normal UI/ordinary validator.
-    pub fn validate_syntax_wire_budget(&mut self, enabled: bool, encoded_bytes: usize) -> Result<bool, String> {
-        let requests = self.services.len() == 1 && matches!(&self.services[0].operation,
+    pub fn validate_syntax_wire_budget(
+        &mut self,
+        enabled: bool,
+        encoded_bytes: usize,
+    ) -> Result<bool, String> {
+        let requests = self.services.len() == 1
+            && matches!(&self.services[0].operation,
             Service::HighlightSyntax { request } if request.valid());
-        if !requests && !(enabled && self.document_features.is_some()) { return Ok(false); }
-        if encoded_bytes > MAX_NATIVE_PANEL_OUTPUT || !self.ui_state.is_empty() { return Err("Syntax response exceeds its budget".into()); }
-        if enabled && self.document_features.as_ref().is_some_and(|f| f.highlights.len() > syntax::MAX_HIGHLIGHTS) {
+        if !requests && !(enabled && self.document_features.is_some()) {
+            return Ok(false);
+        }
+        if encoded_bytes > MAX_NATIVE_PANEL_OUTPUT || !self.ui_state.is_empty() {
+            return Err("Syntax response exceeds its budget".into());
+        }
+        if enabled
+            && self
+                .document_features
+                .as_ref()
+                .is_some_and(|f| f.highlights.len() > syntax::MAX_HIGHLIGHTS)
+        {
             return Err("Syntax span count exceeds its budget".into());
         }
-        let features = if enabled { self.document_features.take() } else { None };
-        let services = if requests { std::mem::take(&mut self.services) } else { Vec::new() };
-        let result = serde_json::to_writer(BudgetWriter { remaining: MAX_ORDINARY_MESSAGE / 2 }, &self);
-        if enabled { self.document_features = features; }
-        if requests { self.services = services; }
+        let features = if enabled {
+            self.document_features.take()
+        } else {
+            None
+        };
+        let services = if requests {
+            std::mem::take(&mut self.services)
+        } else {
+            Vec::new()
+        };
+        let result = serde_json::to_writer(
+            BudgetWriter {
+                remaining: MAX_ORDINARY_MESSAGE / 2,
+            },
+            &self,
+        );
+        if enabled {
+            self.document_features = features;
+        }
+        if requests {
+            self.services = services;
+        }
         result.map_err(|_| "Non-syntax fields exceed the ordinary budget".to_owned())?;
         Ok(true)
     }
     /// Validate `encoded_bytes` against the host-granted `native` allowance while keeping all
     /// fields outside a valid native panel within the ordinary 512 KiB response budget.
     /// The panel is temporarily moved out and always restored, avoiding a full-document clone.
-    pub fn validate_wire_budget(&mut self, native: bool, encoded_bytes: usize) -> Result<(), String> {
+    pub fn validate_wire_budget(
+        &mut self,
+        native: bool,
+        encoded_bytes: usize,
+    ) -> Result<(), String> {
         self.validate_state_wire_budget(native, false, encoded_bytes)
     }
 
     /// Check separately negotiated persistent data without enlarging ordinary side-effect fields.
-    pub fn validate_state_wire_budget(&mut self, native: bool, state: bool, encoded_bytes: usize) -> Result<(), String> {
+    pub fn validate_state_wire_budget(
+        &mut self,
+        native: bool,
+        state: bool,
+        encoded_bytes: usize,
+    ) -> Result<(), String> {
         if !self.ui_state.is_empty() {
-            if !state { return Err("Plugin UI state was not negotiated".into()); }
+            if !state {
+                return Err("Plugin UI state was not negotiated".into());
+            }
             ui_state::validate_patch(&self.ui_state)?;
         }
         self.validate_wire_fields_budget(native, state, encoded_bytes)
@@ -504,9 +604,16 @@ impl Output {
     /// The canonical checkpoint is a literal subset of those bytes, so its size is bounded by
     /// the enclosing message. Raw guest JSON is not equivalent: decoding numbers can expand it.
     #[cfg(any(target_arch = "wasm32", test))]
-    fn validate_encoded_state_wire_budget(&mut self, native: bool, state: bool, encoded_bytes: usize) -> Result<(), String> {
+    fn validate_encoded_state_wire_budget(
+        &mut self,
+        native: bool,
+        state: bool,
+        encoded_bytes: usize,
+    ) -> Result<(), String> {
         if !self.ui_state.is_empty() {
-            if !state { return Err("Plugin UI state was not negotiated".into()); }
+            if !state {
+                return Err("Plugin UI state was not negotiated".into());
+            }
             ui_state::validate_keys(&self.ui_state)?;
             if encoded_bytes > ui_state::MAX_BYTES {
                 return Err("Plugin UI state response exceeds its limit".into());
@@ -516,9 +623,17 @@ impl Output {
     }
 
     /// Check total and ordinary fields after callers have validated the checkpoint's own budget.
-    fn validate_wire_fields_budget(&mut self, native: bool, state: bool, encoded_bytes: usize) -> Result<(), String> {
+    fn validate_wire_fields_budget(
+        &mut self,
+        native: bool,
+        state: bool,
+        encoded_bytes: usize,
+    ) -> Result<(), String> {
         let ordinary = MAX_ORDINARY_MESSAGE / 2;
-        let panel = self.surface.as_ref().and_then(|surface| surface.panel.as_ref());
+        let panel = self
+            .surface
+            .as_ref()
+            .and_then(|surface| surface.panel.as_ref());
         if let Some(panel) = panel {
             panel.validate()?;
         }
@@ -531,10 +646,23 @@ impl Output {
         if encoded_bytes > MAX_NATIVE_PANEL_OUTPUT {
             return Err("native WASM response exceeds its limit".into());
         }
-        let panel = if native { self.surface.as_mut().and_then(|surface| surface.panel.take()) } else { None };
+        let panel = if native {
+            self.surface
+                .as_mut()
+                .and_then(|surface| surface.panel.take())
+        } else {
+            None
+        };
         let checkpoint = std::mem::take(&mut self.ui_state);
-        let result = serde_json::to_writer(BudgetWriter { remaining: ordinary }, &self);
-        if native && let Some(surface) = self.surface.as_mut() { surface.panel = panel; }
+        let result = serde_json::to_writer(
+            BudgetWriter {
+                remaining: ordinary,
+            },
+            &self,
+        );
+        if native && let Some(surface) = self.surface.as_mut() {
+            surface.panel = panel;
+        }
         self.ui_state = checkpoint;
         result.map_err(|_| "ordinary WASM response exceeds its limit".into())
     }
@@ -578,9 +706,12 @@ pub struct ServiceRequest {
 }
 
 /// Native chooser/project actions are answered only to the originating live module generation.
-#[derive(Clone,Debug,Deserialize,Serialize)]
-#[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
-pub enum WorkspaceRequest { ChooseDirectory { initial:Option<String> }, OpenProject { path:String } }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkspaceRequest {
+    ChooseDirectory { initial: Option<String> },
+    OpenProject { path: String },
+}
 
 /// The host binds a credential to the caller's installation and profile.
 #[derive(Clone, Deserialize, Serialize)]
@@ -591,20 +722,35 @@ pub enum Service {
         request: commands::Request,
     },
     /// Reuse immutable or freshly validated comparisons and prefetch adjacent versions on the host.
-    PreviewComparison { request: comparison::PreviewRequest },
+    PreviewComparison {
+        request: comparison::PreviewRequest,
+    },
     /// Capture complete native-tool source text in the host and return an opaque comparison grant.
     /// `pair_pointer` selects a `comparison::CaptureInput` or null. Only that value is replaced
     /// with `comparison::CaptureResult`. Other fields belong exclusively to the provider.
-    CaptureComparison { tool: String, args: Vec<String>, stdin: String, pair_pointer: String },
+    CaptureComparison {
+        tool: String,
+        args: Vec<String>,
+        stdin: String,
+        pair_pointer: String,
+    },
     /// Request native workspace UI. The host owns navigation, chooser lifetime and result routing.
-    Workspace { request: WorkspaceRequest },
+    Workspace {
+        request: WorkspaceRequest,
+    },
     /// Authorize a live project document. Requires ReadProject, ReadDocument and EditDocument.
     /// Returned opaque handle is scoped to this module instance and runtime generation.
-    BindProjectDocument { path:String },
+    BindProjectDocument {
+        path: String,
+    },
     /// Read-only decorations for an exact open document; requires ReadDocument permission.
-    SetDocumentAnnotations { annotations:panel::DocumentAnnotations },
+    SetDocumentAnnotations {
+        annotations: panel::DocumentAnnotations,
+    },
     /// Highlight caller-owned source using installed or built-in syntax providers, without LSP.
-    HighlightSyntax { request: syntax::SyntaxRequest },
+    HighlightSyntax {
+        request: syntax::SyntaxRequest,
+    },
     ReadCredential {
         key: String,
     },
@@ -807,13 +953,21 @@ mod tests {
     #[test]
     fn ui_state_budget_requires_negotiation_and_keeps_side_effect_limits() {
         let mut output = Output::default();
-        output.ui_state.insert("data".into(), json!("x".repeat(600 * 1024)));
+        output
+            .ui_state
+            .insert("data".into(), json!("x".repeat(600 * 1024)));
         let encoded = serde_json::to_vec(&output).unwrap().len();
         assert!(output.validate_wire_budget(false, encoded).is_err());
-        output.validate_state_wire_budget(false, true, encoded).unwrap();
+        output
+            .validate_state_wire_budget(false, true, encoded)
+            .unwrap();
         output.service_value = Some(json!("x".repeat(600 * 1024)));
         let encoded = serde_json::to_vec(&output).unwrap().len();
-        assert!(output.validate_state_wire_budget(false, true, encoded).is_err());
+        assert!(
+            output
+                .validate_state_wire_budget(false, true, encoded)
+                .is_err()
+        );
         assert!(output.ui_state.contains_key("data"));
         output.ui_state.insert("../escape".into(), json!(true));
         assert!(ui_state::validate_patch(&output.ui_state).is_err());
@@ -823,22 +977,53 @@ mod tests {
     #[test]
     fn encoded_ui_state_keeps_negotiation_keys_and_side_effect_limits() {
         let mut output = Output::default();
-        output.ui_state.insert("data".into(), json!("x".repeat(600 * 1024)));
+        output
+            .ui_state
+            .insert("data".into(), json!("x".repeat(600 * 1024)));
         let encoded = serde_json::to_vec(&output).unwrap().len();
-        assert!(output.validate_encoded_state_wire_budget(false, false, encoded).is_err());
-        output.validate_encoded_state_wire_budget(false, true, encoded).unwrap();
+        assert!(
+            output
+                .validate_encoded_state_wire_budget(false, false, encoded)
+                .is_err()
+        );
+        output
+            .validate_encoded_state_wire_budget(false, true, encoded)
+            .unwrap();
         output.service_value = Some(json!("x".repeat(600 * 1024)));
         let encoded = serde_json::to_vec(&output).unwrap().len();
-        assert!(output.validate_encoded_state_wire_budget(false, true, encoded).is_err());
+        assert!(
+            output
+                .validate_encoded_state_wire_budget(false, true, encoded)
+                .is_err()
+        );
         assert_eq!(output.ui_state["data"].as_str().unwrap().len(), 600 * 1024);
-        assert_eq!(output.service_value.as_ref().unwrap().as_str().unwrap().len(), 600 * 1024);
+        assert_eq!(
+            output
+                .service_value
+                .as_ref()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .len(),
+            600 * 1024
+        );
         output.service_value = None;
         output.ui_state.insert("../escape".into(), json!(true));
         let encoded = serde_json::to_vec(&output).unwrap().len();
-        assert!(output.validate_encoded_state_wire_budget(false, true, encoded).is_err());
-        output.ui_state = (0..=ui_state::MAX_KEYS).map(|index| (index.to_string(), json!(true))).collect();
+        assert!(
+            output
+                .validate_encoded_state_wire_budget(false, true, encoded)
+                .is_err()
+        );
+        output.ui_state = (0..=ui_state::MAX_KEYS)
+            .map(|index| (index.to_string(), json!(true)))
+            .collect();
         let encoded = serde_json::to_vec(&output).unwrap().len();
-        assert!(output.validate_encoded_state_wire_budget(false, true, encoded).is_err());
+        assert!(
+            output
+                .validate_encoded_state_wire_budget(false, true, encoded)
+                .is_err()
+        );
     }
 
     /// The known canonical total bounds its checkpoint without enlarging either allowance.
@@ -848,17 +1033,34 @@ mod tests {
         let mut output = Output::default();
         output.ui_state.insert("data".into(), json!(""));
         let overhead = serde_json::to_vec(&output).unwrap().len();
-        output.ui_state.insert("data".into(), json!("x".repeat(ui_state::MAX_BYTES - overhead)));
+        output.ui_state.insert(
+            "data".into(),
+            json!("x".repeat(ui_state::MAX_BYTES - overhead)),
+        );
         let encoded = serde_json::to_vec(&output).unwrap().len();
         assert_eq!(encoded, ui_state::MAX_BYTES);
-        output.validate_encoded_state_wire_budget(false, true, encoded).unwrap();
-        output.validate_state_wire_budget(false, true, encoded).unwrap();
-        let Value::String(data) = output.ui_state.get_mut("data").unwrap() else { panic!() };
+        output
+            .validate_encoded_state_wire_budget(false, true, encoded)
+            .unwrap();
+        output
+            .validate_state_wire_budget(false, true, encoded)
+            .unwrap();
+        let Value::String(data) = output.ui_state.get_mut("data").unwrap() else {
+            panic!()
+        };
         data.push('x');
         let encoded = serde_json::to_vec(&output).unwrap().len();
         assert_eq!(encoded, ui_state::MAX_BYTES + 1);
-        assert!(output.validate_encoded_state_wire_budget(false, true, encoded).is_err());
-        assert!(output.validate_state_wire_budget(false, true, encoded).is_err());
+        assert!(
+            output
+                .validate_encoded_state_wire_budget(false, true, encoded)
+                .is_err()
+        );
+        assert!(
+            output
+                .validate_state_wire_budget(false, true, encoded)
+                .is_err()
+        );
     }
 
     /// Untrusted raw JSON length is not proof of the canonical persisted checkpoint size.
@@ -868,9 +1070,14 @@ mod tests {
         let value: Value = serde_json::from_str(raw).unwrap();
         assert!(serde_json::to_vec(&value).unwrap().len() > raw.len());
         let mut output = Output::default();
-        output.ui_state.insert("data".into(), json!("x".repeat(ui_state::MAX_BYTES)));
+        output
+            .ui_state
+            .insert("data".into(), json!("x".repeat(ui_state::MAX_BYTES)));
         assert!(output.validate_state_wire_budget(false, true, 1).is_err());
-        assert_eq!(output.ui_state["data"].as_str().unwrap().len(), ui_state::MAX_BYTES);
+        assert_eq!(
+            output.ui_state["data"].as_str().unwrap().len(),
+            ui_state::MAX_BYTES
+        );
     }
 
     /// Older hosts omit this field, and older native contracts do not acquire new allowances.
@@ -878,7 +1085,8 @@ mod tests {
     fn native_budget_requires_the_current_host_contract() {
         let mut input: Input = serde_json::from_value(json!({
             "event":{"event":"open"}, "document":null, "settings":{}, "draft":""
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(input.native_panel_contract.is_none());
         assert!(!input.has_native_panel_budget());
         input.native_panel_contract = Some(panel::FOOTER_CONTRACT.into());
@@ -886,7 +1094,10 @@ mod tests {
         input.native_panel_contract = Some(panel::CONTRACT.into());
         assert!(input.has_native_panel_budget());
         input.native_panel_contract = Some(panel::NOTICE_CONTRACT.into());
-        assert!(input.has_native_panel_budget(), "notice-era panels keep their large-document budget");
+        assert!(
+            input.has_native_panel_budget(),
+            "notice-era panels keep their large-document budget"
+        );
     }
 
     /// Budget checks restore the complete panel even when ordinary fields are rejected.
@@ -902,7 +1113,11 @@ mod tests {
         output.service_value = Some(json!("x".repeat(600 * 1024)));
         let encoded = serde_json::to_vec(&output).unwrap().len();
         assert!(output.validate_wire_budget(true, encoded).is_err());
-        let panel::Content::Label { text } = &output.surface.unwrap().panel.unwrap().panes[0].content else { panic!() };
+        let panel::Content::Label { text } =
+            &output.surface.unwrap().panel.unwrap().panes[0].content
+        else {
+            panic!()
+        };
         assert_eq!(text.len(), 600 * 1024);
     }
 

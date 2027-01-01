@@ -1,8 +1,8 @@
 //! Character frames and the retained panel renderer.
 //! Frames contain derived display data; panels retain shaped rows until those rows change.
 
-mod components;
 mod clipping;
+mod components;
 mod cursor;
 mod geometry;
 mod graph;
@@ -14,18 +14,18 @@ mod panel;
 mod popup;
 mod prompt;
 
+pub(in crate::grid) use crate::ui::components::grid_dialog::{PopupMask, exposed_regions};
 use crate::ui::components::grid_toast::MESSAGE_ICON_COLUMNS;
 pub(crate) use crate::ui::grid_geometry::Rect;
 pub(in crate::grid) use crate::ui::{components::grid_toast::MessageLevel, text::LabelStyle};
 pub(in crate::grid) use cursor::{Cursor, CursorContent};
-pub(in crate::grid) use panel::CursorText;
 pub(crate) use geometry::Metrics;
-pub(in crate::grid) use crate::ui::components::grid_dialog::{PopupMask, exposed_regions};
 pub(crate) use layer::GridLayer;
 pub(in crate::grid) use outline::{OutlineStyle, corner_radius, outline_path, solid_stroke_width};
 pub(in crate::grid) use pane_geometry::{
     PANE_BOTTOM_INSET_ROWS, PANE_COLUMN_GAP, pane_border_offsets, stacked_path_insets,
 };
+pub(in crate::grid) use panel::CursorText;
 pub(in crate::grid) use panel::sample_waves;
 pub(crate) use panel::{CursorCell, Panel};
 pub(in crate::grid) use popup::dashed_outline_element;
@@ -475,7 +475,11 @@ pub struct Frame {
     /// Icons painted over the cells and retained separately from text shaping.
     icons: Vec<RowIcon>,
     /// One-cell Canvas controls, retained independently from text shaping and file icons.
-    checkboxes: Vec<(usize, usize, crate::ui::components::grid_checkbox::GridCheckbox)>,
+    checkboxes: Vec<(
+        usize,
+        usize,
+        crate::ui::components::grid_checkbox::GridCheckbox,
+    )>,
     /// Guides and rules painted over the row tints, before the icons.
     guides: Vec<GuideSegment>,
     /// Colored topology paths sharing the list's viewport and fractional scrolling transform.
@@ -569,7 +573,9 @@ impl Frame {
         self.document = Some(binding);
     }
 
-    pub(in crate::grid) fn bind_terminal(&mut self, binding: (u64, u64)) { self.terminal = Some(binding); }
+    pub(in crate::grid) fn bind_terminal(&mut self, binding: (u64, u64)) {
+        self.terminal = Some(binding);
+    }
 
     /// Paint whole text graphemes within `columns` measured from the workspace grid origin.
     pub(in crate::grid) fn keep_whole_graphemes(&mut self, columns: Range<usize>) {
@@ -754,7 +760,9 @@ impl Frame {
         spacing: &TextSpacing,
         dimmed: bool,
     ) -> usize {
-        let Some(row) = self.rows.get(y) else { return slot.start; };
+        let Some(row) = self.rows.get(y) else {
+            return slot.start;
+        };
         let right = slot.end.min(row.cells.len() * UNITS_PER_COLUMN);
         let width = right.saturating_sub(slot.start);
         let Some(mut label) = Label::with_paint(text, width, spacing, style, |_| {
@@ -987,9 +995,17 @@ impl Frame {
     #[cfg(test)]
     pub(in crate::grid) fn label_ink(&self, text: &str) -> Option<(u32, bool)> {
         self.labels.iter().flatten().find_map(|label| {
-            let name = label.text.cells.iter().map(|cell| cell.text.as_str()).collect::<String>();
+            let name = label
+                .text
+                .cells
+                .iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<String>();
             let paint = label.text.cells.first()?.paint;
-            (name == text).then_some((paint.foreground, paint.dimmed || label.style == LabelStyle::Dimmed))
+            (name == text).then_some((
+                paint.foreground,
+                paint.dimmed || label.style == LabelStyle::Dimmed,
+            ))
         })
     }
 
@@ -1047,7 +1063,13 @@ impl Frame {
     }
 
     /// Place `icon` on `row`, offset from `column` by fixed-point text spacing `inset`.
-    pub(in crate::grid) fn inset_icon(&mut self, column: usize, row: usize, icon: Icon, inset: usize) {
+    pub(in crate::grid) fn inset_icon(
+        &mut self,
+        column: usize,
+        row: usize,
+        icon: Icon,
+        inset: usize,
+    ) {
         self.icons.push(RowIcon {
             column,
             offset_x: inset as isize,
@@ -1115,7 +1137,12 @@ impl Frame {
         spacing: &TextSpacing,
         hints: [(KeyIcon, &str); N],
     ) {
-        let slots = key_hint_slots(self.rows[row].cells.len(), cell_width, spacing, hints.clone());
+        let slots = key_hint_slots(
+            self.rows[row].cells.len(),
+            cell_width,
+            spacing,
+            hints.clone(),
+        );
         for ((key, caption), slot) in hints.into_iter().zip(slots) {
             let start = slot.start + key.columns(cell_width, KEY_HINT_GAP);
             let offset = -key.visible_width - KEY_HINT_GAP;
@@ -1434,21 +1461,45 @@ mod message_tests {
     #[test]
     fn popups_expose_outer_half_cells_and_protect_the_heading() {
         let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 10.);
-        let metrics = Metrics { cw: 10., lh: 20., font_size: 16., origin: gpui::point(px(0.), px(0.)) };
-        let area = Rect { x: 2, y: 1, w: 36, h: 3 };
+        let metrics = Metrics {
+            cw: 10.,
+            lh: 20.,
+            font_size: 16.,
+            origin: gpui::point(px(0.), px(0.)),
+        };
+        let area = Rect {
+            x: 2,
+            y: 1,
+            w: 36,
+            h: 3,
+        };
         let grid = area.pixels(metrics);
-        for level in [MessageLevel::Info, MessageLevel::Warning, MessageLevel::Error] {
+        for level in [
+            MessageLevel::Info,
+            MessageLevel::Warning,
+            MessageLevel::Error,
+        ] {
             let mut frame = Frame::new(area.w, area.h);
             frame.message_border(level, &spacing);
             let mask = frame.popup_mask(grid, metrics, |_| None);
-            let line = gpui::Bounds::from_corners(gpui::point(px(25.), px(30.)), gpui::point(px(375.), px(70.)));
-            let half = if level == MessageLevel::Info { px(0.6) } else { px(0.8) };
+            let line = gpui::Bounds::from_corners(
+                gpui::point(px(25.), px(30.)),
+                gpui::point(px(375.), px(70.)),
+            );
+            let half = if level == MessageLevel::Info {
+                px(0.6)
+            } else {
+                px(0.8)
+            };
             let body = line.dilate(half);
             assert_eq!(mask.bounds.left(), body.left());
             assert_eq!(mask.bounds.right(), body.right());
             assert_eq!(mask.bounds.bottom(), body.bottom());
             let has_heading = level != MessageLevel::Info;
-            assert_eq!(mask.bounds.top(), if has_heading { grid.top() } else { body.top() });
+            assert_eq!(
+                mask.bounds.top(),
+                if has_heading { grid.top() } else { body.top() }
+            );
             // Unmeasured titles reserve the complete top edge. The stroke remains rounded.
             assert_eq!(mask.coverage(gpui::point(42., 21.)), 0.);
             assert_eq!(mask.coverage(gpui::point(200., 21.)), 0.);
@@ -1459,7 +1510,10 @@ mod message_tests {
         }
         let mut dialog = Frame::titled(area, "Confirm", &spacing);
         dialog.offset_pane_borders(px(0.), px(-3.));
-        assert!((dialog.popup_mask(grid, metrics, |_| None).bounds.bottom() - px(67.8)).abs() < px(0.001));
+        assert!(
+            (dialog.popup_mask(grid, metrics, |_| None).bounds.bottom() - px(67.8)).abs()
+                < px(0.001)
+        );
     }
 
     /// Alert icons and titles are centered in solid rounded outlines with separate text colors.

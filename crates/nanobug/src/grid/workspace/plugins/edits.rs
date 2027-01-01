@@ -1,6 +1,5 @@
 //! Preview edits from explicit plugin commands and apply or undo the whole group.
 
-use nanobug::filesystem::display_path;
 use super::{
     Workspace,
     rows::{Row, Target, row},
@@ -10,6 +9,7 @@ use crate::grid::workspace::{edit_history::Kind, editor_splits::PaneId};
 use gpui::{Context, Window};
 use nanobug::commands::{CommandResult, Execution, Failure, Invocation};
 use nanobug::document::Document;
+use nanobug::filesystem::display_path;
 use nanobug::plugins::{
     edits,
     session::{CallResult, Key, State, View},
@@ -347,7 +347,10 @@ impl Workspace {
                     }
                     match result {
                         Ok(plan) => workspace.show_edit_preview(plan),
-                        Err(error) => workspace.set_status(nanobug::i18n::format("plugin_feedback.edit_preview_error", &[("error", &error)])),
+                        Err(error) => workspace.set_status(nanobug::i18n::format(
+                            "plugin_feedback.edit_preview_error",
+                            &[("error", &error)],
+                        )),
                     }
                     workspace.plugin_refresh(window, cx);
                 })
@@ -502,9 +505,7 @@ impl Workspace {
                     .or_default()
                     .push(Kind::Plugin, undo);
                 self.plugins.open = false;
-                self.set_status(
-                    nanobug::i18n::text("plugin_feedback.edits_applied").into(),
-                );
+                self.set_status(nanobug::i18n::text("plugin_feedback.edits_applied").into());
                 Ok(())
             }
             Err(error) => Err(self.plugin_manager_failure(

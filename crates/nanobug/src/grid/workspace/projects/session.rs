@@ -1,6 +1,5 @@
 //! Local layout snapshots keyed by canonical project directory.
 
-use nanobug::filesystem::display_path;
 use super::{
     EditorPage, EditorSplits, EditorWindow, PageLayout, PaneId, Project, Workspace, WorkspaceTabs,
 };
@@ -10,6 +9,7 @@ use crate::grid::{
 };
 use anyhow::{Context as _, Result, ensure};
 use gpui::{Context, PromptLevel, Window};
+use nanobug::filesystem::display_path;
 use nanobug::{
     app_data, i18n,
     vim::{FileMarkSnapshot, FileMarks},

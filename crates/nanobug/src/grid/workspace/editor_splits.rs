@@ -531,7 +531,8 @@ impl EditorSplits {
     }
 
     pub(super) fn can_split(&self, pane: PaneId, axis: SplitAxis, area: Rect) -> bool {
-        self.rect(pane, area).is_some_and(|rect| axis.length(rect) >= 2 * axis.minimum() + axis.gap())
+        self.rect(pane, area)
+            .is_some_and(|rect| axis.length(rect) >= 2 * axis.minimum() + axis.gap())
     }
 
     /// Divide the active pane within `area` along `axis` and focus the new pane.

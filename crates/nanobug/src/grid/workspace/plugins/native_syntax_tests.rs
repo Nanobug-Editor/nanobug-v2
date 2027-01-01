@@ -62,7 +62,8 @@ impl Fixture {
                 },
             },
             surface: Surface {
-                publication: None, generation: 1,
+                publication: None,
+                generation: 1,
                 revision: 1,
                 frame: Arc::new(GridSurface {
                     panel: Some(frame),

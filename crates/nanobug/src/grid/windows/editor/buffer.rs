@@ -63,7 +63,10 @@ mod highlight_tests {
         buffer.set_presentation(Some((
             Key {
                 namespace: "provider".into(),
-                instance: Instance { project: 1, module: "language".into() },
+                instance: Instance {
+                    project: 1,
+                    module: "language".into(),
+                },
             },
             Arc::new(DocumentPresentation {
                 version: (buffer.vim.doc.opening, buffer.vim.doc.revision),
@@ -331,7 +334,9 @@ impl Buffer {
         if self.vim.refresh_shared_document() {
             self.set_presentation(None);
         }
-        if self.vim.doc.is_file_surface() && (self.vim.doc.path != prior_path || self.file_surface.is_none()) {
+        if self.vim.doc.is_file_surface()
+            && (self.vim.doc.path != prior_path || self.file_surface.is_none())
+        {
             self.reset_file_surface();
         }
         self.refresh_markdown_folds();
@@ -537,8 +542,18 @@ impl Buffer {
 
     /// Adopt a prepared Markdown revision before publishing its source and preview together.
     pub(super) fn prepare_markdown_source(&mut self, cx: &mut gpui::App) -> bool {
-        if self.vim.doc.path.as_deref().is_none_or(|path| !is_markdown(path)) { return false; }
-        if !self.markdown_source.prepare(&self.vim.doc, cx) { return false; }
+        if self
+            .vim
+            .doc
+            .path
+            .as_deref()
+            .is_none_or(|path| !is_markdown(path))
+        {
+            return false;
+        }
+        if !self.markdown_source.prepare(&self.vim.doc, cx) {
+            return false;
+        }
         self.syntax_generation += 1;
         if self.markdown_source.take_layout_changed() {
             self.wraps.replace(None);
@@ -669,7 +684,10 @@ impl Buffer {
         &mut self,
         incoming: Vec<Arc<DocumentDiagnostics>>,
     ) -> bool {
-        let incoming = if self.policy.allows(nanobug::view::ViewCapability::Diagnostics) {
+        let incoming = if self
+            .policy
+            .allows(nanobug::view::ViewCapability::Diagnostics)
+        {
             incoming
         } else {
             Vec::new()
@@ -829,15 +847,45 @@ impl Buffer {
     }
 
     /// Return the last complete glyph before the horizontal target without rescanning the prefix.
-    pub(super) fn line_checkpoint(&self,row:usize,line:&str,spacing:&TextSpacing,target:usize)->super::line_metrics::Checkpoint {
-        self.long_lines.borrow_mut().checkpoint(row,line,self.vim.doc.revision,spacing,self.vim.doc.tabstop(),target)
+    pub(super) fn line_checkpoint(
+        &self,
+        row: usize,
+        line: &str,
+        spacing: &TextSpacing,
+        target: usize,
+    ) -> super::line_metrics::Checkpoint {
+        self.long_lines.borrow_mut().checkpoint(
+            row,
+            line,
+            self.vim.doc.revision,
+            spacing,
+            self.vim.doc.tabstop(),
+            target,
+        )
     }
 
     /// Discover horizontal extent lazily; a long line grows the scrollable frontier with the viewport.
-    pub(super) fn viewport_columns(&self,row:usize,line:&str,spacing:&TextSpacing,frontier:usize)->usize {
-        if line.len()<=4096 || self.folded_brace(row).is_some() { return self.display_columns(row,line,spacing); }
-        let point=self.line_checkpoint(row,line,spacing,frontier.saturating_mul(UNITS_PER_COLUMN));
-        if point.byte==line.len(){point.units.div_ceil(UNITS_PER_COLUMN)}else{frontier}
+    pub(super) fn viewport_columns(
+        &self,
+        row: usize,
+        line: &str,
+        spacing: &TextSpacing,
+        frontier: usize,
+    ) -> usize {
+        if line.len() <= 4096 || self.folded_brace(row).is_some() {
+            return self.display_columns(row, line, spacing);
+        }
+        let point = self.line_checkpoint(
+            row,
+            line,
+            spacing,
+            frontier.saturating_mul(UNITS_PER_COLUMN),
+        );
+        if point.byte == line.len() {
+            point.units.div_ceil(UNITS_PER_COLUMN)
+        } else {
+            frontier
+        }
     }
     /// Measure the three visible dots in spacing units on a folded preview line.
     pub(super) fn fold_ellipsis_span(
@@ -868,10 +916,24 @@ impl Buffer {
         }
         let offset = self.vim.doc.cursor - self.vim.doc.starts[row];
         let checkpoint = if line.len() > 4096 {
-            self.long_lines.borrow_mut().byte_checkpoint(row,line,self.vim.doc.revision,spacing,self.vim.doc.tabstop(),offset)
-        } else { super::line_metrics::Checkpoint::default() };
+            self.long_lines.borrow_mut().byte_checkpoint(
+                row,
+                line,
+                self.vim.doc.revision,
+                spacing,
+                self.vim.doc.tabstop(),
+                offset,
+            )
+        } else {
+            super::line_metrics::Checkpoint::default()
+        };
         let mut end = checkpoint.units;
-        for cell in spacing.buffer_cells(&line[checkpoint.byte..], checkpoint.byte, checkpoint.column, self.vim.doc.tabstop()) {
+        for cell in spacing.buffer_cells(
+            &line[checkpoint.byte..],
+            checkpoint.byte,
+            checkpoint.column,
+            self.vim.doc.tabstop(),
+        ) {
             if cell.byte + cell.text.len() > offset {
                 let width = if self.vim.mode.is_insert() || cell.text == "\t" {
                     UNITS_PER_COLUMN

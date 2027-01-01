@@ -11,21 +11,29 @@ impl RetiredRows {
     pub fn retire(&mut self, rows: RetainedRows) {
         if let Ok(chunks) = Arc::try_unwrap(rows.0) {
             for chunk in chunks {
-                if Arc::strong_count(&chunk.rows) == 1 { self.0.push_back(chunk.rows); }
+                if Arc::strong_count(&chunk.rows) == 1 {
+                    self.0.push_back(chunk.rows);
+                }
             }
         }
     }
-    pub fn pending(&self) -> bool { !self.0.is_empty() }
+    pub fn pending(&self) -> bool {
+        !self.0.is_empty()
+    }
     pub fn collect(&mut self) {
         let mut budget = 128;
         while budget > 0 {
-            let Some(page) = self.0.front_mut() else { break; };
+            let Some(page) = self.0.front_mut() else {
+                break;
+            };
             if Arc::strong_count(page) == 1 {
                 let rows = Arc::make_mut(page);
                 let count = rows.len().min(budget);
                 rows.truncate(rows.len() - count);
                 budget -= count;
-                if !rows.is_empty() { break; }
+                if !rows.is_empty() {
+                    break;
+                }
             }
             self.0.pop_front();
         }

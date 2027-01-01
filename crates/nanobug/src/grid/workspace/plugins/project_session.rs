@@ -57,7 +57,9 @@ impl PluginCoordinator {
             manager_open,
             manager: self.manager.project_snapshot(),
             surface,
-            native: self.project_windows_scope.map_or_else(Vec::new, |scope| self.surface.native_project_snapshot(scope)),
+            native: self.project_windows_scope.map_or_else(Vec::new, |scope| {
+                self.surface.native_project_snapshot(scope)
+            }),
         }
     }
 
@@ -114,7 +116,9 @@ impl Workspace {
         self.plugins.composition.clear();
         self.plugins.surface.clear_attachment();
         if let Some(scope) = scope {
-            self.plugins.surface.restore_native_project(scope, snapshot.native);
+            self.plugins
+                .surface
+                .restore_native_project(scope, snapshot.native);
         }
         self.plugins.pending_native_open = None;
         self.plugins.interaction = Default::default();

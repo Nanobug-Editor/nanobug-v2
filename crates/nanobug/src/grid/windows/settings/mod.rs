@@ -8,9 +8,9 @@ mod confirmation;
 mod input;
 mod intents;
 pub(in crate::grid) use intents::{Intent, Legend, LineEdit, Movement, Region};
+mod controls;
 mod selector;
 mod view;
-mod controls;
 
 use crate::ui::components::{
     grid_button_row::{ButtonSlot, GridButtonRow},
@@ -25,9 +25,9 @@ use crate::{
 };
 use gpui::{App, AppContext, Entity};
 use nanobug::i18n;
+use nanobug_ui_model::reactive::{Computed, State, batch};
 use serde_json::Value;
 use std::collections::HashSet;
-use nanobug_ui_model::reactive::{State, Computed, batch};
 
 pub(in crate::grid) use caret::CursorRegion;
 
@@ -158,7 +158,10 @@ struct Form {
 }
 
 #[derive(PartialEq)]
-struct Dirty { rows:Vec<bool>, count:usize }
+struct Dirty {
+    rows: Vec<bool>,
+    count: usize,
+}
 
 impl Form {
     fn new(page: Page) -> Self {
@@ -177,11 +180,19 @@ impl Form {
     }
 
     /// Pure dependency tracking reuses per-field flags on navigation, scrolling and theme changes.
-    fn dirty(&self)->std::sync::Arc<Dirty> {
-        self.dirty.get(|read| {
-            let rows:Vec<_>=read.state(&self.draft).iter().zip(read.state(&self.applied)).map(|(a,b)|a!=b).collect();
-            let count=rows.iter().filter(|dirty|**dirty).count(); Ok(Dirty {rows,count})
-        }).expect("acyclic settings projection")
+    fn dirty(&self) -> std::sync::Arc<Dirty> {
+        self.dirty
+            .get(|read| {
+                let rows: Vec<_> = read
+                    .state(&self.draft)
+                    .iter()
+                    .zip(read.state(&self.applied))
+                    .map(|(a, b)| a != b)
+                    .collect();
+                let count = rows.iter().filter(|dirty| **dirty).count();
+                Ok(Dirty { rows, count })
+            })
+            .expect("acyclic settings projection")
     }
 
     /// Compare against successful writes, so cancel can undo changes made by an earlier Apply.
@@ -223,7 +234,8 @@ impl Form {
         batch(|| {
             self.draft.edit().expect("settings write")[index] = value.clone();
             self.applied.edit().expect("settings write")[index] = value;
-        }).expect("settings input outside derivation");
+        })
+        .expect("settings input outside derivation");
         true
     }
 }
@@ -395,7 +407,7 @@ impl Settings {
             reveal: true,
             panels: std::array::from_fn(|_| cx.new(|_| Panel::new(metrics))),
             form_chrome: cx.new(|_| Panel::new(metrics)),
-            controls:Default::default(),
+            controls: Default::default(),
         }
     }
 

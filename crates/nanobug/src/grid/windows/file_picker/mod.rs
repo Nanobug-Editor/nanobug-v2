@@ -1,20 +1,20 @@
 //! Directory navigation, text prompts, and selection state for the file picker.
 
+mod observation;
 mod preview;
 mod view;
-mod observation;
 
 pub(crate) use preview::{FilePreviewProvider, PluginPreview, PreviewHighlighter, PreviewShortcut};
 pub(in crate::grid) use preview::{Preview, SyntaxColors};
 pub(in crate::grid) use view::PickerLayout;
 
 use crate::ui::components::grid_file_row::file_name;
-use nanobug::filesystem::display_path;
 use crate::ui::components::grid_text_field::{FieldEdit, GridTextField};
 use crate::ui::components::grid_view::{GridView, ViewRows};
 use crate::ui::{components::grid_shortcut::GridShortcut, ime::Composition};
 use anyhow::{Context, Result, ensure};
 use nanobug::animation::scroll::ScrollInput;
+use nanobug::filesystem::display_path;
 use nanobug::i18n;
 use std::{
     borrow::Cow,
@@ -24,7 +24,7 @@ use std::{
 };
 
 /// One listed filesystem entry with the kind used for browsing and display.
-#[derive(Clone,PartialEq,Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::grid) struct PickerEntry {
     /// Native absolute path, kept separate from the display label.
     pub path: PathBuf,
@@ -295,7 +295,7 @@ pub(in crate::grid) fn delete_buttons() -> [(bool, GridShortcut<'static>); 2] {
 #[derive(Default)]
 pub(in crate::grid) struct FilePicker {
     /// Query results shared by painting, preview selection and pointer activation.
-    publication:crate::ui::update::ListPublication<PickerEntry>,
+    publication: crate::ui::update::ListPublication<PickerEntry>,
     /// Successful listing installations, used to reject a read older than navigation.
     pub scan_generation: u64,
     /// The last completed directory scan.
@@ -454,12 +454,23 @@ impl FilePicker {
             }
         }
         self.refresh_search();
-        let rows=self.visible.iter().filter_map(|&index|self.listing.as_ref()?.entries.get(index)).map(|entry|
-            (crate::ui::update::list_identity((&entry.path,entry.directory)),entry.clone())).collect();
-        self.publication.replace(rows,self.selected,PartialEq::eq);
+        let rows = self
+            .visible
+            .iter()
+            .filter_map(|&index| self.listing.as_ref()?.entries.get(index))
+            .map(|entry| {
+                (
+                    crate::ui::update::list_identity((&entry.path, entry.directory)),
+                    entry.clone(),
+                )
+            })
+            .collect();
+        self.publication.replace(rows, self.selected, PartialEq::eq);
     }
 
-    pub(in crate::grid) fn begin_list_frame(&self)->Option<crate::ui::update::HostPaint<crate::ui::update::ListFrame<PickerEntry>>> {
+    pub(in crate::grid) fn begin_list_frame(
+        &self,
+    ) -> Option<crate::ui::update::HostPaint<crate::ui::update::ListFrame<PickerEntry>>> {
         self.publication.begin_frame()
     }
 

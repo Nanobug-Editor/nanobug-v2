@@ -5,10 +5,17 @@ use super::*;
 impl Panel {
     /// Returning may race a checkbox repaint, but not a different navigation destination.
     pub fn validated_return(&self, pane: &str, action: &str, argument: &Value) -> bool {
-        !self.closed && pane == "@panel" && self.on_escape.as_deref() == Some(action)
+        !self.closed
+            && pane == "@panel"
+            && self.on_escape.as_deref() == Some(action)
             && argument.get("focus_revision").and_then(Value::as_u64) == Some(self.focus_revision)
-            && argument.get("focus").and_then(Value::as_str).is_some_and(|id|
-                self.focus.as_deref() == Some(id) && self.panes.iter().any(|entry|entry.id==id))
+            && argument
+                .get("focus")
+                .and_then(Value::as_str)
+                .is_some_and(|id| {
+                    self.focus.as_deref() == Some(id)
+                        && self.panes.iter().any(|entry| entry.id == id)
+                })
     }
 
     /// Opening a menu may follow a cursor acknowledgement, but must retain the exact row snapshot.

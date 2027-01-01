@@ -72,22 +72,47 @@ impl Engine {
             .retain(|project| self.projects.contains_key(&project));
         // Only selected language modules with an actual document/startup need ask for trust.
         // Syntax-only modules and ordinary file browsing remain available without native execution.
-        let needs_trust: Vec<_> = self.lifecycle.wanted.iter().filter_map(|(key, module)| {
-            let project = self.projects.get(&key.instance.project)?;
-            (self.enabled && self.analyzer_kind(key).is_some()
-                && self.view.modules.get(key) == Some(&State::Ready)
-                && self.server_controls.can_attach(key)
-                && !self.installation.busy(&key.namespace)
-                && !self.is_draining(project.id)
-                && self.records.get(&key.namespace).is_some_and(|record| record.enabled
-                    && record.grants.contains(&nanobug_plugin_sdk::Permission::ReadDocument)
-                    && record.grants.contains(&nanobug_plugin_sdk::Permission::RunTool))
-                && (self.rules.start_language_server(key) || project.document.iter().chain(project.open_documents.iter()).any(|document| {
-                    document.path.as_deref().is_some_and(|path| path.starts_with(&project.root)
-                        && module.accepts_filetype(Some(path), self.document_filetype(project.id, document.opening)))
-                }))).then_some(project.id)
-        }).collect();
-        for project in needs_trust { self.request_project_trust(project); }
+        let needs_trust: Vec<_> = self
+            .lifecycle
+            .wanted
+            .iter()
+            .filter_map(|(key, module)| {
+                let project = self.projects.get(&key.instance.project)?;
+                (self.enabled
+                    && self.analyzer_kind(key).is_some()
+                    && self.view.modules.get(key) == Some(&State::Ready)
+                    && self.server_controls.can_attach(key)
+                    && !self.installation.busy(&key.namespace)
+                    && !self.is_draining(project.id)
+                    && self.records.get(&key.namespace).is_some_and(|record| {
+                        record.enabled
+                            && record
+                                .grants
+                                .contains(&nanobug_plugin_sdk::Permission::ReadDocument)
+                            && record
+                                .grants
+                                .contains(&nanobug_plugin_sdk::Permission::RunTool)
+                    })
+                    && (self.rules.start_language_server(key)
+                        || project
+                            .document
+                            .iter()
+                            .chain(project.open_documents.iter())
+                            .any(|document| {
+                                document.path.as_deref().is_some_and(|path| {
+                                    path.starts_with(&project.root)
+                                        && module.accepts_filetype(
+                                            Some(path),
+                                            self.document_filetype(project.id, document.opening),
+                                        )
+                                })
+                            })))
+                .then_some(project.id)
+            })
+            .collect();
+        for project in needs_trust {
+            self.request_project_trust(project);
+        }
         let keys: Vec<_> = self
             .lifecycle
             .wanted
@@ -227,7 +252,8 @@ impl Engine {
                         Err(error) => (None, LanguageServerPhase::Failed, Some(error.to_string())),
                     };
                     Binding {
-                        file_watches: Vec::new(), file_revision: 0,
+                        file_watches: Vec::new(),
+                        file_revision: 0,
                         root,
                         kind: server_kind,
                         automatic_exclusions,
@@ -416,9 +442,7 @@ impl Engine {
             && self
                 .projects
                 .get(&key.instance.project)
-                .is_some_and(|project| {
-                    self.trust.decision(&project.root) == Some(true)
-                })
+                .is_some_and(|project| self.trust.decision(&project.root) == Some(true))
     }
 
     /// Resolve the server declared by the current module, including the legacy flag.
@@ -426,19 +450,33 @@ impl Engine {
         let mut server = declared_server(self.lifecycle.wanted.get(key)?)?;
         let manifest = &self.records.get(&key.namespace)?.release.manifest;
         if let Server::Plugin(spec) = &mut server
-            && let Some(old) = crate::plugins::profiles::previous(manifest)
-                .and_then(|entry| entry.servers.iter()
+            && let Some(old) = crate::plugins::profiles::previous(manifest).and_then(|entry| {
+                entry
+                    .servers
+                    .iter()
                     .filter_map(|name| crate::plugins::profiles::PREVIOUS.servers.get(name))
-                    .find(|old| old.executable == spec.executable))
+                    .find(|old| old.executable == spec.executable)
+            })
             && old.client.status_method == spec.client.status_method
-            && !spec.client.hooks.contains(&nanobug_plugin_sdk::language::adapter::Hook::Status)
+            && !spec
+                .client
+                .hooks
+                .contains(&nanobug_plugin_sdk::language::adapter::Hook::Status)
             && spec.client.ready_pointer.is_none()
         {
-            spec.client.declaration_field.clone_from(&old.client.declaration_field);
-            spec.client.ready_pointer.clone_from(&old.client.ready_pointer);
-            spec.client.experimental.clone_from(&old.client.experimental);
+            spec.client
+                .declaration_field
+                .clone_from(&old.client.declaration_field);
+            spec.client
+                .ready_pointer
+                .clone_from(&old.client.ready_pointer);
+            spec.client
+                .experimental
+                .clone_from(&old.client.experimental);
             spec.client.diagnostic_refresh = old.client.diagnostic_refresh;
-            if let (Some(current), Some(previous)) = (&mut spec.client.companion, &old.client.companion) {
+            if let (Some(current), Some(previous)) =
+                (&mut spec.client.companion, &old.client.companion)
+            {
                 current.package_levels = current.package_levels.or(previous.package_levels);
             }
         }
@@ -583,9 +621,21 @@ impl Engine {
             return;
         };
         match event {
-            Event::FileWatches(watches) => { binding.file_watches = watches; binding.file_revision += 1; },
-            Event::FileWatchOverflow => { binding.file_revision += 1; },
-            Event::FileWatchRestricted(count) => { self.log(&key.namespace, &format!("{count} watched-file patterns outside the project read scope were omitted")); },
+            Event::FileWatches(watches) => {
+                binding.file_watches = watches;
+                binding.file_revision += 1;
+            }
+            Event::FileWatchOverflow => {
+                binding.file_revision += 1;
+            }
+            Event::FileWatchRestricted(count) => {
+                self.log(
+                    &key.namespace,
+                    &format!(
+                        "{count} watched-file patterns outside the project read scope were omitted"
+                    ),
+                );
+            }
             Event::Phase(phase) => {
                 binding.phase = phase;
                 binding.reached_ready |= phase == LanguageServerPhase::Ready;
@@ -708,16 +758,37 @@ impl Engine {
 impl Binding {
     /// Failed or stopped processes no longer retain observations.
     pub(super) fn file_subscriptions(&self) -> Option<super::LanguageFileSubscriptions> {
-        if self.file_watches.is_empty() || self.error.is_some() || self.server.is_none() { return None; }
-        Some(super::LanguageFileSubscriptions { server: self.server_id, revision: self.file_revision,
-            patterns: self.file_watches.iter().map(|watch| watch.interest.clone()).collect() })
+        if self.file_watches.is_empty() || self.error.is_some() || self.server.is_none() {
+            return None;
+        }
+        Some(super::LanguageFileSubscriptions {
+            server: self.server_id,
+            revision: self.file_revision,
+            patterns: self
+                .file_watches
+                .iter()
+                .map(|watch| watch.interest.clone())
+                .collect(),
+        })
     }
 }
 
 impl Engine {
-    pub(super) fn receive_language_files(&self, key: &Key, server: u64, revision: u64, changes: Vec<crate::filesystem::changes::ScopeChange>) {
-        if let Some(binding) = self.analyzers.get(key).filter(|binding| binding.server_id == server && binding.file_revision == revision)
-            && let Some(server) = &binding.server { server.changed_files(changes); }
+    pub(super) fn receive_language_files(
+        &self,
+        key: &Key,
+        server: u64,
+        revision: u64,
+        changes: Vec<crate::filesystem::changes::ScopeChange>,
+    ) {
+        if let Some(binding) = self
+            .analyzers
+            .get(key)
+            .filter(|binding| binding.server_id == server && binding.file_revision == revision)
+            && let Some(server) = &binding.server
+        {
+            server.changed_files(changes);
+        }
     }
 }
 
@@ -930,7 +1001,8 @@ mod tests {
         engine.analyzers.insert(
             key.clone(),
             Binding {
-                file_watches: Vec::new(), file_revision: 0,
+                file_watches: Vec::new(),
+                file_revision: 0,
                 root: engine.projects[&project].root.clone(),
                 kind: Server::Typescript,
                 automatic_exclusions: Arc::default(),

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 #[cfg(all(test, windows))]
 mod native_tests;
 
+use super::file_operations::Operation;
 use super::{
     Workspace,
     layout::{FOOTER_ROWS, ShellWindow},
@@ -27,7 +28,6 @@ use gpui::{
 };
 use nanobug::filesystem::FileTransfers;
 use nanobug::{animation::scroll::ScrollInput, i18n};
-use super::file_operations::Operation;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -120,11 +120,7 @@ impl PickerSession {
 
     /// Retained layers share the workspace grid for painting and pointer hit testing.
     pub(super) fn panels(&self) -> [&Entity<Panel>; 3] {
-        [
-            &self.panel,
-            &self.content_panel,
-            &self.text_panel,
-        ]
+        [&self.panel, &self.content_panel, &self.text_panel]
     }
 
     /// Start a session in `mode` with retained panels using grid `metrics` and workspace `cx`.

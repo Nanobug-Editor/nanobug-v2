@@ -45,7 +45,8 @@ impl Source {
             && plugins.session.is_some()
             && Arc::ptr_eq(&self.installed, &plugins.view.installed)
             && Arc::ptr_eq(&self.configurations, &plugins.view.configurations)
-            && self.language_profile.as_ref() == plugins.profile_overrides.get(&self.owner.project())
+            && self.language_profile.as_ref()
+                == plugins.profile_overrides.get(&self.owner.project())
     }
 }
 
@@ -73,7 +74,9 @@ impl Workspace {
     /// One scheduler serves plugin panels and built-in history comparisons.
     fn native_syntax_owner(&self) -> Option<Owner> {
         if self.builtin_native_open() {
-            self.projects.active_project().map(|project| Owner::History(project.plugin_scope))
+            self.projects
+                .active_project()
+                .map(|project| Owner::History(project.plugin_scope))
         } else {
             self.plugins
                 .surface
@@ -124,7 +127,11 @@ impl Workspace {
         {
             self.clear_native_preview_syntax();
             self.plugins.native_syntax.source = Some(Source {
-                language_profile: self.plugins.profile_overrides.get(&owner.project()).cloned(),
+                language_profile: self
+                    .plugins
+                    .profile_overrides
+                    .get(&owner.project())
+                    .cloned(),
                 owner,
                 installed: Arc::clone(&self.plugins.view.installed),
                 configurations: Arc::clone(&self.plugins.view.configurations),
@@ -278,7 +285,12 @@ impl Workspace {
                 text: String::new(),
             };
             let request = panel.syntax_snapshot(stamp)?;
-            if let Err(error) = self.plugins.session.as_ref()?.highlight_snapshot(request, reply.clone()) {
+            if let Err(error) = self
+                .plugins
+                .session
+                .as_ref()?
+                .highlight_snapshot(request, reply.clone())
+            {
                 let mut response = SyntaxResponse::empty(&document, SyntaxStatus::Failed);
                 response.message = Some(error.to_string());
                 let _ = reply.try_send(response);

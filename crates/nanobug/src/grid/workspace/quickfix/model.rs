@@ -1,8 +1,8 @@
 //! Retained Quickfix snapshots and their navigation indices.
 
-use nanobug::filesystem::display_path;
 use super::history::History;
 use crate::grid::{windows::editor::ResultList, workspace::editor_splits::PaneId};
+use nanobug::filesystem::display_path;
 use nanobug::{document::DocumentAnchor, vim::QuickfixCommand};
 use nanobug_plugin_sdk::DiagnosticSeverity;
 use std::{
@@ -31,9 +31,7 @@ impl Entry {
         let path = self
             .path
             .as_deref()
-            .map(|path| {
-                display_path(path.strip_prefix(root).unwrap_or(path)).into_owned()
-            })
+            .map(|path| display_path(path.strip_prefix(root).unwrap_or(path)).into_owned())
             .unwrap_or_else(|| format!("#{}", self.buffer));
         let severity = match self.severity {
             DiagnosticSeverity::Error => "E",
@@ -145,13 +143,18 @@ impl List {
     }
 
     /// Location and severity are display properties; a matching source/message keeps its row ID.
-    pub(super) fn keyed_rows(&self,root:&Path)->Vec<(String,String)> {
-        let mut occurrences=std::collections::HashMap::new();
-        self.entries.iter().map(|entry| {
-            let key=(entry.buffer,entry.source.as_str(),entry.message.as_str());
-            let count=occurrences.entry(key).or_insert(0usize);
-            let id=crate::ui::update::list_identity((key,*count));*count+=1;(id,entry.label(root))
-        }).collect()
+    pub(super) fn keyed_rows(&self, root: &Path) -> Vec<(String, String)> {
+        let mut occurrences = std::collections::HashMap::new();
+        self.entries
+            .iter()
+            .map(|entry| {
+                let key = (entry.buffer, entry.source.as_str(), entry.message.as_str());
+                let count = occurrences.entry(key).or_insert(0usize);
+                let id = crate::ui::update::list_identity((key, *count));
+                *count += 1;
+                (id, entry.label(root))
+            })
+            .collect()
     }
 
     /// Resolve Neovim's one-based navigation counts. A relative count stops at the edge.

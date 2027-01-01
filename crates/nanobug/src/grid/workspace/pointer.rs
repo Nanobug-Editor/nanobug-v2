@@ -597,13 +597,20 @@ impl Workspace {
     }
 
     /// Identify the editor title at pane-mapped `position`, following its painted border offsets.
-    pub(super) fn editor_header_target(&self, position: Point<Pixels>) -> Option<(PaneId, HeaderTarget)> {
+    pub(super) fn editor_header_target(
+        &self,
+        position: Point<Pixels>,
+    ) -> Option<(PaneId, HeaderTarget)> {
         let project = self.projects.active_project()?;
         let panes = self.workspace_pane_areas();
         self.editor_rects().into_iter().find_map(|(pane, area)| {
             let top = pane_border_offsets(area, &panes, self.metrics).0;
             let position = position - gpui::point(px(0.), top);
-            if !EditorWindow::grid_window(area).title().pixels(self.metrics).contains(&position) {
+            if !EditorWindow::grid_window(area)
+                .title()
+                .pixels(self.metrics)
+                .contains(&position)
+            {
                 return None;
             }
             project
@@ -809,9 +816,14 @@ impl Workspace {
     }
 
     /// Use the same clipped, animated target as a left click.
-    pub(super) fn update_tab_close_hover(&mut self, position: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    pub(super) fn update_tab_close_hover(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
         let target = position.and_then(|position| {
-            if !self.appearance.tab_close_buttons || self.modal_open() || self.pane_resize.is_some() {
+            if !self.appearance.tab_close_buttons || self.modal_open() || self.pane_resize.is_some()
+            {
                 return None;
             }
             let (pane, HeaderTarget::Close(id)) = self.editor_header_target(position)? else {
@@ -963,7 +975,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let area = self.settings_area();
-        let column = self.metrics.cell(position).0.saturating_add_signed(correction);
+        let column = self
+            .metrics
+            .cell(position)
+            .0
+            .saturating_add_signed(correction);
         if let Some(settings) = &mut self.settings
             && settings.move_divider(area, column)
         {

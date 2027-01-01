@@ -3,17 +3,23 @@ use super::*;
 #[test]
 fn host_list_frame_pins_data_when_a_new_publication_arrives_before_paint() {
     use std::sync::Arc;
-    let mut view=HostView::default();
-    let root=|text:&str|NodeSpec::new("list",NodeKind::List).with_props(NodeProps {text:text.into(),..Default::default()});
-    view.publish(root("old"),Arc::new("old"),vec![]).unwrap();
-    let first=view.begin_frame().unwrap();
-    view.publish(root("new"),Arc::new("new"),vec![]).unwrap();
-    let held=view.begin_frame().unwrap();first.finish();
-    assert_eq!(view.displayed().unwrap().as_ref(),&"old");
-    held.finish();
-    assert_eq!(view.displayed().unwrap().as_ref(),&"new");
+    let mut view = HostView::default();
+    let root = |text: &str| {
+        NodeSpec::new("list", NodeKind::List).with_props(NodeProps {
+            text: text.into(),
+            ..Default::default()
+        })
+    };
+    view.publish(root("old"), Arc::new("old"), vec![]).unwrap();
+    let first = view.begin_frame().unwrap();
+    view.publish(root("new"), Arc::new("new"), vec![]).unwrap();
+    let held = view.begin_frame().unwrap();
     first.finish();
-    assert_eq!(view.displayed().unwrap().as_ref(),&"new");
+    assert_eq!(view.displayed().unwrap().as_ref(), &"old");
+    held.finish();
+    assert_eq!(view.displayed().unwrap().as_ref(), &"new");
+    first.finish();
+    assert_eq!(view.displayed().unwrap().as_ref(), &"new");
     assert!(view.begin_frame().is_none());
 }
 use nanobug_ui_model::{NodeKind, NodeProps, NodeSpec, OwnerContext, UiReceipt, UiTransaction};
@@ -24,12 +30,20 @@ fn local_navigation_is_coalesced_and_survives_an_older_frame() {
     let owner = OwnerContext::new(7, 1);
     let mut ui = UiRuntime::default();
     let handle = ui.open(owner, 1).unwrap();
-    ui.submit(owner, UiTransaction::snapshot(1, handle, 1, NodeSpec::new("root", NodeKind::Layout))).unwrap();
+    ui.submit(
+        owner,
+        UiTransaction::snapshot(1, handle, 1, NodeSpec::new("root", NodeKind::Layout)),
+    )
+    .unwrap();
     ui.accept_pending();
     let original = ui.begin_frame().unwrap();
     ui.finish_frame(original.epoch);
-    for _ in 0..10_000 { ui.invalidate_local(owner, handle).unwrap(); }
-    let local = ui.begin_frame().expect("local focus must produce a new presentation");
+    for _ in 0..10_000 {
+        ui.invalidate_local(owner, handle).unwrap();
+    }
+    let local = ui
+        .begin_frame()
+        .expect("local focus must produce a new presentation");
     assert_eq!(local.surface(owner, handle).unwrap().sequence, 1);
     assert!(local.epoch > original.epoch);
     ui.invalidate_local(owner, handle).unwrap();
@@ -112,7 +126,10 @@ fn a_frame_coalesces_whole_transactions_and_only_acknowledges_its_actual_scenes(
     both.surfaces
         .extend(UiTransaction::snapshot(2, b, 1, node()).surfaces);
     let intermediate = ui.submit(owner, both).unwrap();
-    assert_eq!(ui.submit(owner, UiTransaction::snapshot(3, a, 3, node())), Err(SubmitError::Busy));
+    assert_eq!(
+        ui.submit(owner, UiTransaction::snapshot(3, a, 3, node())),
+        Err(SubmitError::Busy)
+    );
     ui.accept_pending();
     let frame = ui.begin_frame().unwrap();
     assert_eq!(frame.surface(owner, a).unwrap().sequence, 2);
@@ -126,12 +143,17 @@ fn a_frame_coalesces_whole_transactions_and_only_acknowledges_its_actual_scenes(
         ui.presentation(intermediate),
         Some(&Presentation::Presented { epoch: frame.epoch })
     );
-    let latest = ui.submit(owner, UiTransaction::snapshot(3, a, 3, node())).unwrap();
+    let latest = ui
+        .submit(owner, UiTransaction::snapshot(3, a, 3, node()))
+        .unwrap();
     ui.accept_pending();
     let next = ui.begin_frame().unwrap();
     assert_eq!(next.surface(owner, a).unwrap().sequence, 3);
     assert_eq!(next.surface(owner, b).unwrap().sequence, 1);
     ui.finish_frame(next.epoch);
-    assert_eq!(ui.presentation(latest), Some(&Presentation::Presented { epoch: next.epoch }));
+    assert_eq!(
+        ui.presentation(latest),
+        Some(&Presentation::Presented { epoch: next.epoch })
+    );
     assert!(!ui.needs_frame());
 }

@@ -17,13 +17,26 @@ pub(super) struct DetachedBuffer {
 
 impl Project {
     /// Apply successful host operations to loaded or unloaded buffers without a visible label.
-    pub(in crate::grid::workspace) fn reconcile_detached_paths(&mut self, changes: &[nanobug::filesystem::PathChange]) {
+    pub(in crate::grid::workspace) fn reconcile_detached_paths(
+        &mut self,
+        changes: &[nanobug::filesystem::PathChange],
+    ) {
         for change in changes {
             self.detached_buffers.retain(|_, entry| {
-                let Some(path) = entry.view.vim.doc.path.as_ref() else { return true; };
-                let Ok(relative) = path.strip_prefix(&change.from) else { return true; };
-                let Some(destination) = &change.to else { return false; };
-                let path = if relative.as_os_str().is_empty() { destination.clone() } else { destination.join(relative) };
+                let Some(path) = entry.view.vim.doc.path.as_ref() else {
+                    return true;
+                };
+                let Ok(relative) = path.strip_prefix(&change.from) else {
+                    return true;
+                };
+                let Some(destination) = &change.to else {
+                    return false;
+                };
+                let path = if relative.as_os_str().is_empty() {
+                    destination.clone()
+                } else {
+                    destination.join(relative)
+                };
                 entry.view.vim.doc.relocate(path);
                 true
             });
@@ -32,20 +45,34 @@ impl Project {
 
     /// Consume a resource failure from any retained pane for the workspace notification adapter.
     pub(in crate::grid::workspace) fn take_file_resource_error(&mut self) -> Option<(u64, String)> {
-        self.editor.take_file_resource_error().or_else(|| self.inactive_editors.values_mut().find_map(|editor| editor.take_file_resource_error()))
+        self.editor.take_file_resource_error().or_else(|| {
+            self.inactive_editors
+                .values_mut()
+                .find_map(|editor| editor.take_file_resource_error())
+        })
     }
 
     /// Notify every retained image view of one live resource's changed version.
     pub(in crate::grid::workspace) fn invalidate_file_resource(&mut self, path: &Path) {
         self.editor.invalidate_file_resource(path);
-        for editor in self.inactive_editors.values_mut() { editor.invalidate_file_resource(path); }
+        for editor in self.inactive_editors.values_mut() {
+            editor.invalidate_file_resource(path);
+        }
     }
 
     /// Keep all views of `number` and their local navigation while its verified path moves.
-    pub(in crate::grid::workspace) fn relocate_observed_buffer(&mut self, number: u64, path: &Path) {
+    pub(in crate::grid::workspace) fn relocate_observed_buffer(
+        &mut self,
+        number: u64,
+        path: &Path,
+    ) {
         self.editor.relocate_observed_buffer(number, path);
-        for editor in self.inactive_editors.values_mut() { editor.relocate_observed_buffer(number, path); }
-        if let Some(entry) = self.detached_buffers.get_mut(&number) { entry.view.vim.doc.relocate(path.to_owned()); }
+        for editor in self.inactive_editors.values_mut() {
+            editor.relocate_observed_buffer(number, path);
+        }
+        if let Some(entry) = self.detached_buffers.get_mut(&number) {
+            entry.view.vim.doc.relocate(path.to_owned());
+        }
     }
 
     /// Attach `store` to retained Session buffers and return their initial history writes.
@@ -63,7 +90,11 @@ impl Project {
         for buffer in self.detached_buffers.values_mut() {
             if buffer.view.supports_shared_view() {
                 baselines.extend(
-                    buffer.view.vim.doc.attach_history_deferred(store.clone(), scope.clone()),
+                    buffer
+                        .view
+                        .vim
+                        .doc
+                        .attach_history_deferred(store.clone(), scope.clone()),
                 );
             }
         }
@@ -100,9 +131,11 @@ impl Project {
         path: PathBuf,
         line: Option<usize>,
     ) -> u64 {
-        if let Some(number) = self.session_buffer_entries().into_iter().find_map(|(number, view)| {
-            view.matches_editor_path(&path).then_some(number)
-        }) {
+        if let Some(number) = self
+            .session_buffer_entries()
+            .into_iter()
+            .find_map(|(number, view)| view.matches_editor_path(&path).then_some(number))
+        {
             return number;
         }
         let mut doc = Document::new("");
@@ -435,8 +468,11 @@ impl Project {
     }
 
     /// A plugin comparison joins the Session's existing document without creating an editor tab.
-    pub(in crate::grid::workspace) fn comparison_document(&mut self,path:&Path)->anyhow::Result<Document>{
-        let path=path.canonicalize()?;
+    pub(in crate::grid::workspace) fn comparison_document(
+        &mut self,
+        path: &Path,
+    ) -> anyhow::Result<Document> {
+        let path = path.canonicalize()?;
         self.refresh_shared_documents();
         let context = nanobug::view::ViewContext::Diff;
         if nanobug::document::is_preview_path(&path)
@@ -444,25 +480,41 @@ impl Project {
         {
             // A preview placeholder has no editable text. Keep one live source in the usual
             // session save/recovery path without changing the read-only tab's identity.
-            if let Some(source) = self.editors().flat_map(|(_, editor)| editor.buffers())
-                .chain(self.detached_buffers.values().filter(|b| b.loaded).map(|b| &b.view))
-                .find(|buffer| buffer.supports_shared_view() && buffer.vim.doc.path.as_ref() == Some(&path))
+            if let Some(source) = self
+                .editors()
+                .flat_map(|(_, editor)| editor.buffers())
+                .chain(
+                    self.detached_buffers
+                        .values()
+                        .filter(|b| b.loaded)
+                        .map(|b| &b.view),
+                )
+                .find(|buffer| {
+                    buffer.supports_shared_view() && buffer.vim.doc.path.as_ref() == Some(&path)
+                })
             {
                 return Ok(source.vim.doc.shared_view());
             }
             let source = Document::open_for_view(&path, context)?;
             let view = source.shared_view();
-            self.detached_buffers.insert(source.buffer_number(), DetachedBuffer {
-                view: Buffer::with_view(nanobug::vim::Vim::new(source), context),
-                loaded: true,
-                initial_line: None,
-            });
+            self.detached_buffers.insert(
+                source.buffer_number(),
+                DetachedBuffer {
+                    view: Buffer::with_view(nanobug::vim::Vim::new(source), context),
+                    loaded: true,
+                    initial_line: None,
+                },
+            );
             return Ok(view);
         }
-        if let Some(view)=self.shared_file_view(&path){return Ok(view.vim.doc.shared_view());}
-        let number=self.list_unloaded_file(path.clone(),None);
+        if let Some(view) = self.shared_file_view(&path) {
+            return Ok(view.vim.doc.shared_view());
+        }
+        let number = self.list_unloaded_file(path.clone(), None);
         self.load_detached_buffer(number)?;
-        self.shared_file_view(&path).map(|view|view.vim.doc.shared_view()).ok_or_else(||anyhow::anyhow!("共享文档不可用"))
+        self.shared_file_view(&path)
+            .map(|view| view.vim.doc.shared_view())
+            .ok_or_else(|| anyhow::anyhow!("共享文档不可用"))
     }
 
     /// Navigate in the active pane using the same Session's open file contents.

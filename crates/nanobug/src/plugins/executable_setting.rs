@@ -45,7 +45,10 @@ impl ExecutableSetting {
             "Invalid executable version prefix"
         );
         if let Some(search) = &self.windows_search {
-            ensure!(search.directories.len() <= 8, "Too many executable search directories");
+            ensure!(
+                search.directories.len() <= 8,
+                "Too many executable search directories"
+            );
             for dir in &search.directories {
                 super::package::portable_path(dir)?;
             }

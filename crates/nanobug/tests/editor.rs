@@ -24,7 +24,9 @@ fn large_text_open_edit_save_restore_and_limit_are_consistent() -> anyhow::Resul
     let over = temp.path().join("over.txt");
     fs::File::create(&over)?.set_len(MAX_FILE_BYTES as u64 + 1)?;
     assert!(Document::open(&over).is_err());
-    let store = std::sync::Arc::new(nanobug::file_history::HistoryStore::open(temp.path().join("history"))?);
+    let store = std::sync::Arc::new(nanobug::file_history::HistoryStore::open(
+        temp.path().join("history"),
+    )?);
     doc.attach_history(store.clone(), temp.path().to_owned());
     let mut observer = nanobug::file_history::HistoryObserver;
     let scopes = &[temp.path().to_owned()];
@@ -34,23 +36,29 @@ fn large_text_open_edit_save_restore_and_limit_are_consistent() -> anyhow::Resul
     fs::write(&path, &external)?;
     observer.observe(&store, scopes)?;
     let entries = store.list_file(temp.path(), &path)?;
-    assert_eq!(entries[0].source, nanobug::file_history::HistorySource::ExternalChange);
+    assert_eq!(
+        entries[0].source,
+        nanobug::file_history::HistorySource::ExternalChange
+    );
     assert_eq!(store.read(&entries[0])?, external.as_bytes());
     Ok(())
 }
 
 #[test]
 fn generated_listing_updates_only_changed_utf8_range_and_stays_clean() {
-    let mut document=nanobug::document::Document::new("prefix\n界甲 row\nsuffix");
-    let revision=document.revision;
-    let opening=document.opening;
+    let mut document = nanobug::document::Document::new("prefix\n界甲 row\nsuffix");
+    let revision = document.revision;
+    let opening = document.opening;
     document.refresh_listing("prefix\n界乙 row\nsuffix");
-    let (changed,inserted)=document.replacement_since(revision).unwrap();
-    assert_eq!(changed,&("prefix\n界".len().."prefix\n界甲".len()));
-    assert_eq!(inserted,"乙".len());
-    assert_eq!(document.opening,opening);assert!(!document.modified());
-    document.refresh_listing("");assert!(document.text.is_empty());
-    document.refresh_listing("追加\n✅");assert_eq!(document.text,"追加\n✅");
+    let (changed, inserted) = document.replacement_since(revision).unwrap();
+    assert_eq!(changed, &("prefix\n界".len().."prefix\n界甲".len()));
+    assert_eq!(inserted, "乙".len());
+    assert_eq!(document.opening, opening);
+    assert!(!document.modified());
+    document.refresh_listing("");
+    assert!(document.text.is_empty());
+    document.refresh_listing("追加\n✅");
+    assert_eq!(document.text, "追加\n✅");
 }
 use nanobug::{
     document::Document,

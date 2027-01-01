@@ -389,7 +389,8 @@ impl TabBar {
             let now = self.epoch.elapsed().as_secs_f64();
             if self.page_target.is_some() && page_target.is_some() && !self.page_fade.active(now) {
                 self.page_fade = Tween::default();
-                self.page_fade.retarget(1., now, Effect::Selection.duration(true));
+                self.page_fade
+                    .retarget(1., now, Effect::Selection.duration(true));
             }
             self.page_target = page_target;
         }

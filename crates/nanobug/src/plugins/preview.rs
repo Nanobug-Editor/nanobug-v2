@@ -7,24 +7,34 @@ use super::{
     package::{HostCompatibility, Installed, Provider},
     session::{Options, View},
 };
-use nanobug_plugin_sdk::Permission;
 use crate::view::{ViewContext, ViewPolicy};
+use nanobug_plugin_sdk::Permission;
 use std::path::Path;
 
 /// Associate declared extensions with read-only buffers, including disabled providers.
 /// Authorization is checked separately before changing layout and before sending bytes.
 pub fn bind_extensions(installed: &[Installed]) {
-    crate::syntax::registry::bind(crate::syntax::registry::Registry::build(installed.iter()
-        .filter(|record| record.enabled)
-        .flat_map(|record| &record.release.manifest.languages)));
+    crate::syntax::registry::bind(crate::syntax::registry::Registry::build(
+        installed
+            .iter()
+            .filter(|record| record.enabled)
+            .flat_map(|record| &record.release.manifest.languages),
+    ));
     crate::document::set_preview_extensions(
         installed
             .iter()
             .flat_map(|package| &package.release.manifest.modules)
             .filter(|module| module.provides.contains(&Provider::Preview))
-            .flat_map(|module| module.document_extensions.iter().filter(move |extension| {
-                ViewPolicy(ViewContext::Editor).accepts_surface(extension, module.view.as_ref())
-            }).cloned()),
+            .flat_map(|module| {
+                module
+                    .document_extensions
+                    .iter()
+                    .filter(move |extension| {
+                        ViewPolicy(ViewContext::Editor)
+                            .accepts_surface(extension, module.view.as_ref())
+                    })
+                    .cloned()
+            }),
     );
 }
 
@@ -50,9 +60,13 @@ pub fn supports_file_preview(
                     && module.provides.contains(&Provider::Preview)
                     && !module.document_extensions.is_empty()
                     && module.accepts_document(Some(path))
-                    && path.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
-                        ViewPolicy(ViewContext::Editor).accepts_surface(ext, module.view.as_ref())
-                    })
+                    && path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|ext| {
+                            ViewPolicy(ViewContext::Editor)
+                                .accepts_surface(ext, module.view.as_ref())
+                        })
             })
     })
 }
@@ -141,7 +155,11 @@ mod tests {
             "contexts": ["diff"], "capabilities": ["compare_text", "split", "custom_scroll"]
         }))?);
         let csv = Path::new("report.CSV");
-        assert!(!supports_file_preview(std::slice::from_ref(&record), &HostCompatibility::current(false), csv));
+        assert!(!supports_file_preview(
+            std::slice::from_ref(&record),
+            &HostCompatibility::current(false),
+            csv
+        ));
         let provider = SurfaceProvider {
             store: Options::take(&mut vec![], directory.path())?.store()?,
             release: Arc::new(record.release),
@@ -161,7 +179,9 @@ mod tests {
     fn ordinary_preview_cannot_claim_text_comparisons() -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let mut record = installed();
-        record.release.manifest.modules[0].document_extensions.insert("csv".into());
+        record.release.manifest.modules[0]
+            .document_extensions
+            .insert("csv".into());
         let provider = SurfaceProvider {
             store: Options::take(&mut vec![], directory.path())?.store()?,
             release: Arc::new(record.release),

@@ -1,6 +1,5 @@
 //! Layout and input for removing a project from the recent list.
 
-use nanobug::filesystem::display_path;
 use crate::ui::components::grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm};
 use crate::{
     grid::render::{Frame, MessageLevel, Rect},
@@ -12,6 +11,7 @@ use crate::{
 };
 #[cfg(test)]
 use gpui::{KeyDownEvent, Modifiers};
+use nanobug::filesystem::display_path;
 use nanobug::i18n;
 use std::path::PathBuf;
 

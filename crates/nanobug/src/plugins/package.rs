@@ -1,7 +1,7 @@
 //! Validated package staging, compatibility, and atomic local install records.
 
-use crate::filesystem::display_path;
 use super::pipe::{Worker, check_scripts};
+use crate::filesystem::display_path;
 mod commands;
 pub(crate) use commands::command_type;
 pub use commands::{command_id, command_namespace};
@@ -493,9 +493,14 @@ impl Manifest {
             );
             if let Some(view) = &module.view {
                 ensure!(
-                    module.provides.iter().any(|provider| matches!(provider,
-                        Provider::Preview | Provider::Document | Provider::Syntax | Provider::Diagnose))
-                        && !view.contexts.is_empty() && !view.capabilities.is_empty(),
+                    module.provides.iter().any(|provider| matches!(
+                        provider,
+                        Provider::Preview
+                            | Provider::Document
+                            | Provider::Syntax
+                            | Provider::Diagnose
+                    )) && !view.contexts.is_empty()
+                        && !view.capabilities.is_empty(),
                     "A view declaration requires a display provider, contexts and capabilities"
                 );
             }
@@ -511,12 +516,19 @@ impl Manifest {
                 if module.archived_formatter.is_some() {
                     ensure!(
                         formatter.resolver.is_none()
-                            && super::profiles::archive::formatter_adapter(self, module, &formatter.executable).is_some(),
+                            && super::profiles::archive::formatter_adapter(
+                                self,
+                                module,
+                                &formatter.executable
+                            )
+                            .is_some(),
                         "Unregistered historical formatter configuration"
                     );
                 }
                 ensure!(
-                    formatter.resolver.is_none() || (module.wasm.is_some() && self.permissions.contains(&Permission::ReadProject)),
+                    formatter.resolver.is_none()
+                        || (module.wasm.is_some()
+                            && self.permissions.contains(&Permission::ReadProject)),
                     "Formatter configuration requires a WASM module and project read permission"
                 );
                 ensure!(
@@ -645,11 +657,20 @@ impl Manifest {
                 self.permissions.contains(&Permission::ReadProject)
                     && self.experiments.get("file_changes").map(String::as_str)
                         == Some(nanobug_plugin_sdk::files::CONTRACT)
-                    && self.modules.iter().any(|module| module.id == provider.module)
-                    && self.tools.get(&provider.tool).is_some_and(|tool|
-                        tool.executable.is_some() && tool.path_setting.is_none() && tool.background.is_none())
-                    && provider.path_setting.as_ref().is_none_or(|key|
-                        self.settings.get(key).is_some_and(|s| !s.secret && s.executable.is_some())),
+                    && self
+                        .modules
+                        .iter()
+                        .any(|module| module.id == provider.module)
+                    && self
+                        .tools
+                        .get(&provider.tool)
+                        .is_some_and(|tool| tool.executable.is_some()
+                            && tool.path_setting.is_none()
+                            && tool.background.is_none())
+                    && provider.path_setting.as_ref().is_none_or(|key| self
+                        .settings
+                        .get(key)
+                        .is_some_and(|s| !s.secret && s.executable.is_some())),
                 "File status requires a declared module, file subscriptions and a bundled tool"
             );
         }

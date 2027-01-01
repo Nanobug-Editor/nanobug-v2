@@ -86,9 +86,7 @@ examples! {
 /// Optional sections for syntax that occurs only in specific document formats.
 pub(crate) fn syntax_section(kind: SyntaxKind) -> Option<&'static str> {
     Some(match kind {
-        Tag | Component | TagAttribute | TemplateDirective => {
-            "settings_core.web_syntax"
-        }
+        Tag | Component | TagAttribute | TemplateDirective => "settings_core.web_syntax",
         Extension(_) => nanobug::syntax::registry::example(kind)?.section,
         MarkupHeading | MarkupEmphasis | MarkupStrong | MarkupStrike | MarkupLink | MarkupUrl
         | MarkupCode | MarkupCodeBlock | MarkupQuote | MarkupList | MarkupTable | MarkupMarker => {

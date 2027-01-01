@@ -1,7 +1,7 @@
 //! Resolve per-plugin project scan exclusions for native servers and document synchronization.
 
-use crate::filesystem::display_path;
 use super::{file_uri, uri_path};
+use crate::filesystem::display_path;
 use crate::plugins::{package::read_json, project_settings};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;

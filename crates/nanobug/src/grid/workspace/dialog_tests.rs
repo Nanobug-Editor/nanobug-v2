@@ -131,7 +131,10 @@ fn native_image_texture_survives_language_dialog_backdrop() -> Result<()> {
                 shown.pixels().any(|pixel| *pixel != background),
                 "guest texture disappeared behind dialog"
             );
-            ensure!(shown == sharp, "dialog must leave the guest texture sharp outside its feather band");
+            ensure!(
+                shown == sharp,
+                "dialog must leave the guest texture sharp outside its feather band"
+            );
             ensure!(
                 crop(&closed) == sharp,
                 "closing dialog must restore the original texture"

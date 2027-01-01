@@ -90,9 +90,15 @@ impl ContextMenu {
     /// Validate identities and bounded metadata before it can allocate a retained menu.
     pub fn validate(&self) -> Result<(), String> {
         self.tree.validate()?;
-        if self.id == 0 || self.source.is_empty() || self.source.len() > 256
-            || serde_json::to_vec(&self.target).map_err(|e| e.to_string())?.len() > 65536
-            || serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 256 * 1024 {
+        if self.id == 0
+            || self.source.is_empty()
+            || self.source.len() > 256
+            || serde_json::to_vec(&self.target)
+                .map_err(|e| e.to_string())?
+                .len()
+                > 65536
+            || serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 256 * 1024
+        {
             return Err("context menu identity or metadata exceeds its budget".into());
         }
         Ok(())

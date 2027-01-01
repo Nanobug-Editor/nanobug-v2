@@ -238,7 +238,12 @@ impl Engine {
             .map(str::to_owned)
     }
 
-    pub(super) fn tool_source(&mut self, key: &Key, tool: &str, user_event: bool) -> Result<Source> {
+    pub(super) fn tool_source(
+        &mut self,
+        key: &Key,
+        tool: &str,
+        user_event: bool,
+    ) -> Result<Source> {
         ensure!(
             user_event
                 && !self.installation.busy(&key.namespace)
@@ -264,7 +269,8 @@ impl Engine {
         let project = self
             .projects
             .get(&key.instance.project)
-            .context("Project was closed")?.clone();
+            .context("Project was closed")?
+            .clone();
         self.request_project_trust(project.id);
         ensure!(
             self.trust.decision(&project.root) == Some(true),

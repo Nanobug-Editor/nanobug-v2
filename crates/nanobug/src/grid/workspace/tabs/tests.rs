@@ -5,7 +5,10 @@ use super::*;
 /// History reserves Alt+H while Ctrl+Alt+H still reorders projects.
 #[test]
 fn project_shortcuts_select_and_reorder_independently() {
-    assert_eq!(ProjectShortcut::resolve(&Keystroke::parse("alt-k").unwrap()), Some(ProjectShortcut::Select(-1)));
+    assert_eq!(
+        ProjectShortcut::resolve(&Keystroke::parse("alt-k").unwrap()),
+        Some(ProjectShortcut::Select(-1))
+    );
     for (keys, expected) in [
         (["alt-h", "alt-t"], None),
         (["alt-l", "alt-j"], Some(ProjectShortcut::Select(1))),

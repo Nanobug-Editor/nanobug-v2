@@ -1124,10 +1124,20 @@ mod tests {
                 buffer(2, "测试.rs", !first_active),
             ];
             let header = EditorHeader {
-                title: EditorWindow::grid_window(Rect { x: 0, y: 0, w: 120, h: 9 }).title(),
+                title: EditorWindow::grid_window(Rect {
+                    x: 0,
+                    y: 0,
+                    w: 120,
+                    h: 9,
+                })
+                .title(),
                 buffers: fit_buffers(entries.into_iter(), 3..117, &spacing, &Cell::default()),
             };
-            let columns: Vec<_> = header.buffers.iter().map(|item| item.columns.clone()).collect();
+            let columns: Vec<_> = header
+                .buffers
+                .iter()
+                .map(|item| item.columns.clone())
+                .collect();
             if let Some(before) = previous.replace(columns.clone()) {
                 assert_eq!(before, columns);
             }
@@ -1177,7 +1187,10 @@ mod tests {
             };
             count += 1;
             let hovered = paint(Some(id));
-            assert_eq!(hovered.label_ink("●"), (!item.active).then_some((ACCENT, false)));
+            assert_eq!(
+                hovered.label_ink("●"),
+                (!item.active).then_some((ACCENT, false))
+            );
             if !item.active {
                 assert_eq!(hovered.label_ink("×"), Some((0xe81123, false)));
             }

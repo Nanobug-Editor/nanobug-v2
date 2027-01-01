@@ -145,7 +145,8 @@ impl FocusedFile {
                     controls_hovered: false,
                     spacing,
                 };
-                let (mut gutter, mut frame) = editor.content_frames(context, |byte| colors.at(byte));
+                let (mut gutter, mut frame) =
+                    editor.content_frames(context, |byte| colors.at(byte));
                 editor.bind_document_frame(&mut gutter);
                 editor.bind_document_frame(&mut frame);
                 numbers.update(cx, |panel, cx| panel.set(gutter, cx));
@@ -472,7 +473,12 @@ impl Workspace {
             .spawn(async move { LoadedFile::read(&requested, provider, highlighter) });
         static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let request = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let owner = self.file_picker.as_ref().expect("active picker").panel.entity_id();
+        let owner = self
+            .file_picker
+            .as_ref()
+            .expect("active picker")
+            .panel
+            .entity_id();
         let task_path = path.clone();
         let load = cx.spawn_in(window, async move |view, cx| {
             let loaded = read.await;
@@ -489,27 +495,54 @@ impl Workspace {
                     };
                     let mut warning = None;
                     let retained = match (&mut file.content, &loaded) {
-                        (FileContent::Text { editor, colors, .. }, LoadedFile::Text(doc, new_colors)) => {
+                        (
+                            FileContent::Text { editor, colors, .. },
+                            LoadedFile::Text(doc, new_colors),
+                        ) => {
                             if let Some(version) = doc.disk_baseline() {
-                                let observed = nanobug::filesystem::changes::FileObservation { path: nanobug::filesystem::normalized_path(&task_path), result: Ok(nanobug::filesystem::changes::DiskSnapshot { version, bytes: Some(std::sync::Arc::new(doc.file_bytes())) }) };
-                                editor.edit(|vim, _| { if let Err(error) = vim.doc.apply_disk_observation(&observed, true) { warning = Some(format!("{error:#}")); } Action::None });
+                                let observed = nanobug::filesystem::changes::FileObservation {
+                                    path: nanobug::filesystem::normalized_path(&task_path),
+                                    result: Ok(nanobug::filesystem::changes::DiskSnapshot {
+                                        version,
+                                        bytes: Some(std::sync::Arc::new(doc.file_bytes())),
+                                    }),
+                                };
+                                editor.edit(|vim, _| {
+                                    if let Err(error) =
+                                        vim.doc.apply_disk_observation(&observed, true)
+                                    {
+                                        warning = Some(format!("{error:#}"));
+                                    }
+                                    Action::None
+                                });
                                 let _ = (colors, new_colors);
                                 true
-                            } else { false }
+                            } else {
+                                false
+                            }
                         }
                         _ => false,
                     };
                     if retained {
-                        if let LoadedFile::Text(_, next) = loaded && let FileContent::Text { colors, .. } = &mut file.content { *colors = next; }
-                    } else { file.content = match loaded {
-                        LoadedFile::Text(doc, colors) => FileContent::Text {
-                            editor: Box::new(EditorWindow::read_only(*doc)),
-                            colors,
-                            numbers: cx.new(|_| Panel::new(workspace.metrics)),
-                        },
-                        LoadedFile::Plugin(preview) => FileContent::Plugin(preview),
-                        LoadedFile::Unavailable(reason) => { warning = reason; FileContent::Unavailable(None) },
-                    }; }
+                        if let LoadedFile::Text(_, next) = loaded
+                            && let FileContent::Text { colors, .. } = &mut file.content
+                        {
+                            *colors = next;
+                        }
+                    } else {
+                        file.content = match loaded {
+                            LoadedFile::Text(doc, colors) => FileContent::Text {
+                                editor: Box::new(EditorWindow::read_only(*doc)),
+                                colors,
+                                numbers: cx.new(|_| Panel::new(workspace.metrics)),
+                            },
+                            LoadedFile::Plugin(preview) => FileContent::Plugin(preview),
+                            LoadedFile::Unavailable(reason) => {
+                                warning = reason;
+                                FileContent::Unavailable(None)
+                            }
+                        };
+                    }
                     file.load = None;
                     let session = workspace.file_picker.as_mut().unwrap();
                     if session
@@ -534,7 +567,12 @@ impl Workspace {
             });
         });
         let session = self.file_picker.as_mut().expect("active picker");
-        let content = session.focused.take().filter(|file| file.path == path).map(|file| file.content).unwrap_or(FileContent::Loading);
+        let content = session
+            .focused
+            .take()
+            .filter(|file| file.path == path)
+            .map(|file| file.content)
+            .unwrap_or(FileContent::Loading);
         session.focused = Some(FocusedFile {
             request,
             path,
@@ -845,9 +883,8 @@ impl Workspace {
                 .fitting_cells(&editor.command_caret_text(), slot.len() * UNITS_PER_COLUMN)
                 .last()
                 .map_or(0, |cell| cell.end);
-            let (x, y) = self.footer_caret_position(
-                slot.start as f32 + units as f32 / UNITS_PER_COLUMN as f32,
-            );
+            let (x, y) = self
+                .footer_caret_position(slot.start as f32 + units as f32 / UNITS_PER_COLUMN as f32);
             return (x, y, 1., true, true);
         }
         editor.body_caret(

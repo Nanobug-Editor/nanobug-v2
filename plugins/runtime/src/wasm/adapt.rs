@@ -33,7 +33,10 @@ pub(crate) fn serve(mut input: impl BufRead, output: Output, engine: Engine) -> 
             }
             // Supply bounded root declarations only on an explicitly requested grammar.
             if let Some(name) = value.get("grammar").and_then(Value::as_str) {
-                let field = value["name_field"].as_str().context("Missing declaration projection")?.to_owned();
+                let field = value["name_field"]
+                    .as_str()
+                    .context("Missing declaration projection")?
+                    .to_owned();
                 let language =
                     crate::syntax::grammar(name).context("Unsupported adapter grammar")?;
                 let mut parser = tree_sitter::Parser::new();

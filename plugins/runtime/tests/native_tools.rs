@@ -63,7 +63,10 @@ fn versioned_tool_bundle(
         serde_json::to_string(&executable).unwrap()
     );
     if repository {
-        manifest = manifest.replace("['read_document','run_tool']", "['read_document','run_tool','change_files']");
+        manifest = manifest.replace(
+            "['read_document','run_tool']",
+            "['read_document','run_tool','change_files']",
+        );
         manifest.push_str("[tools.test-tool.repository]\nmarker='.sample'\nmissing_marker='No sample root'\nsave_failure='Save cancelled: '\n");
     }
     if let Some(args) = background {
@@ -199,20 +202,31 @@ fn repository_tool_obeys_its_own_marker_and_save_barrier() {
     let directory = tempfile::tempdir().unwrap();
     let project = project(directory.path(), 1);
     let bundle = directory.path().join("fixture.zip");
-    tool_bundle(&bundle, json!({
-        "service":"run_repository_tool", "tool":"test-tool", "root":project.root,
-        "args":["/C:operation"], "operation_id_field":"/operation",
-        "stdin":r#"{"operation":""}"#
-    }), None);
+    tool_bundle(
+        &bundle,
+        json!({
+            "service":"run_repository_tool", "tool":"test-tool", "root":project.root,
+            "args":["/C:operation"], "operation_id_field":"/operation",
+            "stdin":r#"{"operation":""}"#
+        }),
+        None,
+    );
     let editor = session(&directory.path().join("profile"));
     let namespace = install(&editor, bundle);
     let key = key(&namespace, &project);
     editor.projects(Some(project.id), vec![project.clone()]);
-    editor.send(Action::SetProjectExecution(project.id, true)).unwrap();
-    wait(&editor, |v| v.modules.get(&key) == Some(&State::Ready)
-        && v.project_execution.get(&project.id) == Some(&true));
-    let logged = |v: &View, message: &str| v.logs.get(&namespace)
-        .is_some_and(|lines| lines.iter().any(|line| line.contains(message)));
+    editor
+        .send(Action::SetProjectExecution(project.id, true))
+        .unwrap();
+    wait(&editor, |v| {
+        v.modules.get(&key) == Some(&State::Ready)
+            && v.project_execution.get(&project.id) == Some(&true)
+    });
+    let logged = |v: &View, message: &str| {
+        v.logs
+            .get(&namespace)
+            .is_some_and(|lines| lines.iter().any(|line| line.contains(message)))
+    };
 
     invoke(&editor, &key);
     let blocked = wait(&editor, |v| logged(v, "No sample root"));
@@ -228,16 +242,24 @@ fn repository_tool_obeys_its_own_marker_and_save_barrier() {
         id
     };
     let cancelled = prepare();
-    editor.send(Action::RepositorySaved(cancelled, Err("conflict".into()))).unwrap();
+    editor
+        .send(Action::RepositorySaved(cancelled, Err("conflict".into())))
+        .unwrap();
     wait(&editor, |v| logged(v, "Save cancelled: conflict"));
-    editor.send(Action::RepositorySaved(cancelled, Ok(()))).unwrap();
+    editor
+        .send(Action::RepositorySaved(cancelled, Ok(())))
+        .unwrap();
     let saved = prepare();
     assert_ne!(saved, cancelled);
     editor.send(Action::RepositorySaved(saved, Ok(()))).unwrap();
-    editor.send(Action::ReviewToolOperations(namespace.clone())).unwrap();
-    wait(&editor, |v| v.tool_operations.as_ref().is_some_and(|(owner, receipts)| {
-        owner == &namespace && receipts.len() == 1 && receipts[0].code == Some(0)
-    }));
+    editor
+        .send(Action::ReviewToolOperations(namespace.clone()))
+        .unwrap();
+    wait(&editor, |v| {
+        v.tool_operations.as_ref().is_some_and(|(owner, receipts)| {
+            owner == &namespace && receipts.len() == 1 && receipts[0].code == Some(0)
+        })
+    });
 }
 
 #[test]

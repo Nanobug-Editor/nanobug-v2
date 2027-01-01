@@ -132,7 +132,9 @@ impl Engine {
         };
         batch.current = Some(path.clone());
         if !self.start_inspection(path, None, false) {
-            self.finish_direct_install(Err(crate::i18n::text("plugin_feedback.installer_busy").into()));
+            self.finish_direct_install(Err(
+                crate::i18n::text("plugin_feedback.installer_busy").into()
+            ));
         }
     }
 
@@ -211,7 +213,10 @@ impl Engine {
         };
         self.inspect(archive, None, false);
         if let Err(error) = saved {
-            self.message(crate::i18n::format("plugin_feedback.remember_zip", &[("error", &format!("{error:#}"))]));
+            self.message(crate::i18n::format(
+                "plugin_feedback.remember_zip",
+                &[("error", &format!("{error:#}"))],
+            ));
         }
     }
 
@@ -451,7 +456,10 @@ impl Engine {
                 true
             }
             Err(error) => {
-                self.message(crate::i18n::format("plugin_feedback.restore_failed", &[("error", &format!("{error:#}"))]));
+                self.message(crate::i18n::format(
+                    "plugin_feedback.restore_failed",
+                    &[("error", &format!("{error:#}"))],
+                ));
                 false
             }
         }

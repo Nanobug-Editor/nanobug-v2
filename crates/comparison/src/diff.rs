@@ -83,11 +83,17 @@ pub fn apply_selected(
 /// Both the preview and partial commit use this exact postprocessed edit sequence.
 pub fn align(old: &str, new: &str) -> (Vec<DiffRow>, Vec<Change>) {
     let result = crate::CompactComparison::compute(old, new);
-    (result.rows(0..result.row_count()).collect(), result.changes().to_vec())
+    (
+        result.rows(0..result.row_count()).collect(),
+        result.changes().to_vec(),
+    )
 }
 
 /// Produce the canonical postprocessed edit sequence without allocating display rows.
-pub(crate) fn operations(old: &str, new: &str) -> Vec<(ChangeKind, std::ops::Range<usize>, std::ops::Range<usize>)> {
+pub(crate) fn operations(
+    old: &str,
+    new: &str,
+) -> Vec<(ChangeKind, std::ops::Range<usize>, std::ops::Range<usize>)> {
     let input = InternedInput::new(old, new);
     let mut diff = Diff::compute(Algorithm::Histogram, &input);
     diff.postprocess_lines(&input);

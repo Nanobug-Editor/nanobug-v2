@@ -7,9 +7,12 @@ pub const CAPTURE_SUPERSEDED: &str = "比较请求已被新的文件选择替代
 mod capture;
 #[cfg(not(target_arch = "wasm32"))]
 mod frame;
+pub use capture::{
+    CaptureFile, CaptureInput, CaptureResult, ChangeRun, IF_VERSION_ENV, PREVIEW_EXTENSIONS_ENV,
+    PreviewRequest, PreviewSeed, SPECULATIVE_ENV,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use frame::{TEXT_FRAME_ENV, split_frame};
-pub use capture::{CaptureFile, CaptureInput, CaptureResult, ChangeRun, IF_VERSION_ENV, PREVIEW_EXTENSIONS_ENV, SPECULATIVE_ENV, PreviewRequest, PreviewSeed};
 
 use crate::panel::{
     Axis, ChangeKind, Content, GutterSide, KeyBinding, Layout, LayoutItem, LineMark, MenuItem,
@@ -82,7 +85,11 @@ impl ComparisonView {
             if let Content::Text { document } = &mut pane.content {
                 // Retained sources inherit their previous presentation in the host.
                 if !document.retain_content {
-                    document.presentation.unchanged_folding = Some(crate::panel::UnchangedFolding { key: key.into(), context });
+                    document.presentation.unchanged_folding =
+                        Some(crate::panel::UnchangedFolding {
+                            key: key.into(),
+                            context,
+                        });
                 }
             }
         }
@@ -104,42 +111,68 @@ pub fn two_way(
     rows: &[DiffRow],
     scroll_group: &str,
 ) -> ComparisonView {
-    if new.document.binding.is_none() {make_source_read_only(&mut new.document);}
+    if new.document.binding.is_none() {
+        make_source_read_only(&mut new.document);
+    }
     make_source_read_only(&mut old.document);
     // Retained documents already own their display map. Even building and then discarding it
     // spends work proportional to the full file on every focus/menu key in a WASM guest.
-    let new_presentation = if new.document.retain_content { TextPresentation::default() } else { presentation(
-        GutterSide::Right,
-        rows.iter().map(|row| (row.new, row.kind)),
-        scroll_group,
-    ) };
-    let old_presentation = if old.document.retain_content { TextPresentation::default() } else { presentation(
-        GutterSide::Left,
-        rows.iter().map(|row| (row.old, row.kind)),
-        scroll_group,
-    ) };
+    let new_presentation = if new.document.retain_content {
+        TextPresentation::default()
+    } else {
+        presentation(
+            GutterSide::Right,
+            rows.iter().map(|row| (row.new, row.kind)),
+            scroll_group,
+        )
+    };
+    let old_presentation = if old.document.retain_content {
+        TextPresentation::default()
+    } else {
+        presentation(
+            GutterSide::Left,
+            rows.iter().map(|row| (row.old, row.kind)),
+            scroll_group,
+        )
+    };
     compose(vec![(new, new_presentation), (old, old_presentation)])
 }
 
 /// Show both panes immediately; the host aligns the complete snapshots in the shared background service.
-pub fn two_way_async(new: ComparisonPane, old: ComparisonPane, scroll_group: &str) -> ComparisonView {
+pub fn two_way_async(
+    new: ComparisonPane,
+    old: ComparisonPane,
+    scroll_group: &str,
+) -> ComparisonView {
     let mut view = two_way(new, old, &[], scroll_group);
     for pane in &mut view.panes {
-        if let Content::Text { document } = &mut pane.content { document.presentation.host_compare = true; }
+        if let Content::Text { document } = &mut pane.content {
+            document.presentation.host_compare = true;
+        }
     }
     view
 }
 
 /// Reproject a live local document against an immutable version without copying either source.
-pub fn two_way_presentations(new:&str,old:&str,group:&str)->[TextPresentation;2]{
-    let (rows,_)=nanobug_comparison::align(old,new);
-    two_way_row_presentations(&rows,group)
+pub fn two_way_presentations(new: &str, old: &str, group: &str) -> [TextPresentation; 2] {
+    let (rows, _) = nanobug_comparison::align(old, new);
+    two_way_row_presentations(&rows, group)
 }
 
 /// Compose a precomputed comparison without rerunning its line algorithm.
-pub fn two_way_row_presentations(rows:&[DiffRow],group:&str)->[TextPresentation;2]{
-    [presentation(GutterSide::Right,rows.iter().map(|row|(row.new,row.kind)),group),
-        presentation(GutterSide::Left,rows.iter().map(|row|(row.old,row.kind)),group)]
+pub fn two_way_row_presentations(rows: &[DiffRow], group: &str) -> [TextPresentation; 2] {
+    [
+        presentation(
+            GutterSide::Right,
+            rows.iter().map(|row| (row.new, row.kind)),
+            group,
+        ),
+        presentation(
+            GutterSide::Left,
+            rows.iter().map(|row| (row.old, row.kind)),
+            group,
+        ),
+    ]
 }
 
 /// Build `ours`/`result`/`theirs` columns aligned around the exact current result text.
@@ -157,15 +190,17 @@ pub fn three_way(
         &theirs.document.text,
         scroll_group,
     );
-    three_way_with_presentations(ours,result,theirs,presentations)
+    three_way_with_presentations(ours, result, theirs, presentations)
 }
 
 /// Compose cached, exact-version three-way maps calculated on a worker with `three_way_presentations`.
 /// Callers must change document identity/revision whenever text or its shared alignment changes.
 pub fn three_way_with_presentations(
-    mut ours:ComparisonPane, result:ComparisonPane, mut theirs:ComparisonPane,
-    [ours_presentation,result_presentation,theirs_presentation]:[TextPresentation;3],
-)->ComparisonView {
+    mut ours: ComparisonPane,
+    result: ComparisonPane,
+    mut theirs: ComparisonPane,
+    [ours_presentation, result_presentation, theirs_presentation]: [TextPresentation; 3],
+) -> ComparisonView {
     make_source_read_only(&mut ours.document);
     make_source_read_only(&mut theirs.document);
     compose(vec![
@@ -243,7 +278,7 @@ fn presentation(
     TextPresentation {
         row_spans: Vec::new(),
         host_compare: false,
-        annotations:None,
+        annotations: None,
         gutter,
         soft_wrap: false,
         rows,
@@ -254,17 +289,45 @@ fn presentation(
 }
 
 /// Describe a complete global comparison using spans rather than one mapping item per source line.
-pub fn compact_presentations(comparison:&nanobug_comparison::CompactComparison, group:&str)->[TextPresentation;2]{
-    [true,false].map(|new|{
-        let mut view=TextPresentation{host_compare:true,gutter:if new{GutterSide::Right}else{GutterSide::Left},scroll_group:Some(group.into()),..Default::default()};
-        for span in comparison.spans(){
-            let source=if new{&span.new}else{&span.old};
-            let kind=color_role(span.kind);
-            if !source.is_empty(){
-                view.row_spans.push(crate::panel::TextRowSpan{len:source.len(),start:Some(source.start),kind});
-                if let Some(kind)=kind{view.marks.push(LineMark{start:source.start,end:source.end,kind});}
+pub fn compact_presentations(
+    comparison: &nanobug_comparison::CompactComparison,
+    group: &str,
+) -> [TextPresentation; 2] {
+    [true, false].map(|new| {
+        let mut view = TextPresentation {
+            host_compare: true,
+            gutter: if new {
+                GutterSide::Right
+            } else {
+                GutterSide::Left
+            },
+            scroll_group: Some(group.into()),
+            ..Default::default()
+        };
+        for span in comparison.spans() {
+            let source = if new { &span.new } else { &span.old };
+            let kind = color_role(span.kind);
+            if !source.is_empty() {
+                view.row_spans.push(crate::panel::TextRowSpan {
+                    len: source.len(),
+                    start: Some(source.start),
+                    kind,
+                });
+                if let Some(kind) = kind {
+                    view.marks.push(LineMark {
+                        start: source.start,
+                        end: source.end,
+                        kind,
+                    });
+                }
             }
-            if source.len()<span.rows.len(){view.row_spans.push(crate::panel::TextRowSpan{len:span.rows.len()-source.len(),start:None,kind});}
+            if source.len() < span.rows.len() {
+                view.row_spans.push(crate::panel::TextRowSpan {
+                    len: span.rows.len() - source.len(),
+                    start: None,
+                    kind,
+                });
+            }
         }
         view
     })
@@ -346,22 +409,61 @@ mod tests {
     fn unchanged_folding_declaration_is_bounded_and_preserves_sources() {
         let source = "a\nb\nc\nd\ne\nf\ng\nh\ni";
         let diff = nanobug_comparison::compare(source, source);
-        let pane = |id: &str| ComparisonPane::new(id, id, TextDocument { id: id.into(), text: source.into(), ..Default::default() });
-        let view = two_way(pane("new"), pane("old"), &diff.rows, "diff").with_unchanged_folding("Alt+z", 3);
-        let mut panel = Panel { id: "folding".into(), layout: view.layout, panes: view.panes, ..Default::default() };
+        let pane = |id: &str| {
+            ComparisonPane::new(
+                id,
+                id,
+                TextDocument {
+                    id: id.into(),
+                    text: source.into(),
+                    ..Default::default()
+                },
+            )
+        };
+        let view = two_way(pane("new"), pane("old"), &diff.rows, "diff")
+            .with_unchanged_folding("Alt+z", 3);
+        let mut panel = Panel {
+            id: "folding".into(),
+            layout: view.layout,
+            panes: view.panes,
+            ..Default::default()
+        };
         panel.validate().unwrap();
         for pane in &panel.panes {
-            let Content::Text { document } = &pane.content else { unreachable!() };
+            let Content::Text { document } = &pane.content else {
+                unreachable!()
+            };
             assert_eq!(document.text, source);
             assert_eq!(document.presentation.rows.len(), diff.rows.len());
-            assert_eq!(document.presentation.unchanged_folding.as_ref().unwrap().key, "Alt+z");
+            assert_eq!(
+                document
+                    .presentation
+                    .unchanged_folding
+                    .as_ref()
+                    .unwrap()
+                    .key,
+                "Alt+z"
+            );
         }
-        let Content::Text { document } = &mut panel.panes[0].content else { unreachable!() };
+        let Content::Text { document } = &mut panel.panes[0].content else {
+            unreachable!()
+        };
         document.read_only = false;
         assert!(panel.validate().is_err());
-        assert!(!crate::panel::accepts_contract(crate::panel::NORMAL_NAVIGATION_CONTRACT, crate::panel::CONTRACT));
-        assert!(crate::panel::accepts_contract(crate::panel::CONTRACT, crate::panel::NORMAL_NAVIGATION_CONTRACT));
-        assert!(serde_json::to_value(TextPresentation::default()).unwrap().get("unchanged_folding").is_none());
+        assert!(!crate::panel::accepts_contract(
+            crate::panel::NORMAL_NAVIGATION_CONTRACT,
+            crate::panel::CONTRACT
+        ));
+        assert!(crate::panel::accepts_contract(
+            crate::panel::CONTRACT,
+            crate::panel::NORMAL_NAVIGATION_CONTRACT
+        ));
+        assert!(
+            serde_json::to_value(TextPresentation::default())
+                .unwrap()
+                .get("unchanged_folding")
+                .is_none()
+        );
     }
 
     /// The public builder keeps real text and identities while aligning an inserted source line.

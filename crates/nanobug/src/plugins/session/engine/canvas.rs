@@ -89,7 +89,8 @@ impl Frames {
     pub(super) fn model_bytes(&self, per_scope: &mut BTreeMap<Key, usize>) {
         for (owner, lists) in &self.lists {
             *per_scope.entry(owner.clone()).or_default() += lists.cache.memory_bytes()
-                + std::mem::size_of::<NativeLists>() - std::mem::size_of::<nanobug_ui_model::panel::ListSnapshotCache>()
+                + std::mem::size_of::<NativeLists>()
+                - std::mem::size_of::<nanobug_ui_model::panel::ListSnapshotCache>()
                 + lists.panel.capacity();
         }
         for (owner, queue) in &self.pending {
@@ -108,33 +109,58 @@ impl Frames {
 
     /// Resolve row references before publishing, independently of which frames the workspace observed.
     #[cfg(test)]
-    fn resolve_lists(&mut self, key: &Key, generation: u64, panel: &mut nanobug_plugin_sdk::panel::Panel) -> Result<(), String> {
+    fn resolve_lists(
+        &mut self,
+        key: &Key,
+        generation: u64,
+        panel: &mut nanobug_plugin_sdk::panel::Panel,
+    ) -> Result<(), String> {
         self.resolve_lists_with_retention(key, generation, panel, false)
     }
 
     /// Checkpoint-enabled panels may seed or retain immutable row baselines while hidden.
-    fn resolve_lists_with_retention(&mut self, key: &Key, generation: u64, panel: &mut nanobug_plugin_sdk::panel::Panel, keep_closed: bool) -> Result<(), String> {
+    fn resolve_lists_with_retention(
+        &mut self,
+        key: &Key,
+        generation: u64,
+        panel: &mut nanobug_plugin_sdk::panel::Panel,
+        keep_closed: bool,
+    ) -> Result<(), String> {
         if panel.closed && !keep_closed && panel.list_snapshots.is_empty() {
             self.lists.remove(key);
             return Ok(());
         }
-        if panel.list_snapshots.is_empty() && !self.lists.contains_key(key) { return Ok(()); }
+        if panel.list_snapshots.is_empty() && !self.lists.contains_key(key) {
+            return Ok(());
+        }
         // A replacement identity must establish its own baseline. Failed preparation must not
         // destroy the still-visible owner's cache; install the new cache only after success.
-        let mut cache = self.lists.get(key)
+        let mut cache = self
+            .lists
+            .get(key)
             .filter(|saved| saved.generation == generation && saved.panel == panel.id)
-            .map(|saved| saved.cache.clone()).unwrap_or_default();
+            .map(|saved| saved.cache.clone())
+            .unwrap_or_default();
         // The shared legacy resolver drops closed baselines. Opted-in checkpoints retain them;
         // the restored closed flag remains part of the published surface, never opening its UI.
         let closed = panel.closed;
-        if keep_closed { panel.closed = false; }
+        if keep_closed {
+            panel.closed = false;
+        }
         let resolved = cache.resolve(panel);
         panel.closed = closed;
         resolved?;
         if panel.closed && !keep_closed {
             self.lists.remove(key);
         } else {
-            self.lists.insert(key.clone(), NativeLists { generation, panel: panel.id.clone(), cache });
+            self.lists.insert(
+                key.clone(),
+                NativeLists {
+                    generation,
+                    panel: panel.id.clone(),
+                    cache,
+                },
+            );
         }
         Ok(())
     }
@@ -240,7 +266,10 @@ impl Engine {
     /// Admit a complete frame without hiding the last valid frame while it is prepared.
     pub(super) fn set_surface(&mut self, key: &Key, generation: u64, mut frame: GridSurface) {
         if !valid_grid(&frame) {
-            self.log(&key.namespace, "Plugin frame exceeds the grid drawing budget");
+            self.log(
+                &key.namespace,
+                "Plugin frame exceeds the grid drawing budget",
+            );
             return;
         }
         if let Some(panel) = &frame.panel {
@@ -277,7 +306,12 @@ impl Engine {
                 return;
             }
             let keep_closed = self.ui_state_enabled(key);
-            if let Err(error) = self.frames.resolve_lists_with_retention(key, generation, frame.panel.as_mut().unwrap(), keep_closed) {
+            if let Err(error) = self.frames.resolve_lists_with_retention(
+                key,
+                generation,
+                frame.panel.as_mut().unwrap(),
+                keep_closed,
+            ) {
                 self.log(&key.namespace, &error);
                 self.message(error);
                 return;
@@ -478,7 +512,8 @@ impl Engine {
         self.view.surfaces.insert(
             key.clone(),
             Surface {
-                publication: None, generation,
+                publication: None,
+                generation,
                 revision,
                 frame: Arc::new(frame),
                 drawing,
@@ -632,39 +667,72 @@ mod tests {
             "panes":[{"id":"history","title":"History","content":{"type":"list",
                 "rows":if retained { json!([]) } else { json!([{"id":"a","text":"first"}]) },
                 "selected":"a"}}]
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
     fn failed_native_identity_switch_preserves_the_last_valid_baseline() {
-        let key = Key { namespace:"fixture".into(), instance:nanobug_plugin_sdk::Instance { project:1, module:"ui".into() } };
+        let key = Key {
+            namespace: "fixture".into(),
+            instance: nanobug_plugin_sdk::Instance {
+                project: 1,
+                module: "ui".into(),
+            },
+        };
         let mut frames = Frames::default();
-        frames.resolve_lists(&key, 4, &mut list_panel(false)).unwrap();
+        frames
+            .resolve_lists(&key, 4, &mut list_panel(false))
+            .unwrap();
         let mut wrong_panel = list_panel(true);
         wrong_panel.id = "replacement".into();
         assert!(frames.resolve_lists(&key, 4, &mut wrong_panel).is_err());
-        frames.resolve_lists(&key, 4, &mut list_panel(true)).expect("failure must not consume the current baseline");
+        frames
+            .resolve_lists(&key, 4, &mut list_panel(true))
+            .expect("failure must not consume the current baseline");
     }
 
     /// Latest frames are complete even if the UI misses the baseline and an intermediate detail page.
     #[test]
     fn checkpoint_panels_seed_closed_baselines_and_reopen_without_republishing_rows() {
-        let key = Key { namespace:"fixture".into(), instance:nanobug_plugin_sdk::Instance { project:1, module:"ui".into() } };
+        let key = Key {
+            namespace: "fixture".into(),
+            instance: nanobug_plugin_sdk::Instance {
+                project: 1,
+                module: "ui".into(),
+            },
+        };
         let mut frames = Frames::default();
         let mut closed = list_panel(false);
         closed.closed = true;
-        frames.resolve_lists_with_retention(&key, 1, &mut closed, true).unwrap();
+        frames
+            .resolve_lists_with_retention(&key, 1, &mut closed, true)
+            .unwrap();
         let mut open = list_panel(true);
-        frames.resolve_lists_with_retention(&key, 1, &mut open, true).unwrap();
-        let Content::List { rows, .. } = &open.panes[0].content else { panic!() };
+        frames
+            .resolve_lists_with_retention(&key, 1, &mut open, true)
+            .unwrap();
+        let Content::List { rows, .. } = &open.panes[0].content else {
+            panic!()
+        };
         assert_eq!(rows[0].id, "a");
-        assert!(frames.resolve_lists_with_retention(&key, 2, &mut list_panel(true), true).is_err());
+        assert!(
+            frames
+                .resolve_lists_with_retention(&key, 2, &mut list_panel(true), true)
+                .is_err()
+        );
     }
 
     /// Latest frames are complete even if the UI misses the baseline and an intermediate detail page.
     #[test]
     fn native_list_snapshots_are_scoped_and_hidden_rows_survive_coalescing() {
-        let key = Key { namespace:"fixture.graph".into(), instance:nanobug_plugin_sdk::Instance { project:1, module:"git".into() } };
+        let key = Key {
+            namespace: "fixture.graph".into(),
+            instance: nanobug_plugin_sdk::Instance {
+                project: 1,
+                module: "git".into(),
+            },
+        };
         let mut frames = Frames::default();
         let mut latest = list_panel(false);
         frames.resolve_lists(&key, 4, &mut latest).unwrap();
@@ -674,14 +742,17 @@ mod tests {
         let mut hidden: nanobug_plugin_sdk::panel::Panel = serde_json::from_value(json!({
             "id":"lists", "layout":{"type":"pane","id":"details"},
             "panes":[{"id":"details","title":"Details","content":{"type":"label","text":"details"}}]
-        })).unwrap();
+        }))
+        .unwrap();
         frames.resolve_lists(&key, 4, &mut hidden).unwrap();
         for revision in 2..5 {
             let mut compact = list_panel(true);
             compact.revision = revision;
             frames.resolve_lists(&key, 4, &mut compact).unwrap();
             latest = compact;
-            let Content::List { rows, selected, .. } = &latest.panes[0].content else { panic!() };
+            let Content::List { rows, selected, .. } = &latest.panes[0].content else {
+                panic!()
+            };
             assert_eq!(rows[0].text, "first");
             assert_eq!(selected.as_deref(), Some("a"));
             assert!(!latest.list_snapshots["history"].retain_rows);
@@ -691,12 +762,23 @@ mod tests {
         stale.list_snapshots.get_mut("history").unwrap().revision = 7;
         assert!(frames.resolve_lists(&key, 4, &mut stale).is_err());
         assert_eq!(serde_json::to_value(&latest).unwrap(), original);
-        assert!(frames.resolve_lists(&key, 5, &mut list_panel(true)).is_err());
-        assert_eq!(frames.lists[&key].generation, 4, "a failed new generation cannot consume the accepted baseline");
-        frames.resolve_lists(&key, 5, &mut list_panel(false)).unwrap();
+        assert!(
+            frames
+                .resolve_lists(&key, 5, &mut list_panel(true))
+                .is_err()
+        );
+        assert_eq!(
+            frames.lists[&key].generation, 4,
+            "a failed new generation cannot consume the accepted baseline"
+        );
+        frames
+            .resolve_lists(&key, 5, &mut list_panel(false))
+            .unwrap();
         frames.remove_plugin("fixture.graph");
         assert!(!frames.lists.contains_key(&key));
-        frames.resolve_lists(&key, 5, &mut list_panel(false)).unwrap();
+        frames
+            .resolve_lists(&key, 5, &mut list_panel(false))
+            .unwrap();
         let mut closing = list_panel(true);
         closing.closed = true;
         frames.resolve_lists(&key, 5, &mut closing).unwrap();
@@ -717,7 +799,8 @@ mod tests {
             }}}]
         })).unwrap();
         let mut latest = Surface {
-            publication: None, generation: 4,
+            publication: None,
+            generation: 4,
             revision: 1,
             frame: Arc::new(GridSurface {
                 panel: Some(panel),
@@ -742,7 +825,8 @@ mod tests {
                     reveal_line: Some(1),
                     reveal_revision: revision,
                     ..Default::default()
-                }.into(),
+                }
+                .into(),
             };
             panel.validate().unwrap();
             resolve_native_references(&mut compact, 4, Some(&latest)).unwrap();
@@ -801,7 +885,8 @@ mod tests {
             ]
         })).unwrap();
         let latest = Surface {
-            publication: None, generation: 1,
+            publication: None,
+            generation: 1,
             revision: 1,
             frame: Arc::new(GridSurface {
                 panel: Some(panel),
@@ -819,7 +904,8 @@ mod tests {
                 read_only: true,
                 retain_content: true,
                 ..Default::default()
-            }.into(),
+            }
+            .into(),
         };
         panel.panes[1].content = Content::Label {
             text: "x".repeat(40),

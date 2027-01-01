@@ -285,7 +285,9 @@ pub enum ResourceContent {
     Panel(std::sync::Arc<crate::panel::Panel>),
     /// Encoded SDK Canvas declaration; native assets are validated and decoded off the UI thread.
     Canvas(std::sync::Arc<String>),
-    Managed { bytes: usize },
+    Managed {
+        bytes: usize,
+    },
 }
 
 /// Indexes are interpreted in order against the preceding edit's result; rows keep stable IDs.

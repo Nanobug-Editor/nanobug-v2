@@ -7,9 +7,7 @@ use crate::ui::backdrop::BackdropRaster;
 use gpui::{App, Bounds, Pixels};
 use nanobug::plugins::session::Surface;
 use nanobug::vim::Mode;
-use std::{
-    rc::Rc,
-};
+use std::rc::Rc;
 
 /// Retained plugin layers remain visible while a dialog owns the keyboard and pointer.
 pub(in crate::grid::workspace) struct PluginSurfaceBackdrop {
@@ -31,14 +29,22 @@ impl PluginSurfaceBackdrop {
             .h(self.bounds.size.height)
             .overflow_hidden()
             .bg(rgba(style(cx).panel()))
-            .children(canvas::element(&self.surface, input, None)
-                .map(|canvas| canvas.absolute().left_0().top_0().size_full()))
+            .children(
+                canvas::element(&self.surface, input, None)
+                    .map(|canvas| canvas.absolute().left_0().top_0().size_full()),
+            )
             .children(self.field.as_ref().map(|field| {
                 super::native_field::element(field.clone(), self.bounds.origin, None, style(cx))
             }))
-            .child(self.panel.clone().cached(
-                gpui::StyleRefinement::default().absolute().left_0().top_0().size_full(),
-            ))
+            .child(
+                self.panel.clone().cached(
+                    gpui::StyleRefinement::default()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .size_full(),
+                ),
+            )
             .into_any_element()
     }
 
@@ -81,11 +87,20 @@ impl Workspace {
         })
     }
 
-    pub(in crate::grid::workspace) fn plugin_list_frame(&self)->Option<crate::ui::update::HostPaint<crate::ui::update::ListFrame<rows::Row>>> {
-        (self.plugins.open&&self.plugin_manager_view().uses_plugin_list_layout()).then(||self.plugins.manager.begin_list_frame()).flatten()
+    pub(in crate::grid::workspace) fn plugin_list_frame(
+        &self,
+    ) -> Option<crate::ui::update::HostPaint<crate::ui::update::ListFrame<rows::Row>>> {
+        (self.plugins.open && self.plugin_manager_view().uses_plugin_list_layout())
+            .then(|| self.plugins.manager.begin_list_frame())
+            .flatten()
     }
-    pub(in crate::grid::workspace) fn plugin_controls_frame(&self)->Option<crate::ui::update::HostPaint<crate::grid::windows::plugin_manager::Cleanup>> {
-        self.plugins.open.then(||self.plugins.manager.begin_controls_frame()).flatten()
+    pub(in crate::grid::workspace) fn plugin_controls_frame(
+        &self,
+    ) -> Option<crate::ui::update::HostPaint<crate::grid::windows::plugin_manager::Cleanup>> {
+        self.plugins
+            .open
+            .then(|| self.plugins.manager.begin_controls_frame())
+            .flatten()
     }
     /// Only legacy grid and canvas surfaces have an opaque embedded panel.
     pub(in crate::grid::workspace) fn plugin_surface_backdrop(
@@ -147,9 +162,11 @@ impl Workspace {
             && ui.manager.confirm_remove.is_none()
             && ui.view.review.is_none()
             && !ui.view.waiting_for_operations
-            && ui.manager.prompt.as_ref().is_none_or(|input| {
-                matches!(input.kind, Prompt::Search | Prompt::Development)
-            })
+            && ui
+                .manager
+                .prompt
+                .as_ref()
+                .is_none_or(|input| matches!(input.kind, Prompt::Search | Prompt::Development))
     }
 
     pub(in crate::grid::workspace) fn can_switch_activity(&self) -> bool {
@@ -157,7 +174,11 @@ impl Workspace {
             && !self.help.is_open()
             && self.file_picker.is_none()
             && self.file_changes.conflict.is_none()
-            && self.file_history.window.as_ref().is_none_or(|history| history.can_leave())
+            && self
+                .file_history
+                .window
+                .as_ref()
+                .is_none_or(|history| history.can_leave())
             && (!self.plugins.open || self.docked_plugins() && !self.plugins.view.installing)
     }
 
@@ -167,7 +188,7 @@ impl Workspace {
             && !self.docked_plugins()
             && self.plugins.language.is_none()
             && self.plugins.outline.is_none())
-            .then(|| self.plugin_manager_area())
+        .then(|| self.plugin_manager_area())
     }
 
     /// Painting, hit testing, scrolling and the caret share the same allocation.
@@ -192,18 +213,30 @@ impl Workspace {
     pub(in crate::grid::workspace) fn plugin_cursor_panel(
         &self,
     ) -> Option<(Entity<Panel>, Rect, Option<gpui::Bounds<gpui::Pixels>>)> {
-        if !self.plugins.open && let Some(native) = self.native_overlay() {
-            if native.editor().is_some_and(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search)) {
+        if !self.plugins.open
+            && let Some(native) = self.native_overlay()
+        {
+            if native
+                .editor()
+                .is_some_and(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search))
+            {
                 let bounds = self.footer_bounds();
-                let row = (f32::from(bounds.top() - self.metrics.origin.y) / self.metrics.lh).floor().max(0.) as usize;
-                return Some((self.footer_panel.clone(), Rect { x: 0, y: row, w: self.layout.visible_cols, h: 1 }, Some(bounds)));
+                let row = (f32::from(bounds.top() - self.metrics.origin.y) / self.metrics.lh)
+                    .floor()
+                    .max(0.) as usize;
+                return Some((
+                    self.footer_panel.clone(),
+                    Rect {
+                        x: 0,
+                        y: row,
+                        w: self.layout.visible_cols,
+                        h: 1,
+                    },
+                    Some(bounds),
+                ));
             }
             let viewport = native.cursor_viewport(self.metrics)?;
-            return Some((
-                viewport.panel.clone(),
-                viewport.area,
-                Some(viewport.clip),
-            ));
+            return Some((viewport.panel.clone(), viewport.area, Some(viewport.clip)));
         }
         let area = if self.plugins.open {
             self.plugin_manager_area()
@@ -236,16 +269,31 @@ impl Workspace {
 
     /// Resolve the focused plugin caret in grid cells with its width, insert mode and visibility.
     pub(in crate::grid::workspace) fn plugin_caret(&self) -> Option<(f32, f32, f32, bool, bool)> {
-        if !self.plugins.open && let Some(panel) = self.native_overlay() {
+        if !self.plugins.open
+            && let Some(panel) = self.native_overlay()
+        {
             if !self.native_overlay_focused() {
                 return Some((0., 0., 1., false, false));
             }
-            if let Some(editor) = panel.editor().filter(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search)) {
-                let units = self.spacing.fitting_cells(&editor.command_caret_text(), self.layout.footer_cols.saturating_sub(2) * UNITS_PER_COLUMN).last().map_or(0, |cell| cell.end);
-                let (x, y) = self.footer_caret_position(1. + units as f32 / UNITS_PER_COLUMN as f32);
+            if let Some(editor) = panel
+                .editor()
+                .filter(|editor| matches!(editor.vim().mode, Mode::Command | Mode::Search))
+            {
+                let units = self
+                    .spacing
+                    .fitting_cells(
+                        &editor.command_caret_text(),
+                        self.layout.footer_cols.saturating_sub(2) * UNITS_PER_COLUMN,
+                    )
+                    .last()
+                    .map_or(0, |cell| cell.end);
+                let (x, y) =
+                    self.footer_caret_position(1. + units as f32 / UNITS_PER_COLUMN as f32);
                 return Some((x, y, 1., true, true));
             }
-            return panel.caret(&self.spacing, self.metrics).or(Some((0., 0., 1., false, false)));
+            return panel
+                .caret(&self.spacing, self.metrics)
+                .or(Some((0., 0., 1., false, false)));
         }
         if self.plugins.surface.focused && !self.plugins.open {
             let area = self.plugin_surface_area()?;
@@ -317,7 +365,10 @@ impl Workspace {
         let bounds = area.pixels(self.metrics);
         let input = self.plugin_surface_input_area(area);
         let report = self.canvas_underline_report(cx);
-        let paint = self.plugins.surface.begin_legacy_frame(bounds, self.plugin_input_bounds(area));
+        let paint = self
+            .plugins
+            .surface
+            .begin_legacy_frame(bounds, self.plugin_input_bounds(area));
         let weak = cx.entity().downgrade();
         Some(
             div()
@@ -355,11 +406,22 @@ impl Workspace {
                             .size_full(),
                     ),
                 )
-                .children(paint.map(|paint| gpui::canvas(|_, _, _| (), move |_, _, window, cx| {
-                    if paint.finish() {
-                        window.defer(cx, move |_, cx| { let _ = weak.update(cx, |_, cx| cx.notify()); });
-                    }
-                }).absolute().left_0().top_0().size_full()))
+                .children(paint.map(|paint| {
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, _, window, cx| {
+                            if paint.finish() {
+                                window.defer(cx, move |_, cx| {
+                                    let _ = weak.update(cx, |_, cx| cx.notify());
+                                });
+                            }
+                        },
+                    )
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .size_full()
+                }))
                 .into_any_element(),
         )
     }
@@ -367,26 +429,59 @@ impl Workspace {
     /// The manager is a grid plus an optional Markdown inspector. Reuse the displayed
     /// scroll offsets for the small parts intersecting the feather transition.
     pub(in crate::grid::workspace) fn plugin_manager_feather(
-        &self, clip: Bounds<Pixels>, feather: &crate::ui::components::grid_dialog::FeatherClip,
-        window: &Window, cx: &App,
+        &self,
+        clip: Bounds<Pixels>,
+        feather: &crate::ui::components::grid_dialog::FeatherClip,
+        window: &Window,
+        cx: &App,
     ) -> Option<AnyElement> {
         let area = self.plugin_manager_area();
         let clip = clip.intersect(&area.pixels(self.metrics));
-        if clip.is_empty() { return None; }
+        if clip.is_empty() {
+            return None;
+        }
         let view = self.plugin_manager_view();
         let overview = view.layout_overview(area, self.metrics, window, cx);
         feather.element(clip, self.glyphs.as_ref(), window, cx, |raster| {
-            self.plugins.panel.read(cx).stamp_backdrop(area.pixels(self.metrics), clip, raster, window, cx);
+            self.plugins.panel.read(cx).stamp_backdrop(
+                area.pixels(self.metrics),
+                clip,
+                raster,
+                window,
+                cx,
+            );
             for (entries, panel, scroll) in [
-                (view.manager_frame(area).1, &self.plugins.list_panel, self.plugins.manager.list_scroll.y().fraction()),
-                (view.inspector_layer(area), &self.plugins.inspector_panel, self.plugins.manager.inspector.scroll.y().fraction()),
+                (
+                    view.manager_frame(area).1,
+                    &self.plugins.list_panel,
+                    self.plugins.manager.list_scroll.y().fraction(),
+                ),
+                (
+                    view.inspector_layer(area),
+                    &self.plugins.inspector_panel,
+                    self.plugins.manager.inspector.scroll.y().fraction(),
+                ),
             ] {
-                let Some((entries, _)) = entries else { continue; };
-                let viewport = Rect { x: area.x + entries.x, y: area.y + entries.y, ..entries };
+                let Some((entries, _)) = entries else {
+                    continue;
+                };
+                let viewport = Rect {
+                    x: area.x + entries.x,
+                    y: area.y + entries.y,
+                    ..entries
+                };
                 let layer = GridLayer::scrolled(panel, viewport, scroll, self.metrics);
-                panel.read(cx).stamp_backdrop(layer.bounds, viewport.pixels(self.metrics).intersect(&clip), raster, window, cx);
+                panel.read(cx).stamp_backdrop(
+                    layer.bounds,
+                    viewport.pixels(self.metrics).intersect(&clip),
+                    raster,
+                    window,
+                    cx,
+                );
             }
-            if let Some(doc) = &overview { doc.stamp(raster, cx); }
+            if let Some(doc) = &overview {
+                doc.stamp(raster, cx);
+            }
         })
     }
 
@@ -414,10 +509,15 @@ impl Workspace {
                 ..entries
             };
             let layer = GridLayer::scrolled(
-                panel, viewport, self.plugins.manager.inspector.scroll.y().fraction(), self.metrics,
+                panel,
+                viewport,
+                self.plugins.manager.inspector.scroll.y().fraction(),
+                self.metrics,
             );
-            if modal { pictures.push(layer.clone()); }
-            layer_element(layer,window,cx)
+            if modal {
+                pictures.push(layer.clone());
+            }
+            layer_element(layer, window, cx)
         });
         let body = body.and_then(|(entries, body)| {
             let panel = &self.plugins.list_panel;
@@ -428,26 +528,32 @@ impl Workspace {
                 ..entries
             };
             let layer = GridLayer::scrolled(
-                panel, viewport, self.plugins.manager.list_scroll.y().fraction(), self.metrics,
+                panel,
+                viewport,
+                self.plugins.manager.list_scroll.y().fraction(),
+                self.metrics,
             );
-            if modal { pictures.push(layer.clone()); }
-            layer_element(layer,window,cx)
+            if modal {
+                pictures.push(layer.clone());
+            }
+            layer_element(layer, window, cx)
         });
         let panel = self.plugins.panel.clone();
         panel.update(cx, |panel, cx| panel.set(frame, cx));
         let bounds = area.pixels(self.metrics);
         let manager = &self.plugins.manager;
-        let description = if self.plugin_manager_view().uses_plugin_list_layout() || manager.showing_commands() {
-            None
-        } else if !manager.help
-            && manager.confirm_remove.is_none()
-            && self.plugins.view.review.is_none()
-            && self.document_results_area().is_none()
-        {
-            Some((secondary_description(area), 0..0))
-        } else {
-            None
-        };
+        let description =
+            if self.plugin_manager_view().uses_plugin_list_layout() || manager.showing_commands() {
+                None
+            } else if !manager.help
+                && manager.confirm_remove.is_none()
+                && self.plugins.view.review.is_none()
+                && self.document_results_area().is_none()
+            {
+                Some((secondary_description(area), 0..0))
+            } else {
+                None
+            };
         let outline = description
             .filter(|(rect, _)| rect.h >= 3 && rect.w >= 3)
             .map(|(rect, title)| {
@@ -462,8 +568,10 @@ impl Workspace {
                 )
             });
         if modal {
-            self.motion.dialog.capture(&panel,bounds,cx);
-            for layer in &pictures { self.motion.dialog.layer(layer,cx); }
+            self.motion.dialog.capture(&panel, bounds, cx);
+            for layer in &pictures {
+                self.motion.dialog.layer(layer, cx);
+            }
         }
         div()
             .absolute()
@@ -489,7 +597,11 @@ impl Workspace {
     }
 
     /// Restore the page's stored offset, then follow selection in the shared animation clock.
-    pub(in crate::grid::workspace) fn advance_plugin_list(&mut self, window: &Window, cx: &gpui::App) {
+    pub(in crate::grid::workspace) fn advance_plugin_list(
+        &mut self,
+        window: &Window,
+        cx: &gpui::App,
+    ) {
         if !self.plugins.open {
             return;
         }

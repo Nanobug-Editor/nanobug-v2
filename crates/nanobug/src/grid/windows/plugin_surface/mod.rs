@@ -2,10 +2,10 @@
 
 pub(in crate::grid) mod canvas;
 pub(in crate::grid) use super::native_panel as native;
-pub(in crate::grid) mod native_field;
-mod view;
 mod legacy;
+pub(in crate::grid) mod native_field;
 mod native_hit;
+mod view;
 pub(in crate::grid) use legacy::{LegacyPaint, PaintedSurface};
 #[cfg(test)]
 mod publication_tests;
@@ -133,7 +133,9 @@ impl SurfaceWindow {
         };
         let source = (surface.generation, surface.revision);
         if let Some(previous) = self.accepted_sources.get(&key) {
-            if source == *previous { return; }
+            if source == *previous {
+                return;
+            }
             if source < *previous {
                 self.publication_error = Some("插件场景版本已过期，保留当前界面".into());
                 return;
@@ -146,7 +148,9 @@ impl SurfaceWindow {
                     self.accepted_sources.insert(key.clone(), source);
                     self.native_panels.remove(&key);
                     self.native_sources.remove(&key);
-                    if let Some(owner) = self.publication_owners.remove(&key) { self.publication.close_owner(owner); }
+                    if let Some(owner) = self.publication_owners.remove(&key) {
+                        self.publication.close_owner(owner);
+                    }
                 }
             }
             return;
@@ -158,30 +162,42 @@ impl SurfaceWindow {
                 return;
             }
             if let Some(panel) = self.native_panels.get_mut(&key)
-                && let Err(error) = panel.validate_publication(frame, surface.generation) {
+                && let Err(error) = panel.validate_publication(frame, surface.generation)
+            {
                 panel.set_error(error);
                 return;
             }
             let restarting = previous.is_some_and(|owner| owner.generation != generation);
-            let owner = if let Some(owner) = previous.filter(|owner| owner.generation == generation) {
+            let owner = if let Some(owner) = previous.filter(|owner| owner.generation == generation)
+            {
                 owner
             } else {
-                self.next_publication_owner = self.next_publication_owner.checked_add(1).expect("UI owner exhausted");
+                self.next_publication_owner = self
+                    .next_publication_owner
+                    .checked_add(1)
+                    .expect("UI owner exhausted");
                 nanobug_ui_model::OwnerContext::new(self.next_publication_owner, generation)
             };
             if surface.publication.is_some() {
                 // This declaration was atomically prepared by the same runtime in the Session.
                 // Do not create a second local transaction or independently acknowledge its pixels.
-                if let Some(previous) = previous { self.publication.close_owner(previous); }
-            } else { match self.publication.publish(owner, surface.revision, frame) {
-                Ok(false) => return,
-                Err(error) => {
-                    if let Some(panel) = self.native_panels.get_mut(&key) { panel.set_error(error); }
-                    else { self.publication_error = Some(error); }
-                    return;
+                if let Some(previous) = previous {
+                    self.publication.close_owner(previous);
                 }
-                Ok(true) => {}
-            } }
+            } else {
+                match self.publication.publish(owner, surface.revision, frame) {
+                    Ok(false) => return,
+                    Err(error) => {
+                        if let Some(panel) = self.native_panels.get_mut(&key) {
+                            panel.set_error(error);
+                        } else {
+                            self.publication_error = Some(error);
+                        }
+                        return;
+                    }
+                    Ok(true) => {}
+                }
+            }
             self.publication_owners.insert(key.clone(), owner);
             self.accepted_sources.insert(key.clone(), source);
             self.native_sources.insert(key.clone(), surface.clone());
@@ -189,8 +205,14 @@ impl SurfaceWindow {
             if let Some(previous) = previous.filter(|previous| *previous != owner) {
                 self.publication.close_owner(previous);
             }
-            let retained_draft = restarting.then(|| self.native_panels.get(&key)
-                .and_then(native::NativePanel::draft_text).map(str::to_owned)).flatten();
+            let retained_draft = restarting
+                .then(|| {
+                    self.native_panels
+                        .get(&key)
+                        .and_then(native::NativePanel::draft_text)
+                        .map(str::to_owned)
+                })
+                .flatten();
             let draft = retained_draft.as_deref().unwrap_or(&surface.draft);
             match self.native_panels.entry(key.clone()) {
                 std::collections::btree_map::Entry::Occupied(mut entry) => {
@@ -207,22 +229,34 @@ impl SurfaceWindow {
         }
     }
 
-    pub(in crate::grid) fn begin_publication_frame(&self) -> Option<crate::ui::update::PaintCompletion> {
-        if let Some(frame) = self.accepted_surface().and_then(|source| source.publication.clone()) {
+    pub(in crate::grid) fn begin_publication_frame(
+        &self,
+    ) -> Option<crate::ui::update::PaintCompletion> {
+        if let Some(frame) = self
+            .accepted_surface()
+            .and_then(|source| source.publication.clone())
+        {
             return Some(crate::ui::update::PaintCompletion::shared(frame));
         }
-        self.publication.begin_frame(*self.publication_owners.get(self.key.as_ref()?)?)
+        self.publication
+            .begin_frame(*self.publication_owners.get(self.key.as_ref()?)?)
     }
 
     /// Route local navigation to the shared presentation epoch without republishing guest data.
     pub(in crate::grid) fn invalidate_native(&self) {
-        if let Some(owner) = self.key.as_ref().and_then(|key| self.publication_owners.get(key)) {
+        if let Some(owner) = self
+            .key
+            .as_ref()
+            .and_then(|key| self.publication_owners.get(key))
+        {
             self.publication.invalidate_local(*owner);
         }
     }
 
     pub(in crate::grid) fn accepted_surface(&self) -> Option<&Surface> {
-        self.native_sources.get(self.key.as_ref()?).or_else(|| self.accepted_legacy())
+        self.native_sources
+            .get(self.key.as_ref()?)
+            .or_else(|| self.accepted_legacy())
     }
 
     pub(in crate::grid) fn take_publication_error(&mut self) -> Option<String> {
@@ -235,35 +269,60 @@ impl SurfaceWindow {
     pub(in crate::grid) fn painted_legacy(&self) -> Option<PaintedSurface> {
         self.legacy.get(self.key.as_ref()?)?.painted()
     }
-    pub(in crate::grid) fn begin_legacy_frame(&self, bounds: gpui::Bounds<gpui::Pixels>, input: Option<gpui::Bounds<gpui::Pixels>>) -> Option<LegacyPaint> {
-        self.legacy.get(self.key.as_ref()?)?.begin_frame(bounds, input)
+    pub(in crate::grid) fn begin_legacy_frame(
+        &self,
+        bounds: gpui::Bounds<gpui::Pixels>,
+        input: Option<gpui::Bounds<gpui::Pixels>>,
+    ) -> Option<LegacyPaint> {
+        self.legacy
+            .get(self.key.as_ref()?)?
+            .begin_frame(bounds, input)
     }
 
     #[cfg(all(test, windows))]
-    pub(in crate::grid) fn publication_settled(&self) -> bool { self.publication.settled() }
+    pub(in crate::grid) fn publication_settled(&self) -> bool {
+        self.publication.settled()
+    }
 
     /// Capture inactive as well as attached windows so closing a popup does not erase its position.
-    pub(in crate::grid) fn native_project_snapshot(&self, project: u64) -> Vec<NativeWindowSnapshot> {
-        let mut snapshots = self.pending_native.iter()
+    pub(in crate::grid) fn native_project_snapshot(
+        &self,
+        project: u64,
+    ) -> Vec<NativeWindowSnapshot> {
+        let mut snapshots = self
+            .pending_native
+            .iter()
             .filter(|(key, _)| key.instance.project == project)
             .map(|(key, navigation)| (key.clone(), navigation.clone()))
             .collect::<BTreeMap<_, _>>();
-        snapshots.extend(self.native_panels.iter()
-            .filter(|(key, _)| key.instance.project == project)
-            .map(|(key, panel)| (key.clone(), panel.navigation_snapshot())));
-        snapshots.into_iter().take(64).map(|(key, navigation)| NativeWindowSnapshot {
-            owner: SurfaceSnapshot::new(&key, false), navigation,
-        }).collect()
+        snapshots.extend(
+            self.native_panels
+                .iter()
+                .filter(|(key, _)| key.instance.project == project)
+                .map(|(key, panel)| (key.clone(), panel.navigation_snapshot())),
+        );
+        snapshots
+            .into_iter()
+            .take(64)
+            .map(|(key, navigation)| NativeWindowSnapshot {
+                owner: SurfaceSnapshot::new(&key, false),
+                navigation,
+            })
+            .collect()
     }
 
     /// Stage cold-start navigation without replacing newer in-memory UI state on project switches.
     pub(in crate::grid) fn restore_native_project(
-        &mut self, project: u64, snapshots: Vec<NativeWindowSnapshot>,
+        &mut self,
+        project: u64,
+        snapshots: Vec<NativeWindowSnapshot>,
     ) {
         for snapshot in snapshots.into_iter().take(64) {
             let key = snapshot.owner.key(project);
             if !self.native_panels.contains_key(&key) {
-                self.pending_native.entry(key).or_insert(snapshot.navigation);
+                self.pending_native
+                    .entry(key)
+                    .or_insert(snapshot.navigation);
             }
         }
     }
@@ -284,7 +343,12 @@ impl SurfaceWindow {
         self.native_sources.retain(|key, _| live(key));
         self.native_panels.retain(|key, _| live(key));
         self.publication_owners.retain(|key, owner| {
-            if live(key) { true } else { self.publication.close_owner(*owner); false }
+            if live(key) {
+                true
+            } else {
+                self.publication.close_owner(*owner);
+                false
+            }
         });
     }
 }
@@ -302,18 +366,39 @@ mod native_lifecycle_tests {
 
     #[test]
     fn closed_native_navigation_survives_project_reopen_without_storing_contents() {
-        let key = Key { namespace: "fixture".into(), instance: Instance { project: 1, module: "main".into() } };
+        let key = Key {
+            namespace: "fixture".into(),
+            instance: Instance {
+                project: 1,
+                module: "main".into(),
+            },
+        };
         let frame: Panel = serde_json::from_value(serde_json::json!({
             "id":"history", "focus":"diff", "layout":{"type":"pane","id":"diff"},
             "panes":[{"id":"diff","title":"Diff","content":{"type":"text","document":{
                 "id":"snapshot-a", "revision":2, "text":"private text\nnext", "read_only":true
             }}}]
-        })).unwrap();
-        let surface = Surface { publication: None, generation: 1, revision: 1, drawing: None, draft: String::new(),
-            frame: Arc::new(GridSurface { panel: Some(frame), ..Default::default() }) };
+        }))
+        .unwrap();
+        let surface = Surface {
+            publication: None,
+            generation: 1,
+            revision: 1,
+            drawing: None,
+            draft: String::new(),
+            frame: Arc::new(GridSurface {
+                panel: Some(frame),
+                ..Default::default()
+            }),
+        };
         let mut window = SurfaceWindow::default();
         window.attach(key.clone(), &surface, true);
-        window.native_mut().unwrap().editor_mut().unwrap().jump_to(14);
+        window
+            .native_mut()
+            .unwrap()
+            .editor_mut()
+            .unwrap()
+            .jump_to(14);
         let cursor = window.native().unwrap().editor().unwrap().vim().doc.cursor;
         window.clear_attachment();
         let saved = serde_json::to_string(&window.native_project_snapshot(1)).unwrap();
@@ -321,15 +406,45 @@ mod native_lifecycle_tests {
         assert!(window.native_project_snapshot(2).is_empty());
         let mut restored = SurfaceWindow::default();
         restored.restore_native_project(2, serde_json::from_str(&saved).unwrap());
-        assert_eq!(restored.native_project_snapshot(2).len(), 1, "not-yet-opened navigation survives another save");
+        assert_eq!(
+            restored.native_project_snapshot(2).len(),
+            1,
+            "not-yet-opened navigation survives another save"
+        );
         let mut new_key = key;
         new_key.instance.project = 2;
         restored.attach(new_key.clone(), &surface, true);
-        assert_eq!(restored.native().unwrap().editor().unwrap().vim().doc.cursor, cursor);
-        restored.native_mut().unwrap().editor_mut().unwrap().jump_to(0);
+        assert_eq!(
+            restored
+                .native()
+                .unwrap()
+                .editor()
+                .unwrap()
+                .vim()
+                .doc
+                .cursor,
+            cursor
+        );
+        restored
+            .native_mut()
+            .unwrap()
+            .editor_mut()
+            .unwrap()
+            .jump_to(0);
         restored.restore_native_project(2, serde_json::from_str(&saved).unwrap());
         restored.attach(new_key, &surface, true);
-        assert_eq!(restored.native().unwrap().editor().unwrap().vim().doc.cursor, 0, "live navigation wins over the saved snapshot");
+        assert_eq!(
+            restored
+                .native()
+                .unwrap()
+                .editor()
+                .unwrap()
+                .vim()
+                .doc
+                .cursor,
+            0,
+            "live navigation wins over the saved snapshot"
+        );
     }
 
     /// A close retains same-owner editing, whereas removing the owner releases its documents.
@@ -355,13 +470,15 @@ mod native_lifecycle_tests {
                         id: "draft".into(),
                         draft: true,
                         ..Default::default()
-                    }.into(),
+                    }
+                    .into(),
                 },
             }],
             ..Default::default()
         };
         let surface = Surface {
-            publication: None, generation: 1,
+            publication: None,
+            generation: 1,
             revision: 1,
             frame: Arc::new(GridSurface {
                 panel: Some(panel),

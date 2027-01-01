@@ -15,19 +15,33 @@ pub(super) fn start_fixture(
     let Some(archives) = std::env::var_os("NANOBUG_TEST_PROVIDER_ZIPS") else {
         return Ok(Analyzer::start(server, root, settings, closed, event)?);
     };
-    let Server::Named(alias) = server else { anyhow::bail!("Expected a fixture alias") };
-    let id = if alias == "rust-analyzer" { "rust" } else { alias };
+    let Server::Named(alias) = server else {
+        anyhow::bail!("Expected a fixture alias")
+    };
+    let id = if alias == "rust-analyzer" {
+        "rust"
+    } else {
+        alias
+    };
     let profile = tempfile::tempdir()?;
     let store = InstallStore::new(profile.path().into());
     let zip = PathBuf::from(archives).join(format!("nanobug-{id}-plugin.zip"));
-    let package = store.prepare(&zip).with_context(|| zip.display().to_string())?;
+    let package = store
+        .prepare(&zip)
+        .with_context(|| zip.display().to_string())?;
     let grants = package.release.manifest.permissions.clone();
     let installed = store.install(package, &grants)?;
-    let (actual, wasm) = installed.release.manifest.modules.iter().find_map(|module| {
-        Some((module.language_server.clone()?, module.wasm.clone()?))
-    }).context("Missing server contribution")?;
-    ensure!(matches!(actual, Server::Plugin(_)) && actual.name() == server.name(),
-        "Expected the plugin to supply the server");
+    let (actual, wasm) = installed
+        .release
+        .manifest
+        .modules
+        .iter()
+        .find_map(|module| Some((module.language_server.clone()?, module.wasm.clone()?)))
+        .context("Missing server contribution")?;
+    ensure!(
+        matches!(actual, Server::Plugin(_)) && actual.name() == server.name(),
+        "Expected the plugin to supply the server"
+    );
     let load = actual.needs_adapter().then(|| {
         let release = installed.release.clone();
         Box::new(move || {
@@ -37,23 +51,40 @@ pub(super) fn start_fixture(
             })
         }) as LoadAdapter
     });
-    Ok(Analyzer::start_with_adapter(load, actual, root, settings, closed, move |update| {
-        let _keep_alive = (&installed, &profile);
-        event(update)
-    })?)
+    Ok(Analyzer::start_with_adapter(
+        load,
+        actual,
+        root,
+        settings,
+        closed,
+        move |update| {
+            let _keep_alive = (&installed, &profile);
+            event(update)
+        },
+    )?)
 }
-
 
 #[test]
 fn file_watch_registration_is_supported_and_unknown_methods_stay_rejected() -> Result<()> {
     let root = tempfile::tempdir()?;
     let uri = file_uri(root.path()).unwrap();
     let (sender, receiver) = mpsc::sync_channel(8);
-    let mut client = Client::new(Server::RustAnalyzer, sender, json!([{"uri":uri,"name":"test"}]), Value::Null);
+    let mut client = Client::new(
+        Server::RustAnalyzer,
+        sender,
+        json!([{"uri":uri,"name":"test"}]),
+        Value::Null,
+    );
     client.on_message(json!({"jsonrpc":"2.0","id":42,"method":"client/registerCapability","params":{"registrations":[{"id":"rust-files","method":"workspace/didChangeWatchedFiles","registerOptions":{"watchers":[{"globPattern":"**/*.rs","kind":7}]}}]}}), &|_| {})?;
     let response = receiver.try_recv()?;
-    assert!(response.get("error").is_none(), "registered watched files must be supported: {response}");
-    client.on_message(json!({"jsonrpc":"2.0","id":43,"method":"client/unknown","params":{}}), &|_| {})?;
+    assert!(
+        response.get("error").is_none(),
+        "registered watched files must be supported: {response}"
+    );
+    client.on_message(
+        json!({"jsonrpc":"2.0","id":43,"method":"client/unknown","params":{}}),
+        &|_| {},
+    )?;
     assert!(receiver.try_recv()?.get("error").is_some());
     Ok(())
 }
@@ -66,20 +97,41 @@ fn real_file_sync_updates_unopened_rust_dependency() -> Result<()> {
     use crate::filesystem::changes::FileMonitor;
     let project = tempfile::tempdir()?;
     fs::create_dir(project.path().join("src"))?;
-    fs::write(project.path().join("Cargo.toml"), "[package]\nname='watch_fixture'\nversion='0.1.0'\nedition='2021'\n")?;
+    fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname='watch_fixture'\nversion='0.1.0'\nedition='2021'\n",
+    )?;
     let path = project.path().join("src/lib.rs");
     let dependency = project.path().join("src/dependency.rs");
     let text = "mod dependency;\npub fn run() { let _ = dependency::number(); }\n";
     fs::write(&path, text)?;
     fs::write(&dependency, "pub fn number() -> usize { 1 }\n")?;
     let (send, events) = mpsc::channel();
-    let analyzer = start_fixture(Server::RustAnalyzer, project.path().into(), None, Arc::new(AtomicBool::new(false)), move |event| { let _ = send.send(event); })?;
-    analyzer.sync(vec![Arc::new(DocumentSnapshot { opening: 1, revision: 1, path: Some(path.clone()), text: text.into() })]);
+    let analyzer = start_fixture(
+        Server::RustAnalyzer,
+        project.path().into(),
+        None,
+        Arc::new(AtomicBool::new(false)),
+        move |event| {
+            let _ = send.send(event);
+        },
+    )?;
+    analyzer.sync(vec![Arc::new(DocumentSnapshot {
+        opening: 1,
+        revision: 1,
+        path: Some(path.clone()),
+        text: text.into(),
+    })]);
     let mut monitor = FileMonitor::new();
     let mut patterns = Vec::new();
     let mut serial = 100;
     for expected in ["usize", "str"] {
-        if expected == "str" { fs::write(&dependency, "pub fn number() -> &'static str { \"changed\" }\n")?; }
+        if expected == "str" {
+            fs::write(
+                &dependency,
+                "pub fn number() -> &'static str { \"changed\" }\n",
+            )?;
+        }
         let deadline = Instant::now() + Duration::from_secs(30);
         let mut next_query = Instant::now();
         let mut found = false;
@@ -87,24 +139,50 @@ fn real_file_sync_updates_unopened_rust_dependency() -> Result<()> {
         while Instant::now() < deadline {
             for event in events.try_iter() {
                 match event {
-                    Event::FileWatches(watches) => { patterns = watches.into_iter().map(|watch| watch.interest).collect(); monitor.set_patterns(patterns.clone()); },
-                    Event::Response { result: Ok(value), .. } => { found |= value.to_string().contains(expected); last = value; },
+                    Event::FileWatches(watches) => {
+                        patterns = watches.into_iter().map(|watch| watch.interest).collect();
+                        monitor.set_patterns(patterns.clone());
+                    }
+                    Event::Response {
+                        result: Ok(value), ..
+                    } => {
+                        found |= value.to_string().contains(expected);
+                        last = value;
+                    }
                     Event::Failed(error) => anyhow::bail!("language server: {error}"),
                     _ => (),
                 }
             }
-            if found && !patterns.is_empty() { break; }
+            if found && !patterns.is_empty() {
+                break;
+            }
             let batch = monitor.observe(&[], &[], 0, false);
-            for observation in batch.patterns { anyhow::ensure!(observation.error.is_none(), "{:?}", observation.error); analyzer.changed_files(observation.changes); }
+            for observation in batch.patterns {
+                anyhow::ensure!(observation.error.is_none(), "{:?}", observation.error);
+                analyzer.changed_files(observation.changes);
+            }
             if Instant::now() >= next_query {
                 serial += 1;
-                let _ = analyzer.request(serial, Request::Hover, path.clone(), text.find("number").unwrap() + 2, (1, 1), deadline);
+                let _ = analyzer.request(
+                    serial,
+                    Request::Hover,
+                    path.clone(),
+                    text.find("number").unwrap() + 2,
+                    (1, 1),
+                    deadline,
+                );
                 next_query = Instant::now() + Duration::from_millis(200);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        anyhow::ensure!(!patterns.is_empty(), "server did not register watched-file support");
-        anyhow::ensure!(found, "expected {expected} in actual server hover; last result {last}");
+        anyhow::ensure!(
+            !patterns.is_empty(),
+            "server did not register watched-file support"
+        );
+        anyhow::ensure!(
+            found,
+            "expected {expected} in actual server hover; last result {last}"
+        );
     }
     Ok(())
 }

@@ -81,7 +81,10 @@ impl UiPublisher {
     }
 
     /// Native adapters may reclaim large row edits incrementally after the receipt is accepted.
-    pub(crate) fn acknowledge_retained(&mut self, receipt: &UiReceipt) -> Result<Option<UiTransaction>, String> {
+    pub(crate) fn acknowledge_retained(
+        &mut self,
+        receipt: &UiReceipt,
+    ) -> Result<Option<UiTransaction>, String> {
         let id = receipt.id();
         let Some(pending) = self.pending.get(&id) else {
             return Ok(None);

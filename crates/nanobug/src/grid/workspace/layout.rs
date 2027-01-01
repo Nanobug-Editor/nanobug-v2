@@ -170,7 +170,9 @@ impl Layout {
                 x: 0,
                 y: 0,
                 w: self.cols,
-                h: self.rows.saturating_sub(usize::from(self.fullscreen_footer)),
+                h: self
+                    .rows
+                    .saturating_sub(usize::from(self.fullscreen_footer)),
             };
         }
         Rect {
@@ -276,7 +278,10 @@ impl Workspace {
     /// Both pointer capture and cursor placement use the same settings gap.
     pub(super) fn settings_divider(&self) -> Option<(usize, Bounds<Pixels>)> {
         let seam = self.settings.as_ref()?.divider(self.settings_area())?;
-        Some((seam.x, divider_bounds(SplitAxis::Columns, seam, self.metrics)))
+        Some((
+            seam.x,
+            divider_bounds(SplitAxis::Columns, seam, self.metrics),
+        ))
     }
 
     /// Return the Explorer/editor seam only while both panes accept pointer resizing.
@@ -377,8 +382,8 @@ impl Workspace {
         let (mut rows, mut grid_origin_y, footer_top) =
             vertical_geometry(size.height, self.metrics);
         if self.screen_fullscreen() {
-            rows = ((f32::from(size.height) - 2. * OUTER_INSET_Y).max(0.) / self.metrics.lh)
-                .floor() as usize;
+            rows = ((f32::from(size.height) - 2. * OUTER_INSET_Y).max(0.) / self.metrics.lh).floor()
+                as usize;
             grid_origin_y = (size.height - px(rows as f32 * self.metrics.lh)) / 2.;
         }
         let visible_rows =
@@ -405,7 +410,11 @@ impl Workspace {
         }
         if self.fullscreen_editor().is_some() {
             layout.editor = layout.pane_area();
-            layout.tree = Rect { w: 0, h: 0, ..layout.editor };
+            layout.tree = Rect {
+                w: 0,
+                h: 0,
+                ..layout.editor
+            };
         }
         layout
     }

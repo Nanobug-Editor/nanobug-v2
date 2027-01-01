@@ -9,7 +9,10 @@ fn old_modules_tab_reopens_on_info() {
     snapshot["detail_page"] = "Modules".into();
     let restored: ManagerSnapshot = serde_json::from_value(snapshot).unwrap();
     assert!(restored.detail_page == Detail::Info);
-    assert_eq!(serde_json::to_value(restored).unwrap()["detail_page"], "Info");
+    assert_eq!(
+        serde_json::to_value(restored).unwrap()["detail_page"],
+        "Info"
+    );
 }
 
 /// The selected manager pages, committed filter and list position.

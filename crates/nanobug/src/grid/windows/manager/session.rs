@@ -115,10 +115,20 @@ impl ManagerWindow {
     /// Refresh directory contents while retaining path-based selection and marks.
     pub(in crate::grid) fn refresh(&mut self) -> anyhow::Result<()> {
         let row = self.scroll.y().first_cell();
-        let anchor = self.tree.entries.get(row).map(|entry| (entry.path.clone(), entry.directory));
+        let anchor = self
+            .tree
+            .entries
+            .get(row)
+            .map(|entry| (entry.path.clone(), entry.directory));
         self.tree.refresh()?;
-        if row > 0 && let Some(next) = anchor.and_then(|(path, kind)| self.tree.entries.iter()
-            .position(|entry| entry.path == path && entry.directory == kind)) {
+        if row > 0
+            && let Some(next) = anchor.and_then(|(path, kind)| {
+                self.tree
+                    .entries
+                    .iter()
+                    .position(|entry| entry.path == path && entry.directory == kind)
+            })
+        {
             self.scroll.y_mut().rebase(next as isize - row as isize);
         }
         Ok(())

@@ -27,11 +27,12 @@ pub(crate) struct Icon {
 impl PartialEq for Icon {
     /// Compare builtin addresses or owned SVG contents and aspect with `other`.
     fn eq(&self, other: &Self) -> bool {
-        self.aspect.to_bits() == other.aspect.to_bits() && match (&self.owned, &other.owned) {
-            (Some(left), Some(right)) => self.digest == other.digest && left == right,
-            (None, None) => std::ptr::eq(self.source, other.source),
-            _ => false,
-        }
+        self.aspect.to_bits() == other.aspect.to_bits()
+            && match (&self.owned, &other.owned) {
+                (Some(left), Some(right)) => self.digest == other.digest && left == right,
+                (None, None) => std::ptr::eq(self.source, other.source),
+                _ => false,
+            }
     }
 }
 impl Eq for Icon {}
@@ -39,7 +40,9 @@ impl Hash for Icon {
     /// Feed the same source identity and aspect used by equality into the supplied `state`.
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.owned.is_some().hash(state);
-        if self.owned.is_some() { self.digest.hash(state); } else {
+        if self.owned.is_some() {
+            self.digest.hash(state);
+        } else {
             self.source.as_ptr().hash(state);
             self.source.len().hash(state);
         }
@@ -50,14 +53,24 @@ impl Hash for Icon {
 impl Icon {
     /// Describe embedded SVG `source` with the original `aspect` ratio; malformed data fails at rasterization.
     pub(crate) const fn new(source: &'static [u8], aspect: f32) -> Self {
-        Self { source, aspect, owned: None, digest: 0 }
+        Self {
+            source,
+            aspect,
+            owned: None,
+            digest: 0,
+        }
     }
 
     /// Retain bounded plugin `source` as square SVG artwork; callers validate the wire size first.
     pub(crate) fn svg(source: &str) -> Self {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         source.hash(&mut hash);
-        Self { source: &[], owned: Some(Arc::from(source.as_bytes())), digest: hash.finish(), aspect: 1. }
+        Self {
+            source: &[],
+            owned: Some(Arc::from(source.as_bytes())),
+            digest: hash.finish(),
+            aspect: 1.,
+        }
     }
 
     /// Return the device-pixel width and height when the longer side is `edge`.
@@ -69,7 +82,9 @@ impl Icon {
 
     /// Rasterize with `svg`, fitting the original colors within `edge` device pixels.
     pub(crate) fn rasterize(&self, svg: &SvgRenderer, edge: i32) -> Option<Arc<RenderImage>> {
-        let parsed = svg.parse_svg(self.owned.as_deref().unwrap_or(self.source)).ok()?;
+        let parsed = svg
+            .parse_svg(self.owned.as_deref().unwrap_or(self.source))
+            .ok()?;
         let (width, height) = self.raster_dimensions(edge);
         svg.render_parsed(
             &parsed,
@@ -238,7 +253,11 @@ impl IconRasters {
     fn raster(&mut self, icon: Icon, edge: i32, svg: &SvgRenderer) -> Option<&IconRaster> {
         // Dynamic palettes and plugin reloads must not retain an unbounded raster history.
         if self.images.len() >= 512 {
-            self.retired.extend(self.images.drain().filter_map(|(_, raster)| raster.map(|r| r.image)));
+            self.retired.extend(
+                self.images
+                    .drain()
+                    .filter_map(|(_, raster)| raster.map(|r| r.image)),
+            );
         }
         self.images
             .entry((icon.clone(), edge))

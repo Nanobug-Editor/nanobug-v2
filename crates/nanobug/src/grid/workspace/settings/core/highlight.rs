@@ -97,7 +97,9 @@ impl Workspace {
         changes: &[(String, Value)],
     ) -> Result<()> {
         ensure!(
-            nanobug::syntax::registry::roles().iter().any(|k| k.group() == group),
+            nanobug::syntax::registry::roles()
+                .iter()
+                .any(|k| k.group() == group),
             "Unknown syntax group {group}"
         );
         let mut a = self

@@ -2,17 +2,17 @@
 
 use crate::ui::components::grid_view::GridView;
 
-pub(in crate::grid) mod comparison;
 mod commands;
+pub(in crate::grid) mod comparison;
 mod input;
 mod inspector;
 pub(in crate::grid) use inspector::{BrowserAction, BrowserHit};
+mod controls;
 pub(in crate::grid) mod layout;
+mod list;
 pub(in crate::grid) mod rows;
 mod session;
 mod view;
-mod controls;
-mod list;
 pub(in crate::grid) use controls::Cleanup;
 
 pub(in crate::grid) use input::ListTabClose;
@@ -136,7 +136,7 @@ pub(in crate::grid) struct ManagerWindow {
     pub(in crate::grid) confirm_remove: Option<RemovalTarget>,
     pub(in crate::grid) retained_open: bool,
     controls: controls::Controls,
-    list:list::ListCache,
+    list: list::ListCache,
 }
 
 impl ManagerWindow {

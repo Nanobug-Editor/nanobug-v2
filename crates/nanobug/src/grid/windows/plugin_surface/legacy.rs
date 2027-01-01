@@ -3,8 +3,13 @@
 use crate::ui::update::{HostPaint, HostView};
 use gpui::{Bounds, Pixels};
 use nanobug::plugins::session::Surface;
-use nanobug_ui_model::{NodeKind, NodeSpec, OwnerContext, PreparedResource, ResourceKind, ResourceRef, ResourceSlot};
-use std::{cell::Cell, sync::{Arc, Mutex}};
+use nanobug_ui_model::{
+    NodeKind, NodeSpec, OwnerContext, PreparedResource, ResourceKind, ResourceRef, ResourceSlot,
+};
+use std::{
+    cell::Cell,
+    sync::{Arc, Mutex},
+};
 
 #[derive(Default)]
 pub(super) struct LegacyPublication {
@@ -34,12 +39,22 @@ impl LegacyPaint {
     /// Geometry-only redraws also replace the hit snapshot; an older callback cannot roll it back.
     pub fn finish(&self) -> bool {
         let mut painted = self.painted.lock().expect("painted surface lock");
-        if painted.as_ref().is_none_or(|old| old.serial < self.scene.serial) {
+        if painted
+            .as_ref()
+            .is_none_or(|old| old.serial < self.scene.serial)
+        {
             *painted = Some(self.scene.clone());
         }
-        let changed = self.scene.surface.publication.as_ref().is_some_and(|frame| {
-            let changed = !frame.is_presented(); frame.finish(); changed
-        });
+        let changed = self
+            .scene
+            .surface
+            .publication
+            .as_ref()
+            .is_some_and(|frame| {
+                let changed = !frame.is_presented();
+                frame.finish();
+                changed
+            });
         self.publication.as_ref().is_some_and(HostPaint::finish) || changed
     }
 }
@@ -47,14 +62,20 @@ impl LegacyPaint {
 impl LegacyPublication {
     pub(super) fn accept(&mut self, surface: &Surface) -> Result<(), String> {
         if let Some(previous) = self.accepted() {
-            if surface.generation < previous.generation || surface.generation == previous.generation && surface.revision < previous.revision {
+            if surface.generation < previous.generation
+                || surface.generation == previous.generation && surface.revision < previous.revision
+            {
                 return Err("插件场景版本已过期，保留当前界面".into());
             }
-            if (surface.generation, surface.revision) == (previous.generation, previous.revision) { return Ok(()); }
+            if (surface.generation, surface.revision) == (previous.generation, previous.revision) {
+                return Ok(());
+            }
         }
         // Resource decoding and Canvas validation belong to the Session worker. Never admit its
         // unprepared candidate, and never traverse/redecode image data on the UI thread.
-        if surface.frame.panel.is_some() || surface.frame.canvas.is_some() != surface.drawing.is_some() {
+        if surface.frame.panel.is_some()
+            || surface.frame.canvas.is_some() != surface.drawing.is_some()
+        {
             return Err("插件场景资源未准备完成，保留当前界面".into());
         }
         if surface.publication.is_some() {
@@ -63,28 +84,65 @@ impl LegacyPublication {
             return Ok(());
         }
         self.external = None;
-        let resource = ResourceRef { id:"legacy-frame".into(), version:surface.revision.max(1), kind:ResourceKind::Frame };
-        let root = NodeSpec::new("legacy-surface", NodeKind::Layout).with_resource(ResourceSlot::Content, resource.clone());
+        let resource = ResourceRef {
+            id: "legacy-frame".into(),
+            version: surface.revision.max(1),
+            kind: ResourceKind::Frame,
+        };
+        let root = NodeSpec::new("legacy-surface", NodeKind::Layout)
+            .with_resource(ResourceSlot::Content, resource.clone());
         // The bounded Session resource owner already accounts for the drawing and its package assets.
-        let prepared = vec![PreparedResource { reference:resource, bytes:0 }];
-        if self.view.accepted_ref().is_some_and(|old| old.generation != surface.generation) {
-            let mut replacement = HostView::with_owner(OwnerContext::new(1, surface.generation.max(1)));
+        let prepared = vec![PreparedResource {
+            reference: resource,
+            bytes: 0,
+        }];
+        if self
+            .view
+            .accepted_ref()
+            .is_some_and(|old| old.generation != surface.generation)
+        {
+            let mut replacement =
+                HostView::with_owner(OwnerContext::new(1, surface.generation.max(1)));
             replacement.publish(root, Arc::new(surface.clone()), prepared)?;
             self.view = replacement;
         } else {
-            self.view.publish(root, Arc::new(surface.clone()), prepared)?;
+            self.view
+                .publish(root, Arc::new(surface.clone()), prepared)?;
         }
         Ok(())
     }
 
-    pub(super) fn accepted(&self) -> Option<&Surface> { self.external.as_deref().or_else(|| self.view.accepted_ref()) }
-    pub(super) fn painted(&self) -> Option<PaintedSurface> { self.painted.lock().expect("painted surface lock").clone() }
+    pub(super) fn accepted(&self) -> Option<&Surface> {
+        self.external
+            .as_deref()
+            .or_else(|| self.view.accepted_ref())
+    }
+    pub(super) fn painted(&self) -> Option<PaintedSurface> {
+        self.painted.lock().expect("painted surface lock").clone()
+    }
 
-    pub(super) fn begin_frame(&self, bounds: Bounds<Pixels>, input: Option<Bounds<Pixels>>) -> Option<LegacyPaint> {
+    pub(super) fn begin_frame(
+        &self,
+        bounds: Bounds<Pixels>,
+        input: Option<Bounds<Pixels>>,
+    ) -> Option<LegacyPaint> {
         let surface = self.external.clone().or_else(|| self.view.accepted())?;
-        let serial = self.serial.get().checked_add(1).expect("surface paint serial exhausted");
+        let serial = self
+            .serial
+            .get()
+            .checked_add(1)
+            .expect("surface paint serial exhausted");
         self.serial.set(serial);
-        Some(LegacyPaint { publication:self.view.begin_frame(), scene:PaintedSurface { surface, bounds, input, serial }, painted:self.painted.clone() })
+        Some(LegacyPaint {
+            publication: self.view.begin_frame(),
+            scene: PaintedSurface {
+                surface,
+                bounds,
+                input,
+                serial,
+            },
+            painted: self.painted.clone(),
+        })
     }
 }
 
@@ -95,10 +153,21 @@ mod tests {
     use nanobug_plugin_sdk::GridSurface;
 
     fn surface(generation: u64, revision: u64) -> Surface {
-        Surface { publication: None, generation, revision, drawing:None, draft:String::new(),
-            frame:Arc::new(GridSurface { lines:vec![revision.to_string()], ..Default::default() }) }
+        Surface {
+            publication: None,
+            generation,
+            revision,
+            drawing: None,
+            draft: String::new(),
+            frame: Arc::new(GridSurface {
+                lines: vec![revision.to_string()],
+                ..Default::default()
+            }),
+        }
     }
-    fn bounds(x: f32) -> Bounds<Pixels> { Bounds::new(point(px(x), px(0.)), size(px(100.), px(80.))) }
+    fn bounds(x: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(0.)), size(px(100.), px(80.)))
+    }
 
     #[test]
     fn negotiated_scene_has_one_publication_and_acknowledges_only_paint() {
@@ -106,7 +175,12 @@ mod tests {
         let owner = OwnerContext::new(8, 1);
         let mut runtime = UiRuntime::default();
         let handle = runtime.open(owner, 1).unwrap();
-        runtime.submit(owner, UiTransaction::snapshot(1, handle, 1, NodeSpec::new("scene", NodeKind::Label))).unwrap();
+        runtime
+            .submit(
+                owner,
+                UiTransaction::snapshot(1, handle, 1, NodeSpec::new("scene", NodeKind::Label)),
+            )
+            .unwrap();
         runtime.accept_pending();
         let runtime = Arc::new(Mutex::new(runtime));
         let frame = PublishedFrame::capture(&runtime).unwrap();
@@ -114,7 +188,10 @@ mod tests {
         source.publication = Some(frame.clone());
         let mut adapter = LegacyPublication::default();
         adapter.accept(&source).unwrap();
-        assert!(adapter.view.accepted_ref().is_none(), "negotiated scenes must not enter the legacy update queue");
+        assert!(
+            adapter.view.accepted_ref().is_none(),
+            "negotiated scenes must not enter the legacy update queue"
+        );
         assert!(!frame.is_presented());
         adapter.begin_frame(bounds(0.), None).unwrap().finish();
         assert!(frame.is_presented());
@@ -138,7 +215,10 @@ mod tests {
         assert_eq!(painted.bounds, bounds(20.));
         assert!(weak.upgrade().is_some());
         drop(first);
-        assert!(weak.upgrade().is_none(), "no discarded frame/transaction retains asset payloads");
+        assert!(
+            weak.upgrade().is_none(),
+            "no discarded frame/transaction retains asset payloads"
+        );
         adapter.accept(&surface(2, 1)).unwrap();
         assert!(adapter.accept(&surface(1, 3)).is_err());
         assert_eq!(adapter.accepted().unwrap().generation, 2);
@@ -152,7 +232,10 @@ mod tests {
             adapter.accept(&surface(1, revision)).unwrap();
             old.push(Arc::downgrade(&adapter.accepted().unwrap().frame));
         }
-        assert_eq!(old.iter().filter(|frame| frame.upgrade().is_some()).count(), 1);
+        assert_eq!(
+            old.iter().filter(|frame| frame.upgrade().is_some()).count(),
+            1
+        );
         adapter.begin_frame(bounds(0.), None).unwrap().finish();
         drop(adapter);
         assert!(old.iter().all(|frame| frame.upgrade().is_none()));

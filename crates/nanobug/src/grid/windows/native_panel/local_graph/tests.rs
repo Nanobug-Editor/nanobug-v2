@@ -11,7 +11,10 @@ fn row(node: usize, incoming: &[(usize, usize, u8)], outgoing: &[(usize, usize, 
             .collect()
     };
     GraphRow {
-        cuts:vec![],reserved_lanes:0,omitted: false, shallow:false,
+        cuts: vec![],
+        reserved_lanes: 0,
+        omitted: false,
+        shallow: false,
         lanes: 64,
         node,
         color: (node % 8) as u8,

@@ -55,11 +55,16 @@ impl Publication {
                 version: self.version,
                 kind: ResourceKind::Frame,
             };
-            let document = self.document.as_ref().filter(|(old, _)| *old == preview.document).map(|(_, reference)| reference.clone()).unwrap_or(ResourceRef {
-                id: "markdown-document".into(),
-                version: self.version,
-                kind: ResourceKind::Document,
-            });
+            let document = self
+                .document
+                .as_ref()
+                .filter(|(old, _)| *old == preview.document)
+                .map(|(_, reference)| reference.clone())
+                .unwrap_or(ResourceRef {
+                    id: "markdown-document".into(),
+                    version: self.version,
+                    kind: ResourceKind::Document,
+                });
             let mut root = NodeSpec::new("markdown", NodeKind::Editor);
             root.resources
                 .insert(ResourceSlot::Content, document.clone());
@@ -113,6 +118,8 @@ impl Publication {
 
     #[cfg(all(test, windows))]
     pub fn displayed_bytes(&self) -> Option<usize> {
-        self.view.displayed().map(|data| data.layout.retained_bytes())
+        self.view
+            .displayed()
+            .map(|data| data.layout.retained_bytes())
     }
 }

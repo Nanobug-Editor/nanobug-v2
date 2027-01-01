@@ -144,7 +144,11 @@ impl EditorWindow {
     /// Resolve the current buffer's line-number and sign columns inside the source viewport.
     fn gutter(&self, available: usize) -> EditorGutter {
         if self.hidden_gutter() {
-            return EditorGutter { width: 0, number: 0..0, diagnostic: None };
+            return EditorGutter {
+                width: 0,
+                number: 0..0,
+                diagnostic: None,
+            };
         }
         let options = self.window_options();
         let number_width =
@@ -156,8 +160,10 @@ impl EditorWindow {
             } else {
                 1 // Retain the fold and diagnostic gutter without reserving digits.
             };
-        let mut gutter=EditorGutter::new(number_width, available, self.vim().doc.has_signs());
-        gutter.width=(gutter.width+self.annotation_width(available)).min(available.saturating_sub(1));gutter
+        let mut gutter = EditorGutter::new(number_width, available, self.vim().doc.has_signs());
+        gutter.width =
+            (gutter.width + self.annotation_width(available)).min(available.saturating_sub(1));
+        gutter
     }
 
     /// 行号和命中测试共用左右槽的位置，文字横向滚动不会移动此槽。
@@ -233,7 +239,8 @@ impl EditorWindow {
                 edit.vertical_rule(divider, row, MUTED);
             }
         }
-        let (mut numbers, mut text) = self.content_frames_with_mappings(context, |_| None, mappings);
+        let (mut numbers, mut text) =
+            self.content_frames_with_mappings(context, |_| None, mappings);
         if !self.is_file_surface() && self.terminal().is_none() {
             self.bind_document_frame(&mut numbers);
             self.bind_document_frame(&mut text);
@@ -252,7 +259,11 @@ impl EditorWindow {
             opening: buffer.vim.doc.opening,
             revision: buffer.vim.doc.revision,
             syntax: buffer.syntax_generation,
-            comparison: self.native_presentation.as_ref().filter(|p| p.comparison).map(|_|self.projection_generation),
+            comparison: self
+                .native_presentation
+                .as_ref()
+                .filter(|p| p.comparison)
+                .map(|_| self.projection_generation),
         });
     }
 
@@ -275,7 +286,10 @@ impl EditorWindow {
         mappings: &InputMappings,
     ) -> (Frame, Frame) {
         let buffer = &self.buffers[self.active];
-        if buffer.list_owner().is_some() {self.result_rows.frame(buffer.vim.doc.location(buffer.vim.doc.cursor).0);}
+        if buffer.list_owner().is_some() {
+            self.result_rows
+                .frame(buffer.vim.doc.location(buffer.vim.doc.cursor).0);
+        }
         if buffer.file_surface.is_some() {
             return (Frame::new(0, 0), Frame::new(0, 0));
         }
@@ -287,7 +301,11 @@ impl EditorWindow {
             };
             return (
                 Frame::new(0, 0),
-                terminal.frame(self.text_area(context.area), composition, self.vim().doc.opening),
+                terminal.frame(
+                    self.text_area(context.area),
+                    composition,
+                    self.vim().doc.opening,
+                ),
             );
         }
         let vim = &buffer.vim;
@@ -304,11 +322,17 @@ impl EditorWindow {
         let gutter = self.gutter(source.w);
         let number_width = gutter.number.len();
         // Comparison panes reuse the fold reserve as one cell of padding on either side.
-        let comparison_gutter = self.native_presentation.as_ref().is_some_and(|view| !view.soft_wrap);
+        let comparison_gutter = self
+            .native_presentation
+            .as_ref()
+            .is_some_and(|view| !view.soft_wrap);
         // Aligned comparisons use hybrid relative numbers in Normal mode. Document display
         // rows count a closed fold once and omit non-navigable alignment spacers, just like j/k.
         let comparison_relative = vim.mode == Mode::Normal
-            && self.native_presentation.as_ref().is_some_and(|view| !view.rows.is_empty());
+            && self
+                .native_presentation
+                .as_ref()
+                .is_some_and(|view| !view.rows.is_empty());
         let number_column = gutter.number.start
             + usize::from(comparison_gutter && gutter.number.end < gutter.width);
         let divider_padding = if self.right_gutter() {
@@ -455,7 +479,11 @@ impl EditorWindow {
             let display_row = first + visible;
             let Some(visual_row) = rows.row(display_row).filter(|row| row.line <= last_line) else {
                 if self.native_presentation.is_some() {
-                    if self.native_presentation.as_ref().is_some_and(|view| view.rows.get(display_row) == Some(None)) {
+                    if self
+                        .native_presentation
+                        .as_ref()
+                        .is_some_and(|view| view.rows.get(display_row) == Some(None))
+                    {
                         text.hatch_row(visible);
                     }
                     continue;
@@ -517,13 +545,27 @@ impl EditorWindow {
                 column_style,
             );
             if first_segment {
-                if let Some(annotation)=self.line_annotation(line){
-                    let width=self.annotation_width(source.w);
-                    let annotation=if self.native_folded_lines(line).is_some(){"⋯"}else{annotation};
-                    numbers.text(gutter.width.saturating_sub(width),visible,annotation,MUTED,width.saturating_sub(1));
+                if let Some(annotation) = self.line_annotation(line) {
+                    let width = self.annotation_width(source.w);
+                    let annotation = if self.native_folded_lines(line).is_some() {
+                        "⋯"
+                    } else {
+                        annotation
+                    };
+                    numbers.text(
+                        gutter.width.saturating_sub(width),
+                        visible,
+                        annotation,
+                        MUTED,
+                        width.saturating_sub(1),
+                    );
                 }
                 let distance = vim.doc.display_row(line).abs_diff(caret_logical_row);
-                if number_width > 0 && (self.native_presentation.is_some() || options.number || options.relativenumber) {
+                if number_width > 0
+                    && (self.native_presentation.is_some()
+                        || options.number
+                        || options.relativenumber)
+                {
                     let number = if (comparison_relative && distance != 0)
                         || (self.native_presentation.is_none()
                             && options.relativenumber
@@ -552,7 +594,11 @@ impl EditorWindow {
                         signs_on_line.number,
                     );
                 }
-                if !comparison_gutter && let Some(column) = Self::fold_arrow_column(gutter.width.saturating_sub(self.annotation_width(source.w))) {
+                if !comparison_gutter
+                    && let Some(column) = Self::fold_arrow_column(
+                        gutter.width.saturating_sub(self.annotation_width(source.w)),
+                    )
+                {
                     let diagnostic =
                         self.diagnostic_marks && buffer.line_diagnostics(line).next().is_some();
                     if diagnostic && let Some(diagnostic_column) = gutter.diagnostic {
@@ -576,22 +622,34 @@ impl EditorWindow {
                 text.text(0, visible, &format!("⋯ {count} ⋯"), MUTED, width);
                 continue;
             }
-            let (mut fragment, mut byte_start, mut tab_column, indent_units) =
-                visual_row
-                    .segment
-                    .map_or((painted.text.as_ref(), 0, 0, 0), |segment| {
-                        let byte_start = segment.bytes.start;
-                        (
-                            &painted.text[segment.bytes],
-                            byte_start,
-                            segment.tab_column,
-                            segment.indent_units,
-                        )
-                    });
-            let mut horizontal_units=0;
-            if byte_start==0 && tab_column==0 && indent_units==0 && fragment.len()>4096 && left>0 {
-                let point=buffer.line_checkpoint(line,fragment,context.spacing,left.saturating_mul(UNITS_PER_COLUMN));
-                fragment=&fragment[point.byte..];byte_start=point.byte;tab_column=point.column;horizontal_units=point.units;
+            let (mut fragment, mut byte_start, mut tab_column, indent_units) = visual_row
+                .segment
+                .map_or((painted.text.as_ref(), 0, 0, 0), |segment| {
+                    let byte_start = segment.bytes.start;
+                    (
+                        &painted.text[segment.bytes],
+                        byte_start,
+                        segment.tab_column,
+                        segment.indent_units,
+                    )
+                });
+            let mut horizontal_units = 0;
+            if byte_start == 0
+                && tab_column == 0
+                && indent_units == 0
+                && fragment.len() > 4096
+                && left > 0
+            {
+                let point = buffer.line_checkpoint(
+                    line,
+                    fragment,
+                    context.spacing,
+                    left.saturating_mul(UNITS_PER_COLUMN),
+                );
+                fragment = &fragment[point.byte..];
+                byte_start = point.byte;
+                tab_column = point.column;
+                horizontal_units = point.units;
             }
             let tint = if row_tint == 0 {
                 normal.background
@@ -637,7 +695,11 @@ impl EditorWindow {
                 context
                     .spacing
                     .buffer_cells(fragment, byte_start, tab_column, tabstop)
-                    .map(|mut cell|{cell.start+=horizontal_units;cell.end+=horizontal_units;cell}),
+                    .map(|mut cell| {
+                        cell.start += horizontal_units;
+                        cell.end += horizontal_units;
+                        cell
+                    }),
                 left..right,
                 indent_units,
                 LinePaint {

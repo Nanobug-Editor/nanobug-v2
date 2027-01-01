@@ -52,13 +52,12 @@ impl Engine {
                             namespace: namespace.clone(),
                             instance: instance.clone(),
                         };
-                        (live.opened && live.failure.is_none())
-                            .then_some((
-                                key,
-                                runtime.generation,
-                                live.file_revision,
-                                live.file_watches.clone(),
-                            ))
+                        (live.opened && live.failure.is_none()).then_some((
+                            key,
+                            runtime.generation,
+                            live.file_revision,
+                            live.file_watches.clone(),
+                        ))
                     })
             })
             .filter_map(|(key, generation, revision, mut watches)| {
@@ -73,7 +72,8 @@ impl Engine {
                 if let Some(record) = self.records.get(&key.namespace)
                     && let Some(provider) = &record.release.manifest.file_status
                     && provider.module == key.instance.module
-                    && record.enabled && record.grants.contains(&Permission::RunTool)
+                    && record.enabled
+                    && record.grants.contains(&Permission::RunTool)
                     && self.trust.decision(&root) == Some(true)
                     && !watches.contains(&provider.watch)
                 {
@@ -150,15 +150,24 @@ impl Engine {
         // Portable installs can live inside the project. A status query writes its
         // own tool receipt and must not schedule itself again through that write.
         if let Some(job) = self.file_status_jobs.get_mut(&key)
-            && let Some(provider) = self.records.get(&key.namespace)
+            && let Some(provider) = self
+                .records
+                .get(&key.namespace)
                 .and_then(|record| record.release.manifest.file_status.as_ref())
         {
             use crate::filesystem::normalized_path;
             let receipts = normalized_path(self.store.state_root()).join("operations");
             if let Ok(relative) = receipts.strip_prefix(normalized_path(&root)) {
-                batch.changes.retain(|change| !change.path.starts_with(relative));
+                batch
+                    .changes
+                    .retain(|change| !change.path.starts_with(relative));
             }
-            if batch.rescan || batch.changes.iter().any(|change| provider.watch.matches(change)) {
+            if batch.rescan
+                || batch
+                    .changes
+                    .iter()
+                    .any(|change| provider.watch.matches(change))
+            {
                 job.invalidate();
             }
         }
@@ -323,7 +332,9 @@ mod tests {
             path_setting: None,
         });
         record.grants.insert(Permission::RunTool);
-        engine.records.insert(key.namespace.clone(), Arc::new(record.clone()));
+        engine
+            .records
+            .insert(key.namespace.clone(), Arc::new(record.clone()));
         engine.publish_file_subscriptions();
         assert!(engine.view.file_subscriptions.is_empty());
         engine.trust.set(&root, true)?;
@@ -334,7 +345,8 @@ mod tests {
         send(&mut engine, 7, 4, root.clone());
         assert!(
             engine.lifecycle.runtimes[&key.namespace].instances[&key.instance]
-                .file_pending.is_none()
+                .file_pending
+                .is_none()
         );
         engine.trust.set(&root, false)?;
         engine.publish_file_subscriptions();

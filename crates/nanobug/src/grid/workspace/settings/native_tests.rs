@@ -123,7 +123,11 @@ fn native_settings_divider_and_status_bar() -> Result<()> {
 
     let temp = tempfile::tempdir()?;
     let options = Options::take(
-        &mut vec!["--no-plugins".into(), "--plugin-profile".into(), "profile".into()],
+        &mut vec![
+            "--no-plugins".into(),
+            "--plugin-profile".into(),
+            "profile".into(),
+        ],
         temp.path(),
     )?;
     let output = std::env::var_os("NANOBUG_SETTINGS_CAPTURE").map(PathBuf::from);
@@ -134,7 +138,9 @@ fn native_settings_divider_and_status_bar() -> Result<()> {
         async move |handle, app| {
             let _temp = temp;
             app.update_window(handle.into(), |_, w, _| w.resize(size(px(1440.), px(900.))))?;
-            app.background_executor().timer(Duration::from_millis(160)).await;
+            app.background_executor()
+                .timer(Duration::from_millis(160))
+                .await;
             handle.update(app, |ws, win, cx| -> Result<()> {
                 ws.sync(win, cx);
                 let explorer = ws.layout.tree;
@@ -164,7 +170,10 @@ fn native_settings_divider_and_status_bar() -> Result<()> {
                 for (position, expected) in [
                     (press, initial),
                     (point(px(0.), press.y), area.x + 10),
-                    (point(win.viewport_size().width, press.y), area.x + area.w - 22),
+                    (
+                        point(win.viewport_size().width, press.y),
+                        area.x + area.w - 22,
+                    ),
                     (target, initial + 10),
                 ] {
                     ws.mouse_move(
@@ -522,9 +531,7 @@ fn native_settings_floating_selector_keeps_form_and_tracks_cursor() -> Result<()
                     ensure!(panes[0].bounds.right() < panes[1].bounds.left());
                     ensure!(panes[0].bounds.top() == panes[1].bounds.top());
                     ensure!(panes[0].bounds.bottom() == panes[1].bounds.bottom());
-                    let form = panes[3]
-                        .clip
-                        .context("form viewport")?;
+                    let form = panes[3].clip.context("form viewport")?;
                     // Sample text on the left of the controls, from the next field through the value legend.
                     let scale = w.scale_factor();
                     let sample = (
@@ -750,17 +757,29 @@ fn native_settings_five_actions_edit_real_pages() -> Result<()> {
                 ws.click_activity_for_test(3, win, cx)?;
                 ensure!(ws.settings.is_some(), "settings activity opens both panes");
                 ws.click_activity_for_test(3, win, cx)?;
-                ensure!(ws.settings.is_some(), "reselecting settings must keep it open");
+                ensure!(
+                    ws.settings.is_some(),
+                    "reselecting settings must keep it open"
+                );
                 keys(ws, &["alt-k"], win, cx)?;
                 ensure!(ws.settings.is_some(), "first tab has no previous project");
                 keys(ws, &["tab", "j", "j"], win, cx)?;
                 ensure!(ws.input_mappings.options().preference("expandtab")? == true);
                 Ok(())
             })??;
-            capture(handle, app, output.as_deref(), "settings-tab-default-zh.png").await?;
+            capture(
+                handle,
+                app,
+                output.as_deref(),
+                "settings-tab-default-zh.png",
+            )
+            .await?;
             handle.update(app, |ws, win, cx| -> Result<()> {
                 ws.click_activity_for_test(0, win, cx)?;
-                ensure!(ws.settings.is_none(), "clean settings allow switching to files");
+                ensure!(
+                    ws.settings.is_none(),
+                    "clean settings allow switching to files"
+                );
                 keys(ws, &["space", ",", "tab", "j", "enter"], win, cx)?;
                 ensure!(
                     ws.settings.is_some() && ws.accepts_native_text(),
@@ -1359,10 +1378,7 @@ fn native_settings_plugin_rules_edit_validate_and_roll_back() -> Result<()> {
                 "invalid code changed the saved rule"
             );
             handle.update(app, |ws, win, cx| -> Result<()> {
-                ensure!(
-                    ws.settings.is_some(),
-                    "invalid rule closed settings"
-                );
+                ensure!(ws.settings.is_some(), "invalid rule closed settings");
                 ensure!(
                     !ws.settings.as_ref().unwrap().plan(Action::Apply).is_empty(),
                     "invalid draft was acknowledged as saved"

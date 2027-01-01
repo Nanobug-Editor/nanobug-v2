@@ -5,8 +5,8 @@ use crate::plugins::{
     package::Provider,
     session::{CallResult, FilePreviewPresentation, State},
 };
-use nanobug_plugin_wire::{Reply, Request};
 use nanobug_plugin_sdk::{DocumentSnapshot, Output, Permission, PluginEvent};
+use nanobug_plugin_wire::{Reply, Request};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -123,7 +123,8 @@ impl Engine {
                 let Some(path) = document.path.as_ref() else {
                     continue;
                 };
-                if document.text.len() > super::MAX_DOC || !module.accepts_document(Some(path))
+                if document.text.len() > super::MAX_DOC
+                    || !module.accepts_document(Some(path))
                     || !provider.accepts_view(crate::view::ViewContext::Editor, path)
                 {
                     continue;

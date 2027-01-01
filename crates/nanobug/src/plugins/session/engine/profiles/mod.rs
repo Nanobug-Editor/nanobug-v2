@@ -65,7 +65,9 @@ impl Store {
             if let Some(definition) = &manifest.profiles {
                 declared.insert(manifest.id.as_str(), definition);
             }
-            if crate::plugins::profiles::previous(manifest).is_none() { continue; }
+            if crate::plugins::profiles::previous(manifest).is_none() {
+                continue;
+            }
             for (owner, old) in &PREVIOUS.packages {
                 if manifest.id == *owner || old.profiles.choices.contains_key(&manifest.id) {
                     declared.entry(owner.as_str()).or_insert(&old.profiles);
@@ -267,8 +269,13 @@ impl Family {
             .is_some_and(|old| old.profiles.choices.contains_key(id))
     }
 
-    pub(super) fn previous_module(&self, manifest: &crate::plugins::package::Manifest, module: &Module) -> bool {
-        crate::plugins::profiles::previous(manifest).is_some() && self.previous(&manifest.id)
+    pub(super) fn previous_module(
+        &self,
+        manifest: &crate::plugins::package::Manifest,
+        module: &Module,
+    ) -> bool {
+        crate::plugins::profiles::previous(manifest).is_some()
+            && self.previous(&manifest.id)
             && module
                 .document_extensions
                 .contains(&self.definition.extension)

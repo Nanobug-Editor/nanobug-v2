@@ -381,7 +381,9 @@ mod tests {
     /// Keep the expected Ex names independent of both the dispatcher and user documentation.
     #[test]
     fn all_97_ex_entries_are_offered_and_dispatched() {
-        let words: Vec<_> = include_str!("../tests/fixtures/ex_commands.txt").lines().collect();
+        let words: Vec<_> = include_str!("../tests/fixtures/ex_commands.txt")
+            .lines()
+            .collect();
         assert_eq!(words.len(), 97);
         assert_eq!(words.iter().copied().collect::<BTreeSet<_>>().len(), 97);
         let vim = Vim::new(Document::new("example\nsecond\n"));

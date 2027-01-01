@@ -271,7 +271,10 @@ fn take_restart(args: &mut Vec<OsString>) -> Option<Restart> {
 }
 
 /// Pass the restart state and preserve plugin options without shell interpretation.
-fn launch_restart(restart: Restart, update: Option<crate::software_update::Prepared>) -> std::io::Result<()> {
+fn launch_restart(
+    restart: Restart,
+    update: Option<crate::software_update::Prepared>,
+) -> std::io::Result<()> {
     let mut original = std::env::args_os().skip(1).collect::<Vec<_>>();
     take_restart(&mut original);
     let mut options = Vec::<OsString>::new();

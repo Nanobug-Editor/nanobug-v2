@@ -45,9 +45,10 @@ use std::{
 fn title_shortcut(pane: &Pane) -> Option<(GridShortcut<'_>, &KeyBinding)> {
     let action = pane.on_focus.as_ref()?;
     let shortcut = GridShortcut::localized(&pane.title);
-    let binding = pane.bindings.iter().find(|binding| {
-        &binding.action == action && shortcut.matches(&binding.key)
-    })?;
+    let binding = pane
+        .bindings
+        .iter()
+        .find(|binding| &binding.action == action && shortcut.matches(&binding.key))?;
     Some((shortcut, binding))
 }
 
@@ -139,7 +140,10 @@ impl Default for PaneState {
 
 impl PaneState {
     /// Resolve local selection inside the currently navigable prefix in constant expected time.
-    fn selected_index<'a>(&self, rows: impl Into<nanobug_plugin_sdk::panel::RowSlice<'a>>) -> Option<usize> {
+    fn selected_index<'a>(
+        &self,
+        rows: impl Into<nanobug_plugin_sdk::panel::RowSlice<'a>>,
+    ) -> Option<usize> {
         let rows = rows.into();
         self.selected
             .as_ref()
@@ -223,8 +227,8 @@ pub(in crate::grid) struct NativePanel {
     /// Difference navigation prefix is local to the native pane.
     /// One acknowledgement after a guest replacement is accepted or rejected against native text.
     pending_effects: Vec<Effect>,
-    hunks:BTreeMap<String,hunks::Group>,
-    comparisons:projection_worker::Worker,
+    hunks: BTreeMap<String, hunks::Group>,
+    comparisons: projection_worker::Worker,
     hunk_hits: Vec<hunks::Strip>,
     hunk_panels: Vec<Entity<RenderPanel>>,
     /// Save operations freeze their source text before asynchronous guest acknowledgement.
@@ -250,23 +254,23 @@ mod checkbox;
 mod cursor;
 mod expanded;
 mod file_tree;
-mod graph;
 mod folding;
 mod fullscreen;
+mod graph;
 mod input;
 mod navigation;
 mod selection;
 pub(in crate::grid) use navigation::ListStep;
 mod hit_geometry;
 pub(in crate::grid) use hit_geometry::HitGeometry;
+mod binding;
+mod hunks;
 mod layout;
 mod list_tree;
 mod local_graph;
 mod pagination;
 mod projection;
 mod retained;
-mod binding;
-mod hunks;
 pub(in crate::grid) use hunks::Hunk;
 mod projection_worker;
 mod resize;
@@ -281,9 +285,9 @@ mod comparison_tests;
 #[cfg(test)]
 mod large_fixture_tests;
 #[cfg(test)]
-mod pagination_tests;
-#[cfg(test)]
 mod navigation_tests;
+#[cfg(test)]
+mod pagination_tests;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -340,8 +344,10 @@ impl NativePanel {
             error: None,
             open_error: false,
             pending_effects: Vec::new(),
-            hunks:BTreeMap::new(),hunk_hits:Vec::new(),hunk_panels:Vec::new(),
-            comparisons:Default::default(),
+            hunks: BTreeMap::new(),
+            hunk_hits: Vec::new(),
+            hunk_panels: Vec::new(),
+            comparisons: Default::default(),
             locked_panes: BTreeSet::new(),
         };
         state.sync(frame, generation, draft);
@@ -351,7 +357,10 @@ impl NativePanel {
     /// Reconcile guest revisions without replacing an editable draft on ordinary refresh.
     pub(in crate::grid) fn sync(&mut self, frame: &Panel, generation: u64, draft: &str) {
         if frame.list_snapshots.values().any(|snapshot| {
-            snapshot.retain_rows || snapshot.append_from.is_some() || !snapshot.collapsed.is_empty() || !snapshot.row_states.is_empty()
+            snapshot.retain_rows
+                || snapshot.append_from.is_some()
+                || !snapshot.collapsed.is_empty()
+                || !snapshot.row_states.is_empty()
         }) {
             self.set_error("列表内容引用尚未解析，请重新打开面板".into());
             if self.panes.is_empty() {
@@ -404,7 +413,10 @@ impl NativePanel {
             self.menu_dismissed = false;
         }
         self.locked_panes = frame.locked_panes.iter().cloned().collect();
-        self.local_focus = self.local_focus.take().filter(|id| frame.panes.iter().any(|pane| &pane.id == id));
+        self.local_focus = self
+            .local_focus
+            .take()
+            .filter(|id| frame.panes.iter().any(|pane| &pane.id == id));
         if let Some(id) = &self.local_focus {
             self.focus.clone_from(id);
             self.applied_focus_revision = Some(frame.focus_revision);
@@ -461,18 +473,41 @@ impl NativePanel {
                         }
                         // Resolved checkbox overlays have no immutable row revision, but their
                         // navigation geometry is unchanged. Keep indexes and tree allocations.
-                        let appended = frame.row_appends.get(&pane.id).is_some_and(|(base,count)|
-                            !new_pane && !header.is_empty() && state.row_revision == Some(*base)
-                                && state.row_indices.len() == *count && rows.len() >= *count);
-                        let same_geometry = !appended && self.frame.panes.iter().find(|previous| previous.id == pane.id)
-                            .is_some_and(|previous| matches!(&previous.content,
+                        let appended =
+                            frame
+                                .row_appends
+                                .get(&pane.id)
+                                .is_some_and(|(base, count)| {
+                                    !new_pane
+                                        && !header.is_empty()
+                                        && state.row_revision == Some(*base)
+                                        && state.row_indices.len() == *count
+                                        && rows.len() >= *count
+                                });
+                        let same_geometry = !appended
+                            && self
+                                .frame
+                                .panes
+                                .iter()
+                                .find(|previous| previous.id == pane.id)
+                                .is_some_and(|previous| {
+                                    matches!(&previous.content,
                                 Content::List { rows: previous, header: previous_header, .. }
                                     if previous_header.is_empty() == header.is_empty()
-                                        && list_tree::same_geometry(previous, rows)));
+                                        && list_tree::same_geometry(previous, rows))
+                                });
                         if appended {
                             let prefix = state.row_indices.len();
-                            state.row_indices.extend(rows.iter().enumerate().skip(prefix).map(|(index,row)| (row.id.clone(),index)));
-                        } else if new_pane || state.row_indices.len() != rows.len() || !same_geometry {
+                            state.row_indices.extend(
+                                rows.iter()
+                                    .enumerate()
+                                    .skip(prefix)
+                                    .map(|(index, row)| (row.id.clone(), index)),
+                            );
+                        } else if new_pane
+                            || state.row_indices.len() != rows.len()
+                            || !same_geometry
+                        {
                             state.row_indices = rows
                                 .iter()
                                 .enumerate()
@@ -501,36 +536,54 @@ impl NativePanel {
                 }
                 Content::Text { document } => {
                     let presentation = &document.presentation;
-                    let group_size = presentation.scroll_group.as_deref()
-                        .and_then(|group| group_sizes.get(group)).copied().unwrap_or(0);
+                    let group_size = presentation
+                        .scroll_group
+                        .as_deref()
+                        .and_then(|group| group_sizes.get(group))
+                        .copied()
+                        .unwrap_or(0);
                     let context = ViewPolicy::for_panel(document, group_size).0;
                     let context_changed = state.context != context;
                     state.context = context;
-                    if document.presentation.host_compare && let Some(group)=&document.presentation.scroll_group {
+                    if document.presentation.host_compare
+                        && let Some(group) = &document.presentation.scroll_group
+                    {
                         comparison_groups.insert(group.clone());
                     }
                     let identity = (document.id.clone(), document.revision);
                     let mut rejected = false;
-                    let replacement = (state.editor.is_none() && state.surface.is_none() && state.snapshot.is_none()) || state.bound_handle!=document.binding
-                        || state.snapshot.is_some() && state.snapshot!=document.snapshot
+                    let replacement = (state.editor.is_none()
+                        && state.surface.is_none()
+                        && state.snapshot.is_none())
+                        || state.bound_handle != document.binding
+                        || state.snapshot.is_some() && state.snapshot != document.snapshot
                         || state.document.as_ref().is_none_or(|(id, revision)| {
                             id != &document.id
                                 || document.read_only && *revision != document.revision
                         });
                     if replacement {
-                        state.surface=document.image.as_ref().map(|image|super::editor::file_surface::FileSurface::snapshot(image.bytes.clone(),&image.format));
+                        state.surface = document.image.as_ref().map(|image| {
+                            super::editor::file_surface::FileSurface::snapshot(
+                                image.bytes.clone(),
+                                &image.format,
+                            )
+                        });
                         let text = if document.draft {
                             draft
                         } else {
                             &document.text
                         };
                         let doc = Document::new(text);
-                        state.bound_handle=None;
-                        state.snapshot=None;
+                        state.bound_handle = None;
+                        state.snapshot = None;
                         state.editor = Some(EditorWindow::for_view(
-                            doc, document.read_only || document.binding.is_some(), context,
+                            doc,
+                            document.read_only || document.binding.is_some(),
+                            context,
                         ));
-                        if document.image.is_some(){state.editor=None;}
+                        if document.image.is_some() {
+                            state.editor = None;
+                        }
                     } else if document.draft
                         && state
                             .document
@@ -542,8 +595,10 @@ impl NativePanel {
                             .is_some_and(|editor| editor.vim().doc.text != draft)
                     {
                         // A deliberate guest revision acknowledges a successful commit's cleared draft.
-                        state.editor = Some(EditorWindow::for_view(Document::new(draft), false, context));
-                    } else if document.binding.is_none() && !document.draft
+                        state.editor =
+                            Some(EditorWindow::for_view(Document::new(draft), false, context));
+                    } else if document.binding.is_none()
+                        && !document.draft
                         && !document.read_only
                         && state
                             .document
@@ -584,11 +639,15 @@ impl NativePanel {
                     }
                     if let Some(editor) = &mut state.editor {
                         editor.set_view_context(context);
-                        editor.set_normal_navigation(matches!(document.normal_mode, nanobug_plugin_sdk::panel::NormalMode::Navigation));
+                        editor.set_normal_navigation(matches!(
+                            document.normal_mode,
+                            nanobug_plugin_sdk::panel::NormalMode::Navigation
+                        ));
                     }
-                    let presentation_matches = document.snapshot.is_none() && state.editor.as_ref().is_some_and(|editor| {
-                        retained.contains(&pane.id) || editor.vim().doc.text == document.text
-                    });
+                    let presentation_matches = document.snapshot.is_none()
+                        && state.editor.as_ref().is_some_and(|editor| {
+                            retained.contains(&pane.id) || editor.vim().doc.text == document.text
+                        });
                     if !presentation_matches {
                         stale_presentations.insert(pane.id.clone());
                         if let Some(group) = &document.presentation.scroll_group {
@@ -601,11 +660,21 @@ impl NativePanel {
                     {
                         editor.set_native_presentation(document.presentation.clone());
                     }
-                    let source_attached = presentation_matches || document.snapshot.is_some_and(|snapshot|state.snapshot==Some(snapshot));
-                    if source_attached && let Some(annotations)=&document.presentation.annotations
-                        && let Some(editor)=&mut state.editor {
-                        editor.set_line_annotations((!annotations.is_empty()).then(||nanobug_plugin_sdk::panel::DocumentAnnotations {
-                            opening:editor.vim().doc.opening,revision:editor.vim().doc.revision,rows:annotations.clone()}));
+                    let source_attached = presentation_matches
+                        || document
+                            .snapshot
+                            .is_some_and(|snapshot| state.snapshot == Some(snapshot));
+                    if source_attached
+                        && let Some(annotations) = &document.presentation.annotations
+                        && let Some(editor) = &mut state.editor
+                    {
+                        editor.set_line_annotations((!annotations.is_empty()).then(|| {
+                            nanobug_plugin_sdk::panel::DocumentAnnotations {
+                                opening: editor.vim().doc.opening,
+                                revision: editor.vim().doc.revision,
+                                rows: annotations.clone(),
+                            }
+                        }));
                     }
                     if let Some(line) = document.reveal_line.filter(|_| {
                         source_attached && state.reveal_revision != Some(document.reveal_revision)
@@ -663,7 +732,13 @@ impl NativePanel {
     pub(in crate::grid) fn draft_text(&self) -> Option<&str> {
         self.frame.panes.iter().find_map(|pane| {
             matches!(&pane.content, Content::Text { document } if document.draft)
-                .then(|| self.panes.get(&pane.id)?.editor.as_ref().map(|editor| editor.vim().doc.text.as_str()))
+                .then(|| {
+                    self.panes
+                        .get(&pane.id)?
+                        .editor
+                        .as_ref()
+                        .map(|editor| editor.vim().doc.text.as_str())
+                })
                 .flatten()
         })
     }
@@ -690,7 +765,9 @@ impl NativePanel {
             .or_else(|| guest.map(|notice| notice.message.clone()))
     }
     /// Preserve a visible explanation after a host-owned operation fails.
-    pub(in crate::grid) fn queue_notice(&mut self,message:String){self.error=Some(message);}
+    pub(in crate::grid) fn queue_notice(&mut self, message: String) {
+        self.error = Some(message);
+    }
     /// Preserve a visible explanation after a host-owned operation fails.
     pub(in crate::grid) fn set_error(&mut self, error: String) {
         self.error = Some(error);
@@ -754,13 +831,18 @@ impl NativePanel {
 
     /// Explicit activation may enter another pane; selection/focus reports retain newer local intent.
     pub(in crate::grid) fn prepare_action(&mut self, pane: &str, action: &str) {
-        if !self.frame.navigation_action(pane, action) { self.local_focus = None; }
+        if !self.frame.navigation_action(pane, action) {
+            self.local_focus = None;
+        }
         self.lock_action(action);
     }
     /// Current local popup state, independent from asynchronous guest menu dismissal.
     pub(in crate::grid) fn menu_open(&self) -> bool {
-        if self.context_definition.is_some() { self.context_open() }
-        else { self.frame.menu.is_some() && !self.menu_dismissed }
+        if self.context_definition.is_some() {
+            self.context_open()
+        } else {
+            self.frame.menu.is_some() && !self.menu_dismissed
+        }
     }
     /// Focus identity exposed to the adapter for selection restoration and diagnostics.
     pub(in crate::grid) fn focus(&self) -> &str {

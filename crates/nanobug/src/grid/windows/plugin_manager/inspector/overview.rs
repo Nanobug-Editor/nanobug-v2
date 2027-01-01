@@ -58,8 +58,13 @@ impl OverviewLayer {
         self.layout.foreground_of(needle)
     }
 
-    pub(in crate::grid) fn stamp(&self, raster: &mut crate::ui::backdrop::BackdropRaster<'_>, cx: &App) {
-        self.layout.stamp_backdrop(raster, self.bounds, self.offset, cx);
+    pub(in crate::grid) fn stamp(
+        &self,
+        raster: &mut crate::ui::backdrop::BackdropRaster<'_>,
+        cx: &App,
+    ) {
+        self.layout
+            .stamp_backdrop(raster, self.bounds, self.offset, cx);
     }
 
     pub(in crate::grid) fn element(self) -> AnyElement {

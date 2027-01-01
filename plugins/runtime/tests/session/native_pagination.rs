@@ -168,7 +168,9 @@ fn unchanged_native_menu_survives_repaint_without_accepting_a_different_target()
     editor.projects(Some(1), vec![project(temp.path(), 1)]);
     let namespace = install(&editor, archive, "1.0.0");
     let key = key(&namespace, 1);
-    wait(&editor, |view| view.modules.get(&key) == Some(&State::Ready));
+    wait(&editor, |view| {
+        view.modules.get(&key) == Some(&State::Ready)
+    });
     barrier(&editor, &key);
     let old = editor.view().surfaces[&key].clone();
     let old_panel = old.frame.panel.as_ref().unwrap();
@@ -192,12 +194,21 @@ fn unchanged_native_menu_survives_repaint_without_accepting_a_different_target()
             .unwrap()
     };
     send(original.clone(), old.generation);
-    assert_eq!(barrier(&editor, &key), before + 2, "unchanged menu action was silently dropped after repaint");
+    assert_eq!(
+        barrier(&editor, &key),
+        before + 2,
+        "unchanged menu action was silently dropped after repaint"
+    );
     let mut replaced = original.clone();
     replaced.items[0].argument = json!({"id":"different"});
     send(replaced, old.generation);
-    let mut disabled = original.clone(); disabled.items[0].disabled = true;
+    let mut disabled = original.clone();
+    disabled.items[0].disabled = true;
     send(disabled, old.generation);
     send(original, old.generation + 1);
-    assert_eq!(barrier(&editor, &key), before + 3, "changed menu or owner reused stale action authority");
+    assert_eq!(
+        barrier(&editor, &key),
+        before + 3,
+        "changed menu or owner reused stale action authority"
+    );
 }

@@ -46,7 +46,12 @@ impl Workspace {
                 history.editor.composition_mut().clear();
             }
             self.plugins.composition.clear();
-            if let Some(editor) = self.native_overlay_mut().and_then(|panel| panel.editor_mut()) { editor.composition_mut().clear(); }
+            if let Some(editor) = self
+                .native_overlay_mut()
+                .and_then(|panel| panel.editor_mut())
+            {
+                editor.composition_mut().clear();
+            }
             if let Some(project) = self.projects.active_project_mut() {
                 project.editor.composition_mut().clear();
             }
@@ -86,7 +91,9 @@ impl Workspace {
         if let Some(palette) = &self.palette {
             return palette.accepts_text().then(|| palette.composition());
         }
-        if self.project_trust_area().is_some() { return None; }
+        if self.project_trust_area().is_some() {
+            return None;
+        }
         if let Some(dialog) = &self.manager_dialog {
             return dialog.accepts_text().then_some(&dialog.composition);
         }
@@ -100,8 +107,11 @@ impl Workspace {
             return None;
         }
         if !self.plugins.open && self.native_overlay_focused() && self.native_overlay().is_some() {
-            return self.native_overlay().and_then(|panel| panel.editor())
-                .filter(|editor| editor.vim().accepts_text()).map(|editor| editor.composition());
+            return self
+                .native_overlay()
+                .and_then(|panel| panel.editor())
+                .filter(|editor| editor.vim().accepts_text())
+                .map(|editor| editor.composition());
         }
         if self.terminal_keys_active() {
             return self
@@ -116,8 +126,13 @@ impl Workspace {
                 .then_some(history.editor.composition());
         }
         if self.plugins.owns_input() {
-            if !self.plugins.open && let Some(panel) = self.plugins.surface.native() {
-                return panel.editor().filter(|editor| editor.vim().accepts_text()).map(|editor| editor.composition());
+            if !self.plugins.open
+                && let Some(panel) = self.plugins.surface.native()
+            {
+                return panel
+                    .editor()
+                    .filter(|editor| editor.vim().accepts_text())
+                    .map(|editor| editor.composition());
             }
             return self
                 .plugins
@@ -163,9 +178,13 @@ impl Workspace {
             let palette = self.palette.as_mut()?;
             return palette.accepts_text().then(|| palette.composition_mut());
         }
-        if self.project_trust_area().is_some() { return None; }
+        if self.project_trust_area().is_some() {
+            return None;
+        }
         if self.manager_dialog.is_some() {
-            return self.manager_dialog.as_mut()
+            return self
+                .manager_dialog
+                .as_mut()
                 .filter(|dialog| dialog.accepts_text())
                 .map(|dialog| &mut dialog.composition);
         }
@@ -183,8 +202,11 @@ impl Workspace {
             return None;
         }
         if !self.plugins.open && self.native_overlay_focused() && self.native_overlay().is_some() {
-            return self.native_overlay_mut().and_then(|panel| panel.editor_mut())
-                .filter(|editor| editor.vim().accepts_text()).map(|editor| editor.composition_mut());
+            return self
+                .native_overlay_mut()
+                .and_then(|panel| panel.editor_mut())
+                .filter(|editor| editor.vim().accepts_text())
+                .map(|editor| editor.composition_mut());
         }
         if self.terminal_keys_active() {
             return self
@@ -200,7 +222,13 @@ impl Workspace {
         }
         if self.plugins.owns_input() {
             if !self.plugins.open && self.plugins.surface.native().is_some() {
-                return self.plugins.surface.native_mut()?.editor_mut().filter(|editor| editor.vim().accepts_text()).map(|editor| editor.composition_mut());
+                return self
+                    .plugins
+                    .surface
+                    .native_mut()?
+                    .editor_mut()
+                    .filter(|editor| editor.vim().accepts_text())
+                    .map(|editor| editor.composition_mut());
             }
             return self
                 .plugins
@@ -251,7 +279,9 @@ impl Workspace {
         if let Some(palette) = &self.palette {
             return palette.accepts_text();
         }
-        if self.project_trust_area().is_some() { return false; }
+        if self.project_trust_area().is_some() {
+            return false;
+        }
         if let Some(dialog) = &self.manager_dialog {
             return dialog.accepts_text();
         }
@@ -265,7 +295,9 @@ impl Workspace {
             return false;
         }
         if !self.plugins.open && self.native_overlay_focused() && self.native_overlay().is_some() {
-            return self.native_overlay().is_some_and(|panel| panel.accepts_text());
+            return self
+                .native_overlay()
+                .is_some_and(|panel| panel.accepts_text());
         }
         if self.terminal_keys_active() {
             return self
@@ -459,7 +491,11 @@ impl EntityInputHandler for Workspace {
         }
 
         if let Some(nav) = self.hover_navigation() {
-            return nav.caret(&self.definition_hover_popup(window, cx)?, self.metrics, &self.spacing);
+            return nav.caret(
+                &self.definition_hover_popup(window, cx)?,
+                self.metrics,
+                &self.spacing,
+            );
         }
 
         if let Some(settings) = &self.settings {
@@ -472,10 +508,13 @@ impl EntityInputHandler for Workspace {
                 size(px(self.metrics.cw), px(self.metrics.lh)),
             ));
         }
-        if !self.builtin_native_open() && let Some(bounds) = self.canvas_input_caret_bounds() {
+        if !self.builtin_native_open()
+            && let Some(bounds) = self.canvas_input_caret_bounds()
+        {
             return Some(bounds);
         }
-        if !self.native_overlay_focused() && !self.plugins.owns_input()
+        if !self.native_overlay_focused()
+            && !self.plugins.owns_input()
             && self.file_picker.is_none()
             && let (Some(page), Some(layout)) = (self.projects.start(), self.start_layout())
         {

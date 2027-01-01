@@ -146,9 +146,7 @@ impl Motion {
         ])
     }
     pub(super) fn exits(&self) -> Vec<AnyElement> {
-        self.overlays()
-            .filter_map(Overlay::exit)
-            .collect()
+        self.overlays().filter_map(Overlay::exit).collect()
     }
     pub(super) fn cuts(&self) -> Vec<PopupMask> {
         self.overlays()
@@ -207,7 +205,11 @@ impl Workspace {
                 ..Default::default()
             };
         }
-        let duration = if immediate { 0. } else { Effect::Page.duration(true) };
+        let duration = if immediate {
+            0.
+        } else {
+            Effect::Page.duration(true)
+        };
         motion.entry.retarget(1., now, duration);
         if motion.entry.active(now) {
             window.request_animation_frame();

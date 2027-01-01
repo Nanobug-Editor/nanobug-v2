@@ -14,7 +14,7 @@ pub(super) struct Cache {
 
 /// Provider configuration/digest changes invalidate both successful and built-in fallback results.
 pub(super) fn key<'a>(
-    parsers: impl Iterator<Item=&'a str>,
+    parsers: impl Iterator<Item = &'a str>,
     request: &SyntaxRequest,
     providers: &[ProviderInput],
     include_builtins: bool,
@@ -53,7 +53,9 @@ pub(super) fn key<'a>(
         h.finalize().into()
     });
     hash.update(*RULES);
-    for digest in parsers { hash.update(digest); }
+    for digest in parsers {
+        hash.update(digest);
+    }
     hash.update([u8::from(include_builtins)]);
     hash.update([u8::from(embedded)]);
     hash.update(serde_json::to_vec(&(&request.document.path, &request.filetype)).unwrap());

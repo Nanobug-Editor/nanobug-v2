@@ -70,12 +70,24 @@ fn native_editor_splits_keep_markdown_previews_independent() -> Result<()> {
             // Both independent asynchronous decodes must repaint without a synthetic input/draw.
             let deadline = Instant::now() + Duration::from_secs(8);
             let (frame, scale) = loop {
-                app.background_executor().timer(Duration::from_millis(20)).await;
+                app.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
                 let pair = app.update_window(handle.into(), |_, window, _| {
-                    window.render_to_image().map(|image| (image, window.scale_factor()))
+                    window
+                        .render_to_image()
+                        .map(|image| (image, window.scale_factor()))
                 })??;
-                if swatches.iter().all(|color| raster_color_bounds(&pair.0, *color).is_some()) { break pair; }
-                ensure!(Instant::now() < deadline, "independent Markdown images did not repaint");
+                if swatches
+                    .iter()
+                    .all(|color| raster_color_bounds(&pair.0, *color).is_some())
+                {
+                    break pair;
+                }
+                ensure!(
+                    Instant::now() < deadline,
+                    "independent Markdown images did not repaint"
+                );
             };
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| {

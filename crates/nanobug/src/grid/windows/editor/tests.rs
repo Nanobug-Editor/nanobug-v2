@@ -15,7 +15,9 @@ fn large_wrapped_edits_keep_suffix_coordinates_and_unicode_segments() {
     let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 6.4);
     let snapshot = |editor: &EditorWindow| {
         let rows = editor.visual_rows(24, &spacing);
-        (0..rows.len()).filter_map(|row| rows.row(row)).collect::<Vec<_>>()
+        (0..rows.len())
+            .filter_map(|row| rows.row(row))
+            .collect::<Vec<_>>()
     };
     snapshot(&editor);
     for (range, replacement) in [
@@ -30,14 +32,20 @@ fn large_wrapped_edits_keep_suffix_coordinates_and_unicode_segments() {
         assert_eq!(reused, snapshot(&editor));
     }
     let end = editor.vim().doc.text.len();
-    editor.buffers[0].vim.doc.replace(end..end, "last 中文🙂", true);
+    editor.buffers[0]
+        .vim
+        .doc
+        .replace(end..end, "last 中文🙂", true);
     let reused = snapshot(&editor);
     editor.buffers[0].wraps.borrow_mut().take();
     assert_eq!(reused, snapshot(&editor));
     editor.buffers[0].vim.mode = Mode::Insert;
     editor.buffers[0].vim.doc.cursor = editor.vim().doc.line_range(10).end;
     snapshot(&editor);
-    editor.buffers[0].vim.doc.replace(0..0, "one more line\n", true);
+    editor.buffers[0]
+        .vim
+        .doc
+        .replace(0..0, "one more line\n", true);
     editor.buffers[0].vim.doc.cursor = editor.vim().doc.line_range(10).end;
     let reused = snapshot(&editor);
     editor.buffers[0].wraps.borrow_mut().take();

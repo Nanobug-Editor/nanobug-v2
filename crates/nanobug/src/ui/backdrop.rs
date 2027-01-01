@@ -378,9 +378,11 @@ impl<'a> BackdropRaster<'a> {
             }
             let x = self.origin.x.0 + x as i32;
             let y = self.origin.y.0 + y as i32;
-            if !self.protected.iter().any(|r| {
-                x >= r.left().0 && x < r.right().0 && y >= r.top().0 && y < r.bottom().0
-            }) {
+            if !self
+                .protected
+                .iter()
+                .any(|r| x >= r.left().0 && x < r.right().0 && y >= r.top().0 && y < r.bottom().0)
+            {
                 // Straight-alpha RGBA. Preserve the original color and glyph antialiasing.
                 pixel[3] = (f32::from(pixel[3]) * feather.alpha(x, y, self.scale)).round() as u8;
             }
@@ -627,7 +629,10 @@ mod tests {
     fn crossing_pane_border_survives_a_feather_strip_at_fractional_scale() {
         use crate::ui::components::grid_dialog::PopupMask;
         let text = gpui::NoopTextSystem::new();
-        let popup = PopupMask::new(Bounds::new(point(px(0.), px(32.)), size(px(60.), px(40.))), 8.);
+        let popup = PopupMask::new(
+            Bounds::new(point(px(0.), px(32.)), size(px(60.), px(40.))),
+            8.,
+        );
         let strip = Bounds::new(point(px(0.), px(28.)), size(px(60.), px(4.)));
         let mut raster = BackdropRaster::strip(strip, 1.5, &text, SvgRenderer::new(Arc::new(())));
         raster.fill(strip, 0x223344ff);
@@ -644,7 +649,11 @@ mod tests {
         {
             let x = (i % 90) as i32;
             let y = 42 + (i / 90) as i32;
-            let alpha = if (9..12).contains(&x) { 1. } else { feather.alpha(x, y, 1.5) };
+            let alpha = if (9..12).contains(&x) {
+                1.
+            } else {
+                feather.alpha(x, y, 1.5)
+            };
             assert_eq!(pixel[3], (alpha * 255.).round() as u8);
         }
     }
@@ -653,11 +662,16 @@ mod tests {
     fn half_column_cutout_preserves_original_alpha_outside_the_rounded_corner() {
         use crate::ui::components::grid_dialog::PopupMask;
         let text = gpui::NoopTextSystem::new();
-        let popup = PopupMask::new(Bounds::new(point(px(80.), px(40.)), size(px(48.), px(64.))), 12.);
+        let popup = PopupMask::new(
+            Bounds::new(point(px(80.), px(40.)), size(px(48.), px(64.))),
+            12.,
+        );
         let strip = Bounds::new(point(px(74.), px(34.)), size(px(6.), px(6.)));
         let mut canvas = BackdropRaster::strip(strip, 1., &text, SvgRenderer::new(Arc::new(())));
         canvas.fill(strip, 0x36a1db80);
-        let output = canvas.finish_strip(&popup.regions(strip, 1.)[0].feather).unwrap();
+        let output = canvas
+            .finish_strip(&popup.regions(strip, 1.)[0].feather)
+            .unwrap();
         let bytes = output.as_bytes(0).unwrap();
         assert_eq!(bytes[3], 128);
         assert_eq!(bytes.last(), Some(&0));

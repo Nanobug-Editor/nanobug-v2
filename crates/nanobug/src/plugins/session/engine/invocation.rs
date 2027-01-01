@@ -64,13 +64,16 @@ impl Engine {
             .map(str::to_owned);
         let document_profile = filetype_document
             .filter(|_| {
-                self.profiles.families.contains_key(&record.release.manifest.id)
+                self.profiles
+                    .families
+                    .contains_key(&record.release.manifest.id)
                     && record.grants.contains(&Permission::ReadDocument)
                     && self.profile_dispatch_allowed(key)
             })
             .zip(self.view.active_profiles.get(&project.id))
             .filter(|(snapshot, selection)| {
-                selection.owner == record.release.manifest.id && selection.matches(snapshot.opening, snapshot.path.as_deref())
+                selection.owner == record.release.manifest.id
+                    && selection.matches(snapshot.opening, snapshot.path.as_deref())
             })
             .map(|(_, selection)| selection.id.to_owned());
         let document = document.map(|snapshot| snapshot.as_ref().clone());
@@ -100,10 +103,14 @@ impl Engine {
             Vec::new()
         };
         let canvas_sync = self.canvas_sync_for(key, &event);
-        let ui_state = matches!(event, PluginEvent::Open).then(|| self.restore_ui_state(key)).flatten();
+        let ui_state = matches!(event, PluginEvent::Open)
+            .then(|| self.restore_ui_state(key))
+            .flatten();
         Some(Input {
             ui: self.ui_grant(key),
-            file_changes_contract: self.file_changes_enabled(key).then(|| nanobug_plugin_sdk::files::CONTRACT.into()),
+            file_changes_contract: self
+                .file_changes_enabled(key)
+                .then(|| nanobug_plugin_sdk::files::CONTRACT.into()),
             syntax_highlighting: matches!(&event, PluginEvent::ServiceResult { result }
                 if result.value.as_ref().ok().is_some_and(|value|
                     value.get("highlights").is_some_and(serde_json::Value::is_array)
@@ -117,7 +124,11 @@ impl Engine {
             draft,
             viewport: self.layouts.get(key).copied(),
             canvas_sync,
-            native_panel_contract: record.release.manifest.experiments.get("native_panel")
+            native_panel_contract: record
+                .release
+                .manifest
+                .experiments
+                .get("native_panel")
                 .filter(|contract| nanobug_plugin_sdk::panel::supports_large_documents(contract))
                 .cloned(),
             open_documents,
@@ -190,8 +201,14 @@ impl Engine {
         let allowed = !self.installation.busy(&key.namespace)
             && self.profile_dispatch_allowed(&key)
             && self.lifecycle.wanted.contains_key(&key)
-            && (matches!(kind, CallKind::Service | CallKind::RejectedService | CallKind::Continued | CallKind::UserContinuation { .. } | CallKind::ReadContinuation { .. })
-                || !self.installation.ready_candidates.contains(&key.namespace));
+            && (matches!(
+                kind,
+                CallKind::Service
+                    | CallKind::RejectedService
+                    | CallKind::Continued
+                    | CallKind::UserContinuation { .. }
+                    | CallKind::ReadContinuation { .. }
+            ) || !self.installation.ready_candidates.contains(&key.namespace));
         let quiet = matches!(
             kind,
             CallKind::CanvasPassive(_)
@@ -230,7 +247,9 @@ impl Engine {
                     | CallKind::UiControl
             ))
             && self.is_draining(key.instance.project);
-        if allowed && !closing && kind == CallKind::User { self.ui_request(&key, &event, id); }
+        if allowed && !closing && kind == CallKind::User {
+            self.ui_request(&key, &event, id);
+        }
         let input = if matches!(kind, CallKind::BeforeSave(_)) {
             self.input_with_document(&key, event, false, save_document.as_ref())
         } else if matches!(kind, CallKind::UiControl | CallKind::CommandCompleted) {
@@ -278,7 +297,13 @@ impl Engine {
             if !settings_ui
                 && !matches!(
                     kind,
-                    CallKind::Service | CallKind::RejectedService | CallKind::UserContinuation { .. } | CallKind::ReadContinuation { .. } | CallKind::CredentialReply | CallKind::CredentialChange | CallKind::UiControl
+                    CallKind::Service
+                        | CallKind::RejectedService
+                        | CallKind::UserContinuation { .. }
+                        | CallKind::ReadContinuation { .. }
+                        | CallKind::CredentialReply
+                        | CallKind::CredentialChange
+                        | CallKind::UiControl
                 )
             {
                 anyhow::ensure!(
@@ -294,7 +319,11 @@ impl Engine {
             let worker = runtime.worker.as_ref().context("Plugin is recovering")?;
             anyhow::ensure!(
                 runtime.calls.len()
-                    < MAX_RUNTIME_CALLS + usize::from(matches!(kind, CallKind::CredentialReply | CallKind::UiControl)),
+                    < MAX_RUNTIME_CALLS
+                        + usize::from(matches!(
+                            kind,
+                            CallKind::CredentialReply | CallKind::UiControl
+                        )),
                 "Plugin is busy"
             );
             let version = if matches!(kind, CallKind::CredentialChange | CallKind::CredentialReply)
@@ -589,8 +618,10 @@ impl Engine {
             Reply::Error { kind, message, .. } => {
                 // A failed negotiated guest may have trapped mid-mutation. Keep its last frame,
                 // stop control feedback, and require a fresh incarnation on explicit retry.
-                if kind != ErrorKind::Busy && self.ui_publications.contains_key(&key)
-                    && let Some(live) = runtime.instances.get_mut(&call.instance) {
+                if kind != ErrorKind::Busy
+                    && self.ui_publications.contains_key(&key)
+                    && let Some(live) = runtime.instances.get_mut(&call.instance)
+                {
                     live.failure = Some(message.clone());
                 }
                 if call.kind == CallKind::Open
@@ -605,7 +636,14 @@ impl Engine {
                     let _ = reply.try_send(Err(message.clone()));
                 }
                 // Include continuation failures, but never provider messages or input data.
-                self.log(namespace, &format!("Module {} · request failed ({kind:?}, continuation={})", call.instance.module, call.kind.is_service()));
+                self.log(
+                    namespace,
+                    &format!(
+                        "Module {} · request failed ({kind:?}, continuation={})",
+                        call.instance.module,
+                        call.kind.is_service()
+                    ),
+                );
             }
             Reply::Result { output, .. } => {
                 let Some(live) = runtime.instances.get_mut(&call.instance) else {
@@ -722,19 +760,25 @@ impl Engine {
                     }
                     return;
                 }
-                if !rejected_settings && self.file_changes_enabled(&key)
+                if !rejected_settings
+                    && self.file_changes_enabled(&key)
                     && id > live.file_reply
                     && let Some(watches) = output.file_subscriptions.take()
                     && nanobug_plugin_sdk::files::validate(&watches).is_ok()
                 {
                     live.file_reply = id;
                     if live.file_watches != watches {
-                        live.file_watches = watches; live.file_revision += 1; live.file_pending = None;
+                        live.file_watches = watches;
+                        live.file_revision += 1;
+                        live.file_pending = None;
                     }
                 }
                 // Failure callbacks can acknowledge a denial, but cannot restart work through
                 // either the ordinary service list or the separate awaited syntax route.
-                if call.kind==CallKind::RejectedService {output.services.clear();output.await_service=false;}
+                if call.kind == CallKind::RejectedService {
+                    output.services.clear();
+                    output.await_service = false;
+                }
                 if output.await_service {
                     let request = (output.services.len() == 1)
                         .then(|| output.services.pop().expect("one service"));
@@ -808,30 +852,49 @@ impl Engine {
                 let surface = output.surface.take();
                 let delta = output.canvas_delta.take();
                 let publication = output.ui.take();
-                self.request_ui_maintenance(&key, runtime.generation, output.ui_maintenance, call.kind == CallKind::UiControl);
-                if live.module.interactive && !rejected_settings
+                self.request_ui_maintenance(
+                    &key,
+                    runtime.generation,
+                    output.ui_maintenance,
+                    call.kind == CallKind::UiControl,
+                );
+                if live.module.interactive
+                    && !rejected_settings
                     && !self.installation.ready_candidates.contains(namespace)
                 {
                     self.record_ui_state(&key, std::mem::take(&mut output.ui_state));
                 }
                 if live.module.interactive && (!rejected_settings || live.module.settings_ui) {
                     if let Some(publication) = publication {
-                        if surface.is_none() && delta.is_none() { self.publish_ui(&key, runtime.generation, publication, call.kind == CallKind::User); }
-                    } else { match (surface, delta) {
-                        (Some(frame), None)
-                            if self.installation.ready_candidates.contains(namespace) =>
-                        {
-                            live.startup_frame = Some(frame);
+                        if surface.is_none() && delta.is_none() {
+                            self.publish_ui(
+                                &key,
+                                runtime.generation,
+                                publication,
+                                call.kind == CallKind::User,
+                            );
                         }
-                        (Some(frame), None) => self.set_surface(&key, runtime.generation, frame),
-                        (None, Some(delta))
-                            if !self.installation.ready_candidates.contains(namespace) =>
-                        {
-                            self.set_canvas_delta(&key, runtime.generation, delta);
+                    } else {
+                        match (surface, delta) {
+                            (Some(frame), None)
+                                if self.installation.ready_candidates.contains(namespace) =>
+                            {
+                                live.startup_frame = Some(frame);
+                            }
+                            (Some(frame), None) => {
+                                self.set_surface(&key, runtime.generation, frame)
+                            }
+                            (None, Some(delta))
+                                if !self.installation.ready_candidates.contains(namespace) =>
+                            {
+                                self.set_canvas_delta(&key, runtime.generation, delta);
+                            }
+                            (Some(_), Some(_)) => {
+                                self.reject_canvas_delta(&key, runtime.generation)
+                            }
+                            _ => {}
                         }
-                        (Some(_), Some(_)) => self.reject_canvas_delta(&key, runtime.generation),
-                        _ => {}
-                    } }
+                    }
                 }
                 // Only an accepted publication can contribute a panel request. A separate
                 // navigation operation survives a busy or coalesced presentation.
@@ -873,8 +936,10 @@ impl Engine {
                 if !rejected_settings {
                     // A user invocation dispatched before the close barrier must finish its
                     // already accepted write. The barrier only seals newly emitted continuations.
-                    let authority = (call.kind==CallKind::User || !self.is_draining(key.instance.project))
-                        .then(|| call.kind.service_authority()).flatten();
+                    let authority = (call.kind == CallKind::User
+                        || !self.is_draining(key.instance.project))
+                    .then(|| call.kind.service_authority())
+                    .flatten();
                     let continuation_enabled = self.records.get(namespace).is_some_and(|record| {
                         record.release.manifest.command_contract()
                             || record
@@ -889,13 +954,26 @@ impl Engine {
                                     )
                                 })
                     });
-                    for (index, request) in std::mem::take(&mut output.services).into_iter().enumerate() {
-                        if call.kind==CallKind::RejectedService {continue;}
+                    for (index, request) in
+                        std::mem::take(&mut output.services).into_iter().enumerate()
+                    {
+                        if call.kind == CallKind::RejectedService {
+                            continue;
+                        }
                         // Legacy guests never negotiated callback chaining or rejection callbacks.
-                        if !continuation_enabled && (index>=4 || (call.kind.is_service()
-                            && (call.syntax_reply || !matches!(&request.operation,Service::HighlightSyntax{..})))) {continue;}
+                        if !continuation_enabled
+                            && (index >= 4
+                                || (call.kind.is_service()
+                                    && (call.syntax_reply
+                                        || !matches!(
+                                            &request.operation,
+                                            Service::HighlightSyntax { .. }
+                                        ))))
+                        {
+                            continue;
+                        }
                         // A result token cannot replace another request's single-use authority.
-                        let stamp=(key.clone(),runtime.generation,request.token);
+                        let stamp = (key.clone(), runtime.generation, request.token);
                         if continuation_enabled
                             && (self.requests.continuations.contains_key(&stamp)
                                 || self.command_token_pending(
@@ -904,36 +982,60 @@ impl Engine {
                                     request.token,
                                 ))
                         {
-                            self.log(namespace,"Rejected duplicate in-flight service token");
+                            self.log(namespace, "Rejected duplicate in-flight service token");
                             continue;
                         }
-                        let allowed = !continuation_enabled || ((!call.kind.is_service() || authority.is_some()
-                            || (!call.syntax_reply && matches!(&request.operation, Service::HighlightSyntax { .. })))
-                            && index < if call.kind.is_service() { 1 } else { 4 }
-                            && self.requests.continuations.len()<256);
+                        let allowed = !continuation_enabled
+                            || ((!call.kind.is_service()
+                                || authority.is_some()
+                                || (!call.syntax_reply
+                                    && matches!(
+                                        &request.operation,
+                                        Service::HighlightSyntax { .. }
+                                    )))
+                                && index < if call.kind.is_service() { 1 } else { 4 }
+                                && self.requests.continuations.len() < 256);
                         if !allowed {
                             // Clear the guest's pending request with a failure, without lending
                             // the rejected call any continuation authority or starting its work.
-                            *self.requests.service_pending.entry(namespace.to_owned()).or_default()+=1;
+                            *self
+                                .requests
+                                .service_pending
+                                .entry(namespace.to_owned())
+                                .or_default() += 1;
                             let _=self.finish.send(ResultEvent::ServiceDenied(key.clone(),runtime.generation,ServiceResult {
                                 token:request.token,value:Err("Service continuation expired, was cancelled, or exceeded its request budget".into())
                             }));
                             continue;
                         }
                         runtime.service_requests = runtime.service_requests.saturating_add(1);
-                        if continuation_enabled {self.requests.continuations.insert(stamp,authority
-                            .map(|(user,remaining,expires)|(user,remaining-1,expires)));}
+                        if continuation_enabled {
+                            self.requests.continuations.insert(
+                                stamp,
+                                authority.map(|(user, remaining, expires)| {
+                                    (user, remaining - 1, expires)
+                                }),
+                            );
+                        }
                         self.service(
                             key.clone(),
                             runtime.generation,
-                            authority.is_some_and(|(user,_,_)|user),
+                            authority.is_some_and(|(user, _, _)| user),
                             request,
                         );
                     }
                 }
                 if let Some(edit) = output.draft_edit.take() {
-                    let opted_in = self.records.get(&key.namespace).is_some_and(|record| record.release.manifest.experiments.contains_key("native_panel"));
-                    if opted_in && self.draft_for(&key).map(String::as_str).unwrap_or("") == edit.expected {
+                    let opted_in = self.records.get(&key.namespace).is_some_and(|record| {
+                        record
+                            .release
+                            .manifest
+                            .experiments
+                            .contains_key("native_panel")
+                    });
+                    if opted_in
+                        && self.draft_for(&key).map(String::as_str).unwrap_or("") == edit.expected
+                    {
                         self.set_draft(key.clone(), edit.text);
                     }
                 }

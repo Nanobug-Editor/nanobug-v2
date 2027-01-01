@@ -113,11 +113,10 @@ impl Comparison {
                 .external
                 .as_ref()
                 .and_then(|config| serde_json::to_string_pretty(config).ok()),
-            Source::Preserved => config.preserved_external.as_ref().map(|path| {
-                display_path(path)
-                    .replace('\r', "\\r")
-                    .replace('\n', "\\n")
-            }),
+            Source::Preserved => config
+                .preserved_external
+                .as_ref()
+                .map(|path| display_path(path).replace('\r', "\\r").replace('\n', "\\n")),
         };
         let Some(text) = text else {
             return false;

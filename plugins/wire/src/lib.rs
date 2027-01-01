@@ -1,7 +1,5 @@
 //! Private transport for the editor and its workers. Never linked by guest SDKs.
-use nanobug_plugin_sdk::{
-    DocumentSnapshot, Input, Instance, MAX_MESSAGE, Output, language,
-};
+use nanobug_plugin_sdk::{DocumentSnapshot, Input, Instance, MAX_MESSAGE, Output, language};
 mod document;
 mod preview;
 pub use document::DocumentDelta;

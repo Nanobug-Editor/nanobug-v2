@@ -1,7 +1,7 @@
 //! Read editable palettes while keeping retained color roles independent of their RGB values.
 
-use nanobug::filesystem::display_path;
 use anyhow::{Context, Result, bail, ensure};
+use nanobug::filesystem::display_path;
 use nanobug_plugin_sdk::language::SyntaxKind;
 use serde::Deserialize;
 use std::{
@@ -119,7 +119,8 @@ impl ThemeComponent {
 }
 
 /// Optional color values indexed by retained role.
-const COLOR_COUNT: usize = FIELDS.len() + SyntaxKind::ALL.len() + nanobug_plugin_sdk::language::extension::LIMIT;
+const COLOR_COUNT: usize =
+    FIELDS.len() + SyntaxKind::ALL.len() + nanobug_plugin_sdk::language::extension::LIMIT;
 type Colors = [Option<u32>; COLOR_COUNT];
 
 /// The global colors and sparse component overrides for one theme.
@@ -161,13 +162,15 @@ fn fallback_color(kind: SyntaxKind) -> u32 {
         return syntax_color(parent);
     }
     match kind {
-        Extension(_) => nanobug::syntax::registry::fallback(kind).map(syntax_color).unwrap_or(TEXT),
+        Extension(_) => nanobug::syntax::registry::fallback(kind)
+            .map(syntax_color)
+            .unwrap_or(TEXT),
         Module | Tag | MarkupTable => SYNTAX_TYPE,
         MarkupHeading | Operator => SYNTAX_KEYWORD,
         MarkupLink | MarkupUrl => SYNTAX_FUNCTION,
         MarkupCode | MarkupCodeBlock => SYNTAX_STRING,
-        MarkupEmphasis | MarkupStrong | MarkupStrike | TagAttribute
-        | ConfigKey | Lifetime | Label => SYNTAX_ATTRIBUTE,
+        MarkupEmphasis | MarkupStrong | MarkupStrike | TagAttribute | ConfigKey | Lifetime
+        | Label => SYNTAX_ATTRIBUTE,
         MarkupQuote => SYNTAX_COMMENT,
         MarkupMarker | MarkupList => SYNTAX_CONSTANT,
         _ => TEXT,
@@ -328,7 +331,9 @@ fn migrate(parent: &Path, template: &str, light: bool) -> Result<String> {
     let legacy = match fs::read_to_string(&legacy_path) {
         Ok(json) => json,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(template.into()),
-        Err(error) => return Err(error).with_context(|| format!("Read {}", display_path(&legacy_path))),
+        Err(error) => {
+            return Err(error).with_context(|| format!("Read {}", display_path(&legacy_path)));
+        }
     };
     let themes: LegacyThemes = serde_json::from_str(legacy.trim_start_matches('\u{feff}'))
         .with_context(|| format!("Parse {}", display_path(&legacy_path)))?;
@@ -338,7 +343,8 @@ fn migrate(parent: &Path, template: &str, light: bool) -> Result<String> {
     }
     let mut document = template.parse::<toml_edit::DocumentMut>()?;
     for (key, value) in values {
-        read_color(&key, &value).with_context(|| format!("Migrate {}", display_path(&legacy_path)))?;
+        read_color(&key, &value)
+            .with_context(|| format!("Migrate {}", display_path(&legacy_path)))?;
         // Substitute only the value so the template's inline explanation survives migration.
         if !document.contains_key(&key) {
             document[&key] = toml_edit::value(value);
@@ -429,7 +435,10 @@ fn read_color(key: &str, value: &str) -> Result<(usize, u32)> {
         FIELDS.iter().enumerate().find(|(_, field)| field.0 == key)
     {
         (index, *digits)
-    } else if let Some(kind) = nanobug::syntax::registry::indexed_roles().iter().find(|kind| kind.theme_key() == key) {
+    } else if let Some(kind) = nanobug::syntax::registry::indexed_roles()
+        .iter()
+        .find(|kind| kind.theme_key() == key)
+    {
         (
             role_index(syntax_color(*kind)).expect("syntax color role"),
             6,
@@ -508,18 +517,40 @@ mod tests {
             "git_added = '#123456'\ndiff_added = '#654321'\ngit_deleted = '#abcdef'\n[components.editor]\ngit_modified = '#010203'",
             Some(&DEFAULTS[0]),
         )?;
-        assert_eq!(palette.resolved(None, role_index(DIFF_ADDED).unwrap()), 0x654321);
-        assert_eq!(palette.resolved(None, role_index(DIFF_DELETED).unwrap()), 0xabcdef);
-        assert_eq!(palette.resolved(Some(ThemeComponent::Editor), role_index(DIFF_MODIFIED).unwrap()), 0x010203);
+        assert_eq!(
+            palette.resolved(None, role_index(DIFF_ADDED).unwrap()),
+            0x654321
+        );
+        assert_eq!(
+            palette.resolved(None, role_index(DIFF_DELETED).unwrap()),
+            0xabcdef
+        );
+        assert_eq!(
+            palette.resolved(
+                Some(ThemeComponent::Editor),
+                role_index(DIFF_MODIFIED).unwrap()
+            ),
+            0x010203
+        );
         Ok(())
     }
 
     #[test]
     fn diff_colors_are_independent_of_markdown() -> Result<()> {
         for defaults in DEFAULTS.iter() {
-            let syntax = parse("syntax_string = '#010203'\nsyntax_function = '#040506'", Some(defaults))?;
-            let diff = parse("diff_added = '#123456'\ndiff_modified = '#654321'\ndiff_deleted = '#abcdef'", Some(defaults))?;
-            for (role, value) in [(DIFF_ADDED, 0x123456), (DIFF_MODIFIED, 0x654321), (DIFF_DELETED, 0xabcdef)] {
+            let syntax = parse(
+                "syntax_string = '#010203'\nsyntax_function = '#040506'",
+                Some(defaults),
+            )?;
+            let diff = parse(
+                "diff_added = '#123456'\ndiff_modified = '#654321'\ndiff_deleted = '#abcdef'",
+                Some(defaults),
+            )?;
+            for (role, value) in [
+                (DIFF_ADDED, 0x123456),
+                (DIFF_MODIFIED, 0x654321),
+                (DIFF_DELETED, 0xabcdef),
+            ] {
                 let index = role_index(role).unwrap();
                 assert_eq!(syntax.resolved(None, index), defaults.resolved(None, index));
                 assert_eq!(diff.resolved(None, index), value);

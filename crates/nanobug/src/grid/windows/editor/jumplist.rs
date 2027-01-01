@@ -1,8 +1,8 @@
 //! Prepare and activate destinations in this editor's cross-file jumplist.
 
-use nanobug::filesystem::display_path;
 use super::EditorWindow;
 use anyhow::Context as _;
+use nanobug::filesystem::display_path;
 use nanobug::{document::Document, i18n, vim::Action};
 use std::path::Path;
 

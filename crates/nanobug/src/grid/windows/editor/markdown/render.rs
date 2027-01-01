@@ -5,11 +5,11 @@ mod images;
 mod viewport;
 pub(super) use viewport::Viewport;
 
+use super::code::CodeSyntax;
 use super::parser::{
     AlignedText, Alignment, Block, ImageSize, ImageWidth, Inline, InlineStyle, LocatedBlock,
     Markdown,
 };
-use super::code::CodeSyntax;
 use crate::ui::{
     backdrop::BackdropRaster,
     text::chinese_base,
@@ -23,8 +23,8 @@ use gpui::{
     size, underline_y_offset,
 };
 pub(super) use images::image_revision;
-pub(in crate::grid) use images::{dependencies, invalidate, take_error};
 use images::{ImageState, Images};
+pub(in crate::grid) use images::{dependencies, invalidate, take_error};
 use std::{collections::HashMap, ops::Range, path::Path, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
@@ -88,36 +88,60 @@ impl PreviewLayout {
         cell: Bounds<Pixels>,
         origin: Point<Pixels>,
     ) -> Option<crate::grid::render::CursorText> {
-        let first = self.text.partition_point(|line| line.last_bottom <= cell.top());
-        let line = self.text[first..].iter()
+        let first = self
+            .text
+            .partition_point(|line| line.last_bottom <= cell.top());
+        let line = self.text[first..]
+            .iter()
             .take_while(|line| line.bounds.top() <= cell.top())
             .find(|line| line.bounds.contains(&cell.center()))?;
         let layout = &line.line.unwrapped_layout;
         let baseline = (line.line_height - layout.ascent - layout.descent) / 2. + layout.ascent;
-        let glyphs = line.visible_glyphs(line.bounds, cell).into_iter()
-            .filter(|(_, glyph, position, _, _)| !glyph.is_emoji && cell.contains(position) && position.x < cell.right())
+        let glyphs = line
+            .visible_glyphs(line.bounds, cell)
+            .into_iter()
+            .filter(|(_, glyph, position, _, _)| {
+                !glyph.is_emoji && cell.contains(position) && position.x < cell.right()
+            })
             .map(|(font, glyph, position, _, _)| {
-                (font, glyph.id, origin + position + point(px(0.), baseline + glyph.position.y))
+                (
+                    font,
+                    glyph.id,
+                    origin + position + point(px(0.), baseline + glyph.position.y),
+                )
             })
             .collect();
-        Some(crate::grid::render::CursorText { font_size: layout.font_size, glyphs })
+        Some(crate::grid::render::CursorText {
+            font_size: layout.font_size,
+            glyphs,
+        })
     }
 
     /// Map rendered graphemes to the same wrapped glyph boxes used for painting.
-    pub(in crate::grid::windows::editor) fn navigation_text(&self) -> (String, Vec<(usize, Bounds<Pixels>)>) {
+    pub(in crate::grid::windows::editor) fn navigation_text(
+        &self,
+    ) -> (String, Vec<(usize, Bounds<Pixels>)>) {
         let mut text = String::new();
         let mut cells = Vec::new();
         for line in &self.text {
             let base = text.len();
             text.push_str(&line.line.text);
             text.push('\n');
-            let mut starts = line.line.text.grapheme_indices(true).map(|(i, _)| i).peekable();
+            let mut starts = line
+                .line
+                .text
+                .grapheme_indices(true)
+                .map(|(i, _)| i)
+                .peekable();
             for (_, glyph, origin, width, _) in line.visible_glyphs(line.bounds, line.bounds) {
                 while starts.peek().is_some_and(|&i| i < glyph.index) {
                     starts.next();
                 }
                 if width > px(0.) && starts.next_if_eq(&glyph.index).is_some() {
-                    cells.push((base + glyph.index, Bounds::new(origin, size(width, line.line_height))));
+                    cells.push((
+                        base + glyph.index,
+                        Bounds::new(origin, size(width, line.line_height)),
+                    ));
                 }
             }
         }
@@ -127,8 +151,14 @@ impl PreviewLayout {
     /// Inspect the actual shaped run containing `needle` in native rendering acceptance tests.
     #[cfg(all(test, windows))]
     pub(in crate::grid::windows) fn foreground_of(&self, needle: &str) -> Option<Hsla> {
-        self.text.iter().find_map(|line| text_foreground(&line.line.text, &line.styles, needle))
-            .or_else(|| self.deferred.iter().find_map(|line| line.foreground_of(needle)))
+        self.text
+            .iter()
+            .find_map(|line| text_foreground(&line.line.text, &line.styles, needle))
+            .or_else(|| {
+                self.deferred
+                    .iter()
+                    .find_map(|line| line.foreground_of(needle))
+            })
     }
     /// Use the same key for shaping, resolving images and caching the finished layout.
     pub(super) fn new(
@@ -153,13 +183,28 @@ impl PreviewLayout {
     }
 
     /// Resolve at most 64 image handles on the UI thread; decoding stays in existing workers.
-    pub(super) fn image_snapshot(markdown: &Markdown, path: Option<&Path>, window: &mut Window, cx: &mut App) -> HashMap<String, ImageState> {
+    pub(super) fn image_snapshot(
+        markdown: &Markdown,
+        path: Option<&Path>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> HashMap<String, ImageState> {
         let mut images = Images::new(path, window, cx);
-        markdown.image_urls.iter().map(|url| (url.clone(), images.get(url))).collect()
+        markdown
+            .image_urls
+            .iter()
+            .map(|url| (url.clone(), images.get(url)))
+            .collect()
     }
 
     /// Prepare a complete immutable layout on a worker with its own shaper cache.
-    pub(super) fn prepared(markdown: &Markdown, key: &super::LayoutKey, system: &WindowTextSystem, images: HashMap<String, ImageState>, syntax: CodeSyntax) -> Self {
+    pub(super) fn prepared(
+        markdown: &Markdown,
+        key: &super::LayoutKey,
+        system: &WindowTextSystem,
+        images: HashMap<String, ImageState>,
+        syntax: CodeSyntax,
+    ) -> Self {
         let mut lookup = |url: &str| images.get(url).cloned().unwrap_or(ImageState::Failed);
         Self::shape_index(
             markdown,
@@ -178,13 +223,26 @@ impl PreviewLayout {
     }
 
     fn measure_bytes(&self) -> usize {
-        std::mem::size_of_val(self.decorations.as_slice()) + std::mem::size_of_val(self.images.as_slice())
-            + std::mem::size_of_val(self.scroll_points.as_slice()) + self.text.iter().map(|line| {
-                std::mem::size_of::<TextLine>() + std::mem::size_of_val(line.styles.as_slice())
-                    + line.line.text.len()
-                    + line.line.unwrapped_layout.runs.iter().map(|run| std::mem::size_of_val(&run.glyphs[..])).sum::<usize>()
-                    + line.links.iter().map(|(_, link)| link.len()).sum::<usize>()
-            }).sum::<usize>()
+        std::mem::size_of_val(self.decorations.as_slice())
+            + std::mem::size_of_val(self.images.as_slice())
+            + std::mem::size_of_val(self.scroll_points.as_slice())
+            + self
+                .text
+                .iter()
+                .map(|line| {
+                    std::mem::size_of::<TextLine>()
+                        + std::mem::size_of_val(line.styles.as_slice())
+                        + line.line.text.len()
+                        + line
+                            .line
+                            .unwrapped_layout
+                            .runs
+                            .iter()
+                            .map(|run| std::mem::size_of_val(&run.glyphs[..]))
+                            .sum::<usize>()
+                        + line.links.iter().map(|(_, link)| link.len()).sum::<usize>()
+                })
+                .sum::<usize>()
     }
 
     /// Shape documentation at `width` using the panel's `font_size`, `theme` and `window`.
@@ -244,7 +302,8 @@ impl PreviewLayout {
                 bytes: 0,
             },
             system,
-            measuring: (mode == LayoutMode::Deferred).then(|| WindowTextSystem::new(Arc::clone(system))),
+            measuring: (mode == LayoutMode::Deferred)
+                .then(|| WindowTextSystem::new(Arc::clone(system))),
             compact_headings: mode == LayoutMode::Definition,
             colors: Colors::for_theme(theme),
             font: theme.font.descriptor(),
@@ -269,7 +328,10 @@ impl PreviewLayout {
             bottom = bottom.max(line.bounds.bottom());
             line.last_bottom = bottom;
         }
-        builder.shapes.deferred.sort_by_key(|line| line.bounds.top());
+        builder
+            .shapes
+            .deferred
+            .sort_by_key(|line| line.bounds.top());
         let mut bottom = px(0.);
         for line in &mut builder.shapes.deferred {
             bottom = bottom.max(line.bounds.bottom());
@@ -449,7 +511,9 @@ impl PreviewLayout {
                         }
                     }
                 });
-                if let Some(painted) = &painted { painted(); }
+                if let Some(painted) = &painted {
+                    painted();
+                }
             },
         )
         .absolute()
@@ -466,7 +530,12 @@ impl PreviewLayout {
 fn text_foreground(text: &str, runs: &[TextRun], needle: &str) -> Option<Hsla> {
     let offset = text.find(needle)?;
     let mut end = 0;
-    runs.iter().find(|run| { end += run.len; offset < end }).map(|run| run.color)
+    runs.iter()
+        .find(|run| {
+            end += run.len;
+            offset < end
+        })
+        .map(|run| run.color)
 }
 
 /// Horizontal constraints shared by blocks and table cells.
@@ -544,7 +613,13 @@ struct TextLine {
     links: Vec<(Range<usize>, String)>,
 }
 
-type PreviewGlyph<'a> = (gpui::FontId, &'a gpui::ShapedGlyph, Point<Pixels>, Pixels, &'a TextRun);
+type PreviewGlyph<'a> = (
+    gpui::FontId,
+    &'a gpui::ShapedGlyph,
+    Point<Pixels>,
+    Pixels,
+    &'a TextRun,
+);
 
 impl TextLine {
     /// Stamp the existing glyph layout relative to `origin`, clipped to `clip` and this text cell.
@@ -610,7 +685,11 @@ impl TextLine {
         }
     }
 
-    fn visible_glyphs(&self, bounds: Bounds<Pixels>, clip: Bounds<Pixels>) -> Vec<PreviewGlyph<'_>> {
+    fn visible_glyphs(
+        &self,
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+    ) -> Vec<PreviewGlyph<'_>> {
         let layout = &self.line.unwrapped_layout;
         let wraps = self.line.wrap_boundaries();
         let wrap_x = |index: usize| {
@@ -675,14 +754,21 @@ impl TextLine {
     }
 
     // Merge adjacent glyphs across font changes, stopping at each visual line break.
-    fn inline_backgrounds(&self, glyphs: &[PreviewGlyph<'_>], mut draw: impl FnMut(Bounds<Pixels>, Hsla)) {
-        for span in glyphs.chunk_by(|a, b| {
-            a.2.y == b.2.y && a.4.background_color == b.4.background_color
-        }) {
+    fn inline_backgrounds(
+        &self,
+        glyphs: &[PreviewGlyph<'_>],
+        mut draw: impl FnMut(Bounds<Pixels>, Hsla),
+    ) {
+        for span in
+            glyphs.chunk_by(|a, b| a.2.y == b.2.y && a.4.background_color == b.4.background_color)
+        {
             let (_, _, start, _, style) = span[0];
             if let Some(color) = style.background_color {
                 let end = span[span.len() - 1];
-                draw(Bounds::new(start, size(end.2.x + end.3 - start.x, self.line_height)), color);
+                draw(
+                    Bounds::new(start, size(end.2.x + end.3 - start.x, self.line_height)),
+                    color,
+                );
             }
         }
     }
@@ -923,7 +1009,14 @@ impl LayoutBuilder<'_> {
     }
 
     /// Lay out `block` from `source_row` in `column` at `y`, inheriting text `foreground`.
-    fn block(&mut self, block: &Block, source_row: Option<usize>, column: Column, y: Pixels, foreground: Hsla) -> Pixels {
+    fn block(
+        &mut self,
+        block: &Block,
+        source_row: Option<usize>,
+        column: Column,
+        y: Pixels,
+        foreground: Hsla,
+    ) -> Pixels {
         let body = Typography::body(self.em, foreground);
         match block {
             Block::Heading {
@@ -980,7 +1073,14 @@ impl LayoutBuilder<'_> {
                 content,
                 alignment,
                 line_sources,
-            } => self.code(content, source_row, line_sources, column, y, body.aligned(*alignment)),
+            } => self.code(
+                content,
+                source_row,
+                line_sources,
+                column,
+                y,
+                body.aligned(*alignment),
+            ),
             Block::Quote(blocks) => {
                 let inset = self.em.min(column.width * 0.25);
                 let bottom = self
@@ -1025,12 +1125,16 @@ impl LayoutBuilder<'_> {
         let side_pad = self.em.min(column.width * 0.16);
         let top_pad = self.em * 0.75;
         let text_column = column.inset(side_pad, side_pad);
-        let spans = source_row.and_then(|row| self.code_blocks.get(&row))
+        let spans = source_row
+            .and_then(|row| self.code_blocks.get(&row))
             .filter(|block| block.text == code)
             .zip(self.syntax.document.as_ref())
             .map(|(block, data)| block.code_highlights(&data.highlights))
             .unwrap_or_default();
-        let spans: Vec<_> = spans.into_iter().filter(|span| span.kind != nanobug_plugin_sdk::language::SyntaxKind::MarkupCodeBlock).collect();
+        let spans: Vec<_> = spans
+            .into_iter()
+            .filter(|span| span.kind != nanobug_plugin_sdk::language::SyntaxKind::MarkupCodeBlock)
+            .collect();
         let mut bottom = y + top_pad;
         let mut lines = code.split_inclusive('\n').peekable();
         if lines.peek().is_none() {
@@ -1046,11 +1150,20 @@ impl LayoutBuilder<'_> {
             let end = offset + line.len();
             let mut at = offset;
             let first = spans.partition_point(|span| span.range.end <= offset);
-            for span in spans[first..].iter().take_while(|span| span.range.start < end) {
+            for span in spans[first..]
+                .iter()
+                .take_while(|span| span.range.start < end)
+            {
                 let start = span.range.start.max(offset);
                 let stop = span.range.end.min(end);
                 self.append_code(&mut shaped, &code[at..start], &mut column, type_style, None);
-                self.append_code(&mut shaped, &code[start..stop], &mut column, type_style, Some(*span));
+                self.append_code(
+                    &mut shaped,
+                    &code[start..stop],
+                    &mut column,
+                    type_style,
+                    Some(*span),
+                );
                 at = stop;
             }
             self.append_code(&mut shaped, &code[at..end], &mut column, type_style, None);
@@ -1064,19 +1177,42 @@ impl LayoutBuilder<'_> {
 
     /// Append code `text` to `line` using `typography` and optional semantic `span`.
     /// The shared `column` preserves tab stops across colored fragments of the same physical line.
-    fn append_code(&self, line: &mut InlineLine, text: &str, column: &mut usize,
-        mut typography: Typography, span: Option<nanobug_plugin_sdk::language::Highlight>) {
+    fn append_code(
+        &self,
+        line: &mut InlineLine,
+        text: &str,
+        column: &mut usize,
+        mut typography: Typography,
+        span: Option<nanobug_plugin_sdk::language::Highlight>,
+    ) {
         let style = span.map(|span| self.syntax.style(span, self.theme));
         let attributes = style.map(|style| style.attributes).unwrap_or_default();
-        if let Some(color) = style.and_then(|style| style.foreground) { typography.foreground = rgb(color).into(); }
-        let inline = InlineStyle { bold: attributes.bold, italic: attributes.italic,
-            strike: attributes.strikethrough, ..Default::default() };
+        if let Some(color) = style.and_then(|style| style.foreground) {
+            typography.foreground = rgb(color).into();
+        }
+        let inline = InlineStyle {
+            bold: attributes.bold,
+            italic: attributes.italic,
+            strike: attributes.strikethrough,
+            ..Default::default()
+        };
         let first = line.runs.len();
-        self.append(line, &expand_code_tabs_at(text, column), &inline, typography, false);
+        self.append(
+            line,
+            &expand_code_tabs_at(text, column),
+            &inline,
+            typography,
+            false,
+        );
         if attributes.underline || attributes.undercurl {
             for run in &mut line.runs[first..] {
-                run.underline = Some(UnderlineStyle { thickness: (self.em * 0.06).max(px(1.)),
-                    color: style.and_then(|style| style.special).map(|color| rgb(color).into()), wavy: attributes.undercurl });
+                run.underline = Some(UnderlineStyle {
+                    thickness: (self.em * 0.06).max(px(1.)),
+                    color: style
+                        .and_then(|style| style.special)
+                        .map(|color| rgb(color).into()),
+                    wavy: attributes.undercurl,
+                });
             }
         }
     }
@@ -1459,7 +1595,9 @@ impl LayoutBuilder<'_> {
                 links: line.links,
             };
             if self.measuring.is_some() {
-                self.shapes.deferred.push(viewport::TextPlan::from_line(result, type_style.size));
+                self.shapes
+                    .deferred
+                    .push(viewport::TextPlan::from_line(result, type_style.size));
             } else {
                 self.shapes.text.push(result);
             }
@@ -1563,7 +1701,10 @@ fn append_editor_runs(runs: &mut Vec<TextRun>, content: &str, style: &TextRun) {
 fn inline_columns(inline: &Inline) -> usize {
     match inline {
         Inline::Text { content, style } if style.code && !content.is_empty() => {
-            2 + content.chars().map(|ch| ch.width().unwrap_or(0)).sum::<usize>()
+            2 + content
+                .chars()
+                .map(|ch| ch.width().unwrap_or(0))
+                .sum::<usize>()
         }
         Inline::Text { content, .. } | Inline::Image { alt: content, .. } => {
             content.chars().map(|ch| ch.width().unwrap_or(0)).sum()

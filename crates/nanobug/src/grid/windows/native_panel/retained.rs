@@ -6,20 +6,38 @@ use std::borrow::Cow;
 impl NativePanel {
     /// Check the local document guard before committing any of a prepared multi-pane update.
     /// Draft acknowledgements use guest revisions; manual editable buffers use host revisions.
-    pub(in crate::grid) fn validate_publication(&self, next: &Panel, generation: u64) -> Result<(), String> {
-        if self.generation != generation || self.frame.id != next.id { return Ok(()); }
+    pub(in crate::grid) fn validate_publication(
+        &self,
+        next: &Panel,
+        generation: u64,
+    ) -> Result<(), String> {
+        if self.generation != generation || self.frame.id != next.id {
+            return Ok(());
+        }
         for pane in &next.panes {
-            let Content::Text { document } = &pane.content else { continue; };
-            let Some(state) = self.panes.get(&pane.id) else { continue; };
-            let Some((id, revision)) = &state.document else { continue; };
-            if *id != document.id { continue; }
+            let Content::Text { document } = &pane.content else {
+                continue;
+            };
+            let Some(state) = self.panes.get(&pane.id) else {
+                continue;
+            };
+            let Some((id, revision)) = &state.document else {
+                continue;
+            };
+            if *id != document.id {
+                continue;
+            }
             if document.revision < *revision {
                 return Err("忽略已过期的文档更新，保留当前内容".into());
             }
-            if !document.read_only && !document.draft && *revision != document.revision
-                && state.editor.as_ref().is_some_and(|editor|
+            if !document.read_only
+                && !document.draft
+                && *revision != document.revision
+                && state.editor.as_ref().is_some_and(|editor| {
                     document.expected_revision != Some(editor.vim().doc.revision)
-                    && editor.vim().doc.text != document.text) {
+                        && editor.vim().doc.text != document.text
+                })
+            {
                 return Err("文本已更新，未覆盖新的手动修改；请刷新后重试".into());
             }
         }
@@ -28,37 +46,88 @@ impl NativePanel {
 
     /// Preserve immutable list allocations when a publication changes only selection or chrome.
     pub(super) fn accept_resolved(&mut self, next: Cow<'_, Panel>) -> Panel {
-        let Cow::Borrowed(next) = next else { return next.into_owned(); };
-        let panes = next.panes.iter().map(|pane| {
-            let previous = next.list_snapshots.get(&pane.id)
-                .filter(|snapshot| self.frame.list_snapshots.get(&pane.id)
-                    .is_some_and(|previous| previous.revision == snapshot.revision))
-                .and_then(|_| self.frame.panes.iter_mut().find(|previous| previous.id == pane.id));
-            if let (Content::List { header, selected, on_select, on_activate, on_reach_end, .. },
-                Some(nanobug_plugin_sdk::panel::Pane { content:Content::List { rows, .. }, .. })) = (&pane.content, previous) {
-                nanobug_plugin_sdk::panel::Pane {
-                    id:pane.id.clone(), title:pane.title.clone(), on_focus:pane.on_focus.clone(),
-                    bindings:pane.bindings.clone(),
-                    content:Content::List { rows:std::mem::take(rows), header:header.clone(), selected:selected.clone(),
-                        on_select:on_select.clone(), on_activate:on_activate.clone(), on_reach_end:on_reach_end.clone() }
+        let Cow::Borrowed(next) = next else {
+            return next.into_owned();
+        };
+        let panes = next
+            .panes
+            .iter()
+            .map(|pane| {
+                let previous = next
+                    .list_snapshots
+                    .get(&pane.id)
+                    .filter(|snapshot| {
+                        self.frame
+                            .list_snapshots
+                            .get(&pane.id)
+                            .is_some_and(|previous| previous.revision == snapshot.revision)
+                    })
+                    .and_then(|_| {
+                        self.frame
+                            .panes
+                            .iter_mut()
+                            .find(|previous| previous.id == pane.id)
+                    });
+                if let (
+                    Content::List {
+                        header,
+                        selected,
+                        on_select,
+                        on_activate,
+                        on_reach_end,
+                        ..
+                    },
+                    Some(nanobug_plugin_sdk::panel::Pane {
+                        content: Content::List { rows, .. },
+                        ..
+                    }),
+                ) = (&pane.content, previous)
+                {
+                    nanobug_plugin_sdk::panel::Pane {
+                        id: pane.id.clone(),
+                        title: pane.title.clone(),
+                        on_focus: pane.on_focus.clone(),
+                        bindings: pane.bindings.clone(),
+                        content: Content::List {
+                            rows: std::mem::take(rows),
+                            header: header.clone(),
+                            selected: selected.clone(),
+                            on_select: on_select.clone(),
+                            on_activate: on_activate.clone(),
+                            on_reach_end: on_reach_end.clone(),
+                        },
+                    }
+                } else {
+                    pane.clone()
                 }
-            } else { pane.clone() }
-        }).collect();
+            })
+            .collect();
         Panel {
-            id:next.id.clone(), revision:next.revision, closed:next.closed, layout:next.layout.clone(), panes,
-            list_snapshots:next.list_snapshots.clone(), svg_icons:next.svg_icons.clone(), focus:next.focus.clone(),
-            focus_revision:next.focus_revision, hints:next.hints.clone(), notice:next.notice.clone(), menu:next.menu.clone(),
-            retained_selections:next.retained_selections.clone(),
-            dim_column_styles:next.dim_column_styles,
-            frame_toolbars:next.frame_toolbars.clone(),
-            activity_command:next.activity_command.clone(),
-            on_escape:next.on_escape.clone(), open_file:next.open_file.clone(), action_locks:next.action_locks.clone(),
-            metadata_actions:next.metadata_actions.clone(),
-            context_menu:next.context_menu.clone(),
-            selection_groups:next.selection_groups.clone(),
-            locked_panes:next.locked_panes.clone(),
-            row_overlays:next.row_overlays.clone(),
-            row_appends:next.row_appends.clone(),
+            id: next.id.clone(),
+            revision: next.revision,
+            closed: next.closed,
+            layout: next.layout.clone(),
+            panes,
+            list_snapshots: next.list_snapshots.clone(),
+            svg_icons: next.svg_icons.clone(),
+            focus: next.focus.clone(),
+            focus_revision: next.focus_revision,
+            hints: next.hints.clone(),
+            notice: next.notice.clone(),
+            menu: next.menu.clone(),
+            retained_selections: next.retained_selections.clone(),
+            dim_column_styles: next.dim_column_styles,
+            frame_toolbars: next.frame_toolbars.clone(),
+            activity_command: next.activity_command.clone(),
+            on_escape: next.on_escape.clone(),
+            open_file: next.open_file.clone(),
+            action_locks: next.action_locks.clone(),
+            metadata_actions: next.metadata_actions.clone(),
+            context_menu: next.context_menu.clone(),
+            selection_groups: next.selection_groups.clone(),
+            locked_panes: next.locked_panes.clone(),
+            row_overlays: next.row_overlays.clone(),
+            row_appends: next.row_appends.clone(),
         }
     }
 
@@ -113,7 +182,9 @@ impl NativePanel {
             let mut document = previous.clone();
             document.reveal_line = request.reveal_line;
             document.reveal_revision = request.reveal_revision;
-            if request.presentation.annotations.is_some(){document.presentation.annotations=request.presentation.annotations.clone();}
+            if request.presentation.annotations.is_some() {
+                document.presentation.annotations = request.presentation.annotations.clone();
+            }
             document.retain_content = false;
             pane.content = Content::Text { document };
         }
@@ -162,12 +233,21 @@ mod tests {
             let initial = started.elapsed();
             let allocation = native.editor().unwrap().vim().doc.text.as_ptr();
             let opening = native.editor().unwrap().vim().doc.opening;
-            assert_eq!(native.syntax_stamps().len(), 2,
-                "large comparison sources now participate in the bounded syntax channel");
+            assert_eq!(
+                native.syntax_stamps().len(),
+                2,
+                "large comparison sources now participate in the bounded syntax channel"
+            );
             if text.len() <= nanobug_plugin_sdk::syntax::MAX_TEXT_BYTES {
-                assert_eq!(native.syntax_document("current").unwrap().text.len(), text.len());
+                assert_eq!(
+                    native.syntax_document("current").unwrap().text.len(),
+                    text.len()
+                );
             } else {
-                assert!(native.syntax_document("current").is_none(), "oversized snapshots must not be copied");
+                assert!(
+                    native.syntax_document("current").is_none(),
+                    "oversized snapshots must not be copied"
+                );
             }
             let mut compact = frame.clone();
             for pane in &mut compact.panes {

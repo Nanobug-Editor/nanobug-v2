@@ -17,8 +17,13 @@ use std::collections::{BTreeMap, HashMap};
 pub(super) struct GrammarHighlights(HashMap<std::string::String, Query>);
 
 impl GrammarHighlights {
-    pub(super) fn install(&mut self,name:&str,grammar:&Language,source:&str) -> anyhow::Result<()> {
-        self.0.insert(name.to_owned(),Query::new(grammar,source)?);
+    pub(super) fn install(
+        &mut self,
+        name: &str,
+        grammar: &Language,
+        source: &str,
+    ) -> anyhow::Result<()> {
+        self.0.insert(name.to_owned(), Query::new(grammar, source)?);
         Ok(())
     }
     /// Reuse grammar captures on the complete tree while returning only a bounded viewport.
@@ -53,9 +58,17 @@ impl GrammarHighlights {
             range.clone(),
         );
         for cap in items {
-            if cap.range.start >= range.end || cap.range.end <= range.start { continue; }
-            if let Some(kind) = text.get(cap.range.start..cap.range.end).and_then(|s| grammar_role(policy::defaults(name), &cap.name, s)) {
-                captures.push(Capture { name: kind.capture_group()[1..].into(), range: cap.range });
+            if cap.range.start >= range.end || cap.range.end <= range.start {
+                continue;
+            }
+            if let Some(kind) = text
+                .get(cap.range.start..cap.range.end)
+                .and_then(|s| grammar_role(policy::defaults(name), &cap.name, s))
+            {
+                captures.push(Capture {
+                    name: kind.capture_group()[1..].into(),
+                    range: cap.range,
+                });
             }
         }
         complete
@@ -86,7 +99,9 @@ impl GrammarHighlights {
         };
         captures.retain(|cap| {
             let range = cap.range;
-            if let Some(kind) = SyntaxKind::from_capture(&cap.name).or_else(||SyntaxKind::extension(&cap.name)) {
+            if let Some(kind) =
+                SyntaxKind::from_capture(&cap.name).or_else(|| SyntaxKind::extension(&cap.name))
+            {
                 // Legacy categories invite refinement. A provider's specific role is authoritative.
                 let rank = match kind {
                     Keyword | Type | Function | String | Constant | Comment | Attribute => 2,
@@ -137,8 +152,7 @@ impl GrammarHighlights {
             let Some(value) = text.get(range.clone()) else {
                 continue;
             };
-            if atomic_token(node) && atomic.last().is_none_or(|r| range.start >= r.end)
-            {
+            if atomic_token(node) && atomic.last().is_none_or(|r| range.start >= r.end) {
                 atomic.push(range.clone());
             }
             if let Some((rank, kind)) = contextual(rules, node, value) {

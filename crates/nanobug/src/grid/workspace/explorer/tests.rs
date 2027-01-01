@@ -188,9 +188,17 @@ fn native_manager_menu_localized_rows_and_clicks() -> Result<()> {
                 draw_manager_state(handle, app, locale.tag(), false).await?;
                 handle.update(app, |ws, w, cx| -> Result<()> {
                     let menu = ws.cursor_menu().context("special copy submenu")?;
-                    let levels = menu.layers(ws.vim_menu_viewport(), &ws.spacing, ws.vim_menu_metrics(), w, cx);
-                    ensure!(levels.len() == 4 && levels.iter().all(|layer| layer.feather.is_empty()),
-                        "the special copy submenu must leave its parent border and rows intact");
+                    let levels = menu.layers(
+                        ws.vim_menu_viewport(),
+                        &ws.spacing,
+                        ws.vim_menu_metrics(),
+                        w,
+                        cx,
+                    );
+                    ensure!(
+                        levels.len() == 4 && levels.iter().all(|layer| layer.feather.is_empty()),
+                        "the special copy submenu must leave its parent border and rows intact"
+                    );
                     press(ws, "j", w, cx)?;
                     native_test::check_menu_cursor(ws, cx, 1)?;
                     ensure!(

@@ -50,11 +50,28 @@ impl Engine {
     ) {
         let ServiceRequest { token, operation } = request;
         match operation {
-            Service::CaptureComparison { tool,args,stdin,pair_pointer } => {
-                self.run_comparison_tool(key, generation, token, user_event,
+            Service::CaptureComparison {
+                tool,
+                args,
+                stdin,
+                pair_pointer,
+            } => {
+                self.run_comparison_tool(
+                    key,
+                    generation,
+                    token,
+                    user_event,
                     nanobug_plugin_sdk::comparison::PreviewRequest {
-                        tool, args, stdin, pair_pointer, preload: vec![], seed: None, revalidate: false,
-                    }, false);
+                        tool,
+                        args,
+                        stdin,
+                        pair_pointer,
+                        preload: vec![],
+                        seed: None,
+                        revalidate: false,
+                    },
+                    false,
+                );
                 return;
             }
             Service::PreviewComparison { request } => {
@@ -78,13 +95,29 @@ impl Engine {
                 ));
                 return;
             }
-            Service::Workspace{request}=>{self.prepare_workspace_request(key,generation,token,user_event,request);return;}
-            Service::BindProjectDocument { path } => {self.bind_project_document(key,generation,token,path);return;}
-            Service::SetDocumentAnnotations { annotations } => {self.set_document_annotations(key,generation,token,user_event,annotations);return;}
+            Service::Workspace { request } => {
+                self.prepare_workspace_request(key, generation, token, user_event, request);
+                return;
+            }
+            Service::BindProjectDocument { path } => {
+                self.bind_project_document(key, generation, token, path);
+                return;
+            }
+            Service::SetDocumentAnnotations { annotations } => {
+                self.set_document_annotations(key, generation, token, user_event, annotations);
+                return;
+            }
             Service::HighlightSyntax { request } => {
-                *self.requests.service_pending.entry(key.namespace.clone()).or_default() += 1;
-                self.highlight_syntax(Some(key.instance.project), request,
-                    preview_syntax::Answer::Service(self.finish.clone(), key, generation, token));
+                *self
+                    .requests
+                    .service_pending
+                    .entry(key.namespace.clone())
+                    .or_default() += 1;
+                self.highlight_syntax(
+                    Some(key.instance.project),
+                    request,
+                    preview_syntax::Answer::Service(self.finish.clone(), key, generation, token),
+                );
                 return;
             }
             Service::ParseDocument { language } => {
@@ -96,7 +129,11 @@ impl Engine {
                 return;
             }
             Service::MeasureText { lines } => {
-                *self.requests.service_pending.entry(key.namespace.clone()).or_default()+=1;
+                *self
+                    .requests
+                    .service_pending
+                    .entry(key.namespace.clone())
+                    .or_default() += 1;
                 self.prepare_text_measurement(key, generation, token, lines);
                 return;
             }
@@ -171,7 +208,13 @@ impl Engine {
                 );
                 return;
             }
-            Service::RunRepositoryTool { root, tool, args, stdin, operation_id_field } => {
+            Service::RunRepositoryTool {
+                root,
+                tool,
+                args,
+                stdin,
+                operation_id_field,
+            } => {
                 self.prepare_repository_tool(
                     ToolCall {
                         key,
@@ -213,8 +256,19 @@ impl Engine {
             Service::QuerySyntax { .. }
             | Service::ReadProjectAncestors { .. }
             | Service::FormatLanguage { .. } => {
-                *self.requests.service_pending.entry(key.namespace.clone()).or_default()+=1;
-                self.event(ResultEvent::Service(key,generation,ServiceResult{token,value:Err("This service requires an awaited invocation".into())}));
+                *self
+                    .requests
+                    .service_pending
+                    .entry(key.namespace.clone())
+                    .or_default() += 1;
+                self.event(ResultEvent::Service(
+                    key,
+                    generation,
+                    ServiceResult {
+                        token,
+                        value: Err("This service requires an awaited invocation".into()),
+                    },
+                ));
                 return;
             }
             Service::ParseDocument { .. }
@@ -369,13 +423,23 @@ impl Engine {
         request: TextMeasurement,
         value: Result<serde_json::Value, String>,
     ) {
-        self.event(ResultEvent::Service(request.owner,request.generation,
-            ServiceResult{token:request.token,value}));
+        self.event(ResultEvent::Service(
+            request.owner,
+            request.generation,
+            ServiceResult {
+                token: request.token,
+                value,
+            },
+        ));
     }
 
     /// Canceled measurement IDs cannot deliver another result; settle without invoking a guest.
-    pub(super) fn cancel_text_measurement(&mut self, request:TextMeasurement) {
-        self.requests.continuations.remove(&(request.owner.clone(),request.generation,request.token));
+    pub(super) fn cancel_text_measurement(&mut self, request: TextMeasurement) {
+        self.requests.continuations.remove(&(
+            request.owner.clone(),
+            request.generation,
+            request.token,
+        ));
         self.finish_service(&request.owner.namespace);
     }
 
@@ -617,7 +681,11 @@ impl Engine {
                     && !self.is_draining(call.caller.instance.project)
             }) else {
                 self.finish_service(&call.caller.namespace);
-                self.requests.continuations.remove(&(call.caller.clone(),call.caller_generation,call.token));
+                self.requests.continuations.remove(&(
+                    call.caller.clone(),
+                    call.caller_generation,
+                    call.token,
+                ));
                 return false;
             };
             if caller.calls.len() >= MAX_RUNTIME_CALLS {
@@ -625,7 +693,11 @@ impl Engine {
                     return true;
                 }
                 self.finish_service(&call.caller.namespace);
-                self.requests.continuations.remove(&(call.caller.clone(),call.caller_generation,call.token));
+                self.requests.continuations.remove(&(
+                    call.caller.clone(),
+                    call.caller_generation,
+                    call.token,
+                ));
                 self.log(
                     &call.caller.namespace,
                     "Optional plugin result expired while the caller was busy",

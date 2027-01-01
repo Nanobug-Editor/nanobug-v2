@@ -201,7 +201,10 @@ fn apply_diagnostic(
 impl Check {
     fn validate_method(step: u8, method: &str, allowed: &BTreeSet<String>) -> Result<()> {
         ensure!(step < 4, "Too many diagnostic continuations");
-        ensure!(allowed.contains(method), "Undeclared language adapter method");
+        ensure!(
+            allowed.contains(method),
+            "Undeclared language adapter method"
+        );
         Ok(())
     }
 

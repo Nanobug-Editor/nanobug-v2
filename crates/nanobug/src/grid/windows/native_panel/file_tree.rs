@@ -54,8 +54,13 @@ fn row_slots(width: usize, row: &Row, tree_row: &TreeRow<'_>, spacing: &TextSpac
         decoration_end
     };
     let slot = tree_row.content_columns(name_end, 6);
-    let start = if row.checkbox.is_some() { slot.start.max(1) } else { slot.start };
-    let leading_check = row.checkbox
+    let start = if row.checkbox.is_some() {
+        slot.start.max(1)
+    } else {
+        slot.start
+    };
+    let leading_check = row
+        .checkbox
         .filter(|_| slot.end.saturating_sub(start) >= GridCheckbox::COLUMNS)
         .map(|_| start..start + GridCheckbox::COLUMNS);
     let check_width = leading_check.as_ref().map_or(0, |slot| slot.len());
@@ -69,7 +74,12 @@ fn row_slots(width: usize, row: &Row, tree_row: &TreeRow<'_>, spacing: &TextSpac
 }
 
 /// Shared drawing/hit-test columns for a file row's checkbox, respecting narrow tree geometry.
-pub(super) fn checkbox_columns(width: usize, row: &Row, tree: &TreeRow<'_>, spacing: &TextSpacing) -> Option<std::ops::Range<usize>> {
+pub(super) fn checkbox_columns(
+    width: usize,
+    row: &Row,
+    tree: &TreeRow<'_>,
+    spacing: &TextSpacing,
+) -> Option<std::ops::Range<usize>> {
     row_slots(width, row, tree, spacing).leading_check
 }
 
@@ -101,8 +111,14 @@ pub(super) fn name_preview(
             .map_or("", |checked| if checked { "[x]" } else { "[ ]" }),
         if row.current { " ●" } else { "" }
     );
-    let inset = if slots.leading_check.is_some() { super::checkbox::ICON_GAP } else { 0 };
-    let max_name = available.saturating_sub(slots.name.start + spacing.columns(&suffix) + 1 + inset.div_ceil(UNITS_PER_COLUMN));
+    let inset = if slots.leading_check.is_some() {
+        super::checkbox::ICON_GAP
+    } else {
+        0
+    };
+    let max_name = available.saturating_sub(
+        slots.name.start + spacing.columns(&suffix) + 1 + inset.div_ceil(UNITS_PER_COLUMN),
+    );
     let mut file = GridFileRow::new(
         Path::new(&metadata.path),
         row.expanded.is_some(),
@@ -124,8 +140,18 @@ pub(super) fn name_preview(
         preview.tint(0, 0, preview_width, tint);
     }
     let (ink, dim) = file.ink();
-    preview.styled_label(0, 0..name_width, &name, ink, spacing,
-        if dim { LabelStyle::Dimmed } else { LabelStyle::Text });
+    preview.styled_label(
+        0,
+        0..name_width,
+        &name,
+        ink,
+        spacing,
+        if dim {
+            LabelStyle::Dimmed
+        } else {
+            LabelStyle::Text
+        },
+    );
     let suffix_text = suffix.strip_suffix('●').unwrap_or(&suffix);
     let end = preview.styled_label(
         0,
@@ -153,7 +179,11 @@ pub(super) fn name_preview(
             },
         );
     }
-    Some((slots.name.start..slots.name.start + preview_width, preview, inset))
+    Some((
+        slots.name.start..slots.name.start + preview_width,
+        preview,
+        inset,
+    ))
 }
 
 /// Draw `row` in `frame` at relative `y` within `width`, supplying file content to `tree_row`'s slot.
@@ -180,7 +210,8 @@ pub(super) fn paint_row(
     } = row_slots(width, row, tree_row, spacing);
     let decoration_width = decoration.len();
     let name_end = name.end;
-    let has_markers = leading_check.is_some() || checkbox.is_some() || mark.is_some() || decoration_width > 0;
+    let has_markers =
+        leading_check.is_some() || checkbox.is_some() || mark.is_some() || decoration_width > 0;
     let slot = tree_row.content_columns(name_end, 6);
     frame.tree_row(y, tree_row, slot, |frame, _| {
         let mut file = GridFileRow::new(
@@ -190,7 +221,11 @@ pub(super) fn paint_row(
             0..width,
         );
         file.name_columns = name;
-        file.content_inset = if leading_check.is_some() { super::checkbox::ICON_GAP } else { 0 };
+        file.content_inset = if leading_check.is_some() {
+            super::checkbox::ICON_GAP
+        } else {
+            0
+        };
         file.state = selection.map_or(FileRowState::Normal, FileRowState::selection);
         file.status = row.file_status;
         if has_markers && (name_end < 3 || file.name_columns.is_empty()) {
@@ -262,7 +297,10 @@ mod tests {
             (FileStatus::Deleted, (DIFF_DELETED, true)),
         ] {
             let row = Row {
-                file: Some(FileRow { path: format!("src/{name}"), decoration: String::new() }),
+                file: Some(FileRow {
+                    path: format!("src/{name}"),
+                    decoration: String::new(),
+                }),
                 file_status: Some(status),
                 ..Row::default()
             };
@@ -279,7 +317,8 @@ mod tests {
         let row = Row {
             checkbox: Some(nanobug_plugin_sdk::panel::CheckState::Mixed),
             file: Some(FileRow {
-                path: "src/很长的文件名称-for-comparison.rs".into(), decoration: "M".into(),
+                path: "src/很长的文件名称-for-comparison.rs".into(),
+                decoration: "M".into(),
             }),
             ..Row::default()
         };
@@ -309,7 +348,14 @@ mod tests {
         let (_, tree_row) = tree.visible_rows(0, 1).next().unwrap();
         for width in [1, 4, 24, 60] {
             let slots = row_slots(width, &row, &tree_row, &spacing);
-            assert_eq!(slots.mark, if width > 2 { Some(width - 2..width - 1) } else { None });
+            assert_eq!(
+                slots.mark,
+                if width > 2 {
+                    Some(width - 2..width - 1)
+                } else {
+                    None
+                }
+            );
             assert!(slots.name.end <= slots.decoration.start);
             assert!(slots.checkbox.is_none());
             let mut frame = Frame::new(width, 1);
@@ -499,7 +545,13 @@ mod tests {
                             // Explorer's root follows its current scrolling geometry and title style.
                             let slot = tree_row.content_columns(body.w.saturating_sub(1), 6);
                             actual.tree_row(y, &tree_row, slot, |frame, slot| {
-                                frame.label(y, slot, &rows[0].text, crate::ui::theme::GOLD, &spacing);
+                                frame.label(
+                                    y,
+                                    slot,
+                                    &rows[0].text,
+                                    crate::ui::theme::GOLD,
+                                    &spacing,
+                                );
                             });
                             continue;
                         }

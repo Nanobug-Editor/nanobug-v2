@@ -40,7 +40,8 @@ impl Workspace {
         if scope_changed {
             self.last_cursor_pane_origin = None;
         }
-        let immediate = cx.reduce_motion() || self.modal_open() || self.pane_resize.is_some() || scope_changed;
+        let immediate =
+            cx.reduce_motion() || self.modal_open() || self.pane_resize.is_some() || scope_changed;
         let mut panes = Vec::new();
         if self.layout.tree.w > 0 && self.layout.tree.h > 0 {
             panes.push((PaneKey::Manager, self.layout.tree.pixels(self.metrics)));

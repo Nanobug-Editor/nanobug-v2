@@ -1,8 +1,8 @@
 //! Apply :Cfilter and :Lfilter to the current snapshot, preserving matching source anchors.
 
-use nanobug::filesystem::display_path;
 use super::Workspace;
 use gpui::{Context, Window};
+use nanobug::filesystem::display_path;
 use nanobug::vim::ListFilter;
 
 impl Workspace {

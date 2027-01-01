@@ -41,13 +41,17 @@ struct Demand {
 impl Previews {
     // The first selection starts immediately. Only a burst waits for the last selection.
     fn debounce(&mut self, key: &Key, generation: u64, now: Instant) -> bool {
-        self.recent.insert(key.clone(), (generation, now))
+        self.recent
+            .insert(key.clone(), (generation, now))
             .is_some_and(|(previous, at)| previous == generation && now.duration_since(at) < QUIET)
     }
 
     fn ready(&mut self, now: Instant) -> Vec<DelayedPreview> {
-        self.recent.retain(|_, (_, at)| now.duration_since(*at) < QUIET);
-        self.delayed.extract_if(.., |item| item.cancel.cancelled() || now >= item.due).collect()
+        self.recent
+            .retain(|_, (_, at)| now.duration_since(*at) < QUIET);
+        self.delayed
+            .extract_if(.., |item| item.cancel.cancelled() || now >= item.due)
+            .collect()
     }
 
     fn begin(
@@ -122,8 +126,14 @@ impl Engine {
             };
             // Complete the original token and free its service slot even if no worker ran.
             self.event(ResultEvent::Comparison(
-                item.owner, item.generation, item.handle,
-                ServiceResult { token: item.token, value: Err(error.into()) }, None,
+                item.owner,
+                item.generation,
+                item.handle,
+                ServiceResult {
+                    token: item.token,
+                    value: Err(error.into()),
+                },
+                None,
             ));
         }
     }

@@ -86,10 +86,17 @@ impl NativePanel {
     }
 
     fn focus_target(&self, token: &str) -> Option<String> {
-        let visible = self.areas.iter()
+        let visible = self
+            .areas
+            .iter()
             .filter(|(_, area)| area.w > 0 && area.h > 0)
             // A toolbar painted in a frame title is not a separate focus stop.
-            .filter(|(id, _)| !self.frames.iter().any(|frame| frame.toolbar.as_ref() == Some(*id)));
+            .filter(|(id, _)| {
+                !self
+                    .frames
+                    .iter()
+                    .any(|frame| frame.toolbar.as_ref() == Some(*id))
+            });
         let (dx, dy) = match token {
             "left" => (-1, 0),
             "right" => (1, 0),
@@ -119,7 +126,8 @@ impl NativePanel {
         let bounds = |id: &str, mut rect: Rect| {
             if dy != 0
                 && let Some(footer) = self.footers.get(id).and_then(|id| self.areas.get(id))
-                && footer.w > 0 && footer.h > 0
+                && footer.w > 0
+                && footer.h > 0
             {
                 rect.h = footer.y.saturating_sub(rect.y);
             }
@@ -253,7 +261,10 @@ impl NativePanel {
 
     /// Build callback context without confusing cursor selection and persistent checks.
     pub(super) fn argument(&self, action: &str, supplied: Value) -> Value {
-        let mut argument=self.callback_argument(supplied, !self.frame.metadata_actions.iter().any(|id| id == action));
+        let mut argument = self.callback_argument(
+            supplied,
+            !self.frame.metadata_actions.iter().any(|id| id == action),
+        );
         if self.context_action(action) {
             self.attach_selection(&mut argument);
         }
@@ -289,7 +300,9 @@ impl NativePanel {
                     argument.insert("text".into(), vim.doc.text.clone().into());
                 }
                 {
-                    let selection=vim.selection().unwrap_or(vim.doc.cursor..vim.doc.cursor.saturating_add(1));
+                    let selection = vim
+                        .selection()
+                        .unwrap_or(vim.doc.cursor..vim.doc.cursor.saturating_add(1));
                     let first = vim.doc.location(selection.start).0;
                     let last = vim
                         .doc
@@ -410,7 +423,9 @@ impl NativePanel {
             return effects;
         }
         let (x, y) = metrics.cell(position);
-        if self.context_open() { return self.context_press(position, metrics, spacing); }
+        if self.context_open() {
+            return self.context_press(position, metrics, spacing);
+        }
         if self.menu_open() {
             let area = self.menu_area();
             if area.contains(x, y) && y > area.y && y < area.y + area.h - 1 {
@@ -478,7 +493,9 @@ impl NativePanel {
         let bounds = self.content_area(&id).map(|area| area.pixels(metrics));
         let state = self.panes.get_mut(&id).unwrap();
         if let Some(surface) = &mut state.surface {
-            if let Some(bounds) = bounds.filter(|b| b.contains(&position) && surface.matches_painted_bounds(*b)) {
+            if let Some(bounds) =
+                bounds.filter(|b| b.contains(&position) && surface.matches_painted_bounds(*b))
+            {
                 let local = position - bounds.origin;
                 surface.press([local.x.into(), local.y.into()]);
             }
@@ -514,7 +531,9 @@ impl NativePanel {
             if let Some(index) = hit.filter(|index| *index < rows.len()) {
                 let same_row = state.selected.as_deref() == Some(rows[index].id.as_str());
                 state.selected = Some(rows[index].id.clone());
-                let checkbox_hit = state.tree.as_ref()
+                let checkbox_hit = state
+                    .tree
+                    .as_ref()
                     .and_then(|tree| tree.visible_rows(index, 1).next())
                     .and_then(|(_, tree)| checkbox::columns(body.w, &rows[index], &tree, spacing))
                     .is_some_and(|columns| columns.contains(&x.saturating_sub(body.x)));
@@ -522,10 +541,18 @@ impl NativePanel {
                     self.list_press = None;
                     GridList::follow(&mut state.scroll, rows.len(), body.h, index, now);
                     // A control click must not also expand a directory or activate a file.
-                    if click_count == 1 && !rows[index].disabled
-                        && let Some(binding) = pane.bindings.iter().find(|binding| binding.key == "Checkbox") {
-                        effects.push(Effect::Action { pane: id, action: binding.action.clone(),
-                            argument: self.argument(&binding.action, binding.argument.clone()) });
+                    if click_count == 1
+                        && !rows[index].disabled
+                        && let Some(binding) = pane
+                            .bindings
+                            .iter()
+                            .find(|binding| binding.key == "Checkbox")
+                    {
+                        effects.push(Effect::Action {
+                            pane: id,
+                            action: binding.action.clone(),
+                            argument: self.argument(&binding.action, binding.argument.clone()),
+                        });
                     }
                     return effects;
                 }
@@ -562,7 +589,8 @@ impl NativePanel {
                     effects.push(Effect::Action {
                         pane: id,
                         action: action.clone(),
-                        argument: self.argument(action,
+                        argument: self.argument(
+                            action,
                             binding.map_or(Value::Null, |binding| binding.argument.clone()),
                         ),
                     });

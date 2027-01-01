@@ -1,8 +1,8 @@
 //! Filter explicit file preview requests before startup creates any editing tabs or panes.
 
-use nanobug::filesystem::display_path;
 use super::{Restart, RestartTab};
 use crate::grid::WorkspaceTabs;
+use nanobug::filesystem::display_path;
 use nanobug::{document::is_preview_path, plugins::session::Options};
 use std::path::{Path, PathBuf};
 

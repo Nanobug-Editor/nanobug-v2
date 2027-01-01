@@ -134,7 +134,10 @@ const MAX_NESTING: usize = 128;
 
 /// Parses the unsaved Markdown `source` and its HTML into native preview blocks.
 pub(super) fn parse(source: &str) -> Markdown {
-    let code_blocks = nanobug::syntax::markdown::code_blocks(source).into_iter().map(|block| (block.row, block)).collect();
+    let code_blocks = nanobug::syntax::markdown::code_blocks(source)
+        .into_iter()
+        .map(|block| (block.row, block))
+        .collect();
     let source = SourceTree::parse(source);
     let blocks = blocks(
         source.html.root_element(),
@@ -157,17 +160,31 @@ fn collect_images(blocks: &[LocatedBlock], urls: &mut Vec<String>) {
     fn inlines(items: &[Inline], urls: &mut Vec<String>) {
         for item in items {
             if let Inline::Image { url: Some(url), .. } = item
-                && urls.len() < 64 && !urls.contains(url) { urls.push(url.clone()); }
+                && urls.len() < 64
+                && !urls.contains(url)
+            {
+                urls.push(url.clone());
+            }
         }
     }
     for located in blocks {
-        if urls.len() >= 64 { break; }
+        if urls.len() >= 64 {
+            break;
+        }
         match &located.block {
             Block::Heading { inlines: items, .. } => inlines(items, urls),
             Block::Paragraph(text) => inlines(&text.inlines, urls),
             Block::Quote(blocks) => collect_images(blocks, urls),
-            Block::List { items, .. } => for blocks in items { collect_images(blocks, urls); },
-            Block::Table { headings, rows, .. } => for text in headings.iter().chain(rows.iter().flatten()) { inlines(&text.inlines, urls); },
+            Block::List { items, .. } => {
+                for blocks in items {
+                    collect_images(blocks, urls);
+                }
+            }
+            Block::Table { headings, rows, .. } => {
+                for text in headings.iter().chain(rows.iter().flatten()) {
+                    inlines(&text.inlines, urls);
+                }
+            }
             _ => {}
         }
     }

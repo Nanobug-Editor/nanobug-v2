@@ -2,29 +2,83 @@
 use super::*;
 
 /// The installed guest requests a comparison; native typing, undo and save use the host document.
-pub(super) async fn verify_shared_local_comparison(app:&gpui::AsyncApp,window:gpui::WindowHandle<Workspace>,project:&std::path::Path)->Result<()> {
+pub(super) async fn verify_shared_local_comparison(
+    app: &gpui::AsyncApp,
+    window: gpui::WindowHandle<Workspace>,
+    project: &std::path::Path,
+) -> Result<()> {
     use nanobug::commands::{Call, Source};
-    step(app,window,|workspace,native,cx|{
-        for token in ["space","g","g"] {native_key(workspace,token,native,cx)?;}Ok(())
+    step(app, window, |workspace, native, cx| {
+        for token in ["space", "g", "g"] {
+            native_key(workspace, token, native, cx)?;
+        }
+        Ok(())
     })?;
-    until(app,window,"reopen before local comparison",|workspace|Ok(workspace.plugins.surface.native().is_some())).await?;
-    step(app,window,|workspace,native,cx|native_key(workspace,"2",native,cx))?;
-    until(app,window,"local comparison source",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.focus()=="local"))).await?;
-    step(app,window,|workspace,native,cx|native_key(workspace,"m",native,cx))?;
-    until(app,window,"local comparison menu",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.frame().context_menu.is_some()))).await?;
-    step(app,window,|workspace,native,cx|{
-        let menu=workspace.plugins.surface.native().unwrap().frame().context_menu.as_ref().unwrap();
-        let moves=menu.tree.levels["root"].items.iter().filter(|entry|entry.enabled && !matches!(entry.kind,nanobug_plugin_sdk::panel::MenuKind::Separator))
-            .position(|entry|entry.id=="root:work-diff").context("enabled local comparison")?;
-        native_key(workspace,"home",native,cx)?;
-        for _ in 0..moves {native_key(workspace,"j",native,cx)?;}
-        native_key(workspace,"enter",native,cx)
+    until(app, window, "reopen before local comparison", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some())
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "2", native, cx)
+    })?;
+    until(app, window, "local comparison source", |workspace| {
+        Ok(workspace
+            .plugins
+            .surface
+            .native()
+            .is_some_and(|panel| panel.focus() == "local"))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "m", native, cx)
+    })?;
+    until(app, window, "local comparison menu", |workspace| {
+        Ok(workspace
+            .plugins
+            .surface
+            .native()
+            .is_some_and(|panel| panel.frame().context_menu.is_some()))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        let menu = workspace
+            .plugins
+            .surface
+            .native()
+            .unwrap()
+            .frame()
+            .context_menu
+            .as_ref()
+            .unwrap();
+        let moves = menu.tree.levels["root"]
+            .items
+            .iter()
+            .filter(|entry| {
+                entry.enabled
+                    && !matches!(entry.kind, nanobug_plugin_sdk::panel::MenuKind::Separator)
+            })
+            .position(|entry| entry.id == "root:work-diff")
+            .context("enabled local comparison")?;
+        native_key(workspace, "home", native, cx)?;
+        for _ in 0..moves {
+            native_key(workspace, "j", native, cx)?;
+        }
+        native_key(workspace, "enter", native, cx)
     })?;
     until(app,window,"shared editable comparison bound",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
         panel.frame().panes.iter().any(|pane|pane.id=="new" && matches!(&pane.content,Content::Text{document} if document.binding.is_some() && !document.read_only))))).await?;
-    let before=fs::read_to_string(project.join("src/nested/first.rs"))?;
-    step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
-    until(app,window,"editable comparison focused",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.focus()=="new"))).await?;
+    let before = fs::read_to_string(project.join("src/nested/first.rs"))?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "enter", native, cx)
+    })?;
+    until(app, window, "editable comparison focused", |workspace| {
+        Ok(workspace
+            .plugins
+            .surface
+            .native()
+            .is_some_and(|panel| panel.focus() == "new"))
+    })
+    .await?;
     step(app, window, |workspace, native, cx| {
         for _ in 0..2 {
             workspace
@@ -121,17 +175,64 @@ pub(super) async fn verify_shared_local_comparison(app:&gpui::AsyncApp,window:gp
         ensure!(workspace.projects.active().editor.vim().doc.text.as_str() == before);
         Ok(())
     })?;
-    step(app,window,|workspace,native,cx|{
-        native_key(workspace,"home",native,cx)?;native_key(workspace,"i",native,cx)?;
-        ensure!(workspace.plugins.surface.native().unwrap().accepts_text(),"bound local comparison accepts insert mode");
-        workspace.replace_text_in_range(None,"// shared comparison edit\n",native,cx);
-        ensure!(workspace.plugins.surface.native().unwrap().editor().unwrap().vim().doc.text.contains("shared comparison edit"),"native comparison received typed text");
-        native_key(workspace,"escape",native,cx)
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "home", native, cx)?;
+        native_key(workspace, "i", native, cx)?;
+        ensure!(
+            workspace.plugins.surface.native().unwrap().accepts_text(),
+            "bound local comparison accepts insert mode"
+        );
+        workspace.replace_text_in_range(None, "// shared comparison edit\n", native, cx);
+        ensure!(
+            workspace
+                .plugins
+                .surface
+                .native()
+                .unwrap()
+                .editor()
+                .unwrap()
+                .vim()
+                .doc
+                .text
+                .contains("shared comparison edit"),
+            "native comparison received typed text"
+        );
+        native_key(workspace, "escape", native, cx)
     })?;
-    until(app,window,"shared editor sees comparison edit",|workspace|Ok(workspace.projects.active().editor.vim().doc.text.contains("shared comparison edit"))).await?;
-    ensure!(fs::read_to_string(project.join("src/nested/first.rs"))?==before,"typing remains unsaved");
-    step(app,window,|workspace,native,cx|native_key(workspace,"u",native,cx))?;
-    until(app,window,"shared undo restores editor",|workspace|Ok(!workspace.projects.active().editor.vim().doc.text.contains("shared comparison edit"))).await?;
+    until(
+        app,
+        window,
+        "shared editor sees comparison edit",
+        |workspace| {
+            Ok(workspace
+                .projects
+                .active()
+                .editor
+                .vim()
+                .doc
+                .text
+                .contains("shared comparison edit"))
+        },
+    )
+    .await?;
+    ensure!(
+        fs::read_to_string(project.join("src/nested/first.rs"))? == before,
+        "typing remains unsaved"
+    );
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "u", native, cx)
+    })?;
+    until(app, window, "shared undo restores editor", |workspace| {
+        Ok(!workspace
+            .projects
+            .active()
+            .editor
+            .vim()
+            .doc
+            .text
+            .contains("shared comparison edit"))
+    })
+    .await?;
     let (number, saved, expected) = step(app, window, |workspace, native, cx| {
         native_key(workspace, "i", native, cx)?;
         workspace.replace_text_in_range(None, "// saved comparison edit\n", native, cx);
@@ -315,36 +416,102 @@ pub(super) async fn verify_checkout_save_barrier(
         }
         Ok(expected)
     })?;
-    until(app,window,"panel reopened for checkout",|workspace|Ok(workspace.plugins.surface.native().is_some())).await?;
-    step(app,window,|workspace,native,cx|native_key(workspace,"r",native,cx))?;
-    until(app,window,"new local topic",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-        panel.frame().panes.iter().any(|pane|pane.id=="local" && matches!(&pane.content,Content::List{rows,..}
-            if rows.iter().any(|row|row.id=="refs/heads/topic")))))).await?;
-    step(app,window,|workspace,native,cx|native_key(workspace,"2",native,cx))?;
-    until(app,window,"checkout local focus",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|panel.focus()=="local"))).await?;
-    step(app,window,|workspace,native,cx|{
-        for token in ["home","j","m"] {native_key(workspace,token,native,cx)?;}Ok(())
+    until(app, window, "panel reopened for checkout", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some())
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "r", native, cx)
     })?;
-    until(app,window,"fixed topic checkout menu",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-        panel.frame().context_menu.as_ref().is_some_and(|menu|menu.target["reference"]["name"]=="refs/heads/topic")))).await?;
-    step(app,window,|workspace,native,cx|native_key(workspace,"enter",native,cx))?;
-    until(app,window,"topic checked out after save",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-        panel.frame().panes.iter().any(|pane|pane.id=="local" && matches!(&pane.content,Content::List{rows,..}
-            if rows.iter().any(|row|row.id=="refs/heads/topic" && row.current)))))).await?;
-    ensure!(fs::read_to_string(project.join("src/nested/first.rs"))?==expected,"checkout must first save host text");
-    step(app,window,|workspace,native,cx|{
-        ensure!(!workspace.projects.active().editor.modified(),"saved editor is clean");
-        for token in ["home","m"] {native_key(workspace,token,native,cx)?;}Ok(())
+    until(app, window, "new local topic", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+            panel.frame().panes.iter().any(|pane| {
+                pane.id == "local"
+                    && matches!(&pane.content,Content::List{rows,..}
+            if rows.iter().any(|row|row.id=="refs/heads/topic"))
+            })
+        }))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "2", native, cx)
     })?;
-    until(app,window,"main checkout menu",|workspace|Ok(workspace.plugins.surface.native().is_some_and(|panel|
-        panel.frame().context_menu.as_ref().is_some_and(|menu|menu.target["reference"]["name"]=="refs/heads/main")))).await?;
-    step(app,window,|workspace,native,cx|{
-        native_key(workspace,"enter",native,cx)?;
-        native_key(workspace,"q",native,cx)
+    until(app, window, "checkout local focus", |workspace| {
+        Ok(workspace
+            .plugins
+            .surface
+            .native()
+            .is_some_and(|panel| panel.focus() == "local"))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        for token in ["home", "j", "m"] {
+            native_key(workspace, token, native, cx)?;
+        }
+        Ok(())
     })?;
-    until(app,window,"hidden checkout finishes",|workspace|Ok(workspace.plugins.surface.native().is_none()
-        && workspace.plugins.view.repository_tools.is_empty()
-        && workspace.plugins.view.runtime_status.values().all(|state|state.pending==0))).await?;
+    until(app, window, "fixed topic checkout menu", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+            panel
+                .frame()
+                .context_menu
+                .as_ref()
+                .is_some_and(|menu| menu.target["reference"]["name"] == "refs/heads/topic")
+        }))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "enter", native, cx)
+    })?;
+    until(app, window, "topic checked out after save", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+            panel.frame().panes.iter().any(|pane| {
+                pane.id == "local"
+                    && matches!(&pane.content,Content::List{rows,..}
+            if rows.iter().any(|row|row.id=="refs/heads/topic" && row.current))
+            })
+        }))
+    })
+    .await?;
+    ensure!(
+        fs::read_to_string(project.join("src/nested/first.rs"))? == expected,
+        "checkout must first save host text"
+    );
+    step(app, window, |workspace, native, cx| {
+        ensure!(
+            !workspace.projects.active().editor.modified(),
+            "saved editor is clean"
+        );
+        for token in ["home", "m"] {
+            native_key(workspace, token, native, cx)?;
+        }
+        Ok(())
+    })?;
+    until(app, window, "main checkout menu", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+            panel
+                .frame()
+                .context_menu
+                .as_ref()
+                .is_some_and(|menu| menu.target["reference"]["name"] == "refs/heads/main")
+        }))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "enter", native, cx)?;
+        native_key(workspace, "q", native, cx)
+    })?;
+    until(app, window, "hidden checkout finishes", |workspace| {
+        Ok(workspace.plugins.surface.native().is_none()
+            && workspace.plugins.view.repository_tools.is_empty()
+            && workspace
+                .plugins
+                .view
+                .runtime_status
+                .values()
+                .all(|state| state.pending == 0))
+    })
+    .await?;
     let repo = project.to_owned();
     let branch = app
         .background_executor()
@@ -368,61 +535,187 @@ pub(super) async fn verify_context_menus(
         ids.len() == 2 && ids[0] == head && ids[1] != head,
         "expected HEAD and its parent from the fixture"
     );
-    step(app, window, |workspace, native, cx| native_key(workspace,"2",native,cx))?;
-    until(app,window,"local focus before menu",|workspace| Ok(workspace.plugins.surface.native()
-        .is_some_and(|panel| panel.focus()=="local"))).await?;
-    step(app,window,|workspace,native,cx| native_key(workspace,"m",native,cx))?;
-    until(app,window,"current branch menu from m",|workspace| Ok(workspace.plugins.surface.native()
-        .is_some_and(|panel| panel.frame().context_menu.as_ref().is_some_and(|menu| menu.target["class"]=="current")))).await?;
-    step(app,window,|workspace,native,cx| {
-        let menu=workspace.plugins.surface.native().unwrap().frame().context_menu.as_ref().unwrap();
-        ensure!(matches!(menu.anchor,nanobug_plugin_sdk::panel::MenuAnchor::Selection{..}),"m anchors to row");
-        native_key(workspace,"escape",native,cx)
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "2", native, cx)
     })?;
-    until(app,window,"menu dismissed",|workspace| Ok(workspace.plugins.surface.native()
-        .is_some_and(|panel| panel.frame().context_menu.is_none()))).await?;
-    observe_native_hit_frame(app,window).await?;
-    step(app,window,|workspace,native,cx| {
-        let panel=workspace.plugins.surface.native().unwrap();
-        let pane=panel.frame().panes.iter().find(|pane| pane.id=="remote").context("remote")?;
-        let Content::List{rows,..}=&pane.content else { anyhow::bail!("remote list"); };
-        let index=rows.iter().position(|row| row.id=="refs/remotes/origin/main").context("remote main row")?;
-        let area=panel.pane_area("remote").context("remote geometry")?;
-        let position=workspace.metrics.at(area.x as f32+6.5,area.y as f32+1.5+index as f32);
-        workspace.right_mouse_down(&MouseDownEvent{button:MouseButton::Right,position,click_count:1,..Default::default()},native,cx);
+    until(app, window, "local focus before menu", |workspace| {
+        Ok(workspace
+            .plugins
+            .surface
+            .native()
+            .is_some_and(|panel| panel.focus() == "local"))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "m", native, cx)
+    })?;
+    until(app, window, "current branch menu from m", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+            panel
+                .frame()
+                .context_menu
+                .as_ref()
+                .is_some_and(|menu| menu.target["class"] == "current")
+        }))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        let menu = workspace
+            .plugins
+            .surface
+            .native()
+            .unwrap()
+            .frame()
+            .context_menu
+            .as_ref()
+            .unwrap();
+        ensure!(
+            matches!(
+                menu.anchor,
+                nanobug_plugin_sdk::panel::MenuAnchor::Selection { .. }
+            ),
+            "m anchors to row"
+        );
+        native_key(workspace, "escape", native, cx)
+    })?;
+    until(app, window, "menu dismissed", |workspace| {
+        Ok(workspace
+            .plugins
+            .surface
+            .native()
+            .is_some_and(|panel| panel.frame().context_menu.is_none()))
+    })
+    .await?;
+    observe_native_hit_frame(app, window).await?;
+    step(app, window, |workspace, native, cx| {
+        let panel = workspace.plugins.surface.native().unwrap();
+        let pane = panel
+            .frame()
+            .panes
+            .iter()
+            .find(|pane| pane.id == "remote")
+            .context("remote")?;
+        let Content::List { rows, .. } = &pane.content else {
+            anyhow::bail!("remote list");
+        };
+        let index = rows
+            .iter()
+            .position(|row| row.id == "refs/remotes/origin/main")
+            .context("remote main row")?;
+        let area = panel.pane_area("remote").context("remote geometry")?;
+        let position = workspace
+            .metrics
+            .at(area.x as f32 + 6.5, area.y as f32 + 1.5 + index as f32);
+        workspace.right_mouse_down(
+            &MouseDownEvent {
+                button: MouseButton::Right,
+                position,
+                click_count: 1,
+                ..Default::default()
+            },
+            native,
+            cx,
+        );
         Ok(())
     })?;
-    until(app,window,"remote pointer menu",|workspace| Ok(workspace.plugins.surface.native()
-        .is_some_and(|panel| panel.frame().context_menu.as_ref().is_some_and(|menu|
-            menu.target["class"]=="remote" && menu.target["reference"]["name"]=="refs/remotes/origin/main")))).await?;
-    step(app,window,|workspace,native,cx| {
-        ensure!(matches!(workspace.plugins.surface.native().unwrap().frame().context_menu.as_ref().unwrap().anchor,
-            nanobug_plugin_sdk::panel::MenuAnchor::Pointer{..}),"right click anchors to pointer");
-        native_key(workspace,"escape",native,cx)
+    until(app, window, "remote pointer menu", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+            panel.frame().context_menu.as_ref().is_some_and(|menu| {
+                menu.target["class"] == "remote"
+                    && menu.target["reference"]["name"] == "refs/remotes/origin/main"
+            })
+        }))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        ensure!(
+            matches!(
+                workspace
+                    .plugins
+                    .surface
+                    .native()
+                    .unwrap()
+                    .frame()
+                    .context_menu
+                    .as_ref()
+                    .unwrap()
+                    .anchor,
+                nanobug_plugin_sdk::panel::MenuAnchor::Pointer { .. }
+            ),
+            "right click anchors to pointer"
+        );
+        native_key(workspace, "escape", native, cx)
     })?;
-    until(app,window,"remote menu dismissed",|workspace| Ok(workspace.plugins.surface.native()
-        .is_some_and(|panel| panel.frame().context_menu.is_none()))).await?;
-    step(app,window,|workspace,native,cx| native_key(workspace,"2",native,cx))?;
-    until(app,window,"local ready for history",|workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel| panel.focus()=="local"))).await?;
-    step(app,window,|workspace,native,cx| native_key(workspace,"enter",native,cx))?;
-    until(app,window,"history menu target",|workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel|
-        panel.focus()=="history" && panel.frame().panes.iter().any(|pane| pane.id=="history"
-            && matches!(&pane.content,Content::List{rows,..} if !rows.is_empty()))))).await?;
-    step(app,window,|workspace,native,cx| native_key(workspace,"m",native,cx))?;
-    until(app,window,"commit menu visible",|workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel|
-        panel.frame().context_menu.as_ref().is_some_and(|menu| menu.target["class"]=="commit")))).await?;
+    until(app, window, "remote menu dismissed", |workspace| {
+        Ok(workspace
+            .plugins
+            .surface
+            .native()
+            .is_some_and(|panel| panel.frame().context_menu.is_none()))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "2", native, cx)
+    })?;
+    until(app, window, "local ready for history", |workspace| {
+        Ok(workspace
+            .plugins
+            .surface
+            .native()
+            .is_some_and(|panel| panel.focus() == "local"))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "enter", native, cx)
+    })?;
+    until(app, window, "history menu target", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+            panel.focus() == "history"
+                && panel.frame().panes.iter().any(|pane| {
+                    pane.id == "history"
+                        && matches!(&pane.content,Content::List{rows,..} if !rows.is_empty())
+                })
+        }))
+    })
+    .await?;
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "m", native, cx)
+    })?;
+    until(app, window, "commit menu visible", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+            panel
+                .frame()
+                .context_menu
+                .as_ref()
+                .is_some_and(|menu| menu.target["class"] == "commit")
+        }))
+    })
+    .await?;
     copy_commits(app, window, &[head], head).await?;
-    step(app,window,|workspace,native,cx| {
-        for token in ["V","j","m"] {native_key(workspace,token,native,cx)?;}
+    step(app, window, |workspace, native, cx| {
+        for token in ["V", "j", "m"] {
+            native_key(workspace, token, native, cx)?;
+        }
         Ok(())
     })?;
-    until(app,window,"multi commit menu",|workspace| Ok(workspace.plugins.surface.native().is_some_and(|panel|
-        panel.frame().context_menu.as_ref().is_some_and(|menu|menu.target["commits"].as_array().is_some_and(|ids|ids.len()==2))))).await?;
+    until(app, window, "multi commit menu", |workspace| {
+        Ok(workspace.plugins.surface.native().is_some_and(|panel| {
+            panel.frame().context_menu.as_ref().is_some_and(|menu| {
+                menu.target["commits"]
+                    .as_array()
+                    .is_some_and(|ids| ids.len() == 2)
+            })
+        }))
+    })
+    .await?;
     copy_commits(app, window, &ids, commits).await?;
-    step(app,window,|workspace,native,cx| {
-        native_key(workspace,"escape",native,cx)?;
-        ensure!(workspace.plugins.surface.native().unwrap().focus()=="history","Escape clears selection before returning");
-        native_key(workspace,"home",native,cx)
+    step(app, window, |workspace, native, cx| {
+        native_key(workspace, "escape", native, cx)?;
+        ensure!(
+            workspace.plugins.surface.native().unwrap().focus() == "history",
+            "Escape clears selection before returning"
+        );
+        native_key(workspace, "home", native, cx)
     })?;
     Ok(())
 }

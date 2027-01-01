@@ -15,18 +15,30 @@ fn snapshot_identity(document: &nanobug::document::Document) -> (bool, u64) {
 
 impl PluginCoordinator {
     pub(in crate::grid::workspace) fn file_status(
-        &self, project: u64, path: &std::path::Path,
+        &self,
+        project: u64,
+        path: &std::path::Path,
     ) -> Option<nanobug_plugin_sdk::panel::FileStatus> {
         self.view.file_status(project, path)
     }
 }
 
 impl Workspace {
-    pub(in crate::grid::workspace) fn language_file_subscriptions(&self) -> std::collections::BTreeMap<nanobug::plugins::session::Key, nanobug::plugins::session::LanguageFileSubscriptions> {
+    pub(in crate::grid::workspace) fn language_file_subscriptions(
+        &self,
+    ) -> std::collections::BTreeMap<
+        nanobug::plugins::session::Key,
+        nanobug::plugins::session::LanguageFileSubscriptions,
+    > {
         self.plugins.view.language_file_subscriptions.clone()
     }
     /// Snapshot instance-owned disk interests without exposing mutable plugin coordinator state.
-    pub(in crate::grid::workspace) fn plugin_file_subscriptions(&self) -> std::collections::BTreeMap<nanobug::plugins::session::Key, nanobug::plugins::session::FileSubscriptions> {
+    pub(in crate::grid::workspace) fn plugin_file_subscriptions(
+        &self,
+    ) -> std::collections::BTreeMap<
+        nanobug::plugins::session::Key,
+        nanobug::plugins::session::FileSubscriptions,
+    > {
         self.plugins.view.file_subscriptions.clone()
     }
     /// Resolve the profile selection only while it belongs to the visible editor buffer.
@@ -36,7 +48,11 @@ impl Workspace {
             return None;
         }
         let document = &project.editor.vim().doc;
-        let selection = self.plugins.view.active_profiles.get(&project.plugin_scope)?;
+        let selection = self
+            .plugins
+            .view
+            .active_profiles
+            .get(&project.plugin_scope)?;
         selection
             .matches(document.opening, document.path.as_deref())
             .then_some(selection)
@@ -316,21 +332,20 @@ impl Workspace {
                 )
                 .is_some();
                 let within_limit = doc.text.len() <= nanobug_plugin_sdk::MAX_DOCUMENT_BYTES;
-                let document =
-                    ((document_readers || native) && within_limit).then(|| {
-                        let snapshot = self
-                            .plugins
-                            .snapshots
-                            .entry(id)
-                            .or_insert_with(|| Arc::new(snapshot_from(doc)));
-                        if snapshot.opening != doc.opening
-                            || snapshot.revision != doc.revision
-                            || snapshot.path != doc.path
-                        {
-                            *snapshot = Arc::new(snapshot_from(doc));
-                        }
-                        Arc::clone(snapshot)
-                    });
+                let document = ((document_readers || native) && within_limit).then(|| {
+                    let snapshot = self
+                        .plugins
+                        .snapshots
+                        .entry(id)
+                        .or_insert_with(|| Arc::new(snapshot_from(doc)));
+                    if snapshot.opening != doc.opening
+                        || snapshot.revision != doc.revision
+                        || snapshot.path != doc.path
+                    {
+                        *snapshot = Arc::new(snapshot_from(doc));
+                    }
+                    Arc::clone(snapshot)
+                });
                 let mut remaining = 512 * 1024;
                 let open_documents = if document_readers {
                     // Give visible split buffers the first slots in the bounded overlay set.
@@ -392,7 +407,13 @@ impl Workspace {
                 let doc = &vim.doc;
                 // The active file still needs syntax when no plugin reads documents, or when
                 // it exceeds the ordinary plugin snapshot budget. Reuse an existing publication.
-                if projects.iter().any(|project| project.id == scope && project.document.as_ref().is_some_and(|snapshot| snapshot.opening == doc.opening)) {
+                if projects.iter().any(|project| {
+                    project.id == scope
+                        && project
+                            .document
+                            .as_ref()
+                            .is_some_and(|snapshot| snapshot.opening == doc.opening)
+                }) {
                     return None;
                 }
                 if doc.text.len() > nanobug_plugin_sdk::syntax::MAX_TEXT_BYTES {

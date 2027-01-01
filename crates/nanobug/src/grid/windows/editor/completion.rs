@@ -147,63 +147,64 @@ impl CompletionMenu {
         let area = self.bounds;
         let visible = std::rc::Rc::new(visible);
         std::rc::Rc::new(move || {
-        let visible = visible.clone();
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| {
-                let appearance = style(cx).for_component(ThemeComponent::Editor);
-                let font = appearance.font.descriptor();
-                let height = px(metrics.lh);
-                let pad = px(metrics.cw);
-                window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    for (index, (label, matches)) in visible.iter().enumerate() {
-                        let active = first + index == selected;
-                        let origin =
-                            bounds.origin + point(px(0.), height * (index as f32 - fraction));
-                        if active {
-                            let row = Bounds::new(origin, size(bounds.size.width, height));
-                            window.paint_quad(fill(row, rgba(appearance.tint(SELECTION))));
+            let visible = visible.clone();
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    let appearance = style(cx).for_component(ThemeComponent::Editor);
+                    let font = appearance.font.descriptor();
+                    let height = px(metrics.lh);
+                    let pad = px(metrics.cw);
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        for (index, (label, matches)) in visible.iter().enumerate() {
+                            let active = first + index == selected;
+                            let origin =
+                                bounds.origin + point(px(0.), height * (index as f32 - fraction));
+                            if active {
+                                let row = Bounds::new(origin, size(bounds.size.width, height));
+                                window.paint_quad(fill(row, rgba(appearance.tint(SELECTION))));
+                            }
+                            let color =
+                                rgb(appearance.foreground(if active { ACCENT } else { TEXT }));
+                            let matched = rgb(appearance.foreground(GOLD));
+                            let runs = label_runs(label.len(), matches, |len, is_match| TextRun {
+                                len,
+                                font: font.clone(),
+                                color: if is_match { matched } else { color }.into(),
+                                ..Default::default()
+                            });
+                            let line = window.text_system().shape_line(
+                                label.clone(),
+                                px(metrics.font_size),
+                                &runs,
+                                None,
+                            );
+                            let _ = line.paint(
+                                origin + point(pad, px(0.)),
+                                height,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
                         }
-                        let color = rgb(appearance.foreground(if active { ACCENT } else { TEXT }));
-                        let matched = rgb(appearance.foreground(GOLD));
-                        let runs = label_runs(label.len(), matches, |len, is_match| TextRun {
-                            len,
-                            font: font.clone(),
-                            color: if is_match { matched } else { color }.into(),
-                            ..Default::default()
-                        });
-                        let line = window.text_system().shape_line(
-                            label.clone(),
-                            px(metrics.font_size),
-                            &runs,
-                            None,
-                        );
-                        let _ = line.paint(
-                            origin + point(pad, px(0.)),
-                            height,
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
-                    }
-                    window.paint_quad(quad(
-                        bounds,
-                        px(0.),
-                        rgba(0),
-                        px(1.),
-                        rgba((appearance.foreground(MUTED) << 8) | 0x66),
-                        BorderStyle::Solid,
-                    ));
-                });
-            },
-        )
-        .absolute()
-        .left(area.left())
-        .top(area.top())
-        .w(area.size.width)
-        .h(area.size.height)
-        .into_any_element()
+                        window.paint_quad(quad(
+                            bounds,
+                            px(0.),
+                            rgba(0),
+                            px(1.),
+                            rgba((appearance.foreground(MUTED) << 8) | 0x66),
+                            BorderStyle::Solid,
+                        ));
+                    });
+                },
+            )
+            .absolute()
+            .left(area.left())
+            .top(area.top())
+            .w(area.size.width)
+            .h(area.size.height)
+            .into_any_element()
         })
     }
 }

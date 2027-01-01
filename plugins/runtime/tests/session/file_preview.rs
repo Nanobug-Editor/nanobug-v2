@@ -140,8 +140,13 @@ fn preview_registration_is_scoped_before_the_first_editor_request() {
     use nanobug_plugin_sdk::view::ViewContext;
     let temp = tempfile::tempdir().unwrap();
     let archive = temp.path().join("analysis.zip");
-    bundle_guest(&archive, VIEW_MANIFEST, "true",
-        r#"{"file_preview":{"kind":"surface","version":1}}"#, false);
+    bundle_guest(
+        &archive,
+        VIEW_MANIFEST,
+        "true",
+        r#"{"file_preview":{"kind":"surface","version":1}}"#,
+        false,
+    );
     let editor = session(&temp.path().join("profile"), false);
     let namespace = install(&editor, archive, "1.0.0");
     let owner = key(&namespace, 1);
@@ -182,10 +187,16 @@ fn negotiated_surface_grant_crosses_the_installed_wasm_worker() {
     use nanobug_plugin_sdk::{preview::Update, view::ViewContext};
     let temp = tempfile::tempdir().unwrap();
     let archive = temp.path().join("analysis.zip");
-    let wasm = fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/wasm32-unknown-unknown/release/examples/view_preview.wasm")).unwrap();
+    let wasm = fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/wasm32-unknown-unknown/release/examples/view_preview.wasm"),
+    )
+    .unwrap();
     let mut zip = ZipWriter::new(File::create(&archive).unwrap());
-    for (name, bytes) in [("nanobug-plugin.toml", VIEW_MANIFEST.as_bytes()), ("main.wasm", &wasm)] {
+    for (name, bytes) in [
+        ("nanobug-plugin.toml", VIEW_MANIFEST.as_bytes()),
+        ("main.wasm", &wasm),
+    ] {
         zip.start_file(name, SimpleFileOptions::default()).unwrap();
         zip.write_all(bytes).unwrap();
     }
@@ -195,11 +206,20 @@ fn negotiated_surface_grant_crosses_the_installed_wasm_worker() {
     editor.projects(Some(1), vec![project(temp.path(), 1)]);
     let view = wait(&editor, |v| v.preview_providers.contains_key(&owner));
     let provider = &view.preview_providers[&owner];
-    let mut client = provider.connect_for(ViewContext::Diff, Path::new("table.csv")).unwrap();
+    let mut client = provider
+        .connect_for(ViewContext::Diff, Path::new("table.csv"))
+        .unwrap();
     let mut update = Update {
-        viewport: [300., 100.], dpi: 1., now: 1., locale: "en".into(),
-        extension: "csv".into(), embedded: true, events: vec![],
-        state: String::new(), retained: None, source_len: None,
+        viewport: [300., 100.],
+        dpi: 1.,
+        now: 1.,
+        locale: "en".into(),
+        extension: "csv".into(),
+        embedded: true,
+        events: vec![],
+        state: String::new(),
+        retained: None,
+        source_len: None,
     };
     let (frame, pixels) = client.update(update.clone(), Some(b"1,2\n")).unwrap();
     assert_eq!(frame.hint, "diff");

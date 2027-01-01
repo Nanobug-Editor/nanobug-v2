@@ -122,9 +122,16 @@ impl ManagerWindow {
         let mut tree_body = Frame::viewport(tree_rect.w, tree_rect.h + 1, first);
         tree_body.set_theme_component(ThemeComponent::ExplorerTree);
         let Some(snapshot) = self.publication.borrow_mut().prepare(&self.tree) else {
-            return ManagerFrames { chrome: tree, body: tree_body, pinned: Frame::new(tree_rect.w, 0), preview: None };
+            return ManagerFrames {
+                chrome: tree,
+                body: tree_body,
+                pinned: Frame::new(tree_rect.w, 0),
+                preview: None,
+            };
         };
-        let viewport = snapshot.geometry.viewport(self.scroll.y().position(), tree_rect.h);
+        let viewport = snapshot
+            .geometry
+            .viewport(self.scroll.y().position(), tree_rect.h);
         let mut pinned = Frame::new(tree_rect.w, viewport.pinned_count());
         pinned.set_theme_component(ThemeComponent::ExplorerTree);
         let mut tree_name_preview = None;
@@ -186,8 +193,18 @@ impl ManagerWindow {
                         frame.tint(0, extension_start, width, tint);
                     }
                     let (ink, dim) = file.ink();
-                    frame.styled_label(0, 0..width, &expanded, ink, context.spacing,
-                        if dim { LabelStyle::Dimmed } else { LabelStyle::Text });
+                    frame.styled_label(
+                        0,
+                        0..width,
+                        &expanded,
+                        ink,
+                        context.spacing,
+                        if dim {
+                            LabelStyle::Dimmed
+                        } else {
+                            LabelStyle::Text
+                        },
+                    );
                     tree_name_preview = Some((
                         Rect {
                             x: left,

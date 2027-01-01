@@ -36,7 +36,11 @@ impl EditorWindow {
     /// Restore a native preview's positions after its caller validates the guest document identity.
     /// Only navigation is restored; pending commands, selections and insert mode never survive restart.
     pub(in crate::grid) fn restore_native_view(
-        &mut self, caret: (usize, usize), top: usize, left: usize, projected_rows: usize,
+        &mut self,
+        caret: (usize, usize),
+        top: usize,
+        left: usize,
+        projected_rows: usize,
     ) {
         let buffer = &mut self.buffers[self.active];
         let offset = buffer.vim.doc.offset(caret.0, caret.1);
@@ -44,11 +48,25 @@ impl EditorWindow {
         buffer.vim.cancel_pending();
         buffer.vim.set_cursor(offset);
         // Soft wrapping is measured after layout; the text length also bounds its possible rows.
-        let maximum_rows = projected_rows.max(buffer.vim.doc.text.len()).max(buffer.vim.doc.starts.len());
-        let width = if left == 0 { 0 } else {
-            buffer.vim.doc.text.split('\n').map(|line| display_width(line, 0)).max().unwrap_or(0)
+        let maximum_rows = projected_rows
+            .max(buffer.vim.doc.text.len())
+            .max(buffer.vim.doc.starts.len());
+        let width = if left == 0 {
+            0
+        } else {
+            buffer
+                .vim
+                .doc
+                .text
+                .split('\n')
+                .map(|line| display_width(line, 0))
+                .max()
+                .unwrap_or(0)
         };
-        buffer.scroll.y_mut().snap(top.min(maximum_rows.saturating_sub(1)), 0.);
+        buffer
+            .scroll
+            .y_mut()
+            .snap(top.min(maximum_rows.saturating_sub(1)), 0.);
         buffer.scroll.x_mut().snap(left.min(width), 0.);
         self.composition.clear();
     }

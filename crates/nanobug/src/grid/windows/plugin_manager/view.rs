@@ -1,6 +1,5 @@
 //! Derive manager frames and hit-test geometry from one immutable presentation.
 
-use nanobug::filesystem::display_path;
 use super::{
     Detail, ManagerWindow, Prompt, RemovalTarget, comparison,
     layout::*,
@@ -16,6 +15,7 @@ use crate::{
         theme::{ACCENT, GOLD, MUTED, TEXT},
     },
 };
+use nanobug::filesystem::display_path;
 use nanobug::{i18n, plugins::session::DocumentSyntax, vim::InputMappings};
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -184,7 +184,9 @@ impl ManagerView<'_> {
     }
 
     pub(in crate::grid) fn rows(&self) -> VisibleRows<'_> {
-        if self.presentation.rows.is_none() && let Some(menu) = &self.manager.commands {
+        if self.presentation.rows.is_none()
+            && let Some(menu) = &self.manager.commands
+        {
             return VisibleRows::Operation(&menu.rows);
         }
         match &self.presentation.rows {
@@ -405,7 +407,9 @@ impl ManagerView<'_> {
             self.prompt_buttons(&mut frame, area.h - 2, right);
             return (frame, None);
         }
-        if self.presentation.rows.is_none() && let Some(menu) = &manager.commands {
+        if self.presentation.rows.is_none()
+            && let Some(menu) = &manager.commands
+        {
             let layer = self.draw_commands(&mut frame, area, menu);
             return (frame, Some(layer));
         }

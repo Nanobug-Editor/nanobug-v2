@@ -231,7 +231,9 @@ impl Engine {
             Ok(outcome) => {
                 self.changed_credential(namespace, slot);
                 match outcome {
-                    DeleteOutcome::Removed => self.message(crate::i18n::text("plugin_feedback.credential_removed")),
+                    DeleteOutcome::Removed => {
+                        self.message(crate::i18n::text("plugin_feedback.credential_removed"))
+                    }
                     DeleteOutcome::CleanupPending(message) => self.message(message),
                 }
             }
@@ -352,7 +354,9 @@ impl Engine {
             self.finish_service(&owner.namespace);
             // Private credentials keep their dedicated, non-authorizing callback, but still
             // consume the token so a subsequent explicit read may safely reuse it.
-            self.requests.continuations.remove(&(owner.clone(),generation,result.token));
+            self.requests
+                .continuations
+                .remove(&(owner.clone(), generation, result.token));
             let current = self
                 .lifecycle
                 .runtimes

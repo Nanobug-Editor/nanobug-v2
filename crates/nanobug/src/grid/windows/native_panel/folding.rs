@@ -31,14 +31,22 @@ impl NativePanel {
                 candidates.entry(group.clone()).or_default().push((
                     pane.id.clone(),
                     document.id.clone(),
-                    self.panes.get(&pane.id).and_then(|state|state.editor.as_ref()).map_or(document.revision,|editor|editor.vim().doc.revision),
+                    self.panes
+                        .get(&pane.id)
+                        .and_then(|state| state.editor.as_ref())
+                        .map_or(document.revision, |editor| editor.vim().doc.revision),
                 ));
             }
         }
         let mut previous = std::mem::take(&mut self.fold_groups);
         for (name, columns) in candidates {
-            let old=previous.remove(&name);
-            if self.comparisons.has_group(&name) {if let Some(old)=old{self.fold_groups.insert(name,old);}continue;}
+            let old = previous.remove(&name);
+            if self.comparisons.has_group(&name) {
+                if let Some(old) = old {
+                    self.fold_groups.insert(name, old);
+                }
+                continue;
+            }
             if old.as_ref().is_some_and(|old|old.columns==columns && columns.iter().all(|(id,_,_)|
                 self.frame.panes.iter().any(|pane|pane.id==*id && matches!(&pane.content,Content::Text{document} if document.presentation.unchanged_folding.as_ref()==Some(&old.options))))) {
                 self.fold_groups.insert(name,old.unwrap());continue;
@@ -92,7 +100,7 @@ impl NativePanel {
                 ordered
             });
             if (!document.read_only && document.binding.is_none())
-                || document.presentation.row_count()==0
+                || document.presentation.row_count() == 0
                 || !ordered
                 || options
                     .as_ref()
@@ -113,13 +121,25 @@ impl NativePanel {
         columns: &[(String, String, u64)],
         context: usize,
     ) -> Vec<Range<usize>> {
-        if let Some((id,_,_))=columns.first()
-            && let Some(Content::Text{document})=self.frame.panes.iter().find(|pane|pane.id==*id).map(|pane|&pane.content)
-            && !document.presentation.row_spans.is_empty(){
-            let mut row=0;let mut ranges=Vec::new();
-            for span in &document.presentation.row_spans{
-                if span.kind.is_none() && span.start.is_some() && span.len>context.saturating_mul(2)+1 {ranges.push(row+context..row+span.len-context);}
-                row+=span.len;
+        if let Some((id, _, _)) = columns.first()
+            && let Some(Content::Text { document }) = self
+                .frame
+                .panes
+                .iter()
+                .find(|pane| pane.id == *id)
+                .map(|pane| &pane.content)
+            && !document.presentation.row_spans.is_empty()
+        {
+            let mut row = 0;
+            let mut ranges = Vec::new();
+            for span in &document.presentation.row_spans {
+                if span.kind.is_none()
+                    && span.start.is_some()
+                    && span.len > context.saturating_mul(2) + 1
+                {
+                    ranges.push(row + context..row + span.len - context);
+                }
+                row += span.len;
             }
             return ranges;
         }
@@ -145,7 +165,7 @@ impl NativePanel {
                 equal.resize(document.presentation.rows.len(), true);
             }
             for (equal, line) in equal.iter_mut().zip(&document.presentation.rows) {
-                *equal &= line.is_some_and(|line| changed.get(line)==Some(&false));
+                *equal &= line.is_some_and(|line| changed.get(line) == Some(&false));
             }
         }
         let mut ranges = Vec::new();
@@ -197,7 +217,10 @@ impl NativePanel {
                 .iter()
                 .zip(&group.closed)
                 .filter_map(|(range, closed)| {
-                    Some((rows.row_at(range.start)?..rows.row_at(range.end - 1)? + 1, *closed))
+                    Some((
+                        rows.row_at(range.start)?..rows.row_at(range.end - 1)? + 1,
+                        *closed,
+                    ))
                 })
                 .collect();
             if let Some(editor) = self.panes.get_mut(id).and_then(|pane| pane.editor.as_mut()) {

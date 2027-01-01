@@ -3,12 +3,14 @@
 mod actions;
 mod apply;
 mod commands;
-mod trust;
 mod file_changes;
 mod file_status;
+mod trust;
 pub use file_changes::{FileSubscriptions, LanguageFileSubscriptions};
 mod assets;
 mod builtin_syntax;
+mod comparison_capture;
+mod document_binding;
 mod events;
 mod file_preview;
 mod hot_reload;
@@ -17,16 +19,14 @@ mod invocation;
 mod persistence;
 mod preview_syntax;
 mod queue;
+mod repository_tool;
 mod runtime;
 mod services;
-mod repository_tool;
-mod workspace_request;
-mod document_binding;
-mod comparison_capture;
 mod settings_dialog;
 mod syntax;
 #[cfg(test)]
 mod tests;
+mod workspace_request;
 use events::{FileWrite, OperationsReview, ResultEvent};
 use installation::Change;
 use invocation::input_document;
@@ -43,13 +43,13 @@ pub(super) mod developer;
 mod diagnostics;
 mod drafts;
 mod language;
-mod resource;
+mod navigation;
 pub(super) mod profiles;
+mod resource;
 mod startup;
 mod tool_control;
-mod ui_state;
 mod ui_publication;
-mod navigation;
+mod ui_state;
 
 use super::{
     Action, CallResult, CatalogEntry, InstallReview, Key, Project, Projects, RuntimeStatus,
@@ -70,13 +70,12 @@ use crate::plugins::{
 use anyhow::Context;
 use drafts::Drafts;
 use nanobug_plugin_sdk::{
-    CredentialChange, DocumentSnapshot, GridSurface,
+    CredentialChange, DocumentSnapshot, GridSurface, MAX_DOCUMENT_BYTES,
     canvas::{EventKind, MeasureText, Viewport},
-    MAX_DOCUMENT_BYTES,
 };
-use nanobug_plugin_wire::{DocumentDelta, ErrorKind, Reply, Request};
 use nanobug_plugin_sdk::{Input, Instance, Permission, PluginEvent};
 use nanobug_plugin_sdk::{Service, ServiceRequest, ServiceResult};
+use nanobug_plugin_wire::{DocumentDelta, ErrorKind, Reply, Request};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::OsString,
@@ -423,13 +422,18 @@ impl Engine {
                 }
                 self.sync_parsers();
                 crate::syntax::registry::bind(crate::syntax::registry::Registry::build(
-                    list.iter().filter(|record| self.enabled && record.enabled)
-                        .flat_map(|record| &record.release.manifest.languages)));
+                    list.iter()
+                        .filter(|record| self.enabled && record.enabled)
+                        .flat_map(|record| &record.release.manifest.languages),
+                ));
                 self.view.installed = Arc::new(list);
                 self.view.installations_loaded = true;
                 self.changed = true;
             }
-            Err(error) => self.message(crate::i18n::format("plugin_feedback.read_installed", &[("error", &format!("{error:#}"))])),
+            Err(error) => self.message(crate::i18n::format(
+                "plugin_feedback.read_installed",
+                &[("error", &format!("{error:#}"))],
+            )),
         }
     }
 

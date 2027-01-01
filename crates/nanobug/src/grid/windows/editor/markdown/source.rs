@@ -87,11 +87,19 @@ impl MarkdownSource {
                 {
                     // Preserve unaffected hanging indents while a fresh parse runs.
                     // The body at an insertion boundary still starts before the inserted text.
-                    markup.list_bodies = previous.list_bodies.iter().filter_map(|&byte| {
-                        if byte <= range.start { Some(byte) }
-                        else if byte >= range.end { Some(byte - range.len() + inserted) }
-                        else { None }
-                    }).collect();
+                    markup.list_bodies = previous
+                        .list_bodies
+                        .iter()
+                        .filter_map(|&byte| {
+                            if byte <= range.start {
+                                Some(byte)
+                            } else if byte >= range.end {
+                                Some(byte - range.len() + inserted)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
                 }
                 markup
             };
@@ -123,7 +131,8 @@ impl MarkdownSource {
             && parsed_version == version
         {
             markup.version = Some(version);
-            self.layout_changed.set(self.cache.borrow().list_bodies != markup.list_bodies);
+            self.layout_changed
+                .set(self.cache.borrow().list_bodies != markup.list_bodies);
             self.cache.replace(markup);
             self.preview.replace(Some((version, preview)));
             changed = true;

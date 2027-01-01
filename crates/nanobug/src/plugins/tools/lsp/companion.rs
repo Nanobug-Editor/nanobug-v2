@@ -191,10 +191,10 @@ impl Bridge {
     }
 
     fn forward_request(&mut self, primary: &mut Client, params: &Value) -> Result<()> {
-        let reply = primary
-            .protocol
-            .adapt(AdapterInput::Forward { params:params.clone() })?;
-        let Ok(Relay {id,params}) = serde_json::from_value::<Relay>(reply) else {
+        let reply = primary.protocol.adapt(AdapterInput::Forward {
+            params: params.clone(),
+        })?;
+        let Ok(Relay { id, params }) = serde_json::from_value::<Relay>(reply) else {
             return Ok(());
         };
         if self.requests.len() >= MAX_BRIDGE_REQUESTS || params.is_null() {
@@ -213,9 +213,10 @@ impl Bridge {
         Ok(())
     }
     fn send_result(&self, primary: &mut Client, id: u64, result: &Value) -> Result<()> {
-        let params = primary
-            .protocol
-            .adapt(AdapterInput::Answer {id, result:result.clone()})?;
+        let params = primary.protocol.adapt(AdapterInput::Answer {
+            id,
+            result: result.clone(),
+        })?;
         self.client.notify(&self.spec.response, params)
     }
 }

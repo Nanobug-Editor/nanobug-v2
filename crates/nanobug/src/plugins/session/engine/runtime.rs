@@ -93,9 +93,15 @@ pub(super) enum CallKind {
     /// Failure delivered for a rejected continuation; no further work may originate here.
     RejectedService,
     /// Service-only authority inherited from one explicit gesture, bounded in time and depth.
-    UserContinuation { remaining: u8, expires: Instant },
+    UserContinuation {
+        remaining: u8,
+        expires: Instant,
+    },
     /// Background read chains share the same finite budget without gaining gesture authority.
-    ReadContinuation { remaining: u8, expires: Instant },
+    ReadContinuation {
+        remaining: u8,
+        expires: Instant,
+    },
     /// Completes a version-bound invocation that is waiting for an awaited service.
     Continued,
     CredentialChange,
@@ -106,10 +112,20 @@ pub(super) enum CallKind {
 impl CallKind {
     pub(super) fn service_authority(self) -> Option<super::services::ServiceAuthority> {
         match self {
-            Self::User => Some((true,16, Instant::now() + Duration::from_secs(300))),
-            Self::UserContinuation { remaining, expires } if remaining > 0 && Instant::now() < expires => Some((true,remaining, expires)),
-            Self::ReadContinuation { remaining, expires } if remaining > 0 && Instant::now() < expires => Some((false,remaining, expires)),
-            kind if !kind.is_service() => Some((false,16,Instant::now()+Duration::from_secs(300))),
+            Self::User => Some((true, 16, Instant::now() + Duration::from_secs(300))),
+            Self::UserContinuation { remaining, expires }
+                if remaining > 0 && Instant::now() < expires =>
+            {
+                Some((true, remaining, expires))
+            }
+            Self::ReadContinuation { remaining, expires }
+                if remaining > 0 && Instant::now() < expires =>
+            {
+                Some((false, remaining, expires))
+            }
+            kind if !kind.is_service() => {
+                Some((false, 16, Instant::now() + Duration::from_secs(300)))
+            }
             _ => None,
         }
     }
@@ -269,8 +285,12 @@ impl Engine {
         let mut states = BTreeMap::new();
         let mut rule_warnings = BTreeMap::new();
         if self.profiles.sync(&self.records, &self.projects) {
-            self.view.profile_definitions = self.profiles.families.iter()
-                .map(|(id, f)| (id.clone(), f.definition.clone())).collect();
+            self.view.profile_definitions = self
+                .profiles
+                .families
+                .iter()
+                .map(|(id, f)| (id.clone(), f.definition.clone()))
+                .collect();
             self.changed = true;
         }
         let mut routes = BTreeMap::new();
@@ -278,9 +298,17 @@ impl Engine {
         for project in self.projects.values() {
             for (owner, family) in &self.profiles.families {
                 let key = (project.id, owner.clone());
-                if project.document.as_ref().and_then(|d| d.path.as_deref())
-                    .is_some_and(|p| family.definition.shared_path(p)) {
-                    providers.insert(key.clone(), self.previous_provider(project.id, family).map(str::to_owned));
+                if project
+                    .document
+                    .as_ref()
+                    .and_then(|d| d.path.as_deref())
+                    .is_some_and(|p| family.definition.shared_path(p))
+                {
+                    providers.insert(
+                        key.clone(),
+                        self.previous_provider(project.id, family)
+                            .map(str::to_owned),
+                    );
                 }
                 if let Some(route) = self.profile_route(project, family) {
                     routes.insert(key, route);
@@ -305,7 +333,8 @@ impl Engine {
                     .as_ref()
                     .and_then(|doc| doc.path.as_deref());
                 for module in &manifest.modules {
-                    let previous_module = family.is_some_and(|f| f.previous_module(manifest, module));
+                    let previous_module =
+                        family.is_some_and(|f| f.previous_module(manifest, module));
                     let unified_module = family.is_some_and(|f| f.owner == manifest.id);
                     // Only prelaunch the server associated with an explicit project preference.
                     let prelaunch = previous_module
@@ -394,8 +423,12 @@ impl Engine {
                     let manifest = &record.release.manifest;
                     manifest.modules.iter().any(|module| {
                         module.id == key.instance.module
-                            && self.profiles.family(&manifest.id).is_some_and(|f| f.previous_module(manifest, module)
-                                && routes.get(&(key.instance.project, f.owner.clone())).is_some_and(|r| r.active))
+                            && self.profiles.family(&manifest.id).is_some_and(|f| {
+                                f.previous_module(manifest, module)
+                                    && routes
+                                        .get(&(key.instance.project, f.owner.clone()))
+                                        .is_some_and(|r| r.active)
+                            })
                     })
                 })
             {
@@ -442,7 +475,10 @@ impl Engine {
                 .instances
                 .entry(key.instance.clone())
                 .or_insert_with(|| Live {
-                    file_watches: Vec::new(), file_revision: 0, file_reply: 0, file_pending: None,
+                    file_watches: Vec::new(),
+                    file_revision: 0,
+                    file_reply: 0,
+                    file_pending: None,
                     module,
                     opened: false,
                     last: None,
@@ -473,42 +509,123 @@ impl Engine {
             .retain(|key, _| self.lifecycle.wanted.contains_key(key));
         self.changed |= before != self.view.surfaces.len();
         self.retain_presentations();
-        let retired:Vec<_>=self.view.text_measurements.iter()
-            .filter(|(_,request)|!self.text_measurement_live(request)).map(|(id,_)|*id).collect();
+        let retired: Vec<_> = self
+            .view
+            .text_measurements
+            .iter()
+            .filter(|(_, request)| !self.text_measurement_live(request))
+            .map(|(id, _)| *id)
+            .collect();
         for id in retired {
-            if let Some(request)=self.view.text_measurements.remove(&id) {
-                self.cancel_text_measurement(request);self.changed=true;
+            if let Some(request) = self.view.text_measurements.remove(&id) {
+                self.cancel_text_measurement(request);
+                self.changed = true;
             }
         }
-        let retired:Vec<_>=self.view.repository_tools.iter().filter(|(_,request)|
-            !self.lifecycle.wanted.contains_key(&request.owner) || !self.lifecycle.runtimes.get(&request.owner.namespace)
-                .is_some_and(|runtime|runtime.generation==request.generation && runtime.worker.is_some()))
-            .map(|(id,_)|*id).collect();
-        for id in retired {self.repository_saved(id,Err("插件实例已退出".into()));}
-        let retired:Vec<_>=self.view.workspace_requests.iter().filter(|(_,request)|!self.lifecycle.wanted.contains_key(&request.owner)||!self.lifecycle.runtimes.get(&request.owner.namespace).is_some_and(|runtime|runtime.generation==request.generation&&runtime.worker.is_some())).map(|(id,_)|*id).collect();
-        for id in retired{self.workspace_result(id,Err("插件实例已退出".into()));}
-        self.requests.continuations.retain(|(owner,generation,_),authority| {
-            // Rule mismatches revoke authority without freeing a live token. The same worker
-            // can become wanted again before the old request completes.
-            if !self.lifecycle.wanted.contains_key(owner) { *authority=None; }
-            self.lifecycle.runtimes.get(&owner.namespace)
-                .is_some_and(|runtime|runtime.generation==*generation && runtime.worker.is_some())
-        });
+        let retired: Vec<_> = self
+            .view
+            .repository_tools
+            .iter()
+            .filter(|(_, request)| {
+                !self.lifecycle.wanted.contains_key(&request.owner)
+                    || !self
+                        .lifecycle
+                        .runtimes
+                        .get(&request.owner.namespace)
+                        .is_some_and(|runtime| {
+                            runtime.generation == request.generation && runtime.worker.is_some()
+                        })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in retired {
+            self.repository_saved(id, Err("插件实例已退出".into()));
+        }
+        let retired: Vec<_> = self
+            .view
+            .workspace_requests
+            .iter()
+            .filter(|(_, request)| {
+                !self.lifecycle.wanted.contains_key(&request.owner)
+                    || !self
+                        .lifecycle
+                        .runtimes
+                        .get(&request.owner.namespace)
+                        .is_some_and(|runtime| {
+                            runtime.generation == request.generation && runtime.worker.is_some()
+                        })
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in retired {
+            self.workspace_result(id, Err("插件实例已退出".into()));
+        }
+        self.requests
+            .continuations
+            .retain(|(owner, generation, _), authority| {
+                // Rule mismatches revoke authority without freeing a live token. The same worker
+                // can become wanted again before the old request completes.
+                if !self.lifecycle.wanted.contains_key(owner) {
+                    *authority = None;
+                }
+                self.lifecycle
+                    .runtimes
+                    .get(&owner.namespace)
+                    .is_some_and(|runtime| {
+                        runtime.generation == *generation && runtime.worker.is_some()
+                    })
+            });
         self.comparison_previews.retain(|owner, generation| {
             self.lifecycle.wanted.contains_key(owner)
-                && self.lifecycle.runtimes.get(&owner.namespace)
-                    .is_some_and(|runtime| runtime.generation == generation && runtime.worker.is_some())
-                && self.projects.get(&owner.instance.project)
+                && self
+                    .lifecycle
+                    .runtimes
+                    .get(&owner.namespace)
+                    .is_some_and(|runtime| {
+                        runtime.generation == generation && runtime.worker.is_some()
+                    })
+                && self
+                    .projects
+                    .get(&owner.instance.project)
                     .is_some_and(|project| self.trust.decision(&project.root) == Some(true))
         });
-        let before=self.view.document_bindings.len()+self.view.comparison_bindings.len();
-        self.view.document_bindings.retain(|_,binding|self.lifecycle.wanted.contains_key(&binding.owner) && self.lifecycle.runtimes.get(&binding.owner.namespace).is_some_and(|runtime|runtime.generation==binding.generation && runtime.worker.is_some()));
-        self.view.comparison_bindings.retain(|_,binding|self.lifecycle.wanted.contains_key(&binding.owner) && self.lifecycle.runtimes.get(&binding.owner.namespace).is_some_and(|runtime|runtime.generation==binding.generation && runtime.worker.is_some()));
-        self.changed|=before!=self.view.document_bindings.len()+self.view.comparison_bindings.len();
-        let before=self.view.document_annotations.len();
-        self.view.document_annotations.retain(|(owner,_),(generation,_)|self.lifecycle.wanted.contains_key(owner)
-            &&self.lifecycle.runtimes.get(&owner.namespace).is_some_and(|runtime|runtime.generation==*generation&&runtime.worker.is_some()));
-        self.changed|=before!=self.view.document_annotations.len();
+        let before = self.view.document_bindings.len() + self.view.comparison_bindings.len();
+        self.view.document_bindings.retain(|_, binding| {
+            self.lifecycle.wanted.contains_key(&binding.owner)
+                && self
+                    .lifecycle
+                    .runtimes
+                    .get(&binding.owner.namespace)
+                    .is_some_and(|runtime| {
+                        runtime.generation == binding.generation && runtime.worker.is_some()
+                    })
+        });
+        self.view.comparison_bindings.retain(|_, binding| {
+            self.lifecycle.wanted.contains_key(&binding.owner)
+                && self
+                    .lifecycle
+                    .runtimes
+                    .get(&binding.owner.namespace)
+                    .is_some_and(|runtime| {
+                        runtime.generation == binding.generation && runtime.worker.is_some()
+                    })
+        });
+        self.changed |=
+            before != self.view.document_bindings.len() + self.view.comparison_bindings.len();
+        let before = self.view.document_annotations.len();
+        self.view
+            .document_annotations
+            .retain(|(owner, _), (generation, _)| {
+                self.lifecycle.wanted.contains_key(owner)
+                    && self
+                        .lifecycle
+                        .runtimes
+                        .get(&owner.namespace)
+                        .is_some_and(|runtime| {
+                            runtime.generation == *generation && runtime.worker.is_some()
+                        })
+            });
+        self.changed |= before != self.view.document_annotations.len();
         // Runtime status replaces "Ready" from a matching rule until its guest is open.
         let mut settings_errors = BTreeMap::new();
         for key in self.lifecycle.wanted.keys() {
@@ -568,9 +685,15 @@ impl Engine {
 
     pub(super) fn publish_status(&mut self) {
         let navigation_count = self.view.open_files.len();
-        self.view.open_files.retain(|request| self.projects.contains_key(&request.key.instance.project)
-            && self.lifecycle.wanted.contains_key(&request.key)
-            && self.lifecycle.runtimes.get(&request.key.namespace).is_some_and(|runtime| runtime.generation == request.generation));
+        self.view.open_files.retain(|request| {
+            self.projects.contains_key(&request.key.instance.project)
+                && self.lifecycle.wanted.contains_key(&request.key)
+                && self
+                    .lifecycle
+                    .runtimes
+                    .get(&request.key.namespace)
+                    .is_some_and(|runtime| runtime.generation == request.generation)
+        });
         self.changed |= navigation_count != self.view.open_files.len();
         let waiting = self.installation.pending_change.is_some();
         if self.view.waiting_for_operations != waiting {
@@ -705,10 +828,11 @@ impl Engine {
         let previous_only = record.is_some_and(|record| {
             let manifest = &record.release.manifest;
             !manifest.modules.is_empty()
-                && manifest
-                    .modules
-                    .iter()
-                    .all(|module| self.profiles.family(&manifest.id).is_some_and(|f| f.previous_module(manifest, module)))
+                && manifest.modules.iter().all(|module| {
+                    self.profiles
+                        .family(&manifest.id)
+                        .is_some_and(|f| f.previous_module(manifest, module))
+                })
         });
         let closing = runtime
             .instances
@@ -903,7 +1027,9 @@ impl Engine {
                 if resync_canvas {
                     self.frames.resync_sent(&key);
                 }
-                if refreshed_files { live.file_pending = None; }
+                if refreshed_files {
+                    live.file_pending = None;
+                }
                 live.refresh = Some(Refresh {
                     observed,
                     document: refreshed_document,
@@ -1049,8 +1175,12 @@ impl Engine {
             }
             prior.4 = settings_revision;
         }
-        if live.settings_error.is_none() && let Some(batch) = &live.file_pending {
-            return Some(PluginEvent::FilesChanged { batch: batch.clone() });
+        if live.settings_error.is_none()
+            && let Some(batch) = &live.file_pending
+        {
+            return Some(PluginEvent::FilesChanged {
+                batch: batch.clone(),
+            });
         }
         if (!interactive && !presents_document)
             || live.settings_error.is_some() && !live.module.settings_ui

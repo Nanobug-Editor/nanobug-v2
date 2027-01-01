@@ -94,39 +94,58 @@ mod tests {
     }
     #[test]
     fn save_barrier_materializes_unrendered_comparison_edits() {
-        let directory=tempfile::tempdir().unwrap();
-        let path=directory.path().join("file.txt");
-        std::fs::write(&path,"before\n").unwrap();
-        let mut projects=WorkspaceTabs::new(vec![directory.path().to_path_buf()]);
-        let mut comparison=projects.project_mut(0).comparison_document(&path).unwrap();
-        comparison.replace(0..6,"after",true);
-        let scope=projects.project(0).plugin_scope;
-        save_documents(&mut projects,scope,directory.path()).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(),"after\n");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file.txt");
+        std::fs::write(&path, "before\n").unwrap();
+        let mut projects = WorkspaceTabs::new(vec![directory.path().to_path_buf()]);
+        let mut comparison = projects.project_mut(0).comparison_document(&path).unwrap();
+        comparison.replace(0..6, "after", true);
+        let scope = projects.project(0).plugin_scope;
+        save_documents(&mut projects, scope, directory.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
     }
     #[test]
     fn save_barrier_saves_only_owning_repository_and_rejects_disk_conflict() {
-        let directory=tempfile::tempdir().unwrap();
-        let roots:Vec<_>=["one","two"].iter().map(|name|{
-            let root=directory.path().join(name);
-            std::fs::create_dir(&root).unwrap();
-            std::fs::write(root.join("file.txt"),"original\n").unwrap();root
-        }).collect();
-        let mut projects=WorkspaceTabs::new(roots.clone());
-        for (index,root) in roots.iter().enumerate() {
-            let project=projects.project_mut(index);
-            project.editor.open(root.join("file.txt"),0.).unwrap();
-            project.editor.edit(|vim,register|{vim.text("i!",register);vim.key("Escape",register)});
+        let directory = tempfile::tempdir().unwrap();
+        let roots: Vec<_> = ["one", "two"]
+            .iter()
+            .map(|name| {
+                let root = directory.path().join(name);
+                std::fs::create_dir(&root).unwrap();
+                std::fs::write(root.join("file.txt"), "original\n").unwrap();
+                root
+            })
+            .collect();
+        let mut projects = WorkspaceTabs::new(roots.clone());
+        for (index, root) in roots.iter().enumerate() {
+            let project = projects.project_mut(index);
+            project.editor.open(root.join("file.txt"), 0.).unwrap();
+            project.editor.edit(|vim, register| {
+                vim.text("i!", register);
+                vim.key("Escape", register)
+            });
         }
-        let scope=projects.project(0).plugin_scope;
-        save_documents(&mut projects,scope,&roots[0]).unwrap();
-        assert_eq!(std::fs::read_to_string(roots[0].join("file.txt")).unwrap(),"!original\n");
-        assert_eq!(std::fs::read_to_string(roots[1].join("file.txt")).unwrap(),"original\n");
+        let scope = projects.project(0).plugin_scope;
+        save_documents(&mut projects, scope, &roots[0]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(roots[0].join("file.txt")).unwrap(),
+            "!original\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(roots[1].join("file.txt")).unwrap(),
+            "original\n"
+        );
         assert!(projects.project(1).editor.modified());
-        projects.project_mut(0).editor.edit(|vim,register|{vim.text("i?",register);vim.key("Escape",register)});
-        std::fs::write(roots[0].join("file.txt"),"external replacement\n").unwrap();
-        assert!(save_documents(&mut projects,scope,&roots[0]).is_err());
-        assert_eq!(std::fs::read_to_string(roots[0].join("file.txt")).unwrap(),"external replacement\n");
+        projects.project_mut(0).editor.edit(|vim, register| {
+            vim.text("i?", register);
+            vim.key("Escape", register)
+        });
+        std::fs::write(roots[0].join("file.txt"), "external replacement\n").unwrap();
+        assert!(save_documents(&mut projects, scope, &roots[0]).is_err());
+        assert_eq!(
+            std::fs::read_to_string(roots[0].join("file.txt")).unwrap(),
+            "external replacement\n"
+        );
         assert!(projects.project(0).editor.modified());
     }
 }

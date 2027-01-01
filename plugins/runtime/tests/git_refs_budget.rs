@@ -1,9 +1,12 @@
 //! Real Git reference trees must remain interactive at the production WASM fuel budget.
 
 use anyhow::{Context, Result, bail, ensure};
+use nanobug_plugin_sdk::{
+    Input, Instance, Output, PluginEvent, ServiceResult,
+    panel::{Content, Panel},
+};
 use nanobug_plugin_wire::{Reply, Request, WIRE, receive, send};
 use nanobug_ui_model::panel::ListSnapshotCache;
-use nanobug_plugin_sdk::{Input, Instance, Output, PluginEvent, ServiceResult, panel::{Content, Panel}};
 use serde_json::json;
 use std::{
     collections::BTreeMap,
@@ -92,17 +95,24 @@ impl Worker {
         self.last_wire_bytes = serde_json::to_vec(&reply)?.len();
         eprintln!(
             "refs request {id}: {:.3} ms, {} wire bytes",
-            started.elapsed().as_secs_f64() * 1000., self.last_wire_bytes
+            started.elapsed().as_secs_f64() * 1000.,
+            self.last_wire_bytes
         );
         match reply {
             Reply::Result {
-                id: actual, mut output, ..
+                id: actual,
+                mut output,
+                ..
             } if actual == id => {
-                if let Some(panel) = output.surface.as_mut().and_then(|surface| surface.panel.as_mut()) {
+                if let Some(panel) = output
+                    .surface
+                    .as_mut()
+                    .and_then(|surface| surface.panel.as_mut())
+                {
                     self.lists.resolve(panel).map_err(anyhow::Error::msg)?;
                 }
                 Ok(*output)
-            },
+            }
             reply => bail!("interactive request {id} failed: {reply:?}"),
         }
     }
@@ -277,7 +287,10 @@ fn real_git_reference_trees_and_history_activation_fit_interactive_budget() -> R
 
 /// Match libgit2's reference counts and nested remote names without embedding its repository data.
 fn fixture() -> serde_json::Value {
-    let scale = std::env::var("NANOBUG_GIT_REFS_SCALE").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(1);
+    let scale = std::env::var("NANOBUG_GIT_REFS_SCALE")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(1);
     let mut references = vec![
         json!({"name":"refs/heads/main","display":"main","kind":"local","oid":"a".repeat(40),"upstream":null,"current":true}),
     ];
@@ -288,60 +301,184 @@ fn fixture() -> serde_json::Value {
 
 /// Inspect fully resolved native rows; this catches invalid retained selections after folding.
 fn rows<'a>(output: &'a Output, id: &str) -> Result<&'a nanobug_plugin_sdk::panel::Rows> {
-    let pane = panel(output)?.panes.iter().find(|pane| pane.id == id).context("reference pane")?;
-    let Content::List { rows, .. } = &pane.content else { bail!("expected reference list") };
+    let pane = panel(output)?
+        .panes
+        .iter()
+        .find(|pane| pane.id == id)
+        .context("reference pane")?;
+    let Content::List { rows, .. } = &pane.content else {
+        bail!("expected reference list")
+    };
     Ok(rows)
 }
 
 /// Replay ordinary navigation, folding, refresh and reopening without changing the runtime budget.
 fn verify_reference_interactions(worker: &mut Worker, snapshot: &serde_json::Value) -> Result<()> {
-    let references = snapshot["result"]["Ok"]["snapshot"]["references"].as_array().unwrap();
+    let references = snapshot["result"]["Ok"]["snapshot"]["references"]
+        .as_array()
+        .unwrap();
     let mut id = 4;
-    for (section, kind) in [("tags", "tag"), ("remote", "remote"), ("local", "local"), ("tags", "tag")] {
-        let expected: Vec<_> = references.iter().filter(|reference| reference["kind"] == kind).map(|reference| reference["name"].as_str().unwrap()).collect();
-        let output = worker.call(id, PluginEvent::Ui { action: "section".into(), argument: json!({"pane":section}) })?;
+    for (section, kind) in [
+        ("tags", "tag"),
+        ("remote", "remote"),
+        ("local", "local"),
+        ("tags", "tag"),
+    ] {
+        let expected: Vec<_> = references
+            .iter()
+            .filter(|reference| reference["kind"] == kind)
+            .map(|reference| reference["name"].as_str().unwrap())
+            .collect();
+        let output = worker.call(
+            id,
+            PluginEvent::Ui {
+                action: "section".into(),
+                argument: json!({"pane":section}),
+            },
+        )?;
         id += 1;
-        ensure!(worker.last_wire_bytes < 16 * 1024, "section resent all reference rows");
-        let actual: Vec<_> = rows(&output, section)?.iter().filter(|row| row.expanded.is_none()).map(|row| row.id.as_str()).collect();
-        ensure!(actual.len() == expected.len() && expected.iter().all(|id| actual.contains(id)), "reference leaves were lost or changed");
+        ensure!(
+            worker.last_wire_bytes < 16 * 1024,
+            "section resent all reference rows"
+        );
+        let actual: Vec<_> = rows(&output, section)?
+            .iter()
+            .filter(|row| row.expanded.is_none())
+            .map(|row| row.id.as_str())
+            .collect();
+        ensure!(
+            actual.len() == expected.len() && expected.iter().all(|id| actual.contains(id)),
+            "reference leaves were lost or changed"
+        );
         if let Some(selected) = expected.last() {
-            let output = worker.call(id, PluginEvent::Ui { action: "select".into(), argument: json!({"pane":section,"id":selected}) })?;
+            let output = worker.call(
+                id,
+                PluginEvent::Ui {
+                    action: "select".into(),
+                    argument: json!({"pane":section,"id":selected}),
+                },
+            )?;
             id += 1;
-            ensure!(worker.last_wire_bytes < 16 * 1024, "selection resent all reference rows");
+            ensure!(
+                worker.last_wire_bytes < 16 * 1024,
+                "selection resent all reference rows"
+            );
             panel(&output)?;
         }
     }
-    let output = worker.call(id, PluginEvent::Ui { action: "section".into(), argument: json!({"pane":"remote"}) })?;
+    let output = worker.call(
+        id,
+        PluginEvent::Ui {
+            action: "section".into(),
+            argument: json!({"pane":"remote"}),
+        },
+    )?;
     id += 1;
-    if let Some(directory) = rows(&output, "remote")?.iter().find(|row| row.expanded.is_some()).map(|row| row.id.clone()) {
+    if let Some(directory) = rows(&output, "remote")?
+        .iter()
+        .find(|row| row.expanded.is_some())
+        .map(|row| row.id.clone())
+    {
         let before = rows(&output, "remote")?.len();
         for expanded in [false, true] {
-            let folded = worker.call(id, PluginEvent::Ui { action: "enter-reference".into(), argument: json!({"pane":"remote","id":directory}) })?;
+            let folded = worker.call(
+                id,
+                PluginEvent::Ui {
+                    action: "enter-reference".into(),
+                    argument: json!({"pane":"remote","id":directory}),
+                },
+            )?;
             id += 1;
             let rows = rows(&folded, "remote")?;
-            ensure!(rows.iter().find(|row| row.id == directory).unwrap().expanded == Some(expanded), "directory fold did not change");
-            ensure!(if expanded { rows.len() == before } else { rows.len() < before }, "fold lost reference data");
+            ensure!(
+                rows.iter()
+                    .find(|row| row.id == directory)
+                    .unwrap()
+                    .expanded
+                    == Some(expanded),
+                "directory fold did not change"
+            );
+            ensure!(
+                if expanded {
+                    rows.len() == before
+                } else {
+                    rows.len() < before
+                },
+                "fold lost reference data"
+            );
         }
     }
-    let refresh = worker.call(id, PluginEvent::Ui { action: "refresh".into(), argument: json!({}) })?;
+    let refresh = worker.call(
+        id,
+        PluginEvent::Ui {
+            action: "refresh".into(),
+            argument: json!({}),
+        },
+    )?;
     id += 1;
     let refreshed = supply_snapshot(worker, id, &refresh, snapshot)?;
     id += 1;
-    ensure!(!panel(&refreshed)?.closed, "refresh unexpectedly closed panel");
-    let closed = worker.call(id, PluginEvent::Command { id: "open".into(), argument: json!(null) })?;
+    ensure!(
+        !panel(&refreshed)?.closed,
+        "refresh unexpectedly closed panel"
+    );
+    let closed = worker.call(
+        id,
+        PluginEvent::Command {
+            id: "open".into(),
+            argument: json!(null),
+        },
+    )?;
     id += 1;
-    ensure!(panel(&closed)?.closed, "toggle must close and invalidate host baselines");
-    let reopened = worker.call(id, PluginEvent::Command { id: "open".into(), argument: json!(null) })?;
+    ensure!(
+        panel(&closed)?.closed,
+        "toggle must close and invalidate host baselines"
+    );
+    let reopened = worker.call(
+        id,
+        PluginEvent::Command {
+            id: "open".into(),
+            argument: json!(null),
+        },
+    )?;
     id += 1;
-    ensure!(worker.last_wire_bytes < 16 * 1024 && rows(&reopened, "tags")?.is_empty(), "reopening serialized old rows on the UI budget");
+    ensure!(
+        worker.last_wire_bytes < 16 * 1024 && rows(&reopened, "tags")?.is_empty(),
+        "reopening serialized old rows on the UI budget"
+    );
     let loaded = supply_snapshot(worker, id, &reopened, snapshot)?;
-    ensure!(rows(&loaded, "tags")?.len() == references.iter().filter(|reference| reference["kind"] == "tag").count(), "reopened baseline lost tags");
+    ensure!(
+        rows(&loaded, "tags")?.len()
+            == references
+                .iter()
+                .filter(|reference| reference["kind"] == "tag")
+                .count(),
+        "reopened baseline lost tags"
+    );
     Ok(())
 }
 
 /// Feed the helper boundary with the complete repository snapshot and the real pending token.
-fn supply_snapshot(worker: &mut Worker, id: u64, request: &Output, snapshot: &serde_json::Value) -> Result<Output> {
-    let token = request.services.first().context("snapshot request token")?.token;
-    worker.call(id, PluginEvent::ServiceResult { result: ServiceResult { token,
-        value: Ok(json!({"code":0,"truncated":false,"stdout":snapshot.to_string(),"stderr":""})) } })
+fn supply_snapshot(
+    worker: &mut Worker,
+    id: u64,
+    request: &Output,
+    snapshot: &serde_json::Value,
+) -> Result<Output> {
+    let token = request
+        .services
+        .first()
+        .context("snapshot request token")?
+        .token;
+    worker.call(
+        id,
+        PluginEvent::ServiceResult {
+            result: ServiceResult {
+                token,
+                value: Ok(
+                    json!({"code":0,"truncated":false,"stdout":snapshot.to_string(),"stderr":""}),
+                ),
+            },
+        },
+    )
 }

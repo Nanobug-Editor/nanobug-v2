@@ -129,15 +129,21 @@ fn native_file_sync_real_git_updates_without_input() -> Result<()> {
                     .is_some_and(|surface| {
                         // Modern unchanged declarations may acknowledge settings without a new frame.
                         (if surface.publication.is_some() {
-                            workspace.plugins.view.runtime_status.get(&namespace).is_some_and(|status| {
-                                status.completed > baseline.1 && status.pending == 0
-                            })
-                        } else { surface.revision > baseline.0 })
-                            && surface
-                                .frame
-                                .panel
-                                .as_ref()
-                                .is_some_and(|panel| panel.closed)
+                            workspace
+                                .plugins
+                                .view
+                                .runtime_status
+                                .get(&namespace)
+                                .is_some_and(|status| {
+                                    status.completed > baseline.1 && status.pending == 0
+                                })
+                        } else {
+                            surface.revision > baseline.0
+                        }) && surface
+                            .frame
+                            .panel
+                            .as_ref()
+                            .is_some_and(|panel| panel.closed)
                     }))
             })
             .await?;

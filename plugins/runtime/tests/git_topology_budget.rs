@@ -1,9 +1,12 @@
 //! Exercise accumulated Git topology rows with the real guest and unchanged runtime fuel budgets.
 
 use anyhow::{Context, Result, bail, ensure};
+use nanobug_plugin_sdk::{
+    Input, Instance, Output, PluginEvent, Service, ServiceResult,
+    panel::{Content, Panel},
+};
 use nanobug_plugin_wire::{Reply, Request, WIRE, receive, send};
 use nanobug_ui_model::{OwnerContext, panel::ListSnapshotCache};
-use nanobug_plugin_sdk::{Input, Instance, Output, PluginEvent, Service, ServiceResult, panel::{Content, Panel}};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -113,9 +116,14 @@ impl Worker {
 
     fn enable_publication(&mut self) {
         use nanobug_plugin_sdk::ui::*;
-        let handle=self.ui_store.open(OwnerContext::new(9,1),1).unwrap();
-        self.ui_grant=Some(Grant { contract:CONTRACT.into(),session:9,surfaces:vec![handle],guards:vec![] });
-        self.ui_state_enabled=true;
+        let handle = self.ui_store.open(OwnerContext::new(9, 1), 1).unwrap();
+        self.ui_grant = Some(Grant {
+            contract: CONTRACT.into(),
+            session: 9,
+            surfaces: vec![handle],
+            guards: vec![],
+        });
+        self.ui_state_enabled = true;
     }
 
     /// Resolve the host's acknowledged scene, including when a stale callback
@@ -123,9 +131,15 @@ impl Worker {
     fn current_scene(&mut self) -> Result<nanobug_plugin_sdk::GridSurface> {
         let owner = OwnerContext::new(9, 1);
         let grant = self.ui_grant.as_ref().context("missing UI grant")?;
-        let scene = self.ui_store.surface(owner, grant.surfaces[0]).context("missing Git scene")?;
+        let scene = self
+            .ui_store
+            .surface(owner, grant.surfaces[0])
+            .context("missing Git scene")?;
         let panel = self.ui_adapter.prepare(scene).map_err(anyhow::Error::msg)?;
-        Ok(nanobug_plugin_sdk::GridSurface { panel: Some(panel), ..Default::default() })
+        Ok(nanobug_plugin_sdk::GridSurface {
+            panel: Some(panel),
+            ..Default::default()
+        })
     }
 
     /// Execute `request` and reject errors, including fuel exhaustion, instead of accepting a stale frame.
@@ -146,33 +160,77 @@ impl Worker {
             } if actual == id => {
                 self.last_compute_us = timing.map_or(0, |timing| timing.compute_us);
                 if self.ui_grant.is_some() {
-                    if let Some(publication)=output.ui.take() {
+                    if let Some(publication) = output.ui.take() {
                         use nanobug_plugin_sdk::ui::*;
-                        let owner=OwnerContext::new(9,1);
-                        let receipt=self.ui_store.apply(owner,&publication.transaction);
-                        ensure!(matches!(receipt,UiReceipt::Accepted { .. }),"host rejected: {receipt:?}");
-                        let handle=self.ui_grant.as_ref().unwrap().surfaces[0];
-                        let panel=self.ui_adapter.prepare(self.ui_store.surface(owner,handle).unwrap()).map_err(anyhow::Error::msg)?;
-                        self.last_history_rows=panel.panes.iter().find_map(|pane| match &pane.content { Content::List { rows,.. } if pane.id=="history"=>Some(rows.len()),_=>None });
-                        output.surface=Some(nanobug_plugin_sdk::GridSurface { panel:Some(panel),..Default::default() });
-                        let metrics=(self.last_compute_us,self.last_wire_bytes,self.last_history_rows);
-                        let acknowledgement=self.call(PluginEvent::UiPublication { notice:Notice::Receipt { receipt } })?;
-                        ensure!(acknowledgement.services.is_empty(),"receipt ran business requests");
-                        (self.last_compute_us,self.last_wire_bytes,self.last_history_rows)=metrics;
+                        let owner = OwnerContext::new(9, 1);
+                        let receipt = self.ui_store.apply(owner, &publication.transaction);
+                        ensure!(
+                            matches!(receipt, UiReceipt::Accepted { .. }),
+                            "host rejected: {receipt:?}"
+                        );
+                        let handle = self.ui_grant.as_ref().unwrap().surfaces[0];
+                        let panel = self
+                            .ui_adapter
+                            .prepare(self.ui_store.surface(owner, handle).unwrap())
+                            .map_err(anyhow::Error::msg)?;
+                        self.last_history_rows =
+                            panel.panes.iter().find_map(|pane| match &pane.content {
+                                Content::List { rows, .. } if pane.id == "history" => {
+                                    Some(rows.len())
+                                }
+                                _ => None,
+                            });
+                        output.surface = Some(nanobug_plugin_sdk::GridSurface {
+                            panel: Some(panel),
+                            ..Default::default()
+                        });
+                        let metrics = (
+                            self.last_compute_us,
+                            self.last_wire_bytes,
+                            self.last_history_rows,
+                        );
+                        let acknowledgement = self.call(PluginEvent::UiPublication {
+                            notice: Notice::Receipt { receipt },
+                        })?;
+                        ensure!(
+                            acknowledgement.services.is_empty(),
+                            "receipt ran business requests"
+                        );
+                        (
+                            self.last_compute_us,
+                            self.last_wire_bytes,
+                            self.last_history_rows,
+                        ) = metrics;
                     }
                     if output.ui_maintenance && !control {
-                        let metrics=(self.last_compute_us,self.last_wire_bytes,self.last_history_rows);
-                        let mut complete=false;
+                        let metrics = (
+                            self.last_compute_us,
+                            self.last_wire_bytes,
+                            self.last_history_rows,
+                        );
+                        let mut complete = false;
                         for _ in 0..2048 {
-                            let reply=self.call(PluginEvent::UiPublication { notice:nanobug_plugin_sdk::ui::Notice::Maintenance })?;
-                            ensure!(reply.services.is_empty() && reply.ui_state.is_empty(), "cleanup reran business work");
-                            if !reply.ui_maintenance { complete=true; break; }
+                            let reply = self.call(PluginEvent::UiPublication {
+                                notice: nanobug_plugin_sdk::ui::Notice::Maintenance,
+                            })?;
+                            ensure!(
+                                reply.services.is_empty() && reply.ui_state.is_empty(),
+                                "cleanup reran business work"
+                            );
+                            if !reply.ui_maintenance {
+                                complete = true;
+                                break;
+                            }
                         }
-                        ensure!(complete,"UI cleanup did not quiesce");
+                        ensure!(complete, "UI cleanup did not quiesce");
                         output.surface = Some(self.current_scene()?);
-                        (self.last_compute_us,self.last_wire_bytes,self.last_history_rows)=metrics;
+                        (
+                            self.last_compute_us,
+                            self.last_wire_bytes,
+                            self.last_history_rows,
+                        ) = metrics;
                     }
-                    self.last_roundtrip=started.elapsed();
+                    self.last_roundtrip = started.elapsed();
                     return Ok(*output);
                 }
                 let panel = output
@@ -186,10 +244,15 @@ impl Worker {
                 });
                 if ordinary {
                     // The context menu has its own action payload, independent of list length.
-                    let menu_bytes = panel.context_menu.as_ref()
-                        .map(serde_json::to_vec).transpose()?.map_or(0, |data| data.len());
+                    let menu_bytes = panel
+                        .context_menu
+                        .as_ref()
+                        .map(serde_json::to_vec)
+                        .transpose()?
+                        .map_or(0, |data| data.len());
                     ensure!(
-                        menu_bytes < 16 * 1024 && self.last_wire_bytes.saturating_sub(menu_bytes) < 16 * 1024,
+                        menu_bytes < 16 * 1024
+                            && self.last_wire_bytes.saturating_sub(menu_bytes) < 16 * 1024,
                         "ordinary publication sent {} bytes (menu: {menu_bytes}) instead of a compact reference",
                         self.last_wire_bytes
                     );
@@ -349,28 +412,49 @@ fn commits(count: usize) -> Vec<Value> {
 #[test]
 #[ignore = "requires a built Git ZIP; retains the real 6M interactive fuel ceiling"]
 fn negotiated_git_pages_and_acknowledgements_keep_bounded_work() -> Result<()> {
-    let archive=std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("Git ZIP")?;
-    let temp=tempfile::tempdir()?;
-    let wasm=temp.path().join("git.wasm");
-    let mut zip=zip::ZipArchive::new(File::open(archive)?)?;
-    copy(&mut zip.by_name("nanobug_git_plugin.wasm")?,&mut File::create(&wasm)?)?;
-    let count=std::env::var("NANOBUG_GIT_HISTORY_TARGET").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(10_000);
-    let commits=commits(count);
-    let mut worker=Worker::start()?;
+    let archive = std::env::var_os("NANOBUG_GIT_PLUGIN_ZIP").context("Git ZIP")?;
+    let temp = tempfile::tempdir()?;
+    let wasm = temp.path().join("git.wasm");
+    let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
+    copy(
+        &mut zip.by_name("nanobug_git_plugin.wasm")?,
+        &mut File::create(&wasm)?,
+    )?;
+    let count = std::env::var("NANOBUG_GIT_HISTORY_TARGET")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(10_000);
+    let commits = commits(count);
+    let mut worker = Worker::start()?;
     worker.enable_publication();
-    let opened=worker.open(wasm)?;
+    let opened = worker.open(wasm)?;
     worker.seed_repository(&opened)?;
-    let requested=worker.ui("enter-reference",json!({"pane":"local","id":"refs/heads/main"}))?;
-    let mut token=history_request(&requested, "refs/heads/main", 0)?;
+    let requested = worker.ui(
+        "enter-reference",
+        json!({"pane":"local","id":"refs/heads/main"}),
+    )?;
+    let mut token = history_request(&requested, "refs/heads/main", 0)?;
     for start in (0..count).step_by(100) {
-        let end=(start+100).min(count);
+        let end = (start + 100).min(count);
         let reply = history_reply(&commits[start..end], start, end < count);
-        let loaded=worker.service(token,reply).with_context(|| format!("page ending at {end}"))?;
-        ensure!(list(&loaded,"history")?.0.len()==end,"missing page rows");
-        if end%1000==0 { eprintln!("negotiated {end}: data compute={}us wire={}B",worker.last_compute_us,worker.last_wire_bytes); }
-        if end<count {
-            let next=worker.ui("more-history",json!({"pane":"history"})).with_context(|| format!("request after {end}"))?;
-            token=history_request(&next,&oid(0),end)?;
+        let loaded = worker
+            .service(token, reply)
+            .with_context(|| format!("page ending at {end}"))?;
+        ensure!(
+            list(&loaded, "history")?.0.len() == end,
+            "missing page rows"
+        );
+        if end % 1000 == 0 {
+            eprintln!(
+                "negotiated {end}: data compute={}us wire={}B",
+                worker.last_compute_us, worker.last_wire_bytes
+            );
+        }
+        if end < count {
+            let next = worker
+                .ui("more-history", json!({"pane":"history"}))
+                .with_context(|| format!("request after {end}"))?;
+            token = history_request(&next, &oid(0), end)?;
         }
     }
     Ok(())
@@ -385,13 +469,21 @@ fn negotiated_git_cold_work_tree_restores_long_paths_and_keeps_gestures_bounded(
     let temp = tempfile::tempdir()?;
     let wasm = temp.path().join("git.wasm");
     let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
-    copy(&mut zip.by_name("nanobug_git_plugin.wasm")?, &mut File::create(&wasm)?)?;
+    copy(
+        &mut zip.by_name("nanobug_git_plugin.wasm")?,
+        &mut File::create(&wasm)?,
+    )?;
     let paths: Vec<_> = (0..2800).map(|index| format!(
         ".codex/work/unified-ui-updates/before-{}/src/grid/windows/plugin_surface/native/module-{index:04}.rs",
         index % 17)).collect();
-    let files: Vec<_> = paths.iter().map(|path| json!({
-        "path":path,"status":"A","source":{"kind":"unstaged"},"version":"a".repeat(64)
-    })).collect();
+    let files: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            json!({
+                "path":path,"status":"A","source":{"kind":"unstaged"},"version":"a".repeat(64)
+            })
+        })
+        .collect();
     let mut first = Worker::start()?;
     first.enable_publication();
     let opened = first.open(wasm.clone())?;
@@ -401,7 +493,10 @@ fn negotiated_git_cold_work_tree_restores_long_paths_and_keeps_gestures_bounded(
         "files":files,"remotes":[],"upstream":null,"merge":null
     }}))?;
     let mut saved = loaded.ui_state;
-    let requested = first.ui("enter-reference", json!({"pane":"local","id":"refs/heads/main"}))?;
+    let requested = first.ui(
+        "enter-reference",
+        json!({"pane":"local","id":"refs/heads/main"}),
+    )?;
     saved.extend(requested.ui_state);
     let commits = commits(40);
     let loaded = first.service(requested.services[0].token, json!({"kind":"history_delta",
@@ -415,24 +510,68 @@ fn negotiated_git_cold_work_tree_restores_long_paths_and_keeps_gestures_bounded(
     let mut opening = input(PluginEvent::Open);
     opening.ui = cold.ui_grant.clone();
     opening.ui_state_enabled = true;
-    opening.ui_state = Some(nanobug_plugin_sdk::ui_state::Snapshot { values:saved });
+    opening.ui_state = Some(nanobug_plugin_sdk::ui_state::Snapshot { values: saved });
     let id = cold.next_id;
     cold.next_id += 1;
-    let restored = cold.result(id, Request::Open { compatibility: None, id, wasm, instance:instance(), interactive:true, input:Box::new(opening) })?;
-    ensure!(restored.services.is_empty() && restored.ui_state.is_empty(), "cold restore queried Git or rewrote the checkpoint");
-    ensure!(list(&restored,"history")?.0.len() == 40, "cold restore lost history");
-    ensure!(list(&restored,"work-files")?.0.iter().filter(|row| row.expanded.is_none()).count() == paths.len(), "cold restore lost pending files");
-    eprintln!("cold 2800 long paths: compute={}us, wire={}B", cold.last_compute_us, cold.last_wire_bytes);
-    cold.call(PluginEvent::Command { id:"open".into(), argument:Value::Null })?;
+    let restored = cold.result(
+        id,
+        Request::Open {
+            compatibility: None,
+            id,
+            wasm,
+            instance: instance(),
+            interactive: true,
+            input: Box::new(opening),
+        },
+    )?;
+    ensure!(
+        restored.services.is_empty() && restored.ui_state.is_empty(),
+        "cold restore queried Git or rewrote the checkpoint"
+    );
+    ensure!(
+        list(&restored, "history")?.0.len() == 40,
+        "cold restore lost history"
+    );
+    ensure!(
+        list(&restored, "work-files")?
+            .0
+            .iter()
+            .filter(|row| row.expanded.is_none())
+            .count()
+            == paths.len(),
+        "cold restore lost pending files"
+    );
+    eprintln!(
+        "cold 2800 long paths: compute={}us, wire={}B",
+        cold.last_compute_us, cold.last_wire_bytes
+    );
+    cold.call(PluginEvent::Command {
+        id: "open".into(),
+        argument: Value::Null,
+    })?;
     let work = cold.ui("section", json!({"section":"commit"}))?;
-    ensure!(panel(&work)?.focus.as_deref() == Some("work-files"), "first work gesture lost focus");
+    ensure!(
+        panel(&work)?.focus.as_deref() == Some("work-files"),
+        "first work gesture lost focus"
+    );
     let selected = format!("unstaged:{}", paths[0]);
     let checked = cold.ui("check-file", json!({"pane":"work-files","id":selected}))?;
     let frame = panel(&checked)?;
-    let rows = list(&checked,"work-files")?.0;
-    let (index,row) = rows.iter().enumerate().find(|(_,row)| row.id == selected).context("restored leaf")?;
-    ensure!(frame.row("work-files",index,row).checkbox == Some(nanobug_plugin_sdk::panel::CheckState::Checked), "cold tree did not repaint its first checkbox");
-    eprintln!("cold first checkbox: compute={}us, wire={}B", cold.last_compute_us, cold.last_wire_bytes);
+    let rows = list(&checked, "work-files")?.0;
+    let (index, row) = rows
+        .iter()
+        .enumerate()
+        .find(|(_, row)| row.id == selected)
+        .context("restored leaf")?;
+    ensure!(
+        frame.row("work-files", index, row).checkbox
+            == Some(nanobug_plugin_sdk::panel::CheckState::Checked),
+        "cold tree did not repaint its first checkbox"
+    );
+    eprintln!(
+        "cold first checkbox: compute={}us, wire={}B",
+        cold.last_compute_us, cold.last_wire_bytes
+    );
     Ok(())
 }
 
@@ -444,8 +583,14 @@ fn negotiated_git_directory_checks_remain_bounded() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let wasm = temp.path().join("git.wasm");
     let mut zip = zip::ZipArchive::new(File::open(archive)?)?;
-    copy(&mut zip.by_name("nanobug_git_plugin.wasm")?, &mut File::create(&wasm)?)?;
-    let count = std::env::var("NANOBUG_GIT_CHECK_FILES").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(252);
+    copy(
+        &mut zip.by_name("nanobug_git_plugin.wasm")?,
+        &mut File::create(&wasm)?,
+    )?;
+    let count = std::env::var("NANOBUG_GIT_CHECK_FILES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(252);
     let files: Vec<_> = (0..count).map(|index| json!({
         "path":format!(".codex/work/before-{}/src/grid/windows/module-{index:04}.rs", index % 12),
         "status":"A","source":{"kind":"unstaged"},"version":"a".repeat(64)
@@ -455,37 +600,59 @@ fn negotiated_git_directory_checks_remain_bounded() -> Result<()> {
     let mut worker = Worker::start()?;
     worker.enable_publication();
     let opened = worker.open(wasm)?;
-    worker.service(opened.services[0].token, json!({"kind":"snapshot","snapshot":snapshot}))?;
+    worker.service(
+        opened.services[0].token,
+        json!({"kind":"snapshot","snapshot":snapshot}),
+    )?;
     let work = worker.ui("section", json!({"section":"commit"}))?;
     worker.service(work.services[0].token, json!({"kind":"work_preview","snapshot":snapshot,"diff":null,"diff_error":null,"message":""}))?;
     for checked in [true, false, true, false] {
-        let output = worker.ui("check-file", json!({"pane":"work-files","id":"group:unstaged"}))?;
+        let output = worker.ui(
+            "check-file",
+            json!({"pane":"work-files","id":"group:unstaged"}),
+        )?;
         let frame = panel(&output)?;
-        let rows = list(&output,"work-files")?.0;
+        let rows = list(&output, "work-files")?.0;
         let expected = if checked {
             nanobug_plugin_sdk::panel::CheckState::Checked
         } else {
             nanobug_plugin_sdk::panel::CheckState::Unchecked
         };
-        let matched = rows.iter().enumerate().filter(|(index, row)| {
-            row.id.starts_with("unstaged:")
-                && frame.row("work-files", *index, row).checkbox == Some(expected)
-        }).count();
-        ensure!(matched == count, "incomplete batch selection: {matched}/{count}");
-        eprintln!("directory {count} checked={checked}: compute={}us wire={}B settled={:?}",worker.last_compute_us,worker.last_wire_bytes,worker.last_roundtrip);
+        let matched = rows
+            .iter()
+            .enumerate()
+            .filter(|(index, row)| {
+                row.id.starts_with("unstaged:")
+                    && frame.row("work-files", *index, row).checkbox == Some(expected)
+            })
+            .count();
+        ensure!(
+            matched == count,
+            "incomplete batch selection: {matched}/{count}"
+        );
+        eprintln!(
+            "directory {count} checked={checked}: compute={}us wire={}B settled={:?}",
+            worker.last_compute_us, worker.last_wire_bytes, worker.last_roundtrip
+        );
         if checked {
             let refresh = worker.ui("refresh", json!({"pane":"work-files"}))?;
             worker.service(refresh.services[0].token, json!({"kind":"work_preview","snapshot":snapshot,"diff":null,"diff_error":null,"message":""}))?;
             worker.ui("escape", json!({"pane":"work-files"}))?;
             let closed = worker.ui("close", json!({"pane":"commit"}))?;
-            ensure!(panel(&closed)?.closed, "q did not close after a large selection");
+            ensure!(
+                panel(&closed)?.closed,
+                "q did not close after a large selection"
+            );
             // The history command leaves the working tree. Return through the commit
             // activity and settle its automatic preview before toggling again.
             let reopened = worker.call(PluginEvent::Command {
                 id: "commit-files".into(),
                 argument: Value::Null,
             })?;
-            ensure!(!panel(&reopened)?.closed, "large selection blocked reopening");
+            ensure!(
+                !panel(&reopened)?.closed,
+                "large selection blocked reopening"
+            );
             let preview = reopened.services.first().context("reopened work preview")?;
             worker.service(preview.token, json!({
                 "kind":"work_preview","snapshot":snapshot,"diff":null,"diff_error":null,"message":""
@@ -508,7 +675,10 @@ fn panel(output: &Output) -> Result<&Panel> {
 }
 
 /// Inspect the named `pane` as an actual native list, returning its rows and selection.
-fn list<'a>(output: &'a Output, pane: &str) -> Result<(&'a nanobug_plugin_sdk::panel::Rows, Option<&'a str>)> {
+fn list<'a>(
+    output: &'a Output,
+    pane: &str,
+) -> Result<(&'a nanobug_plugin_sdk::panel::Rows, Option<&'a str>)> {
     let content = &panel(output)?
         .panes
         .iter()
@@ -564,9 +734,14 @@ fn history_reply(batch: &[Value], skip: usize, more: bool) -> Value {
     if skip > 0 {
         return json!({"kind":"history","commits":batch,"more":more});
     }
-    let entries = batch.iter().map(|commit| json!({
-        "oid":commit["oid"], "parents":commit["parents"], "references":commit["references"]
-    })).collect::<Vec<_>>();
+    let entries = batch
+        .iter()
+        .map(|commit| {
+            json!({
+                "oid":commit["oid"], "parents":commit["parents"], "references":commit["references"]
+            })
+        })
+        .collect::<Vec<_>>();
     json!({"kind":"history_delta","entries":entries,"commits":batch,"more":more})
 }
 
@@ -581,8 +756,11 @@ fn history_request(output: &Output, tip: &str, skip: usize) -> Result<u32> {
     if skip == 0 {
         let operation = &request["operation"];
         ensure!(
-            operation["kind"] == "history_delta" && operation["reference"] == tip
-                && operation["known"].as_array().is_some_and(|known| known.len() <= 100),
+            operation["kind"] == "history_delta"
+                && operation["reference"] == tip
+                && operation["known"]
+                    .as_array()
+                    .is_some_and(|known| known.len() <= 100),
             "expected branch reconciliation for {tip}"
         );
         return Ok(service.token);
@@ -672,9 +850,17 @@ fn real_git_thousand_commit_topology_keeps_interactive_fuel_budget() -> Result<(
         summary.len() == 1 && summary[0].id == selected_id,
         "detail summary changed commit"
     );
-    ensure!(summary[0].graph.is_none(), "summary should release the graph column");
-    ensure!(panel(&detail)?.panes.iter().all(|pane| pane.id != "history-next"),
-        "detail should release all footer rows");
+    ensure!(
+        summary[0].graph.is_none(),
+        "summary should release the graph column"
+    );
+    ensure!(
+        panel(&detail)?
+            .panes
+            .iter()
+            .all(|pane| pane.id != "history-next"),
+        "detail should release all footer rows"
+    );
     let returned = worker.ui("escape", json!({"pane":"history-summary"}))?;
     assert_history(&returned, commits.len())?;
     ensure!(
@@ -913,9 +1099,12 @@ fn large_history_reference_activation(section: &str, reference: &str) -> Result<
     // A pending, failed or superseded read must preserve the entire accepted list.
     let verify_rows = |output: &Output, expected: &[Value]| -> Result<()> {
         let rows = list(output, "history")?.0;
-        ensure!(rows.iter().map(|row| row.id.as_str()).eq(
-            expected.iter().map(|commit| commit["oid"].as_str().unwrap())
-        ), "branch switch lost, replaced or reordered visible commits");
+        ensure!(
+            rows.iter().map(|row| row.id.as_str()).eq(expected
+                .iter()
+                .map(|commit| commit["oid"].as_str().unwrap())),
+            "branch switch lost, replaced or reordered visible commits"
+        );
         Ok(())
     };
     verify_rows(&entered, &commits)?;
@@ -1054,7 +1243,9 @@ fn preserved_history_reference_activation(section: &str, reference: &str) -> Res
     )?;
     let mut worker = Worker::start()?;
     worker.ui_state_enabled = true;
-    if std::env::var_os("NANOBUG_GIT_UI_PUBLICATION").is_some() { worker.enable_publication(); }
+    if std::env::var_os("NANOBUG_GIT_UI_PUBLICATION").is_some() {
+        worker.enable_publication();
+    }
     let mut opening = input(PluginEvent::Open);
     opening.ui = worker.ui_grant.clone();
     opening.ui_state_enabled = true;
@@ -1094,15 +1285,22 @@ fn preserved_history_reference_activation(section: &str, reference: &str) -> Res
     let entered = worker
         .ui("enter-reference", json!({"pane":section,"id":reference}))
         .with_context(|| format!("cold activate {reference} after {count} real cached commits"))?;
-    ensure!(entered.services.len() == 1, "one branch reconciliation expected");
+    ensure!(
+        entered.services.len() == 1,
+        "one branch reconciliation expected"
+    );
     let Service::RunToolInput { stdin, .. } = &entered.services[0].operation else {
         bail!("expected branch helper input");
     };
     let request: Value = serde_json::from_str(stdin)?;
-    ensure!(request["operation"]["kind"] == "history_delta"
-        && request["operation"]["reference"] == reference
-        && request["operation"]["known"].as_array().is_some_and(|known| (1..=100).contains(&known.len())),
-        "branch activation must reconcile the retained history");
+    ensure!(
+        request["operation"]["kind"] == "history_delta"
+            && request["operation"]["reference"] == reference
+            && request["operation"]["known"]
+                .as_array()
+                .is_some_and(|known| (1..=100).contains(&known.len())),
+        "branch activation must reconcile the retained history"
+    );
     ensure!(
         panel(&entered)?.focus.as_deref() == Some("history"),
         "cold activation did not focus history"
@@ -1115,9 +1313,16 @@ fn preserved_history_reference_activation(section: &str, reference: &str) -> Res
         // A controlled, disjoint branch result retires the large restored row baseline. Its receipt
         // is an ordinary-budget control event, just like a real helper continuation's acknowledgement.
         let replacements = commits(100);
-        let loaded = worker.service(entered.services[0].token, history_reply(&replacements, 0, true))
+        let loaded = worker
+            .service(
+                entered.services[0].token,
+                history_reply(&replacements, 0, true),
+            )
             .context("replace a large restored branch and acknowledge the new scene")?;
-        ensure!(list(&loaded,"history")?.0.len() == 100, "branch result did not replace the accepted list");
+        ensure!(
+            list(&loaded, "history")?.0.len() == 100,
+            "branch result did not replace the accepted list"
+        );
     }
     Ok(())
 }

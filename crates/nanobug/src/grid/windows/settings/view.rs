@@ -200,9 +200,16 @@ mod tests {
 
     #[test]
     fn split_clamps_for_narrow_windows_and_restores_the_preferred_width() {
-        let split = Split { preferred: Some(55) };
+        let split = Split {
+            preferred: Some(55),
+        };
         let spacing = spacing();
-        let area = Rect { x: 2, y: 1, w: 120, h: 9 };
+        let area = Rect {
+            x: 2,
+            y: 1,
+            w: 120,
+            h: 9,
+        };
         for (width, tree_width) in [(120, 55), (32, 10), (65, 43), (120, 55)] {
             let area = Rect { w: width, ..area };
             let layout = split.layout(area, &spacing, &|_| None);
@@ -398,7 +405,13 @@ impl Settings {
         categories.hide_theme_background();
         if !fits_form(area) {
             if area.h > 2 && area.w > 2 {
-                categories.label(1, 1..area.w - 1, i18n::text("settings.enlarge"), MUTED, spacing);
+                categories.label(
+                    1,
+                    1..area.w - 1,
+                    i18n::text("settings.enlarge"),
+                    MUTED,
+                    spacing,
+                );
             }
             self.panels[0].update(cx, |panel, cx| panel.set(categories, cx));
             return;

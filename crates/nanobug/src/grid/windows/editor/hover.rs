@@ -11,7 +11,9 @@ use super::{
 };
 use crate::ui::components::grid_popover::GridPopover;
 use crate::{
-    grid::render::{Frame, LabelStyle, Metrics, OutlineStyle, PopupMask, Rect, corner_radius, outline_path},
+    grid::render::{
+        Frame, LabelStyle, Metrics, OutlineStyle, PopupMask, Rect, corner_radius, outline_path,
+    },
     ui::{
         text::TextSpacing,
         theme::{GridFont, MUTED, TEXT, ThemeComponent, style},
@@ -277,13 +279,17 @@ impl DefinitionHoverPopup {
 
     /// The hover has shorter border rows than a standard grid popup.
     pub(in crate::grid) fn mask(&self, metrics: Metrics) -> PopupMask {
-        OutlineStyle::Solid.popup_mask(self.outline(metrics), metrics)
+        OutlineStyle::Solid
+            .popup_mask(self.outline(metrics), metrics)
             .align_rows(metrics.origin.y, metrics.lh)
     }
 
     fn outline(&self, metrics: Metrics) -> Bounds<Pixels> {
         let inset = point(px(metrics.cw * 0.5), px(metrics.lh * EDGE_ROWS * 0.5));
-        Bounds::from_corners(self.bounds.origin + inset, self.bounds.bottom_right() - inset)
+        Bounds::from_corners(
+            self.bounds.origin + inset,
+            self.bounds.bottom_right() - inset,
+        )
     }
 
     /// Paint the fixed popup material and rounded border using the editor's `metrics` and theme.

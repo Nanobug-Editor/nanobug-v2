@@ -46,7 +46,13 @@ struct Observed {
 impl Entry {
     fn intent(&self) -> FileOperationIntent {
         let check = match &self.operation {
-            FileOperation::SetContents{path,contents,..}=>contents.as_ref().map(|bytes|DestinationCheck{target:path.clone(),absent_source:None,contents:FileContents::from_bytes(bytes)}),
+            FileOperation::SetContents { path, contents, .. } => {
+                contents.as_ref().map(|bytes| DestinationCheck {
+                    target: path.clone(),
+                    absent_source: None,
+                    contents: FileContents::from_bytes(bytes),
+                })
+            }
             FileOperation::Create { path, text } => Some(DestinationCheck {
                 target: path.clone(),
                 absent_source: None,
@@ -82,19 +88,41 @@ impl Entry {
     fn apply(&self, root: &Path) -> Result<PathChange> {
         let from = &self.sources[0].path;
         match &self.operation {
-            FileOperation::SetContents{contents,expected_sha256,executable,..}=>{
-                if let Some(bytes)=contents {
-                    let mut file=tempfile::NamedTempFile::new_in(from.parent().context("Invalid file destination")?)?;
-                    file.write_all(bytes)?;file.as_file().sync_all()?;
+            FileOperation::SetContents {
+                contents,
+                expected_sha256,
+                executable,
+                ..
+            } => {
+                if let Some(bytes) = contents {
+                    let mut file = tempfile::NamedTempFile::new_in(
+                        from.parent().context("Invalid file destination")?,
+                    )?;
+                    file.write_all(bytes)?;
+                    file.as_file().sync_all()?;
                     self.verify(root)?;
-                    if expected_sha256.is_some(){file.persist(from)?;}else{file.persist_noclobber(from)?;}
-                    #[cfg(unix)] {
-                        use std::os::unix::fs::PermissionsExt;
-                        fs::set_permissions(from,fs::Permissions::from_mode(if *executable{0o755}else{0o644}))?;
+                    if expected_sha256.is_some() {
+                        file.persist(from)?;
+                    } else {
+                        file.persist_noclobber(from)?;
                     }
-                    #[cfg(not(unix))] let _=executable;
-                }else{trash::delete(from)?;}
-                Ok(PathChange{from:from.clone(),to:contents.as_ref().map(|_|from.clone())})
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(
+                            from,
+                            fs::Permissions::from_mode(if *executable { 0o755 } else { 0o644 }),
+                        )?;
+                    }
+                    #[cfg(not(unix))]
+                    let _ = executable;
+                } else {
+                    trash::delete(from)?;
+                }
+                Ok(PathChange {
+                    from: from.clone(),
+                    to: contents.as_ref().map(|_| from.clone()),
+                })
             }
             FileOperation::Create { text, .. } => {
                 let mut file = tempfile::NamedTempFile::new_in(
@@ -141,25 +169,61 @@ impl Plan {
         let mut entries = Vec::new();
         for operation in operations {
             let (paths, label) = match &operation {
-                FileOperation::SetContents{path,expected_sha256,contents,..}=>{
-                    ensure!(contents.as_ref().is_none_or(|bytes|bytes.len()<=1024*1024),"File snapshot exceeds 1 MiB");
-                    ensure!(expected_sha256.as_ref().is_none_or(|hash|hash.len()==64&&hash.bytes().all(|byte|byte.is_ascii_hexdigit())),"Invalid expected checksum");
-                    ensure!(contents.is_some()||expected_sha256.is_some(),"Cannot remove an absent file");
-                    (vec![(path.as_str(),expected_sha256.is_some())],format!("{} {path}",if contents.is_none(){nanobug::i18n::text("plugin_feedback.file_trash")}else if expected_sha256.is_some(){nanobug::i18n::text("plugin_feedback.file_replace_snapshot")}else{nanobug::i18n::text("plugin_feedback.file_create_snapshot")}))
+                FileOperation::SetContents {
+                    path,
+                    expected_sha256,
+                    contents,
+                    ..
+                } => {
+                    ensure!(
+                        contents
+                            .as_ref()
+                            .is_none_or(|bytes| bytes.len() <= 1024 * 1024),
+                        "File snapshot exceeds 1 MiB"
+                    );
+                    ensure!(
+                        expected_sha256.as_ref().is_none_or(|hash| hash.len() == 64
+                            && hash.bytes().all(|byte| byte.is_ascii_hexdigit())),
+                        "Invalid expected checksum"
+                    );
+                    ensure!(
+                        contents.is_some() || expected_sha256.is_some(),
+                        "Cannot remove an absent file"
+                    );
+                    (
+                        vec![(path.as_str(), expected_sha256.is_some())],
+                        format!(
+                            "{} {path}",
+                            if contents.is_none() {
+                                nanobug::i18n::text("plugin_feedback.file_trash")
+                            } else if expected_sha256.is_some() {
+                                nanobug::i18n::text("plugin_feedback.file_replace_snapshot")
+                            } else {
+                                nanobug::i18n::text("plugin_feedback.file_create_snapshot")
+                            }
+                        ),
+                    )
                 }
                 FileOperation::Create { path, text } => {
                     ensure!(
                         text.len() <= 256 * 1024 && !text.contains('\0'),
                         "Invalid new file content"
                     );
-                    (vec![(path.as_str(), false)], nanobug::i18n::format("plugin_feedback.file_create", &[("path", &(path))]))
+                    (
+                        vec![(path.as_str(), false)],
+                        nanobug::i18n::format("plugin_feedback.file_create", &[("path", &(path))]),
+                    )
                 }
-                FileOperation::Remove { path } => {
-                    (vec![(path.as_str(), true)], nanobug::i18n::format("plugin_feedback.file_remove", &[("path", &(path))]))
-                }
+                FileOperation::Remove { path } => (
+                    vec![(path.as_str(), true)],
+                    nanobug::i18n::format("plugin_feedback.file_remove", &[("path", &(path))]),
+                ),
                 FileOperation::Move { from, to } => (
                     vec![(from.as_str(), true), (to.as_str(), false)],
-                    nanobug::i18n::format("plugin_feedback.file_move", &[("from", &(from)), ("to", &(to))]),
+                    nanobug::i18n::format(
+                        "plugin_feedback.file_move",
+                        &[("from", &(from)), ("to", &(to))],
+                    ),
                 ),
             };
             let mut sources = Vec::new();
@@ -196,8 +260,14 @@ impl Plan {
                 };
                 ensure!(seen.insert(unique), "A file appears twice in the same plan");
                 let stamp = stamp(&path)?;
-                if let FileOperation::SetContents{expected_sha256,..}=&operation {
-                    ensure!(stamp.map(|stamp|stamp.contents.sha256())==*expected_sha256,"File changed since comparison; reopen it before applying");
+                if let FileOperation::SetContents {
+                    expected_sha256, ..
+                } = &operation
+                {
+                    ensure!(
+                        stamp.map(|stamp| stamp.contents.sha256()) == *expected_sha256,
+                        "File changed since comparison; reopen it before applying"
+                    );
                 }
                 ensure!(
                     stamp.is_some() == exists,
@@ -299,12 +369,16 @@ impl Plan {
         ) {
             Ok(journal) => journal,
             Err(error) => {
-                let mut report = vec![nanobug::i18n::format("plugin_feedback.file_record_failed", &[("error", &(format!("{error:#}")))])];
-                report.extend(
-                    self.entries
-                        .iter()
-                        .map(|entry| nanobug::i18n::format("plugin_feedback.file_not_run", &[("label", &(entry.label))])),
-                );
+                let mut report = vec![nanobug::i18n::format(
+                    "plugin_feedback.file_record_failed",
+                    &[("error", &(format!("{error:#}")))],
+                )];
+                report.extend(self.entries.iter().map(|entry| {
+                    nanobug::i18n::format(
+                        "plugin_feedback.file_not_run",
+                        &[("label", &(entry.label))],
+                    )
+                }));
                 return (Vec::new(), report, false);
             }
         };
@@ -314,27 +388,53 @@ impl Plan {
         let mut failed = false;
         for (index, entry) in self.entries.into_iter().enumerate() {
             if failed {
-                report.push(nanobug::i18n::format("plugin_feedback.file_not_run", &[("label", &(entry.label))]));
+                report.push(nanobug::i18n::format(
+                    "plugin_feedback.file_not_run",
+                    &[("label", &(entry.label))],
+                ));
                 continue;
             }
             if let Err(error) = journal.record(index, FileStepState::Pending) {
                 failed = true;
-                report.push(nanobug::i18n::format("plugin_feedback.file_not_run_pending", &[("label", &(entry.label)), ("error", &(format!("{error:#}")))]));
+                report.push(nanobug::i18n::format(
+                    "plugin_feedback.file_not_run_pending",
+                    &[
+                        ("label", &(entry.label)),
+                        ("error", &(format!("{error:#}"))),
+                    ],
+                ));
                 continue;
             }
             let mut attempted = false;
             match entry.verify(&self.root).and_then(|()| {
-                if matches!(entry.operation,FileOperation::SetContents{expected_sha256:Some(_),..}) {
-                    // Text also enters local history. Binary originals retain exact recovery bytes.
-                    let bytes=fs::read(&entry.sources[0].path)?;
-                    let backup=profile.join("file-operation-backups");fs::create_dir_all(&backup)?;
-                    let destination=backup.join(FileContents::from_bytes(&bytes).sha256());
-                    if !destination.exists(){
-                        let mut temporary=tempfile::NamedTempFile::new_in(&backup)?;
-                        temporary.write_all(&bytes)?;temporary.as_file().sync_all()?;
-                        match temporary.persist_noclobber(&destination){Ok(_)=>{},Err(error) if destination.exists()=>{drop(error);},Err(error)=>return Err(error.into())}
+                if matches!(
+                    entry.operation,
+                    FileOperation::SetContents {
+                        expected_sha256: Some(_),
+                        ..
                     }
-                    ensure!(fs::read(&destination)?==bytes,"Original backup failed verification");
+                ) {
+                    // Text also enters local history. Binary originals retain exact recovery bytes.
+                    let bytes = fs::read(&entry.sources[0].path)?;
+                    let backup = profile.join("file-operation-backups");
+                    fs::create_dir_all(&backup)?;
+                    let destination = backup.join(FileContents::from_bytes(&bytes).sha256());
+                    if !destination.exists() {
+                        let mut temporary = tempfile::NamedTempFile::new_in(&backup)?;
+                        temporary.write_all(&bytes)?;
+                        temporary.as_file().sync_all()?;
+                        match temporary.persist_noclobber(&destination) {
+                            Ok(_) => {}
+                            Err(error) if destination.exists() => {
+                                drop(error);
+                            }
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    ensure!(
+                        fs::read(&destination)? == bytes,
+                        "Original backup failed verification"
+                    );
                     entry.verify(&self.root)?;
                 }
                 attempted = true;
@@ -344,10 +444,19 @@ impl Plan {
                     changes.push(change);
                     successful.push(index);
                     match journal.record(index, FileStepState::Done) {
-                        Ok(()) => report.push(nanobug::i18n::format("plugin_feedback.file_done", &[("label", &(entry.label))])),
+                        Ok(()) => report.push(nanobug::i18n::format(
+                            "plugin_feedback.file_done",
+                            &[("label", &(entry.label))],
+                        )),
                         Err(error) => {
                             failed = true;
-                            report.push(nanobug::i18n::format("plugin_feedback.file_outcome_failed", &[("label", &(entry.label)), ("error", &(format!("{error:#}")))]));
+                            report.push(nanobug::i18n::format(
+                                "plugin_feedback.file_outcome_failed",
+                                &[
+                                    ("label", &(entry.label)),
+                                    ("error", &(format!("{error:#}"))),
+                                ],
+                            ));
                         }
                     }
                 }
@@ -364,8 +473,13 @@ impl Plan {
                 }
             }
         }
-        if let Some(history) = history && let Err(error) = history.finish(&successful) {
-            report.push(nanobug::i18n::format("plugin_feedback.file_history_warning", &[("error", &(format!("{error:#}")))]));
+        if let Some(history) = history
+            && let Err(error) = history.finish(&successful)
+        {
+            report.push(nanobug::i18n::format(
+                "plugin_feedback.file_history_warning",
+                &[("error", &(format!("{error:#}")))],
+            ));
         }
         (changes, report, !failed)
     }
@@ -618,10 +732,20 @@ mod tests {
         let root = project.path().canonicalize()?;
         let store = Arc::new(HistoryStore::open(root.join("history"))?);
         fs::write(root.join("old.txt"), b"old\r\n")?;
-        let plan = Plan::prepare(owner(), root.clone(), vec![
-            FileOperation::Move { from: "old.txt".into(), to: "new.txt".into() },
-            FileOperation::Create { path: "created.txt".into(), text: "created".into() },
-        ])?;
+        let plan = Plan::prepare(
+            owner(),
+            root.clone(),
+            vec![
+                FileOperation::Move {
+                    from: "old.txt".into(),
+                    to: "new.txt".into(),
+                },
+                FileOperation::Create {
+                    path: "created.txt".into(),
+                    text: "created".into(),
+                },
+            ],
+        )?;
         let profile = tempfile::tempdir()?;
         let history = OperationHistory::new(store.clone(), root.clone());
         let (changes, report, _) = plan.execute(profile.path(), Some(&history));

@@ -260,7 +260,8 @@ fn native_pane_resize_transition_keeps_input_and_terminal_targets() -> anyhow::R
                     let visual_manager = workspace.layout_motion.pane(PaneKey::Manager).unwrap();
                     let visual_editor = workspace.layout_motion.pane(key).unwrap();
                     ensure!(
-                        visual_manager == target_manager && visual_editor == target_editor
+                        visual_manager == target_manager
+                            && visual_editor == target_editor
                             && (0.55..1.).contains(&workspace.layout_motion.opacity()),
                         "only opacity may change at half time"
                     );

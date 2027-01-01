@@ -23,7 +23,9 @@ pub use servers::Server;
 
 use crate::plugins::session::LanguageServerPhase;
 use anyhow::{Context, Result, ensure};
-use nanobug_plugin_sdk::language::adapter::{Request as AdapterInput, Method as AdapterMethod, Relay};
+use nanobug_plugin_sdk::language::adapter::{
+    Method as AdapterMethod, Relay, Request as AdapterInput,
+};
 use nanobug_plugin_sdk::{DocumentSnapshot, MAX_DOCUMENT_BYTES};
 use serde_json::{Map, Value, json};
 use std::{
@@ -436,7 +438,10 @@ fn start_endpoint(mut command: Command, name: &str) -> Result<Endpoint> {
                 let done = message.is_err();
                 // Wake after publication for RPC replies and requests. Keep high-volume
                 // progress notifications batched on the regular tick.
-                let wake = done || message.as_ref().is_ok_and(|value| value.get("id").is_some());
+                let wake = done
+                    || message
+                        .as_ref()
+                        .is_ok_and(|value| value.get("id").is_some());
                 if send.send(message).is_err() {
                     break;
                 }
@@ -752,7 +757,11 @@ impl Client {
         self.save_text = advertised(&sync["save"]).then(|| sync["save"]["includeText"] == true);
         self.incremental = !self.server.client().full_sync
             && sync.as_u64().or_else(|| sync["change"].as_u64()) == Some(2);
-        self.pull_diagnostics = self.server.client().hooks.contains(&nanobug_plugin_sdk::language::adapter::Hook::Pull)
+        self.pull_diagnostics = self
+            .server
+            .client()
+            .hooks
+            .contains(&nanobug_plugin_sdk::language::adapter::Hook::Pull)
             || advertised(&capabilities["diagnosticProvider"]);
         self.notify("initialized", json!({}))?;
         if !self.configuration.is_empty() {
@@ -887,8 +896,16 @@ impl Client {
                 }))?;
             }
             let reports = (!self.server.client().saved_sources.is_empty()
-                || self.server.client().hooks.contains(&nanobug_plugin_sdk::language::adapter::Hook::Semantic)
-                || self.server.client().hooks.contains(&nanobug_plugin_sdk::language::adapter::Hook::Diagnostic))
+                || self
+                    .server
+                    .client()
+                    .hooks
+                    .contains(&nanobug_plugin_sdk::language::adapter::Hook::Semantic)
+                || self
+                    .server
+                    .client()
+                    .hooks
+                    .contains(&nanobug_plugin_sdk::language::adapter::Hook::Diagnostic))
             .then(|| {
                 if let Some(previous) = self
                     .documents
@@ -1044,9 +1061,20 @@ impl Client {
             self.diagnostic_serial += 1;
             let id = format!("diagnostics-{}", self.diagnostic_serial);
             let custom;
-            let (method, params) = if self.server.client().hooks.contains(&nanobug_plugin_sdk::language::adapter::Hook::Pull) {
-                custom = serde_json::from_value::<AdapterMethod>(self.protocol.adapt(AdapterInput::Pull {uri:uri.clone()})?)?;
-                ensure!(self.server.client().methods.contains(&custom.method), "Undeclared diagnostic method");
+            let (method, params) = if self
+                .server
+                .client()
+                .hooks
+                .contains(&nanobug_plugin_sdk::language::adapter::Hook::Pull)
+            {
+                custom = serde_json::from_value::<AdapterMethod>(
+                    self.protocol
+                        .adapt(AdapterInput::Pull { uri: uri.clone() })?,
+                )?;
+                ensure!(
+                    self.server.client().methods.contains(&custom.method),
+                    "Undeclared diagnostic method"
+                );
                 (custom.method.as_str(), custom.params)
             } else {
                 (
@@ -1129,13 +1157,27 @@ impl Client {
                 self.check_progress(&message["params"]);
             } else if self.server.client().status_method.as_deref() == Some(method) {
                 let options = self.server.client();
-                let ready = if options.hooks.contains(&nanobug_plugin_sdk::language::adapter::Hook::Status) {
-                    self.protocol.adapt(AdapterInput::Status {method:method.into(), params:message["params"].clone()})
+                let ready = if options
+                    .hooks
+                    .contains(&nanobug_plugin_sdk::language::adapter::Hook::Status)
+                {
+                    self.protocol
+                        .adapt(AdapterInput::Status {
+                            method: method.into(),
+                            params: message["params"].clone(),
+                        })
                         .ok()
-                        .and_then(|value| serde_json::from_value::<nanobug_plugin_sdk::profiles::ServerStatus>(value).ok())
+                        .and_then(|value| {
+                            serde_json::from_value::<nanobug_plugin_sdk::profiles::ServerStatus>(
+                                value,
+                            )
+                            .ok()
+                        })
                         .and_then(|status| status.ready)
                 } else {
-                    options.ready_pointer.as_deref()
+                    options
+                        .ready_pointer
+                        .as_deref()
                         .and_then(|path| message["params"].pointer(path))
                         .and_then(Value::as_bool)
                 };

@@ -224,8 +224,16 @@ impl EditorWindow {
             });
         // Grow long-line measurements towards the requested viewport instead of rescanning
         // every off-screen character on each wheel event or caret reveal.
-        let frontier = buffer.scroll.x().target().saturating_add(text.w.saturating_mul(4).max(256))
-            .max(caret.as_ref().map_or(0, |span| span.end.saturating_add(text.w)));
+        let frontier = buffer
+            .scroll
+            .x()
+            .target()
+            .saturating_add(text.w.saturating_mul(4).max(256))
+            .max(
+                caret
+                    .as_ref()
+                    .map_or(0, |span| span.end.saturating_add(text.w)),
+            );
         let extent = match columns {
             ScrollInput::Wheel(_) => {
                 // Keep long visible lines pannable when the caret is on a short line.

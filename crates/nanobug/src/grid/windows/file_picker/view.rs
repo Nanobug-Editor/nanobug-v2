@@ -336,7 +336,7 @@ impl FilePicker {
                 );
             }
         }
-        let published=self.publication.frame(self.selected);
+        let published = self.publication.frame(self.selected);
         for (row, index) in
             (self.views[1].y().first_cell()..self.views[1].y().first_cell() + current.h).enumerate()
         {

@@ -3,14 +3,28 @@ use super::*;
 impl NativePanel {
     /// Horizontal comparison navigation uses shared visible rows; unrelated panes retain their caret.
     pub(super) fn transfer_comparison_caret(&mut self, destination: &str, spacing: &TextSpacing) {
-        let group = |id: &str| self.frame.panes.iter().find(|pane| pane.id == id)
-            .and_then(|pane| match &pane.content {
-                Content::Text { document } => document.presentation.scroll_group.as_deref(),
-                _ => None,
-            });
-        let Some(source_group) = group(&self.focus) else { return; };
-        if group(destination) != Some(source_group) { return; }
-        let Some(caret) = self.editor().and_then(|editor| editor.comparison_caret(spacing)) else { return; };
+        let group = |id: &str| {
+            self.frame
+                .panes
+                .iter()
+                .find(|pane| pane.id == id)
+                .and_then(|pane| match &pane.content {
+                    Content::Text { document } => document.presentation.scroll_group.as_deref(),
+                    _ => None,
+                })
+        };
+        let Some(source_group) = group(&self.focus) else {
+            return;
+        };
+        if group(destination) != Some(source_group) {
+            return;
+        }
+        let Some(caret) = self
+            .editor()
+            .and_then(|editor| editor.comparison_caret(spacing))
+        else {
+            return;
+        };
         if let Some(state) = self.panes.get_mut(destination)
             && let Some(editor) = &mut state.editor
         {
@@ -41,7 +55,10 @@ impl NativePanel {
         self.collect_comparisons();
         if self.context_open() {
             let viewport = self.context_viewport();
-            self.context_menu.as_mut().unwrap().advance(input, viewport, spacing, now);
+            self.context_menu
+                .as_mut()
+                .unwrap()
+                .advance(input, viewport, spacing, now);
             return;
         }
         if self.menu_open() {
@@ -145,12 +162,20 @@ impl NativePanel {
 
     /// A two-source comparison has one shared column range. Three-way merges keep independent columns.
     fn comparison_pair(&self, content: &Content) -> Option<[(usize, Rect); 2]> {
-        let Content::Text { document } = content else { return None };
+        let Content::Text { document } = content else {
+            return None;
+        };
         let group = document.presentation.scroll_group.as_deref()?;
-        let mut ids = self.frame.panes.iter().enumerate().filter_map(|(index, pane)| {
-            matches!(&pane.content, Content::Text { document }
-                if document.presentation.scroll_group.as_deref() == Some(group)).then_some(index)
-        });
+        let mut ids = self
+            .frame
+            .panes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, pane)| {
+                matches!(&pane.content, Content::Text { document }
+                if document.presentation.scroll_group.as_deref() == Some(group))
+                .then_some(index)
+            });
         let (first, second) = (ids.next()?, ids.next()?);
         if ids.next().is_some() {
             return None;
@@ -209,13 +234,26 @@ impl NativePanel {
 
     /// Deliver raw pixel deltas to the preview provider, bypassing text row quantization.
     pub(in crate::grid) fn wheel_surface(
-        &mut self, position: Point<Pixels>, metrics: Metrics, delta: [f32; 2],
+        &mut self,
+        position: Point<Pixels>,
+        metrics: Metrics,
+        delta: [f32; 2],
     ) -> bool {
-        if self.menu_open() || self.context_open() { return false; }
+        if self.menu_open() || self.context_open() {
+            return false;
+        }
         let (x, y) = metrics.cell(position);
-        let Some(id) = self.pane_at(x, y) else { return false };
-        let Some(area) = self.content_area(&id) else { return false };
-        let Some(surface) = self.panes.get_mut(&id).and_then(|state| state.surface.as_mut()) else {
+        let Some(id) = self.pane_at(x, y) else {
+            return false;
+        };
+        let Some(area) = self.content_area(&id) else {
+            return false;
+        };
+        let Some(surface) = self
+            .panes
+            .get_mut(&id)
+            .and_then(|state| state.surface.as_mut())
+        else {
             return false;
         };
         if area.contains(x, y) {
@@ -292,11 +330,18 @@ impl NativePanel {
             return 0;
         }
         let (x, y) = metrics.cell(position);
-        let Some(id) = self.pane_at(x, y) else { return 0 };
-        let owner = self.frame.panes.iter().find(|pane| pane.id == id)
+        let Some(id) = self.pane_at(x, y) else {
+            return 0;
+        };
+        let owner = self
+            .frame
+            .panes
+            .iter()
+            .find(|pane| pane.id == id)
             .and_then(|pane| self.comparison_pair(&pane.content))
             .map_or(&id, |pair| &self.frame.panes[pair[0].0].id);
-        self.panes.get_mut(owner)
+        self.panes
+            .get_mut(owner)
             .and_then(|pane| pane.editor.as_mut())
             .map_or(0, |editor| editor.wheel_columns(delta / metrics.cw))
     }
@@ -309,7 +354,10 @@ impl NativePanel {
         spacing: &TextSpacing,
     ) -> bool {
         if let Some(area) = self.content_area(&self.focus)
-            && let Some(surface) = self.panes.get_mut(&self.focus).and_then(|state| state.surface.as_mut())
+            && let Some(surface) = self
+                .panes
+                .get_mut(&self.focus)
+                .and_then(|state| state.surface.as_mut())
             && surface.dragging()
         {
             let local = position - area.pixels(metrics).origin;
@@ -325,7 +373,9 @@ impl NativePanel {
     /// End a native text drag before ordinary workspace pointer handling resumes.
     pub(in crate::grid) fn stop_drag(&mut self) -> bool {
         for state in self.panes.values_mut() {
-            if let Some(surface) = &mut state.surface && surface.release() {
+            if let Some(surface) = &mut state.surface
+                && surface.release()
+            {
                 return true;
             }
         }
@@ -334,8 +384,15 @@ impl NativePanel {
 
     /// Whether a retained viewport still needs animation ticks.
     pub(in crate::grid) fn scrolling(&self) -> bool {
-        if self.comparisons.busy(){return true;}
-        if self.context_open() { return self.context_menu.as_ref().is_some_and(|menu| menu.scrolling()); }
+        if self.comparisons.busy() {
+            return true;
+        }
+        if self.context_open() {
+            return self
+                .context_menu
+                .as_ref()
+                .is_some_and(|menu| menu.scrolling());
+        }
         if self.menu_open() {
             return self.menu_scroll.is_active();
         }
@@ -356,7 +413,9 @@ impl NativePanel {
                     .and_then(|_| self.panes.get(&pane.id))
             })
             .any(|pane| {
-                pane.surface.as_ref().is_some_and(|surface| surface.animating())
+                pane.surface
+                    .as_ref()
+                    .is_some_and(|surface| surface.animating())
                     || pane.scroll.is_active()
                     || pane
                         .editor
@@ -398,13 +457,18 @@ fn advance_pair(
 
     let other = panes.get_mut(peer).unwrap().editor.as_mut().unwrap();
     other.synchronize_comparison_scroll(&rows);
-    let (_, peer_columns) = other.prepare_native_view(
-        peer_area, false, spacing, [ScrollInput::Advance; 2], now,
-    );
+    let (_, peer_columns) =
+        other.prepare_native_view(peer_area, false, spacing, [ScrollInput::Advance; 2], now);
     columns.include_peer(peer_columns);
 
     let editor = panes.get_mut(owner).unwrap().editor.as_mut().unwrap();
     editor.track_native_columns(columns, now);
     let motion = editor.buffer().scroll.x().clone();
-    panes.get_mut(peer).unwrap().editor.as_mut().unwrap().synchronize_comparison_columns(&motion);
+    panes
+        .get_mut(peer)
+        .unwrap()
+        .editor
+        .as_mut()
+        .unwrap()
+        .synchronize_comparison_columns(&motion);
 }

@@ -1,7 +1,7 @@
 //! Resolve Ex working directories without changing the process directory or project root.
 
-use nanobug::filesystem::display_path;
 use super::{FileCommand, FileOperation, Workspace, single_operand};
+use nanobug::filesystem::display_path;
 use nanobug::{i18n, vim::find_directory};
 use std::path::{Path, PathBuf};
 

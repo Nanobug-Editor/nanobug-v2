@@ -116,12 +116,7 @@ mod tests {
                     prev = pos;
                 }
             }
-            assert_eq!(
-                effect.pose(t.at(1.)),
-                Pose {
-                    opacity: 1.,
-                }
-            );
+            assert_eq!(effect.pose(t.at(1.)), Pose { opacity: 1. });
             t.retarget(0., 1., effect.duration(false));
             assert_eq!(t.at(2.), 0.);
             assert!(!t.active(2.));

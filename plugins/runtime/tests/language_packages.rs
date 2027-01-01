@@ -1,9 +1,10 @@
 //! Exercise built release ZIPs through package installation and the native workers.
 
 use nanobug::plugins::package::{InstallStore, Provider};
+use nanobug_plugin_sdk::{
+    DocumentSnapshot, Input, Instance, Output, PluginEvent, Service, ServiceResult,
+};
 use nanobug_plugin_wire::{Query, Reply, Request, WIRE, receive, send};
-use nanobug_plugin_sdk::{DocumentSnapshot, Input, Instance, Output, PluginEvent, Service,
-    ServiceResult};
 use serde_json::{Value, json};
 use std::{
     io::BufReader,
@@ -468,11 +469,17 @@ fn exercise(
     let (token, role) = match id {
         "html" | "angular" | "vue" | "jsx-tsx" => ("<p>", Tag),
         "svelte" | "astro" => ("<Item>", Component),
-        "css" => ("font-family", nanobug_plugin_sdk::language::SyntaxKind::extension("css.property").unwrap()),
+        "css" => (
+            "font-family",
+            nanobug_plugin_sdk::language::SyntaxKind::extension("css.property").unwrap(),
+        ),
         "csharp" | "java" | "php" | "kotlin" => ("Item", Class),
         "go" | "javascript" | "typescript" | "python" => ("return", Return),
         "ruby" => ("title", Method),
-        _ => ("title", nanobug_plugin_sdk::language::SyntaxKind::extension("sql.column").unwrap()),
+        _ => (
+            "title",
+            nanobug_plugin_sdk::language::SyntaxKind::extension("sql.column").unwrap(),
+        ),
     };
     let offset = fixture.text.find(token).unwrap() + usize::from(token.starts_with('<'));
     let actual = features

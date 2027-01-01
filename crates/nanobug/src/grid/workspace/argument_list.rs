@@ -1,8 +1,8 @@
 //! Keep file argument navigation independent of the editor's open buffer order.
 
-use nanobug::filesystem::display_path;
 use super::{Workspace, editor_splits::PaneId, layout::Focus};
 use gpui::{Context, Window};
+use nanobug::filesystem::display_path;
 use nanobug::{i18n, vim::ArgumentCommand};
 use std::{
     collections::{HashMap, HashSet},
@@ -198,7 +198,8 @@ impl Workspace {
                         .iter()
                         .enumerate()
                         .map(|(cursor, path)| {
-                            let name = display_path(path.strip_prefix(&project.root).unwrap_or(path));
+                            let name =
+                                display_path(path.strip_prefix(&project.root).unwrap_or(path));
                             if cursor == index && Some(path) == active.as_ref() {
                                 format!("[{name}]")
                             } else {

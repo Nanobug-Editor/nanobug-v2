@@ -305,15 +305,24 @@ mod tests {
             assert!(previews.debounce(&key, 4, now));
             let cancel = previews.begin(key.clone(), 4, handle, None);
             previews.delayed.push(DelayedPreview {
-                due: now + QUIET, cancel, owner: key.clone(), generation: 4,
-                handle, token: handle as u32, job: Box::new(|| {}),
+                due: now + QUIET,
+                cancel,
+                owner: key.clone(),
+                generation: 4,
+                handle,
+                token: handle as u32,
+                job: Box::new(|| {}),
             });
             let retired = previews.ready(now);
             assert_eq!(retired.len(), usize::from(handle > 1));
             assert!(retired.iter().all(|item| item.cancel.cancelled()));
         }
         let last = start + Duration::from_secs(1);
-        assert!(previews.ready(last + QUIET - Duration::from_millis(1)).is_empty());
+        assert!(
+            previews
+                .ready(last + QUIET - Duration::from_millis(1))
+                .is_empty()
+        );
         let ready = previews.ready(last + QUIET);
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].handle, 100);
