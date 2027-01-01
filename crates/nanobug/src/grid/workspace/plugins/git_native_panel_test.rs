@@ -1645,7 +1645,16 @@ async fn observe_stationary_git_checks(
         }))
     }))??;
     app.background_executor().timer(Duration::from_millis(350)).await;
-    let mut before = app.update(|app| app.update_window(window.into(), |_, native, _| native.render_to_image()))??;
+    // The caret trail from the previous pane can still cross the checkbox at capture time.
+    // Settle it only for the baseline. Each toggle must still repaint on its own.
+    step(app, window, |workspace, native, cx| {
+        workspace.cursor.update(cx, |cursor, cx| cursor.settle_for_capture(native, cx));
+        Ok(())
+    })?;
+    let mut before = app.update(|app| app.update_window(window.into(), |_, native, cx| {
+        native.draw(cx).clear(cx);
+        native.render_to_image()
+    }))??;
     let unchecked = before.clone();
     for cycle in 0..6 {
         let checked = cycle % 2 == 0;
