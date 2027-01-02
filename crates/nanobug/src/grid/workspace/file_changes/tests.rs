@@ -437,7 +437,20 @@ fn native_file_sync_rename_preserves_drafts_but_not_a_reloaded_buffer_number() -
                 fs::write(&stale, "replacement")?;
                 project.load_detached_buffer(number)?;
                 ensure!(project.session_buffer(number).unwrap().vim.doc.opening != previous);
-                ws.apply_file_changes(&targets, &Captures::new(), batch, Vec::new(), window, cx);
+                let sequence = batch.sequence;
+                ws.publish_file_changes(
+                    Publication {
+                        targets,
+                        captures: Arc::default(),
+                        batch,
+                        approved_roots: Vec::new(),
+                    },
+                    window,
+                    cx,
+                );
+                ensure!(
+                    ws.file_changes.sequence == sequence && ws.file_changes.publication.is_none()
+                );
                 let project = ws.projects.active();
                 let draft = &project.editor.vim().doc;
                 ensure!(

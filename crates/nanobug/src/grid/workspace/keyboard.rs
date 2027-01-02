@@ -173,29 +173,8 @@ impl Workspace {
         if !self.accepts_native_text() {
             return;
         }
-        if let Some(palette) = &mut self.palette {
-            palette.insert(text);
-            self.repaint_palette(ScrollInput::Reveal, window, cx);
-            return;
-        }
-        if let Some(dialog) = &mut self.manager_dialog {
-            dialog.insert(text);
-            if dialog.filter().is_some() {
-                self.repaint_tree_filter(ScrollInput::Advance, window, cx);
-            } else {
-                self.sync(window, cx);
-            }
-            return;
-        }
-        if let Some(nav) = self.hover_navigation_mut() {
-            nav.insert(text);
-            self.refresh_hover_cursor(window, cx);
-            cx.notify();
-            return;
-        }
-        if let Some(settings) = &mut self.settings {
-            settings.insert_text(text);
-            self.repaint_settings(window, cx);
+        if self.ordinary_text_field() {
+            self.route_field_text(text, window, cx);
             return;
         }
         if self.builtin_native_open() && self.native_plugin_text(text, window, cx) {
@@ -217,21 +196,8 @@ impl Workspace {
         if self.probe_commit(text, window, cx) {
             return;
         }
-        if let Some(list) = &mut self.help.list {
-            list.commit_filter(text, self.scroll_epoch.elapsed().as_secs_f64());
-            self.repaint_help(ScrollInput::Advance, window, cx);
-            return;
-        }
         if self.file_picker.is_some() {
-            self.file_picker_commit(text, typed, window, cx);
-            return;
-        }
-        if let Some(page) = self.projects.start_mut()
-            && let Some(picker) = &mut page.picker
-        {
-            picker.commit_filter(text);
-            page.status.clear();
-            self.sync(window, cx);
+            self.route_editor_text("picker.commit", text, typed, window, cx);
             return;
         }
         self.route_editor_text("text.commit", text, typed, window, cx);
@@ -296,6 +262,18 @@ impl Workspace {
     /// A recorded command or timeout already represents this transition.
     pub(super) fn consume_pending_pane_input(&mut self) {
         self.keymap.vim_prefix = None;
+        if let Some(history) = &mut self.command_window {
+            history.editor.cancel_key_sequences();
+            return;
+        }
+        if let Some(editor) = self
+            .file_picker
+            .as_mut()
+            .and_then(|s| s.focused_editor_mut())
+        {
+            editor.cancel_key_sequences();
+            return;
+        }
         if let Some(project) = self.projects.active_project_mut() {
             if let Some(manager) = &mut project.manager {
                 manager.clear_count();
@@ -340,12 +318,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cancel_layout_drag() {
-            self.sync(window, cx);
-            if event.keystroke.key == "escape" {
-                cx.stop_propagation();
-                return;
-            }
+        if self.pane_resize.is_some() && self.shortcut_modal() == Some("divider") {
+            self.dispatch_registered_key(event, window, cx);
+            cx.stop_propagation();
+            return;
         }
         // Do not resolve a protected character (including AltGr and preedit)
         // against a recording, macro interrupt or any other normal binding.

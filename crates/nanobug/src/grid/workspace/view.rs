@@ -1834,7 +1834,7 @@ impl Render for Workspace {
             let captured = self.pane_resize.and_then(|resize| match resize {
                 PaneResize::Editor(divider, _) => Some(divider.axis),
                 PaneResize::Explorer(_) => self.explorer_divider().map(|(axis, _)| axis),
-                PaneResize::Settings(_) => Some(SplitAxis::Columns),
+                PaneResize::Settings { .. } => Some(SplitAxis::Columns),
             });
             if let Some(axis) = captured {
                 root = root.child(

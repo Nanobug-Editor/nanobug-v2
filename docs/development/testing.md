@@ -11,6 +11,24 @@ cargo clippy --locked -p nanobug-filesystem --all-targets --no-deps -- -D warnin
 git diff --check
 ~~~
 
+## 内置命令参考
+
+[注册表检查](../../crates/nanobug/src/grid/workspace/command_bus/coverage.rs)核对默认绑定、别名的参数和宿主直接调用的命令 ID。[参考页生成器](../../crates/nanobug/src/grid/workspace/command_bus/reference.rs)从同一份内置注册表和默认按键生成[内置命令参考](../reference/commands.md)。这些测试无需启动原生窗口。
+
+改动命令声明、调用权限、标题或默认键后，在 Windows 仓库根目录执行以下命令。更新开关只供生成步骤使用。普通测试只比较文件，不会写入。其他平台核对命令 ID 和别名，保留平台按键差异。
+
+~~~powershell
+$env:NANOBUG_UPDATE_COMMAND_REFERENCE = '1'
+try {
+    cargo test --locked -p nanobug --bin nanobug command_reference_matches_registry
+} finally {
+    Remove-Item Env:NANOBUG_UPDATE_COMMAND_REFERENCE
+}
+cargo test --locked -p nanobug --bin nanobug -- command_bus::coverage command_bus::reference
+~~~
+
+运行 `cargo test --locked -p nanobug --bin nanobug -- --ignored --test-threads=1 native_command_coverage_`，检查预览改键和选区、拖动取消、滚动、文本上屏、Ex 权限与后台批次来源。动态 ID 和插件贡献还需运行[插件命令往返](#插件命令往返)。
+
 ## 原生窗口的剪贴板
 
 原生宿主测试通过 [NativeAtlases::wrap](../../crates/nanobug/src/ui/native_atlas.rs) 包装 GPUI 平台。测试中每个应用有初始为空的独立剪贴板，同一应用中的窗口共享完整的 `ClipboardItem`。同步和异步读取都保留内容，下一次复制会替换它。Linux 的主选择和 macOS 的查找剪贴板各自独立。正式构建将调用转交系统。

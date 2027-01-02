@@ -1,6 +1,7 @@
 //! Connect the picker to workspace tabs, native input, and background filesystem work.
 
 mod commands;
+mod editing;
 mod focused;
 mod operations;
 pub(super) use commands::{default_bindings, register_commands};
@@ -1092,7 +1093,7 @@ impl Workspace {
                 && !editor.vim().accepts_text()
                 && EditorWindow::body(area).contains(x, y)
             {
-                editor.press(event.position, area, self.metrics, &self.spacing);
+                self.press_source(event.position, area, window, cx);
                 self.sync(window, cx);
             }
             return;
@@ -1178,15 +1179,7 @@ impl Workspace {
                 && editor.composition().is_empty()
                 && EditorWindow::body(layout.preview_editor_area()).contains(x, y)
             {
-                self.scroll_frame(
-                    [
-                        ScrollInput::Advance,
-                        ScrollInput::Wheel(rows),
-                        ScrollInput::Advance,
-                    ],
-                    window,
-                    cx,
-                );
+                self.scroll_text_view(None, rows, 0, window, cx);
             }
             return;
         }

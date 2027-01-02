@@ -25,11 +25,13 @@ use nanobug::{
     },
     vim::Action,
 };
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 /// Only scheduling state lives in Workspace; native watches and snapshots live in the worker.
 #[derive(Default)]
 pub(super) struct State {
+    /// Single-use, host-owned evidence for an entire non-empty monitor batch.
+    publication: Option<Box<Publication>>,
     /// In-memory snapshot for one synchronous call. Never accept file contents in command JSON.
     observed: Option<commands::Observation>,
     /// One live monitor publication. Its paths and entries never pass through command parameters.
@@ -101,12 +103,20 @@ struct DirectoryTarget {
 }
 
 /// Original owner revisions for reads that finish during a later worker poll.
+#[derive(Clone)]
 struct Capture {
     targets: Vec<DocumentTarget>,
     directories: Vec<DirectoryTarget>,
     projects: std::collections::HashSet<u64>,
 }
 type Captures = std::collections::HashMap<u64, Capture>;
+
+struct Publication {
+    targets: Vec<DocumentTarget>,
+    captures: Arc<Captures>,
+    batch: ChangeBatch,
+    approved_roots: Vec<history::ApprovedMove>,
+}
 
 impl Workspace {
     /// Keep invisible owners' feedback out of another project's window.
@@ -243,7 +253,7 @@ impl Workspace {
                     (FileMonitor::with_options(options), roots)
                 })
                 .await;
-            let mut captures = Captures::new();
+            let mut captures = Arc::new(Captures::new());
             let mut previous_owners = std::collections::HashSet::new();
             loop {
                 let Ok(Ok((
@@ -357,7 +367,7 @@ impl Workspace {
                     })
                     .await;
                 monitor = next;
-                captures.insert(
+                Arc::make_mut(&mut captures).insert(
                     batch.request,
                     Capture {
                         targets: targets.clone(),
@@ -389,11 +399,13 @@ impl Workspace {
                             workspace.file_changes.force |= retry;
                             workspace.dispatch_language_files(&language_targets, &batch);
                             workspace.dispatch_file_plugins(&plugin_targets, &batch);
-                            workspace.apply_file_changes(
-                                &targets,
-                                &captures,
-                                batch,
-                                approved_roots,
+                            workspace.publish_file_changes(
+                                Publication {
+                                    targets,
+                                    captures: Arc::clone(&captures),
+                                    batch,
+                                    approved_roots,
+                                },
                                 window,
                                 cx,
                             );
@@ -403,7 +415,7 @@ impl Workspace {
                         break;
                     }
                 }
-                captures.retain(|epoch, _| pending.contains(epoch));
+                Arc::make_mut(&mut captures).retain(|epoch, _| pending.contains(epoch));
                 executor.timer(Duration::from_millis(80)).await;
             }
         })

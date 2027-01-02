@@ -9,6 +9,8 @@ use nanobug::commands::{
 };
 use serde_json::{Value, json};
 
+mod destinations;
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Args {
@@ -111,6 +113,7 @@ pub(in crate::grid::workspace) fn register_commands(
     registry: &mut HostRegistry,
 ) -> CommandResult<()> {
     super::dividers::register(registry)?;
+    destinations::register(registry)?;
     registry.register_named::<super::super::ex_windows::PreviewBuffer, ()>(
         "preview.open_buffer",
         Definition::new("project_command.preview_buffer", TargetKind::Document)

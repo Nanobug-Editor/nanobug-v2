@@ -7,6 +7,11 @@ use nanobug::shortcuts::bindings::{Binding, Context, Layer};
 use serde_json::json;
 
 pub(in crate::grid::workspace) fn default_bindings(bindings: &mut Vec<Binding>) {
+    bindings.push(
+        Binding::new(Layer::Profile, "Escape", "workspace.cancel_drag")
+            .expect("divider cancel")
+            .modal("divider"),
+    );
     let mut add = |keys: &str, id: &str, args: serde_json::Value, condition: &str| {
         let binding = Binding::new(Layer::Profile, keys, id)
             .unwrap_or_else(|e| panic!("{keys}: {e}"))

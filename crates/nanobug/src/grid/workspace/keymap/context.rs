@@ -57,7 +57,7 @@ impl Workspace {
 
     pub(super) fn shortcut_owner_for(&self, modal: Option<&'static str>) -> Context {
         let project = self.projects.active_project();
-        let text = self.accepts_native_text();
+        let text = modal != Some("divider") && self.accepts_native_text();
         let focus = self.shortcut_focus_for(modal);
         let editor = match focus {
             "native" => self.native_overlay().and_then(|panel| panel.editor()),
@@ -268,6 +268,8 @@ impl Workspace {
             Some("command_prompt")
         } else if self.plugins.protects_input() {
             Some("credential")
+        } else if self.pane_resize.is_some() {
+            Some("divider")
         } else if let Some(palette) = &self.palette {
             Some(
                 if palette.kind() == crate::grid::windows::palette::Kind::Bindings {

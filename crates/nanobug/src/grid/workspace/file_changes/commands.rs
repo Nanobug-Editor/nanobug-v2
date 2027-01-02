@@ -37,6 +37,22 @@ pub(super) struct Reload {
 
 declare_commands! {
     pub(in crate::grid::workspace) fn register_commands(registry: &mut HostRegistry) {
+        const CHANGES: Command<NoArgs,()> = "files.observe_changes" {
+            definition: Definition::new("file_actions.observe_changes",TargetKind::Global)
+                .visibility(Visibility::Internal).sources([OriginKind::Background])
+                .permission("files.observe_changes").risk(Risk::Low),
+            available: |ws:&Workspace,_,_| ws.file_changes.publication.as_ref()
+                .filter(|p|p.batch.sequence > ws.file_changes.sequence).map(|_|())
+                .ok_or_else(||Failure::unavailable("stale_observation")),
+            handler: |ws:&mut Workspace,ui: Ui<'_, '_, Workspace>,_,_| {
+                let publication = ws.file_changes.publication.take().expect("validated publication");
+                ws.apply_file_changes(
+                    &publication.targets, &publication.captures, publication.batch,
+                    publication.approved_roots, ui.window, ui.cx,
+                );
+                Execution::success(())
+            },
+        }
         pub(super) const DIRECTORY: Command<NoArgs,bool> = "files.observe_directory" {
             definition: Definition::new("file_actions.observe_directory",TargetKind::Global)
                 .visibility(Visibility::Internal).sources([OriginKind::Background])
@@ -362,6 +378,29 @@ pub(super) struct DirectoryUpdate {
 }
 
 impl Workspace {
+    pub(super) fn publish_file_changes(
+        &mut self,
+        publication: Publication,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if publication.batch.sequence <= self.file_changes.sequence {
+            return;
+        }
+        self.file_changes.publication = Some(Box::new(publication));
+        let result = self.invoke_command(
+            CHANGES,
+            NoArgs {},
+            Call::background([CHANGES.id]),
+            window,
+            cx,
+        );
+        self.file_changes.publication = None;
+        if result.status() != Status::Success {
+            self.file_changes.force = true;
+        }
+    }
+
     pub(super) fn publish_directory_update(
         &mut self,
         owner: DirectoryOwner,

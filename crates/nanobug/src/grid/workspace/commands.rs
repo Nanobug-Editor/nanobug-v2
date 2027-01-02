@@ -6,7 +6,6 @@ use crate::ui::theme::{AppearanceChange, GridFont};
 use super::{
     Workspace,
     layout::{Focus, ShellWindow},
-    projects::SplitDocument,
 };
 use anyhow::Context as _;
 use gpui::{ClipboardItem, Context, Window};
@@ -181,32 +180,25 @@ impl Workspace {
             Action::RedirectClipboard { append } => self.vim_destination(
                 "vim.redirect.clipboard", json!({"append":append}), window, cx,
             ),
-            Action::EditableListing(list) => self.open_editor_split_at(
-                true,
-                false,
-                SplitDocument::Editable(nanobug::document::Document::new(&list)),
-                None,
-                window,
-                cx,
-            ),
+            Action::EditableListing(list) => self.open_vim_listing(list, window, cx),
             Action::IncludeSplit {
                 path,
                 row,
                 column,
                 preview,
             } => {
-                if preview {
-                    self.open_include_preview(path, row, column, window, cx);
-                } else {
-                    self.open_editor_split_at(
-                        true,
-                        true,
-                        SplitDocument::Include(path, row, column),
-                        None,
-                        window,
-                        cx,
-                    );
+                let mut args = json!({"row":row,"column":column});
+                if let Some(path) = path {
+                    let Some(path) = path.to_str() else {
+                        self.set_vim_result(nanobug::commands::Execution::failure(
+                            nanobug::commands::Failure::failed("invalid_path"),
+                        ));
+                        return;
+                    };
+                    args["path"] = json!(path);
                 }
+                let id = if preview { "preview.open_location" } else { "workspace.open_location" };
+                self.vim_destination(id, args, window, cx);
             }
             Action::Files(command) => self.file_ex_command(command, window, cx),
             Action::BufferLifecycle(command) => self.buffer_lifecycle(command, window, cx),
@@ -278,7 +270,7 @@ impl Workspace {
             Action::TabClose => self.vim_window_action("tabpage.close",json!({}),window,cx),
             Action::TabOnly => self.vim_window_action("tabpage.only",json!({}),window,cx),
             Action::Only => self.vim_window_action("workspace.only",json!({"target":"splits"}),window,cx),
-            Action::EmptyBuffer => self.open_ex_empty_buffer(),
+            Action::EmptyBuffer => self.vim_destination("buffer.new", json!({}), window, cx),
             Action::EmptySplit(stacked) => self.vim_window_action(super::window_keys::split_id(stacked),json!({"source":"empty","first":false}),window,cx),
             Action::Split { stacked, file } => self.open_editor_split(stacked, file, window, cx),
             Action::Arguments {
@@ -352,7 +344,7 @@ impl Workspace {
                 self.follow_ex_write(save,None,window,cx);
             }
             Action::SaveVimConfig => self.vim_destination("vim.config.save", json!({}), window, cx),
-            Action::ListBuffers => self.list_ex_buffers(window, cx),
+            Action::ListBuffers => self.vim_destination("buffer.list", json!({}), window, cx),
             Action::SelectBuffer(selector) => self.vim_destination("buffer.navigate",serde_json::json!({"selector":selector}),window,cx),
             Action::NavigateBuffer {
                 direction,

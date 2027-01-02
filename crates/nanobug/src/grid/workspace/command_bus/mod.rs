@@ -1,6 +1,10 @@
 //! Built-ins are collected once per application. Each workspace may extend its own snapshot.
 mod composites;
+#[cfg(test)]
+mod coverage;
 mod prompt;
+#[cfg(test)]
+mod reference;
 mod target;
 pub(super) use prompt::{CommandPrompt, prompt_bindings, prompt_controls};
 #[cfg(all(test, windows))]
@@ -57,6 +61,7 @@ fn builtins() -> CommandResult<HostRegistry> {
     super::edit_history::register_commands(&mut registry)?;
     super::plain::register_commands(&mut registry)?;
     super::pointer::register_commands(&mut registry)?;
+    super::pointer::register_scroll(&mut registry)?;
     super::quickfix::register_commands(&mut registry)?;
     super::selection_edit::register_commands(&mut registry)?;
     super::vim_commands::register_commands(&mut registry)?;
@@ -123,7 +128,7 @@ impl Workspace {
             if id == "execution.cancel" && !self.running_shells.is_empty() {
                 self.retire_background_prefix(window, cx);
             }
-            if !self.retains_sequence_text(id, call) {
+            if !super::pointer::pointer_scroll(id, call) && !self.retains_sequence_text(id, call) {
                 self.flush_pending_text(window, cx);
             }
         }

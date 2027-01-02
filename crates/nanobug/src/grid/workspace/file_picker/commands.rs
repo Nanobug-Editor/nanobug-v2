@@ -19,6 +19,7 @@ use std::path::PathBuf;
 #[derive(Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Args {
+    all: bool,
     to: String,
     count: usize,
     path: Option<String>,
@@ -31,6 +32,7 @@ struct Args {
 pub(in crate::grid::workspace) fn register_commands(
     registry: &mut HostRegistry,
 ) -> CommandResult<()> {
+    super::editing::register(registry)?;
     registry.register_named::<input_fields::FieldArgs, ()>(
         "picker.text",
         input_fields::definition(
@@ -149,7 +151,11 @@ pub(in crate::grid::workspace) fn register_commands(
                 .parameter(Parameter::new("row", Type::Unsigned))
                 .parameter(Parameter::new("parent", Type::Bool).default_value(false)),
             "picker.external" => def.risk(Risk::High).confirm_each_time(),
-            "picker.accept" => def.risk(Risk::Medium).permission("file.open"),
+            "picker.close" => def.parameter(Parameter::new("all", Type::Bool).default_value(false)),
+            "picker.accept" => def
+                .risk(Risk::Medium)
+                .permission("file.open")
+                .parameter(Parameter::new("path", Type::String).optional()),
             "picker.paste_text" => def.permission("clipboard.read"),
             _ => def,
         };
@@ -159,6 +165,7 @@ pub(in crate::grid::workspace) fn register_commands(
 }
 
 pub(in crate::grid::workspace) fn default_bindings(bindings: &mut Vec<Binding>) {
+    super::editing::defaults(bindings);
     for mode in ["input", "filename"] {
         bindings.extend(
             input_fields::bindings("picker", "picker.text")
@@ -254,6 +261,7 @@ pub(in crate::grid::workspace) fn default_bindings(bindings: &mut Vec<Binding>) 
         bindings.push(
             Binding::new(Layer::Profile, "Escape", "picker.back")
                 .unwrap()
+                .focus("picker")
                 .modal("picker")
                 .mode(mode)
                 .when("host.picker_can_leave")
@@ -278,6 +286,16 @@ fn available(ws: &Workspace, req: &Invocation, args: &Args) -> CommandResult<()>
     let id = req.id.as_str();
     if session.operation || state.busy && id != "picker.close" {
         return Err(inactive());
+    }
+    if id == "picker.close" && args.all && ws.file_question.is_none() && state.delete.is_none() {
+        return Ok(());
+    }
+    if id == "picker.accept"
+        && let Some(path) = &args.path
+    {
+        return (session.focused_editor().is_some() && !path.trim().is_empty())
+            .then_some(())
+            .ok_or_else(inactive);
     }
     if matches!(id, "picker.confirm" | "picker.cancel" | "picker.paste_text") {
         if !matches!(
@@ -426,7 +444,7 @@ fn execute(
     let mut result = Ok(Value::Null);
     match id {
         "picker.close" => {
-            if !state.clear_search() && !state.clear_filter() {
+            if args.all || !state.clear_search() && !state.clear_filter() {
                 session.end_request(Err(Failure::cancelled()));
                 ws.dismiss_file_picker("escape", window, cx);
                 return Execution::success(Value::Null);
@@ -518,13 +536,21 @@ fn execute(
             }
         }
         "picker.accept" => {
-            if state
+            if let Some(name) = args.path {
+                let file = &session.focused.as_ref().expect("active preview").path;
+                let path = file
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join(name);
+                ws.open_picker_path(&path, window, cx);
+            } else if state
                 .entry()
                 .is_some_and(|e| !e.path.exists() || e.path.is_dir() != e.directory)
             {
                 return Execution::failure(Failure::unavailable("stale_path"));
+            } else {
+                ws.activate_picker_selection(window, cx);
             }
-            ws.activate_picker_selection(window, cx);
             return match ws.file_picker.as_ref() {
                 None => Execution::success(Value::Null),
                 Some(s) if s.state.busy => wait_for_picker(ws, req),

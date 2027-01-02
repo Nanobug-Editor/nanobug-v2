@@ -1,6 +1,7 @@
 //! Native integration checks for title-close routing and picker shortcuts.
 
 use super::*;
+use crate::grid::render::Rect;
 use anyhow::{Context as _, ensure};
 use gpui::{AppContext, KeyDownEvent, Keystroke};
 use nanobug::plugins::session::Options;
@@ -701,7 +702,7 @@ fn drag_divider(
         match workspace.pane_resize {
             Some(PaneResize::Editor(hit, _)) => editor && hit.axis == axis,
             Some(PaneResize::Explorer(_)) => !editor,
-            Some(PaneResize::Settings(_)) | None => false,
+            Some(PaneResize::Settings { .. }) | None => false,
         },
         "the six-pixel band must capture its divider"
     );
@@ -910,7 +911,7 @@ fn native_six_pixel_dividers_capture_without_jumping() -> anyhow::Result<()> {
                                 match workspace.pane_resize {
                                     Some(PaneResize::Editor(_, _)) => editor,
                                     Some(PaneResize::Explorer(_)) => !editor,
-                                    Some(PaneResize::Settings(_)) | None => false,
+                                    Some(PaneResize::Settings { .. }) | None => false,
                                 },
                                 "both edges of the narrow-column band must capture"
                             );

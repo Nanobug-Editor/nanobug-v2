@@ -2,7 +2,9 @@
 
 mod commands;
 mod header;
+mod scroll;
 pub(super) use commands::register_commands;
+pub(super) use scroll::{pointer_scroll, register_scroll};
 
 #[cfg(all(test, windows))]
 mod tests;
@@ -13,7 +15,6 @@ use super::{
     layout::{Focus, ShellWindow, pane_border_offsets},
     layout_motion::PaneKey,
 };
-use crate::grid::render::Rect;
 use crate::grid::windows::editor::{EditorWindow, HeaderTarget, MarkdownPreview};
 use gpui::{
     Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
@@ -29,7 +30,10 @@ pub(super) enum PaneResize {
     /// Explorer divider and the signed correction from the pressed cell to its seam.
     Explorer(isize),
     /// Settings tree/form divider, independent of the active project's Explorer width.
-    Settings(isize),
+    Settings {
+        correction: isize,
+        original: Option<usize>,
+    },
     /// Split divider and the signed correction along its resize axis.
     Editor(DividerHit, isize),
 }
@@ -194,6 +198,14 @@ impl Workspace {
         }
         if target == ShellWindow::ShortcutHelp {
             self.help_click("shortcuts.close", serde_json::json!({}), window, cx);
+        } else if target == ShellWindow::FilePicker {
+            self.run_user_command(
+                "picker.close",
+                serde_json::json!({"all":true}),
+                Call::user(Source::Pointer),
+                window,
+                cx,
+            );
         } else {
             self.close_grid_window(target, window, cx);
             self.sync(window, cx);
@@ -263,7 +275,10 @@ impl Workspace {
                 && bounds.contains(&event.position)
             {
                 let correction = column as isize - self.metrics.cell(event.position).0 as isize;
-                self.pane_resize = Some(PaneResize::Settings(correction));
+                self.pane_resize = Some(PaneResize::Settings {
+                    correction,
+                    original: settings.preferred_tree_width(),
+                });
                 cx.notify();
             } else if !self.activity_down(event.position, cx) {
                 self.click_settings(event.position, window, cx);
@@ -293,12 +308,8 @@ impl Workspace {
         if let Some(area) = self.command_window_area() {
             self.dismiss_sequence_hint(cx);
             let (x, y) = self.metrics.cell(event.position);
-            if EditorWindow::body(area).contains(x, y)
-                && let Some(history) = &mut self.command_window
-            {
-                history
-                    .editor
-                    .press(event.position, area, self.metrics, &self.spacing);
+            if EditorWindow::body(area).contains(x, y) {
+                self.press_source(event.position, area, window, cx);
                 self.sync(window, cx);
             } else {
                 self.sync_text_input(window, cx);
@@ -745,7 +756,7 @@ impl Workspace {
             if hit {
                 self.run_user_command(
                     "picker.close",
-                    serde_json::json!({}),
+                    serde_json::json!({"all":true}),
                     Call::user(Source::Pointer),
                     window,
                     cx,
@@ -856,12 +867,12 @@ impl Workspace {
             return;
         }
         if self.settings.is_some() {
-            if let Some(PaneResize::Settings(correction)) = self.pane_resize {
+            if let Some(PaneResize::Settings { correction, .. }) = self.pane_resize {
                 if event.dragging() {
                     self.resize_settings(event.position, correction, window, cx);
                 } else {
-                    self.pane_resize = None;
-                    cx.notify();
+                    self.cancel_layout_drag();
+                    self.repaint_settings(window, cx);
                 }
                 cx.stop_propagation();
             }
@@ -881,10 +892,12 @@ impl Workspace {
         {
             if event.pressed_button != Some(MouseButton::Left) {
                 history.editor.stop_drag();
-            } else if history
-                .editor
-                .drag(event.position, area, self.metrics, &self.spacing)
+            } else if let Some((anchor, cursor)) =
+                history
+                    .editor
+                    .drag_offsets(event.position, area, self.metrics, &self.spacing)
             {
+                self.extend_source(anchor, cursor, window, cx);
                 self.sync(window, cx);
             }
             cx.stop_propagation();
@@ -916,7 +929,10 @@ impl Workspace {
                 {
                     if !event.dragging() {
                         editor.stop_drag();
-                    } else if editor.drag(event.position, area, self.metrics, &self.spacing) {
+                    } else if let Some((anchor, cursor)) =
+                        editor.drag_offsets(event.position, area, self.metrics, &self.spacing)
+                    {
+                        self.extend_source(anchor, cursor, window, cx);
                         self.sync(window, cx);
                         return;
                     }
@@ -1004,9 +1020,8 @@ impl Workspace {
             return;
         }
         if self.settings.is_some() {
-            if let Some(PaneResize::Settings(correction)) = self.pane_resize.take() {
-                self.resize_settings(event.position, correction, window, cx);
-                cx.notify();
+            if let Some(resize @ PaneResize::Settings { .. }) = self.pane_resize {
+                self.finish_layout_drag(resize, self.metrics.cell(event.position), window, cx);
                 cx.stop_propagation();
             }
             return;
@@ -1173,14 +1188,14 @@ impl Workspace {
         }
         if self.file_picker.is_none()
             && !self.help.is_open()
-            && let Some((pane, area)) = self.editor_at(x, y)
+            && let Some((pane, _)) = self.editor_at(x, y)
         {
             if !horizontal && self.wheel_terminal(pane, event, window, cx) {
                 cx.stop_propagation();
                 return;
             }
             if pane != self.projects.active().active_editor_id() {
-                self.wheel_inactive_editor(pane, area, event, horizontal, window, cx);
+                self.wheel_inactive_editor(pane, event, horizontal, window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1205,17 +1220,7 @@ impl Workspace {
                 // GPUI on Windows has already converted Shift+wheel to an X delta.
                 let delta = if delta.x != px(0.) { delta.x } else { delta.y };
                 let columns = editor.wheel_columns(f32::from(delta) / self.metrics.cw);
-                if columns != 0 {
-                    self.scroll_frame(
-                        [
-                            ScrollInput::Advance,
-                            ScrollInput::Advance,
-                            ScrollInput::Wheel(columns.saturating_neg()),
-                        ],
-                        window,
-                        cx,
-                    );
-                }
+                self.scroll_text_view(None, 0, columns.saturating_neg(), window, cx);
             }
             cx.stop_propagation();
             return;
@@ -1224,7 +1229,6 @@ impl Workspace {
         if rows == 0 {
             return;
         }
-        let wheel = ScrollInput::Wheel(rows.saturating_neg());
         if self.help.is_open() {
             self.help_click(
                 "shortcuts.scroll",
@@ -1245,7 +1249,7 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        let inputs = if self.layout.tree.contains(x, y) {
+        if self.layout.tree.contains(x, y) {
             self.run_user_command(
                 "explorer.scroll",
                 serde_json::json!({"rows":rows.saturating_neg()}),
@@ -1253,55 +1257,35 @@ impl Workspace {
                 window,
                 cx,
             );
-            return;
         } else if self.active_editor_area().contains(x, y)
             && self.projects.active().editor.composition().is_empty()
         {
-            [ScrollInput::Advance, wheel, ScrollInput::Advance]
-        } else {
-            return;
-        };
-        self.scroll_frame(inputs, window, cx);
+            self.scroll_text_view(None, rows.saturating_neg(), 0, window, cx);
+        }
     }
 
     /// Scroll an unfocused editor's own viewport while keeping keyboard input in the active pane.
     fn wheel_inactive_editor(
         &mut self,
         pane: PaneId,
-        area: Rect,
         event: &ScrollEvent,
         horizontal: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let editor = self
-            .projects
-            .active_mut()
-            .editor_by_id_mut(pane)
-            .expect("visible editor");
-        let now = self.scroll_epoch.elapsed().as_secs_f64();
-        let inputs = if horizontal {
+        let (rows, columns) = if horizontal {
+            let editor = self
+                .projects
+                .active_mut()
+                .editor_by_id_mut(pane)
+                .expect("visible editor");
             let delta = event.delta.pixel_delta(px(self.metrics.cw));
             let delta = if delta.x != px(0.) { delta.x } else { delta.y };
             let columns = editor.wheel_columns(f32::from(delta) / self.metrics.cw);
-            [
-                ScrollInput::Advance,
-                ScrollInput::Wheel(columns.saturating_neg()),
-            ]
+            (0, columns.saturating_neg())
         } else {
-            self.wheel +=
-                f32::from(event.delta.pixel_delta(px(self.metrics.lh)).y) / self.metrics.lh;
-            let rows = self.wheel.trunc() as isize;
-            self.wheel -= rows as f32;
-            [
-                ScrollInput::Wheel(rows.saturating_neg()),
-                ScrollInput::Advance,
-            ]
+            (self.take_wheel_rows(event).saturating_neg(), 0)
         };
-        let (changed, _, _) = editor.track_view(area, false, &self.spacing, inputs, now);
-        if changed {
-            self.refresh_panels(cx);
-        }
-        self.scroll_frame([ScrollInput::Advance; 3], window, cx);
+        self.scroll_text_view(Some(pane), rows, columns, window, cx);
     }
 }

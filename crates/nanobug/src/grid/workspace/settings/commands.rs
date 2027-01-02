@@ -178,9 +178,41 @@ struct Scroll {
     rows: f32,
 }
 
+#[derive(Deserialize)]
+struct Divider {
+    width: usize,
+}
+
 pub(in crate::grid::workspace) fn register_commands(
     registry: &mut HostRegistry,
 ) -> CommandResult<()> {
+    registry.register_named::<Divider, ()>(
+        "settings.set_divider",
+        definition("settings.set_divider").parameter(Parameter::new("width", Type::Unsigned)),
+        |ws, _, args| {
+            if args.width > 100_000 {
+                return Err(Failure::failed("invalid_parameter").field("width"));
+            }
+            (ws.shortcut_modal() == Some("settings")
+                && !ws.settings_writing
+                && ws.settings_divider().is_some()
+                && ws
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| !s.confirming_cleanup()))
+            .then_some(())
+            .ok_or_else(|| Failure::unavailable("inactive_divider"))
+        },
+        |ws, ui, _, args| {
+            let area = ws.settings_area();
+            ws.settings
+                .as_mut()
+                .unwrap()
+                .move_divider(area, area.x + args.width);
+            ws.repaint_settings(ui.window, ui.cx);
+            Execution::success(())
+        },
+    )?;
     registry.register_named::<Open, ()>(
         "settings.open",
         Definition::new("leader.open_settings", TargetKind::Global)

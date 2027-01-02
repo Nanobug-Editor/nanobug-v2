@@ -57,6 +57,7 @@ impl Workspace {
                     && (def.id.starts_with("vim.")
                         || def.id.starts_with("panel.vim.")
                         || def.id.starts_with("command_history.")
+                        || matches!(def.id.as_str(), "picker.vim" | "picker.wait")
                         || matches!(def.id.as_str(), "terminal.open_ex" | "terminal.search"))
             })
     }
@@ -180,27 +181,6 @@ impl<'a> Hints<'a> {
 
     pub(in crate::grid::workspace) fn primary_for(&self, id: &str, args: &Value) -> Option<String> {
         self.keys(id, args).into_iter().next()
-    }
-
-    /// Legacy controls remain visible only until their command is registered or the
-    /// physical sequence is claimed by another assignment, including an explicit unbind.
-    pub(in crate::grid::workspace) fn legacy(&self, label: &str) -> Option<String> {
-        let sequence = label.parse::<Sequence>().ok()?;
-        let mut prefix = String::new();
-        for key in sequence.strokes() {
-            if !prefix.is_empty() {
-                prefix.push(' ');
-            }
-            prefix.push_str(key.as_str());
-            if let Some(binding) = self.keymap.resolve(&prefix.parse().ok()?, &self.context)
-                && (binding.immediate
-                    || binding.command.is_none()
-                    || prefix == sequence.to_string())
-            {
-                return None;
-            }
-        }
-        Some(key_label(&sequence))
     }
 
     pub(in crate::grid::workspace) fn primary(&self, id: &str) -> Option<String> {

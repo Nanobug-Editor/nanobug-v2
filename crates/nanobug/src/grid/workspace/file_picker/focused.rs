@@ -228,12 +228,12 @@ fn command_slot(
             }
         }
     } else {
-        for (label, key) in [
-            ("picker.hint_apply", "Enter"),
-            ("picker.hint_cancel", "Escape"),
+        for (label, operation) in [
+            ("picker.hint_apply", "vim.prompt.submit"),
+            ("picker.hint_cancel", "vim.leave_mode"),
         ] {
-            if keys.legacy(key).is_some() {
-                hints.push(i18n::text(label), hint_key(key), spacing);
+            if let Some(key) = preview_key(keys, operation) {
+                hints.push(i18n::text(label), hint_key(&key), spacing);
             }
         }
     }
@@ -262,41 +262,52 @@ fn plain_preview_hints(hints: &mut GridKeyHints, keys: &Hints<'_>, spacing: &Tex
     }
 }
 
-/// The read-only Vim preview handles grammar keys only after the picker keymap.
+fn preview_key(keys: &Hints<'_>, operation: &str) -> Option<String> {
+    keys.primary_for("picker.vim", &serde_json::json!({"operation":operation}))
+}
+
 fn vim_preview_hints(hints: &mut GridKeyHints, keys: &Hints<'_>, spacing: &TextSpacing) {
-    use nanobug::shortcuts::{picker::preview, vim::normal};
     let groups: &[(&str, &[&str], &str)] = &[
         (
             "picker.hint_move",
-            &[normal::LEFT, normal::DOWN, normal::UP, normal::RIGHT],
+            &[
+                "vim.motion.left",
+                "vim.motion.down",
+                "vim.motion.up",
+                "vim.motion.right",
+            ],
             "/",
         ),
         (
             "picker.hint_find",
             &[
-                preview::SEARCH,
-                preview::REVERSE,
-                preview::NEXT,
-                preview::PREVIOUS,
+                "vim.motion.search",
+                "vim.motion.search_back",
+                "vim.motion.search_next",
+                "vim.motion.search_previous",
             ],
             " ",
         ),
         (
             "picker.hint_select",
-            &[preview::CHAR, preview::LINE, preview::BLOCK],
+            &[
+                "vim.selection.character",
+                "vim.selection.line",
+                "vim.selection.block",
+            ],
             "/",
         ),
-        ("picker.hint_copy", &[preview::YANK], "/"),
+        ("picker.hint_copy", &["vim.operator.yank"], "/"),
         (
             "picker.hint_page",
-            &[normal::HALF_DOWN, normal::HALF_UP],
+            &["vim.scroll.half_down", "vim.scroll.half_up"],
             "/",
         ),
     ];
     for &(name, labels, separator) in groups {
         let key = labels
             .iter()
-            .filter_map(|label| keys.legacy(label))
+            .filter_map(|operation| preview_key(keys, operation))
             .collect::<Vec<_>>()
             .join(separator);
         if !key.is_empty() && !hints.push(i18n::text(name), &key, spacing) {
@@ -348,8 +359,8 @@ impl PickerSession {
                 }
                 FileContent::Text { editor, .. } => {
                     if editor.vim().mode.is_visual() || editor.vim().awaiting_key() {
-                        if keys.legacy("Escape").is_some() {
-                            hints.push(i18n::text("picker.hint_normal"), "Esc", spacing);
+                        if let Some(key) = preview_key(keys, "vim.leave_mode") {
+                            hints.push(i18n::text("picker.hint_normal"), hint_key(&key), spacing);
                         }
                     } else {
                         assigned("picker.hint_back", &["picker.back"]);
@@ -666,22 +677,23 @@ impl Workspace {
     ) {
         let warning = match action {
             Action::Close(_) | Action::QuitAll(_) => {
-                self.leave_file_preview(close_key, window, cx);
+                self.vim_destination("picker.back", serde_json::json!({}), window, cx);
+                if self
+                    .file_picker
+                    .as_ref()
+                    .is_some_and(|s| !s.previewing_file())
+                {
+                    self.held_close_key = Some(close_key.into());
+                }
                 return;
             }
             Action::Open(name) | Action::OpenFile(name, None) => {
-                if let Some(file) = self
-                    .file_picker
-                    .as_ref()
-                    .and_then(|session| session.focused.as_ref())
-                {
-                    let path = file
-                        .path
-                        .parent()
-                        .unwrap_or_else(|| Path::new("."))
-                        .join(name);
-                    self.open_picker_path(&path, window, cx);
-                }
+                self.vim_destination(
+                    "picker.accept",
+                    serde_json::json!({"path":name}),
+                    window,
+                    cx,
+                );
                 return;
             }
             Action::None => self

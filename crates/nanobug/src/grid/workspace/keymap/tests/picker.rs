@@ -181,6 +181,190 @@ fn footer(ws: &Workspace, cx: &Context<Workspace>) -> String {
 
 #[test]
 #[ignore = "uses a native offscreen Windows workspace"]
+fn native_command_coverage_pointer_selects_only_the_focused_preview() -> Result<()> {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+    use nanobug::commands::Status;
+    run_key_test(async move |handle, app| {
+        open_text_preview(handle, app).await?;
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            let area = ws.file_picker_layout().preview_editor_area();
+            let body = ws
+                .file_picker
+                .as_ref()
+                .unwrap()
+                .focused_editor()
+                .unwrap()
+                .text_area(area);
+            let start = ws.metrics.at(body.x as f32 + 1.2, body.y as f32 + 0.5);
+            let end = ws.metrics.at(body.x as f32 + 3.2, body.y as f32 + 0.5);
+            ws.mouse_down(
+                &MouseDownEvent {
+                    position: start,
+                    button: MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            ws.mouse_move(
+                &MouseMoveEvent {
+                    position: end,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            ws.mouse_up(
+                &MouseUpEvent {
+                    position: end,
+                    button: MouseButton::Left,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            let vim = ws
+                .file_picker
+                .as_ref()
+                .unwrap()
+                .focused_editor()
+                .unwrap()
+                .vim();
+            ensure!(vim.mode.is_visual() && vim.anchor == 1 && vim.doc.cursor == 3);
+            let call = || Call::user(Source::Menu);
+            let range = json!({"cursor":2});
+            ensure!(
+                ws.execute_command("command_history.select_range", range.clone(), call(), w, cx)
+                    .status()
+                    == Status::Unavailable
+            );
+            ensure!(
+                ws.execute_command("picker.select_range", json!({"cursor":99}), call(), w, cx)
+                    .status()
+                    == Status::Failed
+            );
+            ws.execute_command("picker.select_range", range, call(), w, cx)
+                .into_ready()
+                .unwrap()?;
+            ensure!(
+                ws.file_picker
+                    .as_ref()
+                    .unwrap()
+                    .focused_editor()
+                    .unwrap()
+                    .vim()
+                    .doc
+                    .cursor
+                    == 2
+            );
+            ensure!(ws.projects.active().editor.vim().doc.cursor == 0);
+            Ok(())
+        })?
+    })
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_command_coverage_picker_wait_has_its_own_target() -> Result<()> {
+    use nanobug::commands::Status;
+    run_key_test(async move |handle, app| {
+        open_text_preview(handle, app).await?;
+        let wait = handle.update(app, |ws, w, cx| -> Result<_> {
+            let args = json!({"millis":10});
+            for id in ["vim.wait", "command_history.wait"] {
+                ensure!(
+                    ws.execute_command(id, args.clone(), Call::user(Source::Keyboard), w, cx)
+                        .status()
+                        == Status::Unavailable
+                );
+            }
+            let wait = ws.execute_command("picker.wait", args, Call::user(Source::Keyboard), w, cx);
+            ensure!(wait.status() == Status::Running);
+            Ok(wait)
+        })??;
+        wait.wait().await?;
+        handle.update(app, |ws, _, _| -> Result<()> {
+            ensure!(ws.editor_sleep.is_none());
+            ensure!(ws.file_picker.as_ref().unwrap().focused_editor().is_some());
+            Ok(())
+        })?
+    })
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_command_coverage_picker_prompt_preserves_restricted_authority() -> Result<()> {
+    use nanobug::commands::{Origin, Status};
+    run_key_test(async move |handle, app| {
+        open_text_preview(handle, app).await?;
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            let submit = |ws: &mut Workspace,
+                          w: &mut Window,
+                          cx: &mut Context<Workspace>,
+                          text: &str,
+                          permissions: &[&str]|
+             -> Result<_> {
+                key(ws, "shift-;", false, w, cx)?;
+                ws.deliver_typed_text(text, w, cx);
+                let call = Call::restricted(
+                    Origin::User(Source::Keyboard),
+                    std::iter::once("edit.vim").chain(permissions.iter().copied()),
+                );
+                Ok(ws
+                    .execute_command(
+                        "picker.vim",
+                        json!({"operation":"vim.prompt.submit"}),
+                        call,
+                        w,
+                        cx,
+                    )
+                    .status())
+            };
+            ensure!(submit(ws, w, cx, "e README.md", &[])? == Status::Denied);
+            ensure!(submit(ws, w, cx, "q", &[])? == Status::Denied);
+            ensure!(ws.file_picker.as_ref().unwrap().focused_editor().is_some());
+            ensure!(submit(ws, w, cx, "q", &["picker.back"])? == Status::Success);
+            ensure!(ws.file_picker.as_ref().unwrap().focused_editor().is_none());
+            ensure!(ws.projects.active().editor.vim().doc.text == "abcd");
+            Ok(())
+        })?
+    })
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_command_coverage_picker_rebinds_vim_without_touching_source() -> Result<()> {
+    run_key_test(async move |handle, app| {
+        open_text_preview(handle, app).await?;
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            session_keys(ws, json!([
+                {"modal":"picker","mode":"normal","keys":"l","unbind":true},
+                {"modal":"picker","mode":"normal","keys":"F8","command":"picker.vim","args":{"operation":"vim.motion.right"},"primary":true}
+            ]), w, cx)?;
+            let cursor = |ws:&Workspace| ws.file_picker.as_ref().unwrap().focused_editor().unwrap().vim().doc.cursor;
+            let labels = footer(ws,cx);
+            ensure!(labels.contains("h/j/k/F8"), "{labels}");
+            key(ws,"2",false,w,cx)?;
+            key(ws,"l",false,w,cx)?;
+            ensure!(cursor(ws) == 0);
+            ensure!(!ws.file_picker.as_ref().unwrap().focused_editor().unwrap().vim().awaiting_key());
+            key(ws,"2",false,w,cx)?;
+            key(ws,"f8",false,w,cx)?;
+            ensure!(cursor(ws) == 2);
+            key(ws,"h",false,w,cx)?;
+            ensure!(cursor(ws) == 1);
+            ensure!(ws.projects.active().editor.vim().doc.cursor == 0);
+            key(ws,"escape",false,w,cx)?;
+            ensure!(ws.file_picker.as_ref().unwrap().focused_editor().is_none());
+            Ok(())
+        })?
+    })
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
 fn native_picker_external_hints_track_browse_and_preview_without_launching_files() -> Result<()> {
     use crate::grid::windows::file_picker::Preview;
     use std::time::{Duration, Instant};

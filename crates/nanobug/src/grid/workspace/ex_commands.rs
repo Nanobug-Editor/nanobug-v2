@@ -682,12 +682,12 @@ impl Workspace {
         column: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let now = self.scroll_epoch.elapsed().as_secs_f64();
         let region = self.visible_editor_region();
         let project = self.projects.active_mut();
         let original = project.active_editor_id();
-        if let Some(pane) = project.preview_pane() {
+        let opened = if let Some(pane) = project.preview_pane() {
             let source_number = project.editor.vim().doc.buffer_number();
             project.focus_editor_by_id(pane, now);
             let result = if let Some(path) = path {
@@ -702,7 +702,7 @@ impl Workspace {
                 project.editor.jump_to(line.start + column.min(line.len()));
             }
             project.focus_editor_by_id(original, now);
-            self.report_ex_result(result);
+            self.report_ex_result(result)
         } else {
             match project.open_split(
                 SplitAxis::Rows,
@@ -714,12 +714,20 @@ impl Workspace {
                     project.mark_preview_pane(project.active_editor_id());
                     project.focus_editor_by_id(original, now);
                     self.reset_tab_view(window, cx);
+                    true
                 }
-                Ok(false) => self.set_status(i18n::text("editor.split_no_space").into()),
-                Err(error) => self.set_status(format!("{error:#}")),
+                Ok(false) => {
+                    self.set_status(i18n::text("editor.split_no_space").into());
+                    false
+                }
+                Err(error) => {
+                    self.set_status(format!("{error:#}"));
+                    false
+                }
             }
-        }
+        };
         self.sync(window, cx);
+        opened
     }
 
     /// Display a host error from an Ex operation and report whether it completed.

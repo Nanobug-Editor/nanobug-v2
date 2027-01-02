@@ -294,14 +294,14 @@ impl Workspace {
             let columns = history
                 .editor
                 .wheel_columns(-f32::from(pixels) / self.metrics.cw);
-            (ScrollInput::Advance, ScrollInput::Wheel(columns))
+            (0, columns)
         } else {
             history.wheel -= f32::from(delta.y) / self.metrics.lh;
             let rows = history.wheel.trunc() as isize;
             history.wheel -= rows as f32;
-            (ScrollInput::Wheel(rows), ScrollInput::Advance)
+            (rows, 0)
         };
-        self.scroll_frame([ScrollInput::Advance, rows, columns], window, cx);
+        self.scroll_text_view(None, rows, columns, window, cx);
     }
 
     /// Advance the history viewport using `inputs` and rebase its caret during smooth scrolling.

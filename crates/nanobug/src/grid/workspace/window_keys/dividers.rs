@@ -7,8 +7,8 @@ use crate::grid::workspace::{
 };
 use gpui::{Context, Window};
 use nanobug::commands::{
-    Call, CommandResult, Definition, Execution, Failure, History, Parameter, Risk, Source,
-    TargetKind, Type,
+    Call, CommandResult, Definition, Execution, Failure, History, NoArgs, OriginKind, Parameter,
+    Risk, Source, TargetKind, Type,
 };
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -21,6 +21,23 @@ struct Position {
 }
 
 pub(super) fn register(registry: &mut HostRegistry) -> CommandResult<()> {
+    registry.register_named::<NoArgs, ()>(
+        "workspace.cancel_drag",
+        Definition::new("project_command.cancel_drag", TargetKind::Global)
+            .sources([OriginKind::User])
+            .permission("workspace.cancel_drag")
+            .risk(Risk::Low),
+        |ws, _, _| {
+            (ws.shortcut_modal() == Some("divider"))
+                .then_some(())
+                .ok_or_else(|| Failure::unavailable("inactive_divider"))
+        },
+        |ws, ui, _, _| {
+            ws.cancel_layout_drag();
+            ws.sync(ui.window, ui.cx);
+            Execution::success(())
+        },
+    )?;
     registry.register_named::<Position, ()>(
         "workspace.set_divider",
         Definition::new("project_command.divider", TargetKind::Project)
@@ -86,6 +103,14 @@ impl Workspace {
     }
 
     pub(in crate::grid::workspace) fn cancel_layout_drag(&mut self) -> bool {
+        if let Some(PaneResize::Settings { original, .. }) = self.pane_resize {
+            self.pane_resize = None;
+            if let Some(settings) = &mut self.settings {
+                settings.restore_tree_width(original);
+                return true;
+            }
+            return false;
+        }
         let Some(before) = self.layout_history.drag.take() else {
             return false;
         };
@@ -105,6 +130,20 @@ impl Workspace {
         if !self.cancel_layout_drag() {
             return;
         }
+        if let PaneResize::Settings { correction, .. } = resize {
+            let width = cell
+                .0
+                .saturating_add_signed(correction)
+                .saturating_sub(self.settings_area().x);
+            self.run_user_command(
+                "settings.set_divider",
+                serde_json::json!({"width":width}),
+                Call::user(Source::Pointer),
+                window,
+                cx,
+            );
+            return;
+        }
         self.update_layout(window, cx);
         let (axis, correction, divider) = match resize {
             PaneResize::Editor(hit, offset) => {
@@ -121,7 +160,7 @@ impl Workspace {
                 };
                 (axis, offset, None)
             }
-            PaneResize::Settings(_) => return,
+            PaneResize::Settings { .. } => unreachable!(),
         };
         let coordinate = if axis == SplitAxis::Rows {
             cell.1

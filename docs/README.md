@@ -10,6 +10,7 @@
 - [工作区与文件管理](guide/workspace.md)
 - [查看文件历史和恢复版本](ui_components/file_history.md)
 - [快捷键与命令提示](guide/shortcuts.md)
+- [内置命令参考](reference/commands.md)列出命令 ID、别名、默认键、参数、返回类型、作用目标、调用来源和权限。
 - [编辑器与诊断](guide/editor.md)
 - [设置与个性化](guide/settings.md)
 - [安装与使用插件](guide/plugins.md)

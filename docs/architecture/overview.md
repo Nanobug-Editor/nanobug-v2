@@ -56,6 +56,8 @@
 
 命令声明与默认键位分开维护。新功能在所属域提供 `default_bindings`，由工作区统一解析。命令可以有多个键，也可以无键运行。见[按上下文解析快捷键](workspace.md#按上下文解析快捷键)。[按键库](../../crates/shortcuts/src/bindings/)只处理键名、上下文、条件、冲突和序列状态，不直接执行命令。表达式在加载时解析，按键时使用内存快照。
 
+[操作对照](operation_inventory.md)说明各入口的命令与例外。[分屏和预览](../../crates/nanobug/src/grid/workspace/window_keys/commands/destinations.rs)复用 Ex 原始权限，[选择器编辑](../../crates/nanobug/src/grid/workspace/file_picker/editing.rs)只面向聚焦的预览。[覆盖测试](../../crates/nanobug/src/grid/workspace/command_bus/coverage.rs)核对默认绑定和源码中的直接命令引用，[参考页生成器](../../crates/nanobug/src/grid/workspace/command_bus/reference.rs)从同一注册表生成[内置命令参考](../reference/commands.md)。
+
 [快捷键设置窗口](../../crates/nanobug/src/grid/windows/palette/center/)持有当前范围、筛选、草稿和预览页，[快捷键设置协调](../../crates/nanobug/src/grid/workspace/palette/center/)把操作转换为宿主命令。窗口和配置存储共享[绑定条目与范围](../../crates/nanobug/src/grid/keymap.rs)。
 
 [组合编辑页](../../crates/nanobug/src/grid/windows/palette/center/sequences/)持有字段和选值状态。[组合操作](../../crates/nanobug/src/grid/workspace/palette/center/sequences.rs)连接注册表、绑定页和运行入口。[组合配置](../../crates/nanobug/src/grid/workspace/keymap/config/sequences.rs)管理各层定义及校验，[依赖预览](../../crates/nanobug/src/grid/workspace/keymap/config/sequences/dependencies.rs)与[配置快照](../../crates/nanobug/src/grid/workspace/keymap/config/sequences/profile.rs)共同准备[分组写入](../../crates/nanobug/src/grid/workspace/keymap/config/batch.rs)。

@@ -1,8 +1,257 @@
 //! Real command entries and native input share guarded, per-project layout history.
-use super::*;
+use super::{fields::session_keys, *};
 use nanobug::commands::Status;
 
 mod focus;
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_command_coverage_drag_cancel_rebind_restores_initial_width() -> Result<()> {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px};
+    run_key_test(async move |handle, app| {
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            session_keys(
+                ws,
+                json!([
+                    {"modal":"divider","keys":"Escape","unbind":true},
+                    {"modal":"divider","keys":"F8","command":"workspace.cancel_drag"}
+                ]),
+                w,
+                cx,
+            )?;
+            ws.execute_command("settings.open", json!({}), Call::user(Source::Menu), w, cx)
+                .into_ready()
+                .unwrap()?;
+            let (initial, band) = ws.settings_divider().unwrap();
+            let start = band.center();
+            let end = start + point(px(ws.metrics.cw * 5.), px(0.));
+            for cancel in [true, false] {
+                ws.mouse_down(
+                    &MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: start,
+                        click_count: 1,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+                ws.mouse_move(
+                    &MouseMoveEvent {
+                        pressed_button: Some(MouseButton::Left),
+                        position: end,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+                ensure!(ws.settings_divider().unwrap().0 == initial + 5);
+                if cancel {
+                    key(ws, "escape", false, w, cx)?;
+                    ensure!(
+                        ws.pane_resize.is_some() && ws.settings_divider().unwrap().0 == initial + 5
+                    );
+                    key(ws, "f8", false, w, cx)?;
+                    ensure!(
+                        ws.pane_resize.is_none() && ws.settings_divider().unwrap().0 == initial
+                    );
+                }
+                ws.mouse_up(
+                    &MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: end,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+                ensure!(ws.pane_resize.is_none());
+                ensure!(
+                    ws.settings_divider().unwrap().0 == if cancel { initial } else { initial + 5 }
+                );
+            }
+            Ok(())
+        })?
+    })
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_command_coverage_scroll_divider_and_background_sources() -> Result<()> {
+    run_key_test(async move |handle, app| {
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            let user = || Call::user(Source::Keyboard);
+            let path = ws.projects.active().root.join("long.rs");
+            fs::write(&path, "abcdef".repeat(125) + &"\nline".repeat(300))?;
+            ws.open(path, w, cx);
+            ws.execute_command("editor.scroll", json!({"rows":20}), user(), w, cx)
+                .into_ready()
+                .unwrap()?;
+            ws.scroll_epoch -= std::time::Duration::from_secs(1);
+            ws.scroll_frame([nanobug::animation::scroll::ScrollInput::Advance; 3], w, cx);
+            ensure!(ws.projects.active().editor.buffer().scroll.y().position() == 20.);
+            ws.execute_command("editor.scroll", json!({"rows":-2000}), user(), w, cx)
+                .into_ready()
+                .unwrap()?;
+            ws.scroll_epoch -= std::time::Duration::from_secs(1);
+            ws.scroll_frame([nanobug::animation::scroll::ScrollInput::Advance; 3], w, cx);
+            ensure!(ws.projects.active().editor.buffer().scroll.y().position() == 0.);
+            ensure!(
+                ws.execute_command("settings.set_divider", json!({"width":14}), user(), w, cx)
+                    .status()
+                    == Status::Unavailable
+            );
+            ws.execute_command("settings.open", json!({}), user(), w, cx)
+                .into_ready()
+                .unwrap()?;
+            ws.execute_command("settings.set_divider", json!({"width":14}), user(), w, cx)
+                .into_ready()
+                .unwrap()?;
+            ensure!(ws.settings_divider().unwrap().0 == ws.settings_area().x + 14);
+            ensure!(
+                ws.execute_command("editor.scroll", json!({"rows":2}), user(), w, cx)
+                    .status()
+                    == Status::Unavailable
+            );
+            ensure!(
+                ws.execute_command("files.observe_changes", json!({}), user(), w, cx)
+                    .status()
+                    == Status::Denied
+            );
+            ensure!(
+                ws.execute_command(
+                    "files.observe_changes",
+                    json!({}),
+                    Call::background(["files.observe_changes"]),
+                    w,
+                    cx
+                )
+                .status()
+                    == Status::Unavailable
+            );
+            Ok(())
+        })?
+    })
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_command_coverage_enew_and_listing_keep_authority_and_document() -> Result<()> {
+    run_key_test(async move |handle, app| {
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            let original = ws.projects.active().editor.buffer().id;
+            ensure!(submit_window(ws, w, cx, "buffers", &[])? == Status::Denied);
+            ensure!(submit_window(ws, w, cx, "enew", &[])? == Status::Denied);
+            ensure!(ws.projects.active().editor.buffer().id == original);
+            ensure!(submit_window(ws, w, cx, "enew", &["buffer.new"])? == Status::Success);
+            let editor = &ws.projects.active().editor;
+            ensure!(editor.buffer().id != original && editor.vim().doc.text.is_empty());
+            ensure!(
+                editor
+                    .buffers()
+                    .iter()
+                    .any(|b| b.id == original && b.vim.doc.text == "abcd")
+            );
+            let before = ws.projects.active().split_count();
+            let denied =
+                Call::restricted(nanobug::commands::Origin::User(Source::Menu), ["edit.vim"]);
+            use nanobug::commands::GuardedValue;
+            let text = GuardedValue::protected_text(String::from("one\ntwo").into(), "edit.vim")?;
+            let args = GuardedValue::object([("text", text)]);
+            ensure!(
+                ws.execute_guarded_command("workspace.open_listing", args.clone(), denied, w, cx)
+                    .status()
+                    == Status::Denied
+            );
+            ensure!(ws.projects.active().split_count() == before);
+            ws.execute_guarded_command(
+                "workspace.open_listing",
+                args,
+                Call::user(Source::Menu),
+                w,
+                cx,
+            )
+            .into_ready()
+            .unwrap()?;
+            ensure!(ws.projects.active().split_count() == before + 1);
+            let vim = ws.projects.active().editor.vim();
+            ensure!(vim.doc.text == "one\ntwo" && !vim.is_read_only());
+            Ok(())
+        })?
+    })
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_command_coverage_spelldump_uses_the_guarded_listing() -> Result<()> {
+    run_key_test(async move |handle, app| {
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            let original = ws.projects.active().active_editor_id();
+            let before = ws.projects.active().split_count();
+            ensure!(submit_window(ws, w, cx, "spelldump", &[])? == Status::Denied);
+            ensure!(ws.projects.active().split_count() == before);
+            let status = submit_window(ws, w, cx, "spelldump", &["workspace.split_horizontal"])?;
+            ensure!(status == Status::Success, "spelldump: {status:?}");
+            let project = ws.projects.active();
+            ensure!(project.split_count() == before + 1);
+            ensure!(project.editor_by_id(original).unwrap().vim().doc.text == "abcd");
+            let vim = project.editor.vim();
+            ensure!(!vim.is_read_only() && vim.doc.text.lines().any(|word| word == "walked"));
+            Ok(())
+        })?
+    })
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
+fn native_command_coverage_ex_locations_check_grants_and_reuse_the_preview() -> Result<()> {
+    run_key_test(async move |handle, app| {
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            let original = ws.projects.active().active_editor_id();
+            let before = ws.projects.active().split_count();
+            let split = &["workspace.split_horizontal"];
+            let preview = &["preview.open"];
+            ensure!(submit_window(ws, w, cx, "isplit /cd/", &[])? == Status::Denied);
+            ensure!(submit_window(ws, w, cx, "psearch /cd/", &[])? == Status::Denied);
+            ensure!(ws.projects.active().split_count() == before);
+            let path = ws.projects.active().root.join("include.txt");
+            fs::write(&path, "one\ntwo")?;
+            let denied = Call::restricted(
+                nanobug::commands::Origin::User(Source::Menu),
+                ["workspace.split_horizontal"],
+            );
+            ensure!(
+                ws.execute_command(
+                    "workspace.open_location",
+                    json!({"path":path}),
+                    denied,
+                    w,
+                    cx
+                )
+                .status()
+                    == Status::Denied
+            );
+            let mut preview_id = None;
+            for (cmd, cursor) in [("psearch /cd/", 2), ("psearch /bc/", 1)] {
+                let status = submit_window(ws, w, cx, cmd, preview)?;
+                ensure!(status == Status::Success, "{cmd}: {status:?}");
+                let project = ws.projects.active();
+                ensure!(project.active_editor_id() == original);
+                ensure!(project.split_count() == before + 1);
+                let id = project.preview_pane().unwrap();
+                ensure!(*preview_id.get_or_insert(id) == id);
+                ensure!(project.editor_by_id(id).unwrap().vim().doc.cursor == cursor);
+                ensure!(project.editor.vim().doc.cursor == 0);
+            }
+            ensure!(submit_window(ws, w, cx, "isplit /cd/", split)? == Status::Success);
+            let project = ws.projects.active();
+            ensure!(project.split_count() == before + 2);
+            ensure!(project.active_editor_id() != original);
+            ensure!(project.editor.vim().doc.cursor == 2);
+            Ok(())
+        })?
+    })
+}
 
 fn submit_window(
     ws: &mut Workspace,

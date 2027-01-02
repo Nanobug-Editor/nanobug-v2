@@ -1,7 +1,7 @@
 //! Session argument lists and loaded / retained buffers. The editor still owns the
 //! list, cursor and drafts. Only the Vim adapter may supply raw Ex operands.
 use super::{HostRegistry, SAVE, Workspace, navigation};
-use crate::grid::workspace::ex_files::edit_arguments;
+use crate::grid::workspace::{ex_files::edit_arguments, layout::Focus};
 use gpui::{Context, Window};
 use nanobug::{
     commands::{
@@ -19,6 +19,8 @@ const SET: &str = "arguments.set";
 const STEP: &str = "arguments.navigate";
 const ALL: &str = "arguments.open_all";
 const BUFFER: &str = "buffer.navigate";
+const NEW: &str = "buffer.new";
+const LIST: &str = "buffer.list";
 const ADD: &str = "buffer.add";
 const ALT: &str = "buffer.alternate";
 const HIDE: &str = "buffer.hide";
@@ -48,6 +50,8 @@ pub(super) fn register_commands(registry: &mut HostRegistry) -> CommandResult<()
         (STEP, "commands.arguments_navigate"),
         (ALL, "commands.arguments_all"),
         (BUFFER, "commands.buffer_navigate"),
+        (NEW, "commands.buffer_new"),
+        (LIST, "commands.buffer_list"),
         (ADD, "commands.buffer_add"),
         (ALT, "commands.buffer_alternate"),
         (HIDE, "commands.buffer_hide"),
@@ -58,7 +62,7 @@ pub(super) fn register_commands(registry: &mut HostRegistry) -> CommandResult<()
         let mut def = Definition::new(title, TargetKind::Document)
             .permission(id)
             .risk(Risk::Low);
-        if !matches!(id, ADD | ALT | UNLOAD | WIPE) {
+        if !matches!(id, LIST | NEW | ADD | ALT | UNLOAD | WIPE) {
             def = def.parameter(Parameter::new("count", Type::Unsigned).optional());
         }
         if matches!(id, SET | STEP | BUFFER | HIDE) {
@@ -111,6 +115,7 @@ pub(super) fn register_commands(registry: &mut HostRegistry) -> CommandResult<()
                     )
                     .default_value("set"),
                 ),
+            NEW | LIST => def.navigates(),
             ADD | ALT => def.parameter(Parameter::new("path", Type::String)),
             SHOW => def.parameter(
                 Parameter::new("mode", Type::choices(["listed", "loaded"])).default_value("listed"),
@@ -128,6 +133,9 @@ pub(super) fn register_commands(registry: &mut HostRegistry) -> CommandResult<()
 
 fn available(ws: &Workspace, invocation: &Invocation, args: &Request) -> CommandResult<()> {
     if !ws.current_file(&invocation.target) || ws.modal_open() {
+        return Err(Failure::unavailable("inactive_target"));
+    }
+    if matches!(invocation.id.as_str(), NEW | LIST) && ws.projects.active().focus != Focus::Editor {
         return Err(Failure::unavailable("inactive_target"));
     }
     if args.operands.is_some() && !invocation.is_command_line() {
@@ -178,6 +186,14 @@ fn run(
     let direction = args.direction.as_str();
     let mut lifetime = None;
     match id {
+        LIST => {
+            ws.list_ex_buffers(window, cx);
+            return Execution::success(Value::Null);
+        }
+        NEW => {
+            ws.open_ex_empty_buffer();
+            ws.sync(window, cx);
+        }
         SET => {
             let arguments = args.operands.unwrap_or_else(|| {
                 args.paths

@@ -10,8 +10,8 @@ use crate::{
 };
 use gpui::{ClipboardItem, Context, KeyDownEvent, Task, Window};
 use nanobug::commands::{
-    Cancellation, Completion, Definition, Failure, FocusTarget, Parameter, Risk, TargetKind, Type,
-    declare_commands,
+    Cancellation, Command, CommandResult, Completion, Definition, Failure, FocusTarget, Invocation,
+    OriginKind, Parameter, Risk, TargetKind, Type,
 };
 use nanobug::{animation::scroll::ScrollInput, vim::Action};
 use serde::{Deserialize, Serialize};
@@ -23,31 +23,56 @@ struct Delay {
     hide_caret: bool,
 }
 
-declare_commands! {
-    pub(super) fn register_commands(registry: &mut super::command_bus::HostRegistry) {
-        const DELAY: Command<Delay, ()> = "vim.wait" {
-            definition: Definition::new("commands.vim_wait", TargetKind::Focused)
-                .permission("edit.vim")
-                .parameter(Parameter::new("millis", Type::Unsigned))
-                .parameter(Parameter::new("hide_caret", Type::Bool).default_value(false))
-                .risk(Risk::Low),
-            available: |ws, request, args| {
-                if !ws.keymap.vim_enabled || ws.editor_sleep.is_some()
-                    || request.target.focus != Some(FocusTarget::Editor)
-                    || Instant::now().checked_add(Duration::from_millis(args.millis)).is_none()
+const DELAY: Command<Delay, ()> = Command::new("vim.wait");
+const PREVIEW: Command<Delay, ()> = Command::new("picker.wait");
+const HISTORY: Command<Delay, ()> = Command::new("command_history.wait");
+
+pub(super) fn register_commands(
+    registry: &mut super::command_bus::HostRegistry,
+) -> CommandResult<()> {
+    for (command, title, owner) in [
+        (DELAY, "commands.vim_wait", Source::Editor),
+        (PREVIEW, "commands.preview_wait", Source::Preview),
+        (HISTORY, "commands.history_wait", Source::History),
+    ] {
+        let mut definition = Definition::new(title, owner.target_kind())
+            .permission("edit.vim")
+            .parameter(Parameter::new("millis", Type::Unsigned))
+            .parameter(Parameter::new("hide_caret", Type::Bool).default_value(false))
+            .risk(Risk::Low);
+        if command.id != DELAY.id {
+            definition = definition.sources([OriginKind::User]);
+        }
+        registry.register(
+            command,
+            definition,
+            move |ws, request, args| {
+                owner.checked_editor(ws, request)?;
+                if !ws.keymap.vim_enabled
+                    || ws.editor_sleep.is_some()
+                    || Instant::now()
+                        .checked_add(Duration::from_millis(args.millis))
+                        .is_none()
                 {
                     Err(Failure::unavailable("vim_unavailable"))
                 } else {
                     Ok(())
                 }
             },
-            handler: |ws, ui, request, args| {
+            |ws, ui, request, args| {
                 let (execution, done) = request.pending();
-                ws.start_editor_sleep(Duration::from_millis(args.millis), args.hide_caret, Some(done), ui.window, ui.cx);
+                ws.start_editor_sleep(
+                    Duration::from_millis(args.millis),
+                    args.hide_caret,
+                    Some(done),
+                    ui.window,
+                    ui.cx,
+                );
                 execution
             },
-        }
+        )?;
     }
+    Ok(())
 }
 
 /// Which editor suspended playback and receives the timer result.
@@ -59,6 +84,44 @@ pub(super) enum Source {
     Preview,
     /// Temporary command history editor.
     History,
+}
+
+impl Source {
+    pub(super) fn target_kind(self) -> TargetKind {
+        match self {
+            Self::Editor => TargetKind::Focused,
+            Self::Preview => TargetKind::FileSelection,
+            Self::History => TargetKind::Project,
+        }
+    }
+
+    pub(super) fn checked_editor<'a>(
+        self,
+        ws: &'a Workspace,
+        request: &Invocation,
+    ) -> CommandResult<&'a EditorWindow> {
+        let inactive = || Failure::unavailable("inactive_focus");
+        let (active, editor) = ws.active_vim_input().ok_or_else(inactive)?;
+        let current = active == self
+            && match self {
+                Self::Editor => {
+                    request.target.focus == Some(FocusTarget::Editor)
+                        && ws.current_file(&request.target)
+                }
+                Self::Preview => {
+                    ws.shortcut_modal() == Some("picker")
+                        && ws.file_picker.as_ref().is_some_and(|s| s.owns(request))
+                }
+                Self::History => {
+                    ws.shortcut_modal() == Some("command_history")
+                        && ws
+                            .projects
+                            .active_project()
+                            .is_some_and(|p| Some(p.plugin_scope) == request.target.project)
+                }
+            };
+        current.then_some(editor).ok_or_else(inactive)
+    }
 }
 
 /// One interruptible Vim sleep and its pending native keystrokes.
@@ -94,16 +157,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.active_vim_input(), Some((Source::Editor, _))) {
-            let args = Delay {
-                millis: duration.as_millis().try_into().unwrap_or(u64::MAX),
-                hide_caret,
-            };
-            let result = self.invoke_command(DELAY, args, self.vim_call(), window, cx);
-            self.follow_ex_command(result, window, cx);
-        } else {
-            self.start_editor_sleep(duration, hide_caret, None, window, cx);
-        }
+        let command = match self.active_vim_input().map(|(owner, _)| owner) {
+            Some(Source::Preview) => PREVIEW,
+            Some(Source::History) => HISTORY,
+            _ => DELAY,
+        };
+        let args = Delay {
+            millis: duration.as_millis().try_into().unwrap_or(u64::MAX),
+            hide_caret,
+        };
+        let result = self.invoke_command(command, args, self.vim_call(), window, cx);
+        self.follow_ex_command(result, window, cx);
     }
 
     /// Create the shared interruptible timer for typed input and Ex source continuations.

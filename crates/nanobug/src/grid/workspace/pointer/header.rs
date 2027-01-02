@@ -31,7 +31,7 @@ impl Workspace {
                     .contains_position(event.position - gpui::point(px(0.), top), self.metrics)
             })
         });
-        let Some((pane, area)) = hit else {
+        let Some((pane, _)) = hit else {
             return false;
         };
         let notches = match event.delta {
@@ -50,16 +50,7 @@ impl Workspace {
             .editor_by_id_mut(pane)
             .expect("visible editor");
         let steps = editor.header_wheel_steps(notches);
-        if editor.scroll_header(
-            steps,
-            area,
-            &self.spacing,
-            self.layout.visible_cols,
-            self.scroll_epoch.elapsed().as_secs_f64(),
-        ) {
-            self.refresh_panels(cx);
-            self.scroll_frame([ScrollInput::Advance; 3], window, cx);
-        }
+        self.scroll_titles(pane, steps, window, cx);
         true
     }
 }

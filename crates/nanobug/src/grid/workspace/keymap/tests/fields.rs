@@ -4,6 +4,43 @@ use gpui::EntityInputHandler;
 
 #[test]
 #[ignore = "uses a native offscreen Windows workspace"]
+fn native_command_coverage_field_commit_checks_origin_and_owner() -> Result<()> {
+    use nanobug::commands::{Origin, Status};
+    run_key_test(async move |handle, app| {
+        handle.update(app, |ws, w, cx| -> Result<()> {
+            let args = json!({"text":"甲乙"});
+            let id = "text.commit_field";
+            ensure!(
+                ws.execute_command(id, args.clone(), Call::user(Source::Keyboard), w, cx)
+                    .status()
+                    == Status::Unavailable
+            );
+            key(ws, "ctrl-shift-p", false, w, cx)?;
+            let unprivileged = Call::restricted(Origin::User(Source::Keyboard), ["palette.open"]);
+            ensure!(
+                ws.execute_command(id, args.clone(), unprivileged, w, cx)
+                    .status()
+                    == Status::Denied
+            );
+            ensure!(
+                ws.execute_command(id, args.clone(), Call::background(["edit.input"]), w, cx)
+                    .status()
+                    == Status::Denied
+            );
+            ensure!(!palette::visible_palette(ws, cx).contains("甲乙"));
+            ws.execute_command(id, args, Call::user(Source::Keyboard), w, cx)
+                .into_ready()
+                .unwrap()?;
+            ws.replace_text_in_range(None, "丙", w, cx);
+            ensure!(palette::visible_palette(ws, cx).contains("甲乙丙"));
+            ensure!(ws.projects.active().editor.vim().doc.text == "abcd");
+            Ok(())
+        })?
+    })
+}
+
+#[test]
+#[ignore = "uses a native offscreen Windows workspace"]
 fn native_filename_text_prefix_survives_a_failed_multikey_control() -> Result<()> {
     use crate::grid::windows::manager::ManagerAction;
     run_key_test(async move |handle, app| {

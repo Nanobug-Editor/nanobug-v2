@@ -131,7 +131,7 @@ impl Workspace {
                 // A scratch grammar prefix only asks for the next argument.
                 // It is not an executable timeout choice alongside a user mapping.
                 if keys == prefix
-                    && id == "command_history.edit"
+                    && matches!(id, "command_history.edit" | "picker.vim")
                     && binding.args["operation"]
                         .as_str()
                         .and_then(nanobug::vim::EditorCommand::named)

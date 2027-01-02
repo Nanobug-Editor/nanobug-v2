@@ -404,7 +404,7 @@ impl Workspace {
             };
         }
         if !waiting
-            && context.focus == "editor"
+            && matches!(context.focus, "editor" | "picker" | "command_history")
             && context.vim
             && (matches!(context.vim_position, "argument" | "confirm")
                 || context.vim_position == "record"
@@ -413,11 +413,8 @@ impl Workspace {
                         [b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'"']
                     )
                 || self
-                    .projects
-                    .active()
-                    .editor
-                    .vim()
-                    .consumes_count_key(key.as_str()))
+                    .active_vim_input()
+                    .is_some_and(|(_, editor)| editor.vim().consumes_count_key(key.as_str())))
         {
             return false;
         }
@@ -542,7 +539,7 @@ impl Workspace {
                 }
                 if context.focus == "explorer"
                     || context.vim_has_count
-                    || context.focus == "editor"
+                    || matches!(context.focus, "editor" | "picker" | "command_history")
                         && context.vim_pending
                         && !context.text
                         && context.vim_position != "spelling"

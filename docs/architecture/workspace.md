@@ -97,6 +97,12 @@ let result = ws.execute_command("buffer.pin", serde_json::json!({}), call, windo
 
 ### 分域接入
 
+注册表同时驱动[内置命令参考](../reference/commands.md)、键位校验和运行时分发。新增入口时同步[操作对照](operation_inventory.md)，按[测试说明](../development/testing.md#内置命令参考)更新参考页。
+
+鼠标负责命中测试和累计设备增量。选区命令接收 UTF-8 字节位置，滚动命令接收行列数或标题步数。滚动非活动窗格时显式传递窗格目标，键盘焦点保留在原处。滚轮只有在滚动将迫使光标离开原位时才提交暂存文字。拖动分隔条期间只预览，释放时先还原初值再执行一次设置命令。取消拖动走 `divider` 作用域。
+
+文件监视器只在有变更时调用内部命令 `files.observe_changes`。宿主保留一次性快照，命令不接收外部路径或文件字节。核对序号、项目、打开代次和版本后，再交给对应的目录和重载操作。插件订阅通知、逐帧滚动和输入法预编辑沿用各自的事件通道。
+
 先注册命令，再在所属功能提供 `default_bindings(&mut Vec<Binding>)`，由工作区 `keymap::defaults` 收集。下例把当前标签取消固定的命令绑到普通模式的 F8，实际默认键见[全屏](../../crates/nanobug/src/grid/workspace/fullscreen.rs)。同一命令的其他键各用一条绑定。所有新键通过此入口解析后要删除旧键的硬编码触发分支。
 
 ```rust
