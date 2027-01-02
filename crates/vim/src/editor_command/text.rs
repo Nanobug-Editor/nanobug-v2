@@ -92,6 +92,7 @@ actions! { InsertAction
 }
 
 actions! { PromptAction
+    ReplaceExpression => "Ctrl+\\ e";
     Submit => "Enter" | "Ctrl+j" | "Ctrl+m";
     History => "Ctrl+f";
     Complete => "Tab" | "Ctrl+i";

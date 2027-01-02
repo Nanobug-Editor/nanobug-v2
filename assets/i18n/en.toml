@@ -100,6 +100,7 @@ directories = "Excluded directories (JSON array)"
 unreadable = "Cannot read scan settings"
 
 [vim_command]
+prompt_replace_expression = "Replace command line with expression result"
 play_macro = "Play register macro"
 record_macro = "Start or stop macro recording"
 select_macro = "Select a macro register to play"
@@ -1094,6 +1095,13 @@ text = "Edit plugin input"
 place_caret = "Place the plugin input caret"
 
 [commands]
+sort_lines = "Sort lines"
+sort_reverse = "Sort lines in reverse"
+retab_lines = "Retab lines"
+retab_force = "Retab including spaces"
+move_lines = "Move lines after a line"
+copy_lines = "Copy lines after a line"
+replace_range = "Substitute in a line range"
 preview_range = "Select text in the file preview"
 history_range = "Select text in the command history"
 preview_fold = "Open a fold in the file preview"

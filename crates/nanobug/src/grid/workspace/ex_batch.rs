@@ -234,25 +234,28 @@ impl Workspace {
         let edit = project
             .editor
             .edit(|vim, register| vim.execute_ex_line(line, register));
-        let error = project
-            .editor
-            .vim()
-            .ex_failed()
-            .then(|| project.editor.vim().message.clone());
+        if disrupts_batch(&edit.action) {
+            self.set_status(i18n::text("ex.batch_structure").into());
+            return false;
+        }
+        // A routed range edit establishes its error/confirmation only after dispatch.
+        if !project.editor.vim().ex_failed()
+            && !project.editor.vim().substitute_confirmation_active()
+        {
+            self.apply_edit(edit, window, cx);
+        }
+        let project = self.projects.active_mut();
         if project.editor.vim().substitute_confirmation_active() {
             project.editor.edit(|vim, _| {
                 vim.cancel_pending();
                 Action::None
             });
             self.set_status(i18n::text("ex.batch_confirm").into());
-        } else if let Some(error) = error {
+        } else if project.editor.vim().ex_failed() {
+            let error = project.editor.vim().message.clone();
             self.set_status(error);
-        } else if disrupts_batch(&edit.action) {
-            self.set_status(i18n::text("ex.batch_structure").into());
-        } else {
-            self.apply_edit(edit, window, cx);
         }
-        self.projects.active().status.is_empty()
+        self.projects.active().status.is_empty() && !self.vim_stopped()
     }
 
     /// Restore the last batch in memory after checking every modified buffer's revision.

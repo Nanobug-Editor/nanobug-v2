@@ -11,6 +11,8 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Effects requested by modal editing and executed by the host.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
+    /// A fully addressed document operation. The host checks its target and authority.
+    LineEdit(super::LineEdit),
     /// Change the Session buffer list or the current window's argument list.
     BufferLifecycle(super::BufferCommand),
     /// Operate on the session's quickfix list or the invoking window's location list.
@@ -993,6 +995,10 @@ impl Vim {
         resolve_screen: &mut ScreenMotionResolver<'_>,
     ) -> Action {
         use PromptAction::*;
+        if action == ReplaceExpression {
+            self.begin_expression(super::expression::Target::ReplaceLine);
+            return Action::None;
+        }
         if action == History && self.expression_prompt.is_none() {
             return Action::CommandWindow(self.prompt);
         }
@@ -1289,8 +1295,8 @@ impl Vim {
         if text.is_empty() {
             return Action::None;
         }
-        if self.substitute_command(text) {
-            return Action::None;
+        if let Some(action) = self.substitute_command(text) {
+            return action;
         }
         // A number here addresses the file list, independently of the document's line range.
         let (word, arguments) = text.split_once(char::is_whitespace).unwrap_or((text, ""));

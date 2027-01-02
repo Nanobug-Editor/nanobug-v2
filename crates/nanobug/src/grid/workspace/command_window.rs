@@ -186,7 +186,7 @@ impl Workspace {
         let before = history.editor.register().yank_revision();
         let Some(result) = history
             .editor
-            .key(key, area, &self.spacing, &directory, false)
+            .grammar_input(key, area, &self.spacing, &directory)
         else {
             return false;
         };

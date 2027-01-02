@@ -1,6 +1,8 @@
 //! Execute line-oriented Ex commands against addresses in the current document.
 
+mod operations;
 mod text;
+pub use operations::{LineEdit, LineOperation};
 
 pub(super) use text::LineInput;
 
@@ -257,12 +259,27 @@ impl Vim {
             };
             self.ex_put(destination, argument, None, register);
         } else if abbreviated(verb, "retab", 3) {
-            self.ex_retab(
+            let (indent_only, width) = argument
+                .strip_prefix("-indentonly")
+                .map_or((false, argument), |width| (true, width.trim_start()));
+            let width = if width.is_empty() {
+                Some(0)
+            } else {
+                width.parse::<usize>().ok()
+            };
+            let Some(width) = width.filter(|&n| n <= MAX_COLUMNS) else {
+                self.ex_argument_error(argument);
+                return Some(Action::None);
+            };
+            return Some(self.line_operation(
                 range.unwrap_or(0..self.line_count()),
-                argument,
-                bang,
+                LineOperation::Retab {
+                    width,
+                    indent_only,
+                    force: bang,
+                },
                 register,
-            );
+            ));
         } else if abbreviated(verb, "undo", 1) || abbreviated(verb, "redo", 3) {
             if range.is_some() || bang {
                 self.ex_argument_error(text);
@@ -286,17 +303,26 @@ impl Vim {
                 && rest.trim().is_empty()
                 && destination <= self.line_count()
             {
-                self.ex_transfer_lines(rows, destination, verb.starts_with('m'));
+                let op = if verb.starts_with('m') {
+                    LineOperation::Move { after: destination }
+                } else {
+                    LineOperation::Copy { after: destination }
+                };
+                return Some(self.line_operation(rows, op, register));
             } else {
                 self.ex_argument_error(args);
             }
         } else if abbreviated(verb, "sort", 3) {
             let reverse = body[verb.len()..].starts_with('!');
-            self.ex_sort(
+            let options = if reverse { &args[1..] } else { args };
+            return Some(self.line_operation(
                 range.unwrap_or(0..self.line_count()),
-                if reverse { &args[1..] } else { args },
-                reverse,
-            );
+                LineOperation::Sort {
+                    options: options.into(),
+                    reverse,
+                },
+                register,
+            ));
         } else if abbreviated(verb, "print", 1)
             || abbreviated(verb, "list", 1)
             || abbreviated(verb, "number", 2)
@@ -424,29 +450,21 @@ impl Vim {
     }
 
     /// Convert whitespace on `rows` to the requested tab width while keeping display columns.
-    fn ex_retab(&mut self, rows: Range<usize>, args: &str, bang: bool, register: &Register) {
+    fn ex_retab(
+        &mut self,
+        rows: Range<usize>,
+        width: usize,
+        indent_only: bool,
+        bang: bool,
+        register: &Register,
+    ) {
         if self.read_only {
             self.reject_edit();
             return;
         }
-        let (indent_only, width) = args
-            .strip_prefix("-indentonly")
-            .map_or((false, args), |width| (true, width.trim_start()));
         self.set_input_options(&register.input_maps);
         let current = self.doc.tabstop();
-        let new = if width.is_empty() {
-            Some(current)
-        } else {
-            width
-                .parse::<usize>()
-                .ok()
-                .filter(|&width| width <= MAX_COLUMNS)
-                .map(|width| if width == 0 { current } else { width })
-        };
-        let Some(new) = new else {
-            self.ex_argument_error(args);
-            return;
-        };
+        let new = if width == 0 { current } else { width };
         let expand = self.expandtab();
         let mut edits = Vec::new();
         for row in rows {
@@ -644,7 +662,7 @@ impl Vim {
         }
         match self.ex_batch(command, register, resolve_screen) {
             Some(Action::None) => true,
-            None if self.substitute_command(command) => true,
+            None if matches!(self.substitute_command(command), Some(Action::None)) => true,
             _ => {
                 self.ex_failed = true;
                 self.message = i18n::format("editor.unsupported_command", &[("command", &command)]);
@@ -709,6 +727,7 @@ impl Vim {
             return;
         }
         if rows.contains(&dest) {
+            self.ex_failed = true;
             self.message = i18n::text("editor.move_lines_into_self").into();
             return;
         }

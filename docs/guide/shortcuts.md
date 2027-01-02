@@ -271,6 +271,19 @@ when = 'vim.enabled && (vim.position == "command" || vim.position == "operator")
 - 若想在插入模式连按两次 `j` 退出，使用 `keys = "j j"`、`command = "vim.leave_mode"`、`focus = "editor"`、`mode = "insert"` 和 `when = "vim.enabled && !vim.pending"`。一次 `j` 超时后会按原样写入。
 - 旧的 `:map`、`:nmap`、`:nnoremap` 等按键替换命令已移除。旧配置中的改键不会生效或自动迁移。脚本里的 `:normal` 和 `:normal!` 仍使用 Vim 原生语法。保留菜单、缩写和输入语言表。
 
+### 行操作和范围替换
+
+下列命令可以在命令面板或快捷键设置中直接选择。行号从 1 开始，`first`、`last` 包含两端。只给出 `first` 时操作该行。选中多行时默认使用选中范围。
+
+| 操作 | 命令及参数 | 对应的 Vim 写法 |
+| --- | --- | --- |
+| 排序 | `vim.sort` 默认全文，`options` 传入排序选项。`vim.sort_reverse` 为反向排序 | `:sort`、`:sort!` |
+| 调整制表符 | `vim.retab` 默认全文，可指定 `width` 和 `indent_only`。`vim.retab_force` 同时处理纯空格 | `:retab`、`:retab!` |
+| 移动或复制行 | `vim.move_lines`、`vim.copy_lines` 默认当前行。`after` 指定目标行，0 表示文首 | `:2,4move 8`、`:2,4copy 0` |
+| 替换 | `vim.replace_range` 默认当前行，提供 `pattern` 和 `replacement`。`global` 替换每行所有匹配，`confirm` 逐项确认 | `:2,4s/old/new/gc` |
+
+这些命令没有额外的默认快捷键。Vim 命令行仍能解析标记、搜索和地址。按 `Ctrl+\ e` 可用表达式结果替换命令行。命令历史中的 `u` 和 `Ctrl+r` 只撤销或重做历史草稿。
+
 ## 默认键和命令提示
 
 可以在快捷键设置中按命令名查找下列操作。改键时保留原来所在的窗口和模式，避免同一个按键影响其他窗口。按钮和底部提示会随有效绑定更新。

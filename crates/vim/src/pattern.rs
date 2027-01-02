@@ -22,25 +22,28 @@ pub(super) struct Search {
 }
 
 /// Last substitution, kept separately from the latest search.
-#[derive(Clone)]
-pub(super) struct Substitution {
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Substitution {
     /// Pattern and replacement as entered in the prompt.
-    pattern: String,
-    replacement: String,
+    pub pattern: String,
+    pub replacement: String,
     /// Replace every match per line, instead of the first.
-    global: bool,
+    pub global: bool,
     /// Explicit case setting from an Ex flag.
-    case: Option<bool>,
+    #[serde(rename = "ignore_case", skip_serializing_if = "Option::is_none")]
+    pub case: Option<bool>,
     /// Suppress a missing-match error.
-    quiet: bool,
+    pub quiet: bool,
     /// Count matches without applying edits.
-    count_only: bool,
+    pub count_only: bool,
     /// Explicit initial magic from :smagic or :snomagic.
-    magic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub magic: Option<bool>,
     /// Whether each match is confirmed.
-    confirm: bool,
+    pub confirm: bool,
     /// Optional output formatting after the last replacement.
-    print: Option<char>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub print: Option<char>,
 }
 
 /// An occurrence and its already expanded replacement, in the original document.
@@ -404,19 +407,15 @@ impl Vim {
     }
 
     /// Parse Ex substitution `text`, returning whether it names a substitution.
-    pub(super) fn substitute_command(&mut self, text: &str) -> bool {
+    pub(super) fn substitute_command(&mut self, text: &str) -> Option<Action> {
         let current = self
             .doc
             .location(self.doc.cursor)
             .0
             .min(self.line_count() - 1);
-        let Some((lines, rest)) = self.ex_range(text) else {
-            return false;
-        };
+        let (lines, rest) = self.ex_range(text)?;
         let mut lines = lines.unwrap_or(current..current + 1);
-        let Some((args, magic, repeat, last_search)) = substitution_head(rest) else {
-            return false;
-        };
+        let (args, magic, repeat, last_search) = substitution_head(rest)?;
         let args = args.trim_start();
         let delimiter = args
             .chars()
@@ -425,7 +424,7 @@ impl Vim {
         let (query, replacement, flags) = if let Some(delimiter) = delimiter {
             let Some((query, tail)) = delimited(&args[delimiter.len_utf8()..], delimiter) else {
                 self.pattern_error("Missing substitution delimiter");
-                return true;
+                return Some(Action::None);
             };
             let (replacement, flags) =
                 delimited(tail, delimiter).unwrap_or_else(|| (tail.to_owned(), ""));
@@ -446,7 +445,7 @@ impl Vim {
             .all(|ch| ch.is_ascii_whitespace() || "giIencpl#r".contains(ch))
         {
             self.pattern_error("Invalid substitution flags");
-            return true;
+            return Some(Action::None);
         }
         if !count.is_empty() {
             let Some(count) = count
@@ -456,7 +455,7 @@ impl Vim {
                 .filter(|&count| count > 0)
             else {
                 self.pattern_error("Invalid substitution line count");
-                return true;
+                return Some(Action::None);
             };
             lines.start = lines.end - 1;
             lines.end = lines.start.saturating_add(count).min(self.line_count());
@@ -472,46 +471,49 @@ impl Vim {
             query.zip(replacement.or_else(|| previous.map(|sub| sub.replacement.clone())))
         else {
             self.pattern_error("No previous substitution or search pattern");
-            return true;
+            return Some(Action::None);
         };
         let prior = previous.filter(|_| inherit);
         let confirm = flags.contains('c') ^ prior.is_some_and(|sub| sub.confirm);
-        self.substitute(
-            lines,
-            Substitution {
-                pattern,
-                replacement,
-                global: flags.contains('g') ^ prior.is_some_and(|sub| sub.global),
-                case: flags
-                    .chars()
-                    .rev()
-                    .find_map(|flag| match flag {
-                        'i' => Some(true),
-                        'I' => Some(false),
-                        _ => None,
-                    })
-                    .or_else(|| prior.and_then(|sub| sub.case)),
-                quiet: flags.contains('e') ^ prior.is_some_and(|sub| sub.quiet),
-                count_only: flags.contains('n') ^ prior.is_some_and(|sub| sub.count_only),
-                magic: magic.or_else(|| {
-                    (delimiter.is_none() && !uses_search)
-                        .then(|| previous.and_then(|sub| sub.magic))
-                        .flatten()
-                }),
-                confirm,
-                print: flags
-                    .chars()
-                    .rev()
-                    .find(|&flag| "pl#".contains(flag))
-                    .or_else(|| prior.and_then(|sub| sub.print)),
-            },
+        let command = Substitution {
+            pattern,
+            replacement,
+            global: flags.contains('g') ^ prior.is_some_and(|sub| sub.global),
+            case: flags
+                .chars()
+                .rev()
+                .find_map(|flag| match flag {
+                    'i' => Some(true),
+                    'I' => Some(false),
+                    _ => None,
+                })
+                .or_else(|| prior.and_then(|sub| sub.case)),
+            quiet: flags.contains('e') ^ prior.is_some_and(|sub| sub.quiet),
+            count_only: flags.contains('n') ^ prior.is_some_and(|sub| sub.count_only),
+            magic: magic.or_else(|| {
+                (delimiter.is_none() && !uses_search)
+                    .then(|| previous.and_then(|sub| sub.magic))
+                    .flatten()
+            }),
             confirm,
-        );
-        true
+            print: flags
+                .chars()
+                .rev()
+                .find(|&flag| "pl#".contains(flag))
+                .or_else(|| prior.and_then(|sub| sub.print)),
+        };
+        if self.delegates_line_edits() {
+            return Some(Action::LineEdit(super::LineEdit {
+                rows: lines,
+                operation: super::LineOperation::Replace(command),
+            }));
+        }
+        self.substitute(lines, command, confirm);
+        Some(Action::None)
     }
 
     /// Replace the first or all matches on each addressed line, as one undo transaction.
-    fn substitute(&mut self, rows: Range<usize>, command: Substitution, confirm: bool) {
+    pub(super) fn substitute(&mut self, rows: Range<usize>, command: Substitution, confirm: bool) {
         if self.read_only && !command.count_only {
             self.reject_edit();
             return;

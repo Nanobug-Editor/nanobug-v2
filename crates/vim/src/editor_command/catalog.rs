@@ -188,6 +188,7 @@ commands! {
     "digraph" => "vim_command.digraph", Insert(InsertAction::Digraph);
     "insert.language" => "vim_command.insert_language", Insert(InsertAction::Language);
     "insert.expand" => "vim_command.insert_expand", Insert(InsertAction::Expand);
+    "prompt.replace_expression" => "vim_command.prompt_replace_expression", Prompt(PromptAction::ReplaceExpression);
     "prompt.submit" => "vim_command.prompt_submit", Prompt(PromptAction::Submit);
     "prompt.history" => "vim_command.prompt_history", Prompt(PromptAction::History);
     "prompt.complete" => "vim_command.prompt_complete", Prompt(PromptAction::Complete);

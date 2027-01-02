@@ -489,6 +489,10 @@ fn native_rebinding_focus_loss_clears_pending_keys_and_counts() -> Result<()> {
         let hwnd = handle.update(app, |ws, window, cx| -> Result<isize> {
             ws.replace_keymap(
                 Keymap::new([
+                    // This fixture replaces the complete map. Supply the motion used
+                    // to observe a stale count explicitly, just like any other key.
+                    Binding::new(Layer::Profile, "l", "vim.motion.right")?.focus("editor"),
+                    Binding::new(Layer::Profile, "Escape", "vim.leave_mode")?.focus("editor"),
                     Binding::new(Layer::User, "F8 F9", "buffer.pin")?.when("vim.has_count")?,
                     Binding::new(Layer::User, "F8", "workspace.toggle_fullscreen")?
                         .when("!vim.pending")?,

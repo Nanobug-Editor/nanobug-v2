@@ -1,6 +1,7 @@
 use super::*;
 use nanobug::commands::{Host, Origin, Status, TargetKind};
 use serde_json::json;
+mod lines;
 
 #[test]
 #[ignore = "opens a native Windows workspace"]

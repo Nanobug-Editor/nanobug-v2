@@ -2,7 +2,7 @@
 
 <!-- 由 command_reference_matches_registry 生成，修改注册表后按文末说明更新。 -->
 
-共 **1334** 条宿主命令，其中 **5** 条仅供内部调用。另有 **88** 个别名。
+共 **1343** 条宿主命令，其中 **5** 条仅供内部调用。另有 **90** 个别名。
 
 在命令面板中按名称或 ID 搜索命令。要换绑按键，请打开 [快捷键设置](../guide/shortcuts.md)。插件运行时注册的命令、个人组合命令和项目覆盖请在当前项目中查看。
 
@@ -13,7 +13,7 @@
 
 ## 按前缀查找
 
-[activity](#activity)（2） · [app](#app)（2） · [arguments](#arguments)（3） · [buffer](#buffer)（17） · [close](#close)（1） · [command_history](#command_history)（12） · [completion](#completion)（7） · [credential](#credential)（6） · [cursor](#cursor)（2） · [diagnostics](#diagnostics)（4） · [edit](#edit)（18） · [editor](#editor)（1） · [execution](#execution)（1） · [explorer](#explorer)（24） · [file](#file)（12） · [files](#files)（15） · [history](#history)（44） · [hover](#hover)（13） · [keymap](#keymap)（7） · [language](#language)（9） · [markdown](#markdown)（5） · [menu](#menu)（7） · [notification](#notification)（2） · [palette](#palette)（7） · [panel](#panel)（11） · [panel.vim](#panelvim)（402） · [picker](#picker)（28） · [plugins](#plugins)（64） · [preview](#preview)（5） · [project](#project)（18） · [prompt](#prompt)（6） · [recovery](#recovery)（3） · [results](#results)（6） · [search](#search)（4） · [sequence](#sequence)（4） · [session](#session)（2） · [settings](#settings)（29） · [shell](#shell)（2） · [shortcuts](#shortcuts)（13） · [start](#start)（2） · [surface](#surface)（6） · [system](#system)（1） · [tabpage](#tabpage)（8） · [terminal](#terminal)（17） · [text](#text)（3） · [trust](#trust)（2） · [ui](#ui)（5） · [update](#update)（3） · [vim](#vim)（442） · [window](#window)（2） · [workspace](#workspace)（25） · [Vim 操作参数](#vim-操作参数)
+[activity](#activity)（2） · [app](#app)（2） · [arguments](#arguments)（3） · [buffer](#buffer)（17） · [close](#close)（1） · [command_history](#command_history)（14） · [completion](#completion)（7） · [credential](#credential)（6） · [cursor](#cursor)（2） · [diagnostics](#diagnostics)（4） · [edit](#edit)（18） · [editor](#editor)（1） · [execution](#execution)（1） · [explorer](#explorer)（24） · [file](#file)（12） · [files](#files)（15） · [history](#history)（44） · [hover](#hover)（13） · [keymap](#keymap)（7） · [language](#language)（9） · [markdown](#markdown)（5） · [menu](#menu)（7） · [notification](#notification)（2） · [palette](#palette)（7） · [panel](#panel)（11） · [panel.vim](#panelvim)（403） · [picker](#picker)（28） · [plugins](#plugins)（64） · [preview](#preview)（5） · [project](#project)（18） · [prompt](#prompt)（6） · [recovery](#recovery)（3） · [results](#results)（6） · [search](#search)（4） · [sequence](#sequence)（4） · [session](#session)（2） · [settings](#settings)（29） · [shell](#shell)（2） · [shortcuts](#shortcuts)（13） · [start](#start)（2） · [surface](#surface)（6） · [system](#system)（1） · [tabpage](#tabpage)（8） · [terminal](#terminal)（17） · [text](#text)（3） · [trust](#trust)（2） · [ui](#ui)（5） · [update](#update)（3） · [vim](#vim)（448） · [window](#window)（2） · [workspace](#workspace)（25） · [Vim 操作参数](#vim-操作参数)
 
 ## activity
 
@@ -80,11 +80,13 @@
 | `command_history.open` | 打开命令或搜索历史 | `/` `{"prompt":"/"}`，`:` `{"prompt":":"}`，`?` `{"prompt":"?"}` | `prompt` 必填 `:` / `/` / `?` | 焦点 · 低风险 | 用户 · `edit.vim` |
 | `command_history.open_fold` | 展开命令历史中的折叠 | — | `line` 必填 非负整数 | 项目 · 低风险 | 用户 · `edit.navigate` |
 | `command_history.paste` | 粘贴剪贴板文本 | `Ctrl+Shift+V` / `Ctrl+V` / `Meta+V` | — | 项目 · 中风险 | 用户 · `clipboard.read` · `edit.input` |
+| `command_history.redo` | 重做当前窗格的操作 | `Ctrl+R` | — | 项目 · 中风险 · 连按 | 用户 · `edit.vim` |
 | `command_history.return` | 带回命令行 | `Ctrl+C` | — | 项目 · 低风险 | 用户、宏、组合命令 · `edit.vim` |
 | `command_history.run` | 执行历史记录 | `Ctrl+J` / `Ctrl+M` / `Enter` | — | 项目 · 中风险 | 用户、宏、组合命令 · `edit.vim` |
 | `command_history.scroll` | 滚动命令历史窗口 | — | `rows` 整数 = `0`，`columns` 整数 = `0` | 项目 · 低风险 · 连按 | 用户、宏、组合命令 · `command_history.scroll` |
 | `command_history.select_range` | 选择命令历史中的文本 | — | `cursor` 必填 非负整数，`anchor` 非负整数 | 项目 · 低风险 | 用户 · `edit.navigate` |
 | `command_history.spell` | 选择拼写候选词 | `0` `{"index":10}`，`a` `{"index":11}`，`b` `{"index":12}`，`c` `{"index":13}`，`d` `{"index":14}`，`e` `{"index":15}`，`f` `{"index":16}`，`g` `{"index":17}`，`h` `{"index":18}`，`i` `{"index":19}`，`1` `{"index":1}`，`j` `{"index":20}`，`2` `{"index":2}`，`3` `{"index":3}`，`4` `{"index":4}`，`5` `{"index":5}`，`6` `{"index":6}`，`7` `{"index":7}`，`8` `{"index":8}`，`9` `{"index":9}` | `index` 必填 非负整数 | 项目 · 中风险 | 用户 · `edit.vim` |
+| `command_history.undo` | 撤销当前窗格的操作 | `u` | — | 项目 · 中风险 · 连按 | 用户 · `edit.vim` |
 | `command_history.wait` | 暂停命令历史中的 Vim 输入 | — | `millis` 必填 非负整数，`hide_caret` 布尔 = `false` | 项目 · 低风险 | 用户 · `edit.vim` |
 
 ## completion
@@ -558,7 +560,7 @@
 | `panel.vim.insert.end` | 插入模式行尾 | `End` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.insert.expand` | 展开缩写 | `Ctrl+]` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.insert.indent` | 增加缩进 | `Ctrl+T` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
-| `panel.vim.insert.language` | 切换输入语言表 | `Ctrl+6` / `Ctrl+^` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
+| `panel.vim.insert.language` | 切换输入语言表 | `Ctrl+6` / `Ctrl+Shift+6` / `Ctrl+^` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.insert.left` | 插入模式左移 | `Left` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.insert.newline` | 插入换行 | `Ctrl+J` / `Ctrl+M` / `Enter` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.insert.next` | 下一补全项 | `Ctrl+N` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
@@ -586,7 +588,7 @@
 | `panel.vim.jump_older` | 跳至较早位置 | `Ctrl+O` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.keep_visual_exit` | 阻止映射或菜单结束后恢复选择模式 | `V` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.leave_and_save` | 保存并退出 | `Z` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
-| `panel.vim.leave_mode` | 取消操作或退出当前模式 | `Ctrl+C` / `Ctrl+[` / `Escape` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
+| `panel.vim.leave_mode` | 取消操作或退出当前模式 | `Ctrl+C` / `Ctrl+[` / `Ctrl+\ Ctrl+G` / `Ctrl+\ Ctrl+N` / `Escape` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.macro.record` | 开始或结束宏录制 | `q` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.macro.select` | 选择要回放的宏寄存器 | `@` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.motion.big_word_backward` | 上一个空白分隔词首 | `B` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
@@ -747,7 +749,7 @@
 | `panel.vim.prompt.expand` | 展开命令行缩写 | `Ctrl+]` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.prompt.finish` | 取消补全或跳至末尾 | `Ctrl+E` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.prompt.history` | 打开历史窗口 | `Ctrl+F` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
-| `panel.vim.prompt.language` | 切换命令行输入语言表 | `Ctrl+6` / `Ctrl+^` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
+| `panel.vim.prompt.language` | 切换命令行输入语言表 | `Ctrl+6` / `Ctrl+Shift+6` / `Ctrl+^` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.prompt.left` | 命令行左移 | `Left` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.prompt.list` | 列出所有候选 | `Ctrl+D` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.prompt.literal` | 向命令行输入字面字符 | `Ctrl+Q` / `Ctrl+Shift+Q` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
@@ -758,6 +760,7 @@
 | `panel.vim.prompt.page_up` | 上一条历史 | `PageUp` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.prompt.previous` | 上一条匹配历史 | `Up` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.prompt.register` | 向命令行插入寄存器 | `Ctrl+R` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
+| `panel.vim.prompt.replace_expression` | 用表达式结果替换命令行 | `Ctrl+\ e` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.prompt.right` | 命令行右移 | `Right` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.prompt.search_extend` | 用匹配字符扩展搜索 | `Ctrl+L` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
 | `panel.vim.prompt.search_next` | 预览下一个匹配 | `Ctrl+G` | — | 项目 · 中风险 · 连按 · 条件撤销 `document` | 用户 · `edit.vim` |
@@ -1277,6 +1280,7 @@
 | `vim.complete.thesaurus` | 从同义词词库补全 | `Ctrl+T` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.config.export` | 将 Vim 设置导出为脚本 | — | `path` 文本 = `""`，`force` 布尔 = `false`（`true` 时高风险），`format` 必填 `vimrc` / `exrc` | 文档 · 中风险 · 不可撤销 | 用户、宏、组合命令 · `vim.config.export` |
 | `vim.config.save` | 保存 Vim 配置 | — | — | 文档 · 中风险 · 不可撤销 | 用户、宏、组合命令 · `vim.config.save` |
+| `vim.copy_lines` | 复制行到指定行后 | — | `first` 非负整数，`last` 非负整数，`after` 必填 非负整数 | 焦点 · 中风险 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.decrement` | 减少数字 | `Ctrl+X` | — | 焦点 · 公开 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令、后台 · `edit.vim` |
 | `vim.delete_char` | 删除当前字符或选区 | `Delete` / `x` | — | 焦点 · 公开 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令、后台 · `edit.vim` |
 | `vim.delete_line` | 删除整行 | — | — | 焦点 · 公开 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令、后台 · `edit.vim` |
@@ -1333,7 +1337,7 @@
 | `vim.insert.end` | 插入模式行尾 | `End` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.insert.expand` | 展开缩写 | `Ctrl+]` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.insert.indent` | 增加缩进 | `Ctrl+T` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
-| `vim.insert.language` | 切换输入语言表 | `Ctrl+6` / `Ctrl+^` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
+| `vim.insert.language` | 切换输入语言表 | `Ctrl+6` / `Ctrl+Shift+6` / `Ctrl+^` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.insert.left` | 插入模式左移 | `Left` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.insert.newline` | 插入换行 | `Ctrl+J` / `Ctrl+M` / `Enter` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.insert.next` | 下一补全项 | `Ctrl+N` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
@@ -1363,7 +1367,7 @@
 | `vim.jump_older` | 跳至较早位置 | `Ctrl+O` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.keep_visual_exit` | 阻止映射或菜单结束后恢复选择模式 | `V` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.leave_and_save` | 保存并退出 | `Z` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
-| `vim.leave_mode` | 取消操作或退出当前模式 | `Ctrl+C` / `Ctrl+[` / `Escape` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
+| `vim.leave_mode` | 取消操作或退出当前模式 | `Ctrl+C` / `Ctrl+[` / `Ctrl+\ Ctrl+G` / `Ctrl+\ Ctrl+N` / `Escape` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.literal_input` | 按字面插入按键或字符编码 | `Ctrl+Q` / `Ctrl+V` | — | 焦点 · 低风险 | 用户、宏、组合命令 · `edit.input` |
 | `vim.macro.play` | 回放寄存器宏 | `Q` | `register` 文本 | 焦点 · 中风险 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.macro.record` | 开始或结束宏录制 | `q` | — | 焦点 · 中风险 · 条件撤销 `document` | 用户 · `edit.vim` |
@@ -1457,6 +1461,7 @@
 | `vim.motion.word_end` | 下一个词尾 | `e` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.motion.word_forward` | 下一个词首 | `w` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.motion.word_next_start` | 按词移动 | `Ctrl+Right` / `Shift+Right` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
+| `vim.move_lines` | 移动行到指定行后 | — | `first` 非负整数，`last` 非负整数，`after` 必填 非负整数 | 焦点 · 中风险 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.object.around` | 外围对象 | `a` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.object.around_angles` | 包含边界的尖括号 | `<` / `>` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.object.around_backticks` | 包含边界的反引号 | `` ` `` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
@@ -1532,7 +1537,7 @@
 | `vim.prompt.expand` | 展开命令行缩写 | `Ctrl+]` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.prompt.finish` | 取消补全或跳至末尾 | `Ctrl+E` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.prompt.history` | 打开历史窗口 | `Ctrl+F` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
-| `vim.prompt.language` | 切换命令行输入语言表 | `Ctrl+6` / `Ctrl+^` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
+| `vim.prompt.language` | 切换命令行输入语言表 | `Ctrl+6` / `Ctrl+Shift+6` / `Ctrl+^` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.prompt.left` | 命令行左移 | `Left` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.prompt.list` | 列出所有候选 | `Ctrl+D` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.prompt.literal` | 向命令行输入字面字符 | `Ctrl+Q` / `Ctrl+Shift+Q` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
@@ -1543,6 +1548,7 @@
 | `vim.prompt.page_up` | 上一条历史 | `PageUp` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.prompt.previous` | 上一条匹配历史 | `Up` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.prompt.register` | 向命令行插入寄存器 | `Ctrl+R` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
+| `vim.prompt.replace_expression` | 用表达式结果替换命令行 | `Ctrl+\ e` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.prompt.right` | 命令行右移 | `Right` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.prompt.search_extend` | 用匹配字符扩展搜索 | `Ctrl+L` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.prompt.search_next` | 预览下一个匹配 | `Ctrl+G` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
@@ -1564,7 +1570,10 @@
 | `vim.repeat_substitution` | 重复上次替换 | `&` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.replace` | 进入替换模式 | `R` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.replace_char` | 替换字符 | `r` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
+| `vim.replace_range` | 按范围替换文本 | — | `first` 非负整数，`last` 非负整数，`pattern` 必填 文本，`replacement` 必填 文本，`global` 布尔 = `false`，`quiet` 布尔 = `false`，`count_only` 布尔 = `false`，`confirm` 布尔 = `false`，`ignore_case` 布尔，`magic` 布尔，`print` `p` / `l` / `#` | 焦点 · 中风险 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
 | `vim.reselect` | 恢复上次选区 | `v` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
+| `vim.retab` | 重新对齐制表符 | — | `first` 非负整数，`last` 非负整数，`force` 布尔 = `false`，`indent_only` 布尔 = `false`，`width` 非负整数 = `0` | 焦点 · 中风险 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
+| `vim.retab_force` | 强制重新对齐空白 | — | → `vim.retab` `{"force":true}` | 别名 | 同主命令 |
 | `vim.runtime` | 执行运行时目录的 Vim 脚本 | — | `patterns` 必填 文本，`all` 布尔 = `false` | 焦点 · 中风险 · 条件撤销 `document` | 用户、宏 · `vim.runtime` · `edit.vim` · `vim.source` |
 | `vim.scripts.list` | 列出已加载的 Vim 脚本 | — | — | 文档 · 低风险 | 用户、宏、组合命令 · `vim.scripts.list` |
 | `vim.scripts.open` | 编辑已加载的 Vim 脚本 | — | `address` 非负整数，`path` 文本 | 文档 · 低风险 | 用户、宏、组合命令 · `vim.scripts.open` · `file.open` |
@@ -1626,6 +1635,8 @@
 | `vim.sign.undefine` | 删除 Vim 标记定义 | — | `name` 必填 文本 | 文档 · 低风险 | 用户、宏、组合命令 · `vim.sign.undefine` |
 | `vim.sign.unplace` | 移除已放置的 Vim 标记 | — | `file` 文本，`buffer` 非负整数，`group` 文本，`id` 非负整数 | 文档 · 低风险 | 用户、宏、组合命令 · `vim.sign.unplace` |
 | `vim.sleep` | 暂停指定秒数（Ctrl+C 取消） | `s` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
+| `vim.sort` | 排序行 | — | `first` 非负整数，`last` 非负整数，`reverse` 布尔 = `false`，`options` 文本 = `""` | 焦点 · 中风险 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
+| `vim.sort_reverse` | 反向排序行 | — | → `vim.sort` `{"reverse":true}` | 别名 | 同主命令 |
 | `vim.source` | 执行 Vim 脚本 | — | `path` 文本，`first` 非负整数，`last` 非负整数 | 焦点 · 中风险 · 条件撤销 `document` | 用户、宏 · `vim.source` · `edit.vim` |
 | `vim.spell.bad` | 标记正确或错误拼写 | `w` | — | 焦点 · 中风险 · 连按 · 不可撤销 | 用户、宏、组合命令 · `edit.vim` · `vim.spell.write` |
 | `vim.spell.bad_session` | 标记正确或错误拼写 | `W` | — | 焦点 · 中风险 · 连按 · 条件撤销 `document` | 用户、宏、组合命令 · `edit.vim` |
@@ -1809,7 +1820,7 @@
 | `vim.insert.end` | 插入模式行尾 | `End` | `End` |
 | `vim.insert.expand` | 展开缩写 | `Ctrl+]` | `Ctrl+]` |
 | `vim.insert.indent` | 增加缩进 | `Ctrl+T` | `Ctrl+T` |
-| `vim.insert.language` | 切换输入语言表 | `Ctrl+6` / `Ctrl+^` | `Ctrl+6` / `Ctrl+^` |
+| `vim.insert.language` | 切换输入语言表 | `Ctrl+6` / `Ctrl+Shift+6` / `Ctrl+^` | `Ctrl+6` / `Ctrl+Shift+6` / `Ctrl+^` |
 | `vim.insert.left` | 插入模式左移 | `Left` | `Left` |
 | `vim.insert.newline` | 插入换行 | `Ctrl+J` / `Ctrl+M` / `Enter` | — |
 | `vim.insert.next` | 下一补全项 | `Ctrl+N` | `Ctrl+N` |
@@ -1837,7 +1848,7 @@
 | `vim.jump_older` | 跳至较早位置 | `Ctrl+O` | `Ctrl+O` |
 | `vim.keep_visual_exit` | 阻止映射或菜单结束后恢复选择模式 | `V` | `V` |
 | `vim.leave_and_save` | 保存并退出 | `Z` | `Z` |
-| `vim.leave_mode` | 取消操作或退出当前模式 | `Ctrl+C` / `Ctrl+[` / `Escape` | `Ctrl+[` / `Escape` |
+| `vim.leave_mode` | 取消操作或退出当前模式 | `Ctrl+C` / `Ctrl+[` / `Ctrl+\ Ctrl+G` / `Ctrl+\ Ctrl+N` / `Escape` | `Ctrl+[` / `Ctrl+\ Ctrl+G` / `Ctrl+\ Ctrl+N` / `Escape` |
 | `vim.macro.record` | 开始或结束宏录制 | `q` | `q` |
 | `vim.macro.select` | 选择要回放的宏寄存器 | `@` | `@` |
 | `vim.motion.big_word_backward` | 上一个空白分隔词首 | `B` | `B` |
@@ -1997,7 +2008,7 @@
 | `vim.prompt.expand` | 展开命令行缩写 | `Ctrl+]` | `Ctrl+]` |
 | `vim.prompt.finish` | 取消补全或跳至末尾 | `Ctrl+E` | `Ctrl+E` |
 | `vim.prompt.history` | 打开历史窗口 | `Ctrl+F` | `Ctrl+F` |
-| `vim.prompt.language` | 切换命令行输入语言表 | `Ctrl+6` / `Ctrl+^` | `Ctrl+6` / `Ctrl+^` |
+| `vim.prompt.language` | 切换命令行输入语言表 | `Ctrl+6` / `Ctrl+Shift+6` / `Ctrl+^` | `Ctrl+6` / `Ctrl+Shift+6` / `Ctrl+^` |
 | `vim.prompt.left` | 命令行左移 | `Left` | `Left` |
 | `vim.prompt.list` | 列出所有候选 | `Ctrl+D` | `Ctrl+D` |
 | `vim.prompt.literal` | 向命令行输入字面字符 | `Ctrl+Q` / `Ctrl+Shift+Q` | `Ctrl+Q` / `Ctrl+Shift+Q` |
@@ -2008,6 +2019,7 @@
 | `vim.prompt.page_up` | 上一条历史 | `PageUp` | `PageUp` |
 | `vim.prompt.previous` | 上一条匹配历史 | `Up` | `Up` |
 | `vim.prompt.register` | 向命令行插入寄存器 | `Ctrl+R` | `Ctrl+R` |
+| `vim.prompt.replace_expression` | 用表达式结果替换命令行 | `Ctrl+\ e` | `Ctrl+\ e` |
 | `vim.prompt.right` | 命令行右移 | `Right` | `Right` |
 | `vim.prompt.search_extend` | 用匹配字符扩展搜索 | `Ctrl+L` | `Ctrl+L` |
 | `vim.prompt.search_next` | 预览下一个匹配 | `Ctrl+G` | `Ctrl+G` |

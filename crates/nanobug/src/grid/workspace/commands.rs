@@ -122,6 +122,7 @@ impl Workspace {
                 if let Some(name)=target { args["name"]=json!(name); }
                 self.vim_destination("language.server", args, window, cx)
             }
+            Action::LineEdit(edit) => self.run_line_command(edit, window, cx),
             Action::CommandWindow(prompt) => self.vim_destination(
                 "command_history.open", json!({"prompt": prompt}), window, cx,
             ),

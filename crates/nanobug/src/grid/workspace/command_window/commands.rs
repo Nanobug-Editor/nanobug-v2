@@ -4,8 +4,8 @@ use super::{Resume, ScrollInput, Workspace};
 use crate::grid::workspace::command_bus::HostRegistry;
 use nanobug::{
     commands::{
-        Alias, CommandResult, Definition, Execution, Failure, FocusTarget, NoArgs, OriginKind,
-        Parameter, Repeat, Risk, TargetKind, Type,
+        Alias, CommandResult, Definition, Execution, Failure, FocusTarget, NoArgs, Origin,
+        OriginKind, Parameter, Repeat, Risk, Source, TargetKind, Type,
     },
     shortcuts::bindings::{Binding, Layer},
     vim::{EditorCommand, Mode},
@@ -74,6 +74,20 @@ pub(in crate::grid::workspace) fn default_bindings(bindings: &mut Vec<Binding>) 
             continue;
         }
         bindings.push(binding.focus("command_history").modal("command_history"));
+    }
+    for (key, id) in [
+        ("u", "command_history.undo"),
+        ("Ctrl+r", "command_history.redo"),
+    ] {
+        bindings.push(
+            Binding::new(Layer::Profile, key, id)
+                .expect("scratch history key")
+                .focus("command_history")
+                .mode("normal")
+                .modal("command_history")
+                .when("vim.enabled && (!vim.pending || vim.has_count)")
+                .unwrap(),
+        );
     }
     for key in ["Ctrl+w c", "Ctrl+w q"] {
         bindings.push(
@@ -148,6 +162,50 @@ pub(in crate::grid::workspace) fn register_commands(
             Execution::success(())
         },
     )?;
+    for (id, name, redo) in [
+        ("command_history.undo", "commands.undo", false),
+        ("command_history.redo", "commands.redo", true),
+    ] {
+        registry.register_named::<NoArgs, ()>(
+            id,
+            Definition::new(name, TargetKind::Project)
+                .permission("edit.vim")
+                .sources([OriginKind::User])
+                .risk(Risk::Medium)
+                .repeat(Repeat::Allowed),
+            |ws, inv, _| {
+                (owner(ws, inv.target.project)
+                    && ws.shortcut_modal() == Some("command_history")
+                    && ws.command_window.as_ref().is_some_and(|h| {
+                        let vim = h.editor.vim();
+                        vim.mode == Mode::Normal && (!vim.awaiting_key() || vim.has_command_count())
+                    }))
+                .then_some(())
+                .ok_or_else(|| Failure::unavailable("history_inactive"))
+            },
+            move |ws, ui, inv, _| {
+                let counted = matches!(inv.call.origin(), Origin::User(Source::Keyboard))
+                    || ws.keymap.is_clicked_binding(&inv.call);
+                let draft = ws.command_window.as_mut().expect("validated history");
+                draft.editor.edit(|vim, _| {
+                    let count = if counted {
+                        vim.take_window_count().flatten().unwrap_or(1)
+                    } else {
+                        1
+                    };
+                    vim.step_history(redo, count);
+                    nanobug::vim::Action::None
+                });
+                ws.finish_command_window_action(
+                    nanobug::vim::Action::None,
+                    [ScrollInput::Reveal; 2],
+                    ui.window,
+                    ui.cx,
+                );
+                Execution::success(())
+            },
+        )?;
+    }
     registry.register_named::<super::super::vim_commands::Suggestion, ()>(
         "command_history.spell",
         Definition::new("commands.vim_spell_choose", TargetKind::Project)

@@ -77,6 +77,10 @@ let result = ws.execute_command("buffer.pin", serde_json::json!({}), call, windo
 
 [选区替换](../../crates/nanobug/src/grid/workspace/selection_edit.rs)通过文档编辑接口提交字面文本。组合和宏传递历史标识，实际文档写入进入[事务组](../../crates/nanobug/src/grid/workspace/edit_history/groups.rs)。显式回滚只接受宿主保证可逆的连续文档编辑，保留独立的归属，防止撤回外层调用的先前编辑。回滚前核对关联组和每个文档的版本，任何冲突都会阻止整组更改。
 
+### 语法与视图命令
+
+普通编辑、Vim 主键和子命令先查询有效键表。未命中的键只在计数、寄存器、字面参数、确认、语言映射等语法位置交给模型。可打印文字仍走原生文本通道，录制宏时再将物理键与真实上屏内容配对。主编辑器中的 Ex 排序、重排制表符、移动或复制行、范围替换与命令面板共用[行操作](../../crates/nanobug/src/grid/workspace/vim_commands/lines.rs)。命令历史的撤销与重做只作用于当前草稿。
+
 ## 焦点与撤销
 
 [`edit.undo` 与 `edit.redo`](../../crates/nanobug/src/grid/workspace/edit_history/) 使用 `TargetKind::Focused`。捕获命令时锁定当前项目和 `FocusTarget`，编辑区还锁定窗格、缓冲区与版本。切换焦点后，旧菜单或排队操作失效。输入弹窗和原生面板占用焦点时，不能撤销下方窗格的内容。编辑器读取文档撤销树，文件管理器读取本项目的文件搬移历史。任一栈为空时返回 `empty_history`。

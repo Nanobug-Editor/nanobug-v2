@@ -7,6 +7,7 @@ mod dispatch;
 mod information;
 mod io;
 mod jumps;
+mod lines;
 mod scripts;
 mod shell;
 mod signs;
@@ -59,6 +60,7 @@ pub(super) fn register_commands(registry: &mut HostRegistry) -> CommandResult<()
     spelling::register_commands(registry)?;
     io::register_commands(registry)?;
     jumps::register_commands(registry)?;
+    lines::register_commands(registry)?;
     scripts::register_commands(registry)?;
     shell::register_commands(registry)?;
     super::sleep::register_commands(registry)?;

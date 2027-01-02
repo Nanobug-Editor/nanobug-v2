@@ -103,6 +103,8 @@ impl Buffer {
     /// Run a Vim input operation and report the path when it modifies the buffer.
     fn apply_input(&mut self, input: impl FnOnce(&mut Self) -> Action) -> EditResult {
         self.refresh_shared_document();
+        self.vim
+            .route_line_edits(self.policy.0 == nanobug::view::ViewContext::Editor);
         let before = self.vim.doc.revision;
         let action = input(self);
         let changed =
@@ -357,6 +359,50 @@ impl EditorWindow {
             format!("{prefix}{character}")
         };
         Some(key)
+    }
+
+    /// A missing binding must never invoke a second table of editing operations.
+    pub(in crate::grid) fn accepts_grammar(&self, keystroke: &Keystroke) -> bool {
+        let vim = self.vim();
+        if vim.is_plain() {
+            return false;
+        }
+        if self.wants_language_chord(keystroke)
+            || vim.awaits_literal_argument()
+            || vim.awaits_recording_register()
+            || matches!(vim.command_position(), "argument" | "confirm")
+        {
+            return true;
+        }
+        let Ok(stroke) = crate::ui::keys::stroke(keystroke) else {
+            return false;
+        };
+        let key = stroke.as_str();
+        if vim.awaiting_key() && matches!(key, "Escape" | "Ctrl+[" | "Ctrl+c") {
+            return true;
+        }
+        match vim.command_position() {
+            "command" | "operator" => {
+                vim.consumes_count_key(key) || matches!(key.as_bytes(), [b'1'..=b'9'])
+            }
+            "z" => matches!(key.as_bytes(), [b'0'..=b'9']),
+            "select" => stroke.printable(),
+            _ => false,
+        }
+    }
+
+    /// Forward only outstanding syntax and literal arguments after keymap resolution.
+    pub(in crate::grid) fn grammar_input(
+        &mut self,
+        keystroke: &Keystroke,
+        area: Rect,
+        spacing: &TextSpacing,
+        directory: &Path,
+    ) -> Option<NativeKeyResult> {
+        if !self.accepts_grammar(keystroke) {
+            return None;
+        }
+        self.key(keystroke, area, spacing, directory, false)
     }
 
     /// Handle native `keystroke` in `area` with its measured text `spacing`.

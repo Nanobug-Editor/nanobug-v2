@@ -316,7 +316,7 @@ pub(in crate::grid::workspace) fn default_bindings(bindings: &mut Vec<Binding>) 
             ("Ctrl+n", "vim.insert.next"),
             ("Ctrl+p", "vim.insert.previous"),
             ("Ctrl+k", "vim.digraph"),
-            ("Ctrl+6 Ctrl+^", "vim.insert.language"),
+            ("Ctrl+6 Ctrl+^ Ctrl+Shift+6", "vim.insert.language"),
             ("Ctrl+]", "vim.insert.expand"),
         ],
     );
@@ -349,7 +349,7 @@ pub(in crate::grid::workspace) fn default_bindings(bindings: &mut Vec<Binding>) 
             ("Ctrl+r", "vim.prompt.register"),
             ("Ctrl+k", "vim.prompt.digraph"),
             ("Ctrl+q Ctrl+Shift+q", "vim.prompt.literal"),
-            ("Ctrl+6 Ctrl+^", "vim.prompt.language"),
+            ("Ctrl+6 Ctrl+^ Ctrl+Shift+6", "vim.prompt.language"),
             ("Ctrl+]", "vim.prompt.expand"),
         ],
     );
@@ -429,6 +429,31 @@ pub(in crate::grid::workspace) fn default_bindings(bindings: &mut Vec<Binding>) 
         r#"vim.position == "command" || vim.position == "input" || vim.position == "select""#,
         &[("Escape Ctrl+[ Ctrl+c", "vim.leave_mode")],
     );
+    for (keys, command, condition) in [
+        (
+            r"Ctrl+\ e",
+            "vim.prompt.replace_expression",
+            r#"vim.enabled && vim.position == "input" && (mode == "command" || mode == "search")"#,
+        ),
+        (
+            r"Ctrl+\ Ctrl+n",
+            "vim.leave_mode",
+            "vim.enabled && !vim.pending",
+        ),
+        (
+            r"Ctrl+\ Ctrl+g",
+            "vim.leave_mode",
+            "vim.enabled && !vim.pending",
+        ),
+    ] {
+        bindings.push(
+            Binding::new(Layer::Profile, keys, command)
+                .unwrap()
+                .focus("editor")
+                .when(condition)
+                .unwrap(),
+        );
+    }
     bind(
         bindings,
         r#"vim.position == "command""#,

@@ -74,6 +74,8 @@
 
 普通文本文档、历史恢复与文件观察共用 `filesystem::MAX_TEXT_FILE_BYTES` 的完整文件上限。Markdown 即时布局与后台布局从同一份布局键计算文本列、字号和边距。发布快照、命中检测与绘制共用不可变的 `Arc<PreviewLayout>`。大 Markdown 的全文导航索引由 `editor/markdown/preparation.rs` 在后台测量，`editor/markdown/render/viewport.rs` 只为视口准备原生字形；`publication.rs` 提交页面资源并阻止相同失败布局反复发布。`editor/wrap/incremental.rs` 维护单次文本替换的物理行区间，复用未变化的软换行行，并在拆行/合并行后平移后缀行号。
 
+[Vim 地址解析与行操作](../../crates/vim/src/ex_batch/operations.rs)用 `LineEdit` 表达编辑意图。[工作区行命令](../../crates/nanobug/src/grid/workspace/vim_commands/lines.rs)统一校验编辑目标并提交，独立 Vim 模型和文档内嵌操作复用同一编辑实现。命令历史保留自己的草稿与撤销树。
+
 ## 如何选择修改位置
 
 - 增加窗口时先看[窗口生命周期](workspace.md)，通用交互优先复用[组件目录](../ui_components/README.md)。

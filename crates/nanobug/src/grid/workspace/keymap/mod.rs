@@ -317,15 +317,26 @@ impl Workspace {
                     .resolver
                     .map()
                     .longest_match(std::slice::from_ref(&key), &self.shortcut_context())
-                && matches!(
+                && (matches!(
                     binding.command.as_deref(),
                     Some(
                         "plugins.cancel_input"
+                            | "history.filter_cancel"
+                            | "history.cancel"
+                            | "panel.vim.leave_mode"
+                            | "vim.leave_mode"
                             | "hover.back"
                             | "settings.discard_edit"
                             | "shortcuts.cancel_filter"
                     )
-                )
+                ) || matches!(
+                    binding.command.as_deref(),
+                    Some("picker.vim" | "command_history.edit")
+                ) && binding
+                    .args
+                    .get("operation")
+                    .and_then(|value| value.as_str())
+                    == Some("vim.leave_mode"))
             {
                 let command = BoundCommand::from(binding);
                 self.run_key_command(command, false, window, cx);

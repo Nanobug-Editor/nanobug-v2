@@ -63,8 +63,10 @@ fn check(ws: &Workspace, inv: &Invocation, edit: &Edit) -> CommandResult<()> {
             s.owns(inv)
                 && !s.operation
                 && !s.state.busy
-                && s.focused_editor()
-                    .is_some_and(|e| e.composition().is_empty() && e.vim().accepts_command(command))
+                && s.focused_editor().is_some_and(|e| {
+                    (e.composition().is_empty() || command.id == "vim.leave_mode")
+                        && e.vim().accepts_command(command)
+                })
         })
     {
         return Err(Failure::unavailable("inactive_focus"));

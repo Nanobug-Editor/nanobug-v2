@@ -115,10 +115,10 @@ fn native_text_prefix_matches_physical_keys_and_commits_before_motion() -> Resul
     run_key_test(async move |handle, app| {
         handle.update(app, |ws, window, cx| -> Result<()> {
             ws.replace_keymap(
-                Keymap::new([
+                Keymap::new(defaults().into_iter().chain([
                     Binding::new(Layer::User, "j j", "buffer.pin")?.mode("insert"),
                     Binding::new(Layer::User, "x y", "buffer.unpin")?,
-                ]),
+                ])),
                 cx,
             );
             key(ws, "i", false, window, cx)?;
@@ -265,7 +265,7 @@ fn native_text_prefix_does_not_insert_a_suffix_of_a_nontext_chord() -> Result<()
     run_key_test(async move |handle, app| {
         handle.update(app, |ws, window, cx| -> Result<()> {
             let chord = Binding::new(Layer::User, "F8 j k", "buffer.pin")?.mode("insert");
-            ws.replace_keymap(Keymap::new([chord]), cx);
+            ws.replace_keymap(Keymap::new(defaults().into_iter().chain([chord])), cx);
             key(ws, "i", false, window, cx)?;
             key(ws, "f8", false, window, cx)?;
             key(ws, "j", false, window, cx)?;
@@ -611,7 +611,7 @@ fn native_text_prefix_deactivation_commits_keys_but_cancels_preedit() -> Result<
         let hwnd = handle.update(app, |ws, window, cx| -> Result<isize> {
             let mut binding = Binding::new(Layer::User, "j j", "buffer.pin")?.mode("insert");
             binding.timeout = Some(Duration::from_secs(30));
-            ws.replace_keymap(Keymap::new([binding]), cx);
+            ws.replace_keymap(Keymap::new(defaults().into_iter().chain([binding])), cx);
             key(ws, "i", false, window, cx)?;
             hwnd(window)
         })??;
@@ -670,11 +670,11 @@ fn native_text_prefix_win32_typing_and_auto_repeat_do_not_drop_characters() -> R
             let mut sequence = Binding::new(Layer::User, "j j", "buffer.pin")?.mode("insert");
             sequence.timeout = Some(Duration::from_secs(20));
             ws.replace_keymap(
-                Keymap::new([
+                Keymap::new(defaults().into_iter().chain([
                     sequence,
                     Binding::new(Layer::User, "x y", "buffer.pin")?,
                     Binding::unbind(Layer::User, "k")?.mode("insert"),
-                ]),
+                ])),
                 cx,
             );
             key(ws, "i", false, window, cx)?;
@@ -831,7 +831,11 @@ fn native_text_prefix_yields_to_platform_composition_and_dead_keys() -> Result<(
     run_key_test(async move |handle, app| {
         handle.update(app, |ws, window, cx| -> Result<()> {
             ws.replace_keymap(
-                Keymap::new([Binding::new(Layer::User, "j j", "buffer.pin")?.mode("insert")]),
+                Keymap::new(
+                    defaults()
+                        .into_iter()
+                        .chain([Binding::new(Layer::User, "j j", "buffer.pin")?.mode("insert")]),
+                ),
                 cx,
             );
             key(ws, "i", false, window, cx)?;

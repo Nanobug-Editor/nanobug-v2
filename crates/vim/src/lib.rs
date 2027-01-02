@@ -61,6 +61,7 @@ mod syntax_selection;
 mod tests;
 
 pub use commands::{Action, ArgumentCommand, BatchScope};
+pub use ex_batch::{LineEdit, LineOperation};
 pub use ex_buffer_lifecycle::{BufferCommand, BufferSet};
 pub use ex_diagnostics::DiagnosticExport;
 pub use ex_echo_highlight::{ExMessageOutput, ExMessageSpan};
@@ -91,6 +92,7 @@ pub use menu::MenuEntry;
 pub use mode::Mode;
 pub use motions::{HorizontalScroll, ScreenMotion, ScreenMotionResolver};
 pub use options::{VimOptions, WindowOptions};
+pub use pattern::Substitution;
 pub use plain::PlainMotion;
 pub use register::{Kind as RegisterKind, Register};
 pub use replay::{MacroFrame, MacroInput};
@@ -103,7 +105,7 @@ pub use spelling::{SPELL_SUGGESTION_KEYS, SpellingChange};
 
 use motions::Find;
 use nanobug_document::{Document, MarkEdit, current_mark_modifiers};
-use pattern::{Search, Substitution};
+use pattern::Search;
 use replay::Replay;
 use spelling::SpellSuggestions;
 use std::{collections::BTreeMap, ops::Range};
@@ -244,6 +246,7 @@ pub struct Vim {
     ex_message_spans: Vec<ExMessageSpan>,
     /// Whether the latest programmatic Ex command reported an error.
     ex_failed: bool,
+    host_line_edits: bool,
     spelling_changes: Vec<SpellingChange>,
     /// Fixed Visual endpoint in UTF-8 bytes.
     pub anchor: usize,
@@ -342,6 +345,7 @@ impl Vim {
             message: String::new(),
             ex_message_spans: Vec::new(),
             ex_failed: false,
+            host_line_edits: false,
             spelling_changes: Vec::new(),
             anchor: 0,
             select_resume: false,

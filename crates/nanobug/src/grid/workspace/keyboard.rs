@@ -622,6 +622,21 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self
+            .projects
+            .active()
+            .editor
+            .accepts_grammar(&event.keystroke)
+        {
+            // Pair printable input with its later native text commit for macro
+            // recording only. Never interpret an unmatched key as a Vim command.
+            if self.projects.active().editor.vim().accepts_text()
+                && crate::ui::keys::stroke(&event.keystroke).is_ok_and(|s| s.printable())
+            {
+                self.record_editor_key(event);
+            }
+            return false;
+        }
         self.layout_history.boundary();
         self.record_editor_key(event);
         self.macro_argument(event, window, cx)
@@ -677,9 +692,10 @@ impl Workspace {
         }
         let input = match source {
             EditorInput::Native(key) => {
-                let Some(result) = project
-                    .editor
-                    .key(key, area, &self.spacing, &directory, false)
+                let Some(result) =
+                    project
+                        .editor
+                        .grammar_input(key, area, &self.spacing, &directory)
                 else {
                     return false;
                 };

@@ -643,7 +643,7 @@ impl Workspace {
         }
         let before = editor.register().yank_revision();
         let directory = file.path.parent().unwrap_or_else(|| Path::new("."));
-        let Some(result) = editor.key(key, area, &self.spacing, directory, false) else {
+        let Some(result) = editor.grammar_input(key, area, &self.spacing, directory) else {
             return false;
         };
         if editor.register().yank_revision() != before {
@@ -740,6 +740,7 @@ impl Workspace {
             | Action::DeleteBuffer { .. }
             | Action::WindowCommand { .. }
             | Action::OpenFile(_, Some(_))
+            | Action::LineEdit(_)
             | Action::JumpHistory { .. }
             | Action::ShowListing(_)
             | Action::ShowStyledListing(_)
