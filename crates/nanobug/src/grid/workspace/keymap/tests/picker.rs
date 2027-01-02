@@ -1,5 +1,6 @@
 //! Compare retained picker hints with actions routed to the same preview.
 use super::{fields::session_keys, plain::set_vim, *};
+mod provider;
 
 #[test]
 #[ignore = "uses a native offscreen Windows workspace"]

@@ -336,7 +336,50 @@ pub(super) fn verify_image_snapshot(
                     .preview_state("new")
                     .context("image state")?
                     .to_owned();
-                native_key(workspace, "=", native, cx)?;
+                if let Some(id) = workspace
+                    .plugins
+                    .registrations
+                    .iter()
+                    .find(|(_, cmd)| {
+                        cmd.declaration().preview.is_some() && cmd.declaration().id == "zoom-in"
+                    })
+                    .map(|(id, _)| id.clone())
+                {
+                    use nanobug::commands::{Call, Source};
+                    use nanobug_plugin_sdk::preview::Event;
+                    let zoom_count = |ws: &Workspace| {
+                        ws.native_overlay()
+                            .unwrap()
+                            .preview_events("new")
+                            .iter()
+                            .filter(|e| matches!(e, Event::Key(_) | Event::Command(_)))
+                            .count()
+                    };
+                    ensure!(workspace.command_hints().keys(&id, &json!({})).len() == 2);
+                    workspace
+                        .execute_command(
+                            "keymap.edit",
+                            json!({"scope":"session","bindings":[
+                                {"keys":"=","focus":"native","unbind":true},
+                                {"keys":"F9","command":id,"primary":true}
+                            ]}),
+                            Call::user(Source::Menu),
+                            native,
+                            cx,
+                        )
+                        .into_ready()
+                        .unwrap()?;
+                    let n = zoom_count(workspace);
+                    native_key(workspace, "=", native, cx)?;
+                    ensure!(zoom_count(workspace) == n);
+                    native_key(workspace, "f9", native, cx)?;
+                    ensure!(zoom_count(workspace) == n + 1);
+                    ensure!(
+                        matches!(workspace.native_overlay().unwrap().preview_events("new").last(),Some(Event::Command(id)) if id == "zoom-in")
+                    );
+                } else {
+                    native_key(workspace, "=", native, cx)?;
+                }
                 Ok(state)
             })?;
             observe_publication(app, window, "viewer zoom", |workspace| {

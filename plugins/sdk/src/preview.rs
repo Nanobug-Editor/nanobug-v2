@@ -26,10 +26,40 @@ impl FilePreview {
     }
 }
 
+/// `[[commands]].preview` binds a local command to this module's focused surface.
+/// Once a module declares one, the host no longer forwards physical keys to it.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Command {
+    pub keys: Vec<String>,
+    pub scope: Scope,
+    pub repeat: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    #[default]
+    Both,
+    Editor,
+    Embedded,
+}
+
+impl Scope {
+    pub fn accepts(self, embedded: bool) -> bool {
+        self == Self::Both || (self == Self::Embedded) == embedded
+    }
+}
+
 /// Input coordinates and wheel deltas are logical pixels relative to the clipped viewport.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Event {
+    /// Legacy surfaces only. New providers should declare preview commands.
     Key(String),
+    /// Authorized local command ID for this particular opening, never a key.
+    Command(String),
+    /// Effective labels for declared local commands. Empty lists mean unbound.
+    Shortcuts(std::collections::BTreeMap<String, Vec<String>>),
     Wheel([f32; 2]),
     Press([f32; 2]),
     Drag([f32; 2]),

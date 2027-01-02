@@ -191,6 +191,9 @@ pub struct CommandDecl {
     pub title: String,
     pub module: String,
     pub key: Option<String>,
+    /// Delegated to the focused surface, never to a general plugin callback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<nanobug_plugin_sdk::preview::Command>,
     /// Opt into the focused editor/Explorer context menu; legacy commands remain shortcut-only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub context_menu: bool,
@@ -623,6 +626,7 @@ impl Manifest {
             !self.command_contract() || self.commands.len() <= 256,
             "Too many commands"
         );
+        let mut preview_keys = BTreeSet::new();
         for command in &self.commands {
             ensure!(
                 valid_id(&command.id)
@@ -632,6 +636,18 @@ impl Manifest {
                 command.id
             );
             self.validate_command(command)?;
+            if let Some(preview) = &command.preview {
+                for raw in &preview.keys {
+                    let keys = raw.parse::<crate::shortcuts::bindings::Sequence>()?;
+                    for embedded in [false, true] {
+                        ensure!(
+                            !preview.scope.accepts(embedded)
+                                || preview_keys.insert((&command.module, embedded, keys.clone())),
+                            "Duplicate preview shortcut in one view"
+                        );
+                    }
+                }
+            }
             for alias in command.aliases() {
                 ensure!(commands.insert(alias), "Duplicate command or alias");
             }
@@ -1512,18 +1528,24 @@ impl InstallStore {
             .unwrap_or(0);
         let mut shortcut_order = BTreeMap::new();
         for command in &package.release.manifest.commands {
-            let Some(key) = package.release.command_key(command) else {
+            let key = package.release.command_key(command);
+            if key.is_none() && command.preview.as_ref().is_none_or(|p| p.keys.is_empty()) {
                 continue;
-            };
+            }
             let order = previous
                 .as_ref()
                 .filter(|record| {
                     record.release.manifest.commands.iter().any(|old| {
                         old.id == command.id
-                            && record
-                                .release
-                                .command_key(old)
-                                .is_some_and(|prior| keymaps::same_shortcut(prior, key))
+                            && old.preview == command.preview
+                            && if let Some(key) = key {
+                                record
+                                    .release
+                                    .command_key(old)
+                                    .is_some_and(|prior| keymaps::same_shortcut(prior, key))
+                            } else {
+                                old.module == command.module
+                            }
                             && old.contexts == command.contexts
                     })
                 })
@@ -2018,6 +2040,85 @@ pub(super) fn extract_zip(
 mod tests {
     use super::*;
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn preview_shortcuts_require_authorized_distinct_view_scopes() -> Result<()> {
+        let files = BTreeMap::from([("main.wasm".to_string(), "11".repeat(32))]);
+        let base = "name='Reader'\nid='reader'\nversion='1.0.0'\npermissions=['read_document']\n\
+            [engines]\nnanobug='*'\n[[modules]]\nid='reader'\nwasm='main.wasm'\n\
+            provides=['preview']\ndocument_extensions=['csv']\n";
+        let cmd = |id: &str, scope: &str| {
+            format!(
+                "[[commands]]\nid='{id}'\nmodule='reader'\ntitle='Next'\npreview={{keys=['F8'],scope='{scope}'}}\n"
+            )
+        };
+        let check = |declarations: &str| -> Result<()> {
+            let manifest: Manifest = toml::from_str(declarations)?;
+            manifest.validate(&files)
+        };
+        let editor = format!("{base}{}", cmd("next", "editor"));
+        check(&editor)?;
+        check(&format!("{editor}{}", cmd("embedded", "embedded")))?;
+        for invalid in [
+            format!("{editor}{}", cmd("second", "both")),
+            format!("{editor}key='<leader>r'\n"),
+            format!("{editor}context_menu=true\n"),
+            editor.replace("['read_document']", "[]"),
+            editor.replace("provides=['preview']", "provides=[]"),
+            editor.replace("'F8'", "'Ctrl+NotAKey'"),
+        ] {
+            assert!(check(&invalid).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a directory of real plugin archives in NANOBUG_TEST_PROVIDER_ZIPS"]
+    fn plugin_archive_command_maps_round_trip_in_isolation() -> Result<()> {
+        let directory =
+            std::env::var_os("NANOBUG_TEST_PROVIDER_ZIPS").context("plugin archives")?;
+        let mut files = fs::read_dir(directory)?
+            .map(|item| item.map(|e| e.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        files.retain(|p| p.extension().is_some_and(|e| e == "zip"));
+        files.sort();
+        ensure!(!files.is_empty(), "missing archive fixtures");
+        for path in files {
+            let profile = tempfile::tempdir()?;
+            let store = InstallStore::new(profile.path().join("plugins"));
+            let staged = store
+                .prepare(&path)
+                .with_context(|| path.display().to_string())?;
+            let grants = staged.release.manifest.permissions.clone();
+            let installed = store.install(staged, &grants)?;
+            let restored = store.list()?.pop().context("missing installed package")?;
+            let manifest = &restored.release.manifest;
+            assert_eq!(
+                serde_json::to_value(&manifest.commands)?,
+                serde_json::to_value(&installed.release.manifest.commands)?
+            );
+            assert_eq!(installed.shortcut_order, restored.shortcut_order);
+            assert_eq!(
+                serde_json::to_value(&restored.release.keymaps)?,
+                serde_json::to_value(&installed.release.keymaps)?
+            );
+            let keys: usize = manifest
+                .commands
+                .iter()
+                .filter_map(|c| c.preview.as_ref())
+                .map(|p| p.keys.len())
+                .sum();
+            println!(
+                "{} {} commands={} leader={} preview_keys={}",
+                manifest.id,
+                manifest.version,
+                manifest.commands.len(),
+                restored.release.keymaps.bindings.len(),
+                keys
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn view_contracts_require_a_provider_known_features_and_nonempty_scope() -> Result<()> {

@@ -2,7 +2,7 @@
 
 use super::{PickerEntry, list};
 use crate::{grid::render::Frame, ui::text::TextSpacing};
-use gpui::{Global, Keystroke};
+use gpui::Global;
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -37,9 +37,11 @@ impl Global for FilePreviewProvider {}
 
 /// An action and its key caption as displayed by the picker.
 pub(crate) struct PreviewShortcut {
+    /// Stable, provider-qualified operation, independent of its caption and key.
+    pub id: String,
     /// Localized operation name supplied by the provider.
     pub action: String,
-    /// Key caption displayed next to the operation.
+    /// Default assignment. The host resolves the displayed key.
     pub key: String,
 }
 
@@ -49,8 +51,8 @@ pub(crate) trait PluginPreview: Send {
     fn frame(&self, columns: usize, rows: usize, spacing: &TextSpacing) -> Frame;
     /// Return the actions currently available in this preview.
     fn shortcuts(&self) -> &[PreviewShortcut];
-    /// Handle `key`, returning whether it belongs to a provider action.
-    fn key(&mut self, key: &Keystroke) -> bool;
+    /// Execute an operation previously published by this provider.
+    fn activate(&mut self, id: &str) -> bool;
 }
 
 /// Sorted UTF-8 ranges and ink supplied by a language service.

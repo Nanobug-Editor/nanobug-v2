@@ -528,6 +528,18 @@ impl Workspace {
                 })
                 .cloned(),
         );
+        // Apply the provider guard to user overrides and imported profiles too.
+        for key in &mut keys {
+            Self::scope_picker_binding(key);
+            if let Some(scope) = key
+                .command
+                .as_deref()
+                .and_then(|id| self.plugins.preview_binding_scope(id))
+            {
+                key.command_scope = Some(scope.into());
+                key.text = Some(false);
+            }
+        }
         if !self.keymap.vim_enabled {
             keys.retain(|key| {
                 !key.command

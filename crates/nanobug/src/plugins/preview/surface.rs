@@ -23,6 +23,15 @@ pub struct SurfaceProvider {
 }
 
 impl SurfaceProvider {
+    /// The wire protocol is selected per module, never from a key supplied by a guest.
+    pub fn declares_commands(&self) -> bool {
+        self.release
+            .manifest
+            .commands
+            .iter()
+            .any(|command| command.module == self.module && command.preview.is_some())
+    }
+
     /// Only advertise formats that this module can actually display in a comparison.
     pub(crate) fn snapshot_extensions(&self) -> impl Iterator<Item = &String> {
         self.release

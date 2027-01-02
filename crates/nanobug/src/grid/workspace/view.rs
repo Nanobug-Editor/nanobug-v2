@@ -836,6 +836,9 @@ impl Render for Workspace {
         } else {
             Vec::new()
         };
+        if !file_surfaces.is_empty() {
+            self.sync_preview_shortcuts(window, cx);
+        }
         self.retain_surface_textures(&file_surfaces, window, cx);
         self.motion.dialog.update(
             dialog_area.is_some(),

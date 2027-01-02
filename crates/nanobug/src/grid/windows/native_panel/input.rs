@@ -1,5 +1,6 @@
 //! Native Vim, tree, button and menu input with semantic guest callbacks.
 use super::*;
+use crate::grid::windows::editor::file_surface::FileSurface;
 enum EditorInput<'a> {
     Grammar(&'a Keystroke),
     Command(nanobug::vim::EditorCommand),
@@ -320,7 +321,22 @@ impl NativePanel {
         Value::Object(argument)
     }
 
-    /// Image snapshots receive raw SDK data only after host commands have resolved.
+    pub(in crate::grid) fn focused_surface(&self) -> Option<&FileSurface> {
+        if self.menu_open()
+            || self.locked_panes.contains(&self.focus)
+            || self.content_area(&self.focus).is_none()
+        {
+            return None;
+        }
+        self.panes.get(&self.focus)?.surface.as_ref()
+    }
+
+    pub(in crate::grid) fn focused_surface_mut(&mut self) -> Option<&mut FileSurface> {
+        self.focused_surface()?;
+        self.panes.get_mut(&self.focus)?.surface.as_mut()
+    }
+
+    /// Only v1 providers without command declarations receive raw keys.
     pub(in crate::grid) fn forward_image_key(&mut self, key: &Keystroke) -> bool {
         if self.menu_open()
             || self.locked_panes.contains(&self.focus)
@@ -337,7 +353,7 @@ impl NativePanel {
         else {
             return false;
         };
-        surface.key(normal_character(key).as_deref().unwrap_or(&key.key));
+        surface.legacy_key(normal_character(key).as_deref().unwrap_or(&key.key));
         true
     }
 

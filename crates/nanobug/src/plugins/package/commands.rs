@@ -46,7 +46,9 @@ impl Manifest {
 
     /// The old format explicitly contributed user actions, never a public peer service.
     pub fn command_access(&self, command: &CommandDecl) -> Access {
-        if self.command_contract() {
+        if command.preview.is_some() {
+            Access::User
+        } else if self.command_contract() {
             command
                 .api
                 .as_ref()
@@ -57,6 +59,30 @@ impl Manifest {
     }
 
     pub(crate) fn validate_command(&self, command: &CommandDecl) -> Result<()> {
+        if let Some(preview) = &command.preview {
+            ensure!(
+                self.commands.len() <= 256
+                    && command.id.len() <= 96
+                    && command.module.len() <= 96
+                    && !command.title.trim().is_empty()
+                    && command.title.len() <= 512
+                    && !command.title.chars().any(char::is_control)
+                    && command.contexts.is_empty()
+                    && command.key.is_none()
+                    && command.api.is_none()
+                    && !command.context_menu
+                    && command.activity_icon.is_none()
+                    && preview.keys.len() <= 16
+                    && preview
+                        .keys
+                        .iter()
+                        .all(|k| k.len() <= 128 && !k.chars().any(char::is_control))
+                    && self.modules.iter().any(|m| m.id == command.module
+                        && m.provides.contains(&super::Provider::Preview)),
+                "Invalid preview command or missing preview provider"
+            );
+            return Ok(());
+        }
         if !self.command_contract() {
             ensure!(
                 command.api.is_none(),

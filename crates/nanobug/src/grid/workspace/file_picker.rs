@@ -3,6 +3,8 @@
 mod commands;
 mod editing;
 mod focused;
+mod preview_commands;
+pub(super) use preview_commands::PreviewKeys;
 mod operations;
 pub(super) use commands::{default_bindings, register_commands};
 use nanobug::commands::{Call, Completion, Execution, Failure, Invocation, Source};

@@ -73,6 +73,7 @@ pub(super) struct State {
     pub(super) protected: super::input_fields::ProtectedInput,
     pub(super) interrupt: Option<super::macros::Interrupt>,
     pub(super) hint_controls: super::leader_hint::Controls,
+    pub(super) picker_keys: Option<super::file_picker::PreviewKeys>,
     pub(super) hint_generation: usize,
     pub(super) pressed_hint: Option<Box<super::leader_hint::CandidatePress>>,
     pub(super) vim_prefix: Option<(nanobug::shortcuts::bindings::Context, String)>,
@@ -100,6 +101,7 @@ impl Default for State {
             protected: Default::default(),
             interrupt: None,
             hint_controls: Default::default(),
+            picker_keys: None,
             hint_generation: 0,
             pressed_hint: None,
             vim_prefix: None,
@@ -217,6 +219,7 @@ impl Workspace {
         self.keymap.interrupt = None;
         self.reapply_panel_bindings();
         self.reapply_surface_bindings();
+        self.picker_sync_bindings(true);
         if self.native_overlay().is_some() {
             self.prepare_native_view(cx);
         }

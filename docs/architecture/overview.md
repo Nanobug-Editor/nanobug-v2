@@ -76,6 +76,8 @@
 
 [Vim 地址解析与行操作](../../crates/vim/src/ex_batch/operations.rs)用 `LineEdit` 表达编辑意图。[工作区行命令](../../crates/nanobug/src/grid/workspace/vim_commands/lines.rs)统一校验编辑目标并提交，独立 Vim 模型和文档内嵌操作复用同一编辑实现。命令历史保留自己的草稿与撤销树。
 
+[插件预览命令](../../crates/nanobug/src/grid/workspace/plugins/file_surface/commands.rs)核对项目、视图、文档版本及当前提供者。[选择器预览](../../crates/nanobug/src/grid/workspace/file_picker/preview_commands.rs)管理一次文件打开期间的动态键位。[面板视口](../../crates/nanobug/src/grid/workspace/plugins/native_panel/viewport.rs)将宿主历史与插件视图的滚动和选区分开校验。新增入口时同时检查[输入适配及合法例外](operation_inventory.md#反向检查)。
+
 ## 如何选择修改位置
 
 - 增加窗口时先看[窗口生命周期](workspace.md)，通用交互优先复用[组件目录](../ui_components/README.md)。

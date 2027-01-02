@@ -351,7 +351,8 @@ capabilities = ["replace_text", "compare_text"]
 回调用 `Output.file_preview = Some(FilePreview::Surface { version: preview::VERSION })` 申请只读文件视口。在同一 WASM 模块中使用 `nanobug_plugin_sdk::export_plugin!(handle)` 和 `nanobug_plugin_sdk::export_preview!(render)` 导出两个入口。后者签名为 `fn render(update: preview::Update, source: Option<&[u8]>) -> Result<preview::Drawing, String>`。
 
 - 每个文件源有独立的无导入 WASM 实例。首帧收到 `Some(bytes)`，后续收到 `None`。分屏可共用该实例。视口全部隐藏后实例可被回收，再次创建会重新交付源数据。单个文件最大 128 MiB。
-- `Update` 提供逻辑像素视口、屏幕倍率、语言、单调秒数、扩展名、按顺序排列的键盘和指针事件，以及上次的 `state` 和 `retained`。事件坐标相对视口左上角。每个窗格独立回传插件状态，最长 16 KiB。动画可使用 `scroll::GridScroll` 和 `scroll::ScrollViewport`。
+- `Update` 提供逻辑像素视口、屏幕倍率、语言、单调秒数、扩展名、有序事件，以及上次的 `state` 和 `retained`。事件坐标相对视口左上角。每个窗格独立回传插件状态，最长 16 KiB。动画可使用 `scroll::GridScroll` 和 `scroll::ScrollViewport`。
+- 在清单的 `[[commands]]` 中声明 `preview` 后，按 `preview::Event::Command(id)` 分发本地动作，用 `preview::Event::Shortcuts(labels)` 显示当前有效按键。该模块不会再收到 `Event::Key`。接口沿用原预览协议，旧版模块仍可运行。详见[视图快捷键与清单示例](../../docs/plugins/keymaps.md#视图快捷键)。
 - 插件在 `Frame` 中选择纹理、图层、逻辑像素目标矩形 `[x, y, width, height]`、单行提示、状态和是否请求下一帧。宿主裁剪并合成画面。纹理由自定编号、像素宽高和层数标识，像素内容变化时必须改变标识。与 `retained` 相同时返回空 `pixels`，否则依次提供所有非预乘 BGRA8 图层。单边不超过 16384 像素，最多 512 层，合计不超过 256 MiB。控制消息最大 128 KiB，一批最多 256 个事件。
 - 在 `document_filetypes` 中明确声明可绘制的内嵌快照类型。面板持有者用 `panel::PreviewDocument { bytes, format }` 提交只读快照，沿用 `TextDocument.image` 字段以兼容现有面板，快照上限为 1 MiB。快照使用 `embedded = true` 和匹配的类型标识，只接收面板已提供的字节，无法指定磁盘路径。
 

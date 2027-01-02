@@ -31,6 +31,8 @@ impl super::EditorWindow {
 pub(in crate::grid) struct FileSurface {
     source: Source,
     provider: Option<Arc<SurfaceProvider>>,
+    input_id: Arc<str>,
+    shortcuts: Option<(u64, nanobug::shortcuts::bindings::Context)>,
     pending: Option<async_channel::Receiver<Result<Presentation, String>>>,
     events: Vec<Event>,
     last: Option<Presentation>,
@@ -46,9 +48,13 @@ pub(in crate::grid) struct FileSurface {
 impl FileSurface {
     /// Retain only an editor-selected path until the matching provider has authorized this opening.
     pub(in crate::grid) fn new(path: PathBuf) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             source: Source::file(path),
             provider: None,
+            input_id: format!("preview:{}", NEXT.fetch_add(1, Ordering::Relaxed)).into(),
+            shortcuts: None,
             pending: None,
             events: Vec::new(),
             last: None,
@@ -281,8 +287,59 @@ impl FileSurface {
         }
         self.events.push(event);
     }
-    pub(in crate::grid) fn key(&mut self, key: &str) {
-        if key.len() <= 64 {
+    pub(in crate::grid) fn command_provider(&self) -> Option<&Arc<SurfaceProvider>> {
+        self.provider.as_ref().filter(|p| p.declares_commands())
+    }
+
+    pub(in crate::grid) fn input_id(&self) -> Arc<str> {
+        self.input_id.clone()
+    }
+
+    pub(in crate::grid) fn needs_shortcuts(
+        &self,
+        generation: u64,
+        context: &nanobug::shortcuts::bindings::Context,
+    ) -> bool {
+        self.shortcuts
+            .as_ref()
+            .is_none_or(|(g, c)| *g != generation || c != context)
+    }
+
+    pub(in crate::grid) fn set_shortcuts(
+        &mut self,
+        generation: u64,
+        context: nanobug::shortcuts::bindings::Context,
+        labels: std::collections::BTreeMap<String, Vec<String>>,
+    ) {
+        self.shortcuts = Some((generation, context));
+        self.events
+            .retain(|event| !matches!(event, Event::Shortcuts(_)));
+        self.queue(Event::Shortcuts(labels));
+    }
+
+    pub(in crate::grid) fn command(&mut self, id: &str) -> bool {
+        if self.command_provider().is_none()
+            || self.events.len() >= MAX_EVENTS
+            || self.error_reported
+            || self
+                .error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
+        {
+            return false;
+        }
+        self.queue(Event::Command(id.into()));
+        true
+    }
+
+    pub(in crate::grid) fn legacy_key(&mut self, key: &str) {
+        if key.len() <= 64
+            && self
+                .provider
+                .as_ref()
+                .is_some_and(|p| !p.declares_commands())
+        {
             self.queue(Event::Key(key.into()));
         }
     }

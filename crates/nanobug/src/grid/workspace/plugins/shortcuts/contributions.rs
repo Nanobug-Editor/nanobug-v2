@@ -71,6 +71,26 @@ pub(super) fn default_key(
 }
 
 impl super::super::PluginCoordinator {
+    pub(in crate::grid::workspace) fn preview_binding_scope(&self, id: &str) -> Option<When> {
+        use nanobug_plugin_sdk::preview::Scope;
+        let entry = self.registrations.get(id)?;
+        let preview = entry.declaration().preview.as_ref()?;
+        let key = entry.key();
+        let focus = match preview.scope {
+            Scope::Editor => r#"focus == "editor""#,
+            Scope::Embedded => r#"focus == "native""#,
+            Scope::Both => r#"(focus == "editor" || focus == "native")"#,
+        };
+        Some(
+            format!(
+                "host.preview.{}.{} && {focus}",
+                key.namespace, key.instance.module
+            )
+            .parse()
+            .expect("validated namespace and preview module"),
+        )
+    }
+
     pub(in crate::grid::workspace) fn legacy_binding_scope(&self, id: &str, key: &Binding) -> When {
         legacy_scope(
             self.registrations.get(id).map(|entry| entry.declaration()),
@@ -220,7 +240,15 @@ impl Workspace {
                     {
                         continue;
                     }
-                    if let Some(binding) = default_key(record, &namespace, command, order) {
+                    if let Some(preview) = &command.preview {
+                        for raw in &preview.keys {
+                            let mut binding = Binding::new(Layer::Plugin, raw, &id)
+                                .expect("validated preview shortcut");
+                            binding.install_order = Some(order);
+                            binding.text = Some(false);
+                            contribution.defaults.push(binding.project(scope));
+                        }
+                    } else if let Some(binding) = default_key(record, &namespace, command, order) {
                         contribution.defaults.push(binding.project(scope));
                     }
                 }

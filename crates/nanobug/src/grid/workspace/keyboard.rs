@@ -547,8 +547,7 @@ impl Workspace {
             return;
         }
         if self.file_picker.is_some() {
-            if self.plugin_preview_key(event, window, cx) || self.file_picker_key(event, window, cx)
-            {
+            if self.file_picker_key(event, window, cx) {
                 cx.stop_propagation();
             }
             return;

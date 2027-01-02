@@ -1,5 +1,6 @@
 //! Cross-platform invariants for bindings and statically named host entry points.
 use super::initial_registry;
+mod adapters;
 use crate::grid::workspace::keymap;
 use nanobug::commands::Visibility;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -76,8 +77,7 @@ impl<'ast> Visit<'ast> for Calls {
     }
 }
 
-fn check_dir(dir: &Path, unknown: &mut BTreeSet<String>) {
-    let registry = initial_registry();
+fn visit_sources(dir: &Path, check: &mut impl FnMut(&Path, &str)) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
@@ -86,39 +86,42 @@ fn check_dir(dir: &Path, unknown: &mut BTreeSet<String>) {
             continue;
         }
         if entry.file_type().unwrap().is_dir() {
-            check_dir(&path, unknown);
+            visit_sources(&path, check);
             continue;
         }
         if !path.extension().is_some_and(|ext| ext == "rs") {
             continue;
         }
         let source = fs::read_to_string(&path).unwrap();
-        if !source.contains("_command(")
-            && !source.contains("vim_destination(")
-            && !source.contains("vim_window_action(")
-            && !source.contains("route_editor_text(")
-            && !source.contains("help_click(")
-        {
-            continue;
-        }
-        let mut calls = Calls::default();
-        calls.visit_file(
-            &syn::parse_file(&source).unwrap_or_else(|err| panic!("{}: {err}", path.display())),
-        );
-        for id in calls.0 {
-            if registry.definition(&id).is_none() {
-                unknown.insert(format!("{}: {id}", path.display()));
-            }
-        }
+        check(&path, &source);
     }
 }
 
 #[test]
 fn host_dispatch_literals_are_registered() {
     let mut unknown = BTreeSet::new();
-    check_dir(
+    let registry = initial_registry();
+    visit_sources(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/grid/workspace"),
-        &mut unknown,
+        &mut |path, source| {
+            if !source.contains("_command(")
+                && !source.contains("vim_destination(")
+                && !source.contains("vim_window_action(")
+                && !source.contains("route_editor_text(")
+                && !source.contains("help_click(")
+            {
+                return;
+            }
+            let mut calls = Calls::default();
+            calls.visit_file(
+                &syn::parse_file(source).unwrap_or_else(|err| panic!("{}: {err}", path.display())),
+            );
+            for id in calls.0 {
+                if registry.definition(&id).is_none() {
+                    unknown.insert(format!("{}: {id}", path.display()));
+                }
+            }
+        },
     );
     assert!(unknown.is_empty(), "unregistered dispatches: {unknown:?}");
 }

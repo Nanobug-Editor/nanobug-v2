@@ -121,6 +121,7 @@ impl Workspace {
         }
         // An attached panel owns input immediately, even before the first render pass.
         self.sync_panel_controls();
+        self.picker_sync_bindings(false);
     }
 
     fn plugin_command_available(
@@ -141,6 +142,9 @@ impl Workspace {
         }) {
             return Err(Failure::unavailable("inactive_target"));
         }
+        if let Some(preview) = command.declaration().preview.as_ref() {
+            return self.check_preview_command(command, preview, invocation);
+        }
         if !self
             .plugin_command_context()
             .is_some_and(|context| command.declaration().applies(context))
@@ -157,6 +161,9 @@ impl Workspace {
         invocation: &Invocation,
         args: Value,
     ) -> Execution {
+        if command.declaration().preview.is_some() {
+            return self.invoke_preview_command(command, ui);
+        }
         let context = self
             .plugins
             .captured_command

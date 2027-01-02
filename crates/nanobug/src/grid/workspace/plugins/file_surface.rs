@@ -1,5 +1,6 @@
 //! Bind versioned file-preview policy to editor-owned surface canvases and input.
 
+mod commands;
 #[cfg(all(test, windows))]
 mod open_tests;
 #[cfg(all(test, windows))]
@@ -220,7 +221,7 @@ impl Workspace {
         let character = normal_character(&event.keystroke);
         let key = character.as_deref().unwrap_or(&event.keystroke.key);
         let surface = project.editor.file_surface_mut().expect("surface buffer");
-        surface.key(key);
+        surface.legacy_key(key);
         self.schedule_scroll(window, cx);
         cx.notify();
         // Other printable editing commands are consumed so the surface never enters Insert mode.

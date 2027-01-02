@@ -18,7 +18,7 @@ use crate::{
         theme::{MUTED, TEXT, ThemeComponent},
     },
 };
-use gpui::{AppContext, ClipboardItem, Context, Entity, KeyDownEvent, Modifiers, Task, Window};
+use gpui::{AppContext, ClipboardItem, Context, Entity, KeyDownEvent, Task, Window};
 use nanobug::{
     animation::scroll::ScrollInput,
     document::Document,
@@ -317,6 +317,25 @@ fn vim_preview_hints(hints: &mut GridKeyHints, keys: &Hints<'_>, spacing: &TextS
 }
 
 impl PickerSession {
+    pub(in crate::grid::workspace) fn preview_actions(&self) -> Option<(u64, &[PreviewShortcut])> {
+        let file = self.focused.as_ref()?;
+        let FileContent::Plugin(preview) = &file.content else {
+            return None;
+        };
+        (!self.operation && !self.state.busy).then(|| (file.request, preview.shortcuts()))
+    }
+
+    pub(super) fn activate_preview(&mut self, id: &str) -> bool {
+        let Some(FocusedFile {
+            content: FileContent::Plugin(preview),
+            ..
+        }) = self.focused.as_mut()
+        else {
+            return false;
+        };
+        preview.shortcuts().iter().any(|a| a.id == id) && preview.activate(id)
+    }
+
     pub(super) fn unavailable_preview_path(&self) -> Option<PathBuf> {
         let file = self.focused.as_ref()?;
         matches!(file.content, FileContent::Unavailable(_)).then(|| file.path.clone())
@@ -372,7 +391,11 @@ impl PickerSession {
                     assigned("picker.hint_back", &["picker.back"]);
                     let actions: &[PreviewShortcut] = preview.shortcuts();
                     for action in actions {
-                        if !hints.push(&action.action, &action.key, spacing) {
+                        if let Some(key) = keys.primary_for(
+                            "picker.preview_action",
+                            &serde_json::json!({"action":action.id}),
+                        ) && !hints.push(&action.action, &key, spacing)
+                        {
                             break;
                         }
                     }
@@ -586,34 +609,6 @@ impl Workspace {
         self.held_close_key = Some(key.into());
         self.last_cursor_space = None;
         self.sync(window, cx);
-    }
-
-    /// Give the provider `event` before starting a host shortcut, except for the return key.
-    pub(in crate::grid::workspace) fn plugin_preview_key(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let key = &event.keystroke;
-        if key.key == "escape" && key.modifiers == Modifiers::default() {
-            return false;
-        }
-        let Some(FocusedFile {
-            content: FileContent::Plugin(preview),
-            ..
-        }) = self
-            .file_picker
-            .as_mut()
-            .and_then(|session| session.focused.as_mut())
-        else {
-            return false;
-        };
-        if !preview.key(key) {
-            return false;
-        }
-        self.sync(window, cx);
-        true
     }
 
     /// Handle a native key in the focused preview, leaving text entry to native IME.
@@ -889,7 +884,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{FontId, Keystroke, NoopTextSystem};
+    use gpui::{FontId, NoopTextSystem};
     use std::sync::Arc;
 
     /// A provider with one action and a changing grid frame.
@@ -909,8 +904,8 @@ mod tests {
             &self.actions
         }
 
-        fn key(&mut self, key: &Keystroke) -> bool {
-            if key.key != "space" {
+        fn activate(&mut self, id: &str) -> bool {
+            if id != "pages.next" {
                 return false;
             }
             self.page += 1;
@@ -929,6 +924,7 @@ mod tests {
             Ok(Some(Box::new(Pages {
                 page: 1,
                 actions: [PreviewShortcut {
+                    id: "pages.next".into(),
                     action: "Next page".into(),
                     key: "Space".into(),
                 }],
@@ -940,7 +936,8 @@ mod tests {
         assert_eq!(preview.shortcuts()[0].key, "Space");
         let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
         let before = preview.frame(20, 5, &spacing);
-        assert!(preview.key(&Keystroke::parse("space").unwrap()));
+        assert!(!preview.activate("space"));
+        assert!(preview.activate("pages.next"));
         assert!(before != preview.frame(20, 5, &spacing));
         assert_eq!(std::fs::read(&path).unwrap(), b"glTF\0");
         assert!(matches!(

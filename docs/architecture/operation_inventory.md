@@ -22,6 +22,18 @@
 | 动画帧、视图发布、绘制、光标与输入法同步、通知到期 | [逐帧更新](animation.md)、`ui_updates/` 和 `notifications.rs` 推进已有操作。滚动目标、关闭、切换视图和用户确认由相应入口发起 | 折叠后无需再次输入即可重绘。各提示独立到期，不挤占内容或抢焦点。见 `comparison_fold_toggle_paints_without_followup_input`、`native_toast_stack_keeps_five_newest_with_independent_deadlines` |
 | 文件系统变更、插件事件和完成通知、扫描与计算结果 | [文件监听](file_watch.md)、`plugins/session_link.rs` 发布结果。非空的文件变化批次通过内部命令 `files.observe_changes` 对账。查询、重新加载、合并、恢复、调用和取消按请求分别处理 | 观察事件不重复触发重载，过期结果不能写入其他目标。见 `native_file_sync_markdown_dependency_repaints_without_input`、`native_picker_commands_wait_for_scans_rebind_and_filter_actual_files`、`native_plugin_context_menu_and_prompt_are_retired_when_switching_projects` |
 
+### 反向检查
+
+[输入适配检查](../../crates/nanobug/src/grid/workspace/command_bus/coverage/adapters.rs)用 Rust 语法树检查工作区中接收物理键鼠事件的函数和内联回调。直接改写正文、选区、活动标签或滚动位置，调用已知修改方法或把原始键交给业务模型都会触发测试。坐标命中、拖动捕获、滚轮小数累积、失焦和无效序列清理属于输入层。IME、PTY、字面参数和动画帧沿用各自的数据通道。静态检查只识别已列出的字段、方法和事件类型，间接调用、动态命令与实际焦点仍由原生测试验证。
+
+| 入口 | 路由和边界 | 行为测试 |
+| --- | --- | --- |
+| 提示窗空白处、标题中键和关闭按钮 | `sequence.cancel` 先交还暂存文字，再清理前缀并结束终端单次普通模式。被遮挡的被动提示不接收操作 | `native_hint_border_and_middle_title_cancel_pending_text_and_terminal_once` |
+| 活动栏和原生面板滚轮 | `activity.scroll`、`panel.scroll`、`history.scroll_panel` 接收整行或整列，保留视口动画和到底翻页。菜单打开时由菜单接管 | `native_activity_remaps_builtin_commands_and_replays_drag_order`、`native_panel_wheel` |
+| 插件输入框和面板拖选 | `surface.place`、`panel.select_range`、`history.select_range` 按 UTF-8 边界检查位置，拒绝受保护输入和不属于当前窗口的目标 | `native_history_menu_and_text_commands_follow_the_live_selection_and_context`、`native_panel_vim_motions` |
+| 插件文件视图、面板内嵌快照、选择器二进制预览 | 清单 `preview` 动作按包和视图隔离，选择器通过 `picker.preview_action` 调用当前提供者。旧模块仅接收未屏蔽的剩余按键 | `native_preview_keys_are_scoped_rebindable_and_single_delivery`、`native_picker_provider_actions_follow_effective_keys_and_retire_on_exit` |
+| Vim 范围操作及命令历史 | `vim.sort`、`vim.retab`、`vim.move_lines`、`vim.copy_lines`、`vim.replace_range` 共用 Ex 的地址和编辑规则。历史草稿使用 `command_history.undo`、`command_history.redo` | `native_line_operations_match_ex_and_undo_as_one_edit`、`native_vim_without_a_binding_only_consumes_grammar` |
+
 ## 编辑、Vim 和文本输入
 
 [编辑窗口](../../crates/nanobug/src/grid/windows/editor/) 持有视图和缓冲区，[Vim](../../crates/vim/src/) 解析语法，[文档](../../crates/document/src/) 拥有共享文本与历史。`editor_key_down` 经 `EditorWindow::key` 返回编辑结果，`apply_edit` 还要处理剪贴板、草稿及文件传输历史失效。鼠标从 `editor/pointer.rs` 进入。

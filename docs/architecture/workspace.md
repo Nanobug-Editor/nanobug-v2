@@ -81,6 +81,8 @@ let result = ws.execute_command("buffer.pin", serde_json::json!({}), call, windo
 
 普通编辑、Vim 主键和子命令先查询有效键表。未命中的键只在计数、寄存器、字面参数、确认、语言映射等语法位置交给模型。可打印文字仍走原生文本通道，录制宏时再将物理键与真实上屏内容配对。主编辑器中的 Ex 排序、重排制表符、移动或复制行、范围替换与命令面板共用[行操作](../../crates/nanobug/src/grid/workspace/vim_commands/lines.rs)。命令历史的撤销与重做只作用于当前草稿。
 
+插件界面把视图动作声明给宿主。原生面板和自绘画布在发布控件后生成局部命令，清单中的[预览动作](../plugins/keymaps.md#视图快捷键)按当前文件或嵌入视图激活。宿主校验目标后向预览发送本地动作 ID，键表或上下文变化时另发有效键名。滚轮增量、拖动坐标、动画和 IME 仍由相应输入层接收。文件选择器的二进制预览用提供者限定的动作名，退出后移除其默认绑定。详见[输入边界和验证](operation_inventory.md#反向检查)。
+
 ## 焦点与撤销
 
 [`edit.undo` 与 `edit.redo`](../../crates/nanobug/src/grid/workspace/edit_history/) 使用 `TargetKind::Focused`。捕获命令时锁定当前项目和 `FocusTarget`，编辑区还锁定窗格、缓冲区与版本。切换焦点后，旧菜单或排队操作失效。输入弹窗和原生面板占用焦点时，不能撤销下方窗格的内容。编辑器读取文档撤销树，文件管理器读取本项目的文件搬移历史。任一栈为空时返回 `empty_history`。

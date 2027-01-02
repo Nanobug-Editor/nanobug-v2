@@ -127,6 +127,10 @@ host-tests.exe --ignored --test-threads=1 workspace::keymap::tests::shell:: work
 
 ### 插件命令往返
 
+在同版 Release 运行时旁运行宿主库测试程序，设置 `NANOBUG_TEST_PROVIDER_ZIPS` 为一组插件 ZIP 所在目录，再执行 `--ignored --nocapture plugin_archive_command_maps_round_trip_in_isolation`。每个包在独立临时目录校验并回读命令声明、Leader 映射和默认键顺序。该检查不执行全部插件业务。
+
+设置 `NANOBUG_IMAGE_PLUGIN_ZIP` 后，在同版运行时旁用宿主窗口测试程序执行 `--ignored --test-threads=1 native_preview_keys_are_scoped native_svg_preview_raster native_picker_provider_actions`。分别使用旧版和已声明预览命令的包。再指定 Git 插件包验证历史快照中的内嵌预览。对照新旧键、解绑、恢复、冲突诊断、焦点、权限与事件次数。静态检查和真实输入各自的范围见[反向检查](../architecture/operation_inventory.md#反向检查)。
+
 面板重开测试使用 `cargo test --locked -p nanobug --lib --no-run` 生成的库测试程序。准备同版 Release 运行时和 `NANOBUG_GIT_PLUGIN_ZIP`，再用 `cargo build --locked --release -p nanobug-plugin-sdk --example ui-publication --target wasm32-unknown-unknown` 构建示例。将 `NANOBUG_UI_PUBLICATION_WASM` 指向构建目录内的 `wasm32-unknown-unknown/release/examples/ui_publication.wasm`。在隔离目录的库测试程序上执行 `--ignored --test-threads=1 ui_publication::tests::stale`，验证快速重开、过期回执、容量耗尽后的取消与超时、等待队列上限、文档版本变化、卸载及其他实例的响应。再用宿主窗口测试程序运行 `--ignored --test-threads=1 native_git_file_save_binding_and_checkout_barrier native_git_pointer_navigation_survives_cross_pane_clicks`，确认解绑和恢复快捷键后，原比较文档及保存次数保持一致。
 
 从仓库根目录执行 `cargo build --locked --release -p nanobug-plugin-sdk --example command-bridge --target wasm32-unknown-unknown`。将环境变量 `NANOBUG_COMMAND_BRIDGE_WASM` 指向构建目录内的 `wasm32-unknown-unknown/release/examples/command_bridge.wasm`，按上文的方法把宿主测试 EXE 和同版运行时放到隔离目录。从 `crates/nanobug` 启动测试 EXE，参数为 `--ignored --test-threads=1 grid::workspace::plugins::command_tests::`。测试使用临时插件配置、真实 WASM 和原生窗口，覆盖旧清单、动态注册、热替换、权限、嵌套和项目切换。另用实际安装包运行 Git 活动栏、Leader 与首次授权用例。

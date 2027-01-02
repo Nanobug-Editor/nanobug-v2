@@ -118,7 +118,14 @@ impl Workspace {
                 .or_else(|| project.map(|p| &p.editor))
                 .map_or(0, |editor| editor.vim().doc.opening),
             surface: self
-                .panel_shortcut_target()
+                .preview_input_id(focus)
+                .or_else(|| {
+                    self.file_picker
+                        .as_ref()
+                        .and_then(|s| s.preview_actions())
+                        .map(|(request, _)| format!("picker:{request}").into())
+                })
+                .or_else(|| self.panel_shortcut_target())
                 .or_else(|| self.legacy_shortcut_target()),
             vim: self.keymap.vim_enabled && editor.is_some(),
             vim_pending: self.keymap.vim_enabled
@@ -153,6 +160,21 @@ impl Workspace {
         let (focus, mode, text) = (owner.focus, owner.mode, owner.text);
         let project = self.projects.active_project();
         let variables = &mut owner.variables;
+        if focus == "picker"
+            && let Some((_, actions)) = self.file_picker.as_ref().and_then(|s| s.preview_actions())
+        {
+            for action in actions {
+                let _ = variables.set_host(&format!("picker_preview.{}", action.id), true);
+            }
+        }
+        if !text
+            && modal.is_none()
+            && let Some(fact) = self.preview_fact(focus)
+        {
+            variables
+                .set_host(&fact, true)
+                .expect("validated preview module");
+        }
         if self.canvas_key_owner().is_some() && !text && matches!(focus, "editor" | "explorer") {
             variables.set_host("canvas_keys", true).unwrap();
         }

@@ -1,12 +1,34 @@
 //! Exercise image input through the native workspace, including split ownership and IME modes.
 
 use super::*;
+mod commands;
 use crate::grid::workspace::native_test;
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
     AppContext, EntityInputHandler, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent,
     ScrollDelta, point, size,
 };
+
+/// Leave session snapshots to the normal subscriber. Pulling a new view here
+/// can hide a provider change from command registration and repaint.
+async fn wait_for_preview(
+    app: &gpui::AsyncApp,
+    handle: gpui::WindowHandle<Workspace>,
+    what: &str,
+    ready: impl Fn(&Workspace) -> Result<bool>,
+) -> Result<()> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if app.update(|app| handle.update(app, |ws, _, _| ready(ws)))?? {
+            return Ok(());
+        }
+        ensure!(Instant::now() < deadline, "Timed out waiting for {what}");
+        app.background_executor()
+            .timer(Duration::from_millis(5))
+            .await;
+    }
+}
 
 /// The small SVG from the reported screenshot must supply display-resolution pixels.
 #[test]
@@ -26,7 +48,7 @@ fn native_svg_preview_raster_matches_enlarged_display() -> Result<()> {
     native_test::run_async_visible(
         root,
         options,
-        |_| {},
+        |workspace| workspace.projects.active_mut().focus_pane(Focus::Editor),
         async move |handle, app| {
             let _keep = directory;
             handle.update(app, |workspace, window, cx| -> Result<()> {
@@ -35,18 +57,13 @@ fn native_svg_preview_raster_matches_enlarged_display() -> Result<()> {
                 ensure!(workspace.projects.active().editor.is_file_surface());
                 Ok(())
             })??;
-            super::super::native_editing_tests::until(
-                app,
-                handle,
-                "installed SVG surface",
-                |workspace| {
-                    let editor = &workspace.projects.active().editor;
-                    Ok(editor.file_surface().is_some_and(|p| {
-                        p.raster().is_some_and(|r| r.size(0).width.0 >= 240)
-                            && p.hint().contains("WASD")
-                    }))
-                },
-            )
+            wait_for_preview(app, handle, "installed SVG surface", |workspace| {
+                let editor = &workspace.projects.active().editor;
+                Ok(editor.file_surface().is_some_and(|p| {
+                    p.raster().is_some_and(|r| r.size(0).width.0 >= 240)
+                        && (p.hint().contains("WASD") || p.hint().contains("w/a/s/d"))
+                }))
+            })
             .await?;
             handle.update(app, |workspace, window, cx| -> Result<()> {
                 let area = EditorWindow::surface_area(workspace.active_editor_area())
@@ -62,20 +79,15 @@ fn native_svg_preview_raster_matches_enlarged_display() -> Result<()> {
                 );
                 Ok(())
             })??;
-            super::super::native_editing_tests::until(
-                app,
-                handle,
-                "zoomed SVG pixels",
-                |workspace| {
-                    Ok(workspace
-                        .projects
-                        .active()
-                        .editor
-                        .file_surface()
-                        .and_then(|p| p.raster())
-                        .is_some_and(|r| r.size(0).width.0 >= 480))
-                },
-            )
+            wait_for_preview(app, handle, "zoomed SVG pixels", |workspace| {
+                Ok(workspace
+                    .projects
+                    .active()
+                    .editor
+                    .file_surface()
+                    .and_then(|p| p.raster())
+                    .is_some_and(|r| r.size(0).width.0 >= 480))
+            })
             .await?;
             Ok(())
         },
@@ -180,30 +192,56 @@ fn native_image_input_routes_keys_wheel_drag_and_ime() -> Result<()> {
                             .editor
                             .file_surface()
                             .unwrap()
-                            .queued().last().is_some_and(|event|matches!(event,nanobug_plugin_sdk::preview::Event::Key(key) if key=="w"))
+                            .queued()
+                            .iter()
+                            .all(|event| !matches!(
+                                event,
+                                nanobug_plugin_sdk::preview::Event::Key(_)
+                            )),
+                        "a pending surface must not queue raw keys before provider authorization"
                     );
 
                     // The guest receives only unclaimed raw events. A user binding or
                     // explicit mask must win before the file-surface event channel.
-                    let events = |ws:&Workspace| ws.projects.active().editor
-                        .file_surface().unwrap().queued().len();
-                    let initial=events(workspace);
-                    workspace.execute_command("keymap.edit",serde_json::json!({
-                        "scope":"session","bindings":[
-                            {"keys":"w","when":"host.file_view","unbind":true},
-                            {"keys":":","when":"host.file_view","unbind":true},
-                            {"keys":"F8","when":"host.file_view","command":"vim.open_ex"}
-                        ]
-                    }),nanobug::commands::Call::user(nanobug::commands::Source::Menu),window,cx)
-                        .into_ready().unwrap()?;
-                    press(workspace,"w",window,cx)?;
-                    press(workspace,":",window,cx)?;
-                    ensure!(events(workspace)==initial,"a masked event reached the guest");
-                    ensure!(!workspace.accepts_text_input(window,cx));
-                    press(workspace,"f8",window,cx)?;
-                    ensure!(workspace.accepts_text_input(window,cx));
-                    press(workspace,"escape",window,cx)?;
-                    ensure!(events(workspace)==initial && !workspace.accepts_text_input(window,cx));
+                    let events = |ws: &Workspace| {
+                        ws.projects
+                            .active()
+                            .editor
+                            .file_surface()
+                            .unwrap()
+                            .queued()
+                            .len()
+                    };
+                    let initial = events(workspace);
+                    workspace
+                        .execute_command(
+                            "keymap.edit",
+                            serde_json::json!({
+                                "scope":"session","bindings":[
+                                    {"keys":"w","when":"host.file_view","unbind":true},
+                                    {"keys":":","when":"host.file_view","unbind":true},
+                                    {"keys":"F8","when":"host.file_view","command":"vim.open_ex"}
+                                ]
+                            }),
+                            nanobug::commands::Call::user(nanobug::commands::Source::Menu),
+                            window,
+                            cx,
+                        )
+                        .into_ready()
+                        .unwrap()?;
+                    press(workspace, "w", window, cx)?;
+                    press(workspace, ":", window, cx)?;
+                    ensure!(
+                        events(workspace) == initial,
+                        "a masked event reached the guest"
+                    );
+                    ensure!(!workspace.accepts_text_input(window, cx));
+                    press(workspace, "f8", window, cx)?;
+                    ensure!(workspace.accepts_text_input(window, cx));
+                    press(workspace, "escape", window, cx)?;
+                    ensure!(
+                        events(workspace) == initial && !workspace.accepts_text_input(window, cx)
+                    );
                     let image_pane = workspace.projects.active().active_editor_id();
                     let image_number = workspace.projects.active().editor.vim().doc.buffer_number();
                     press(workspace, "ctrl-w", window, cx)?;
@@ -274,11 +312,27 @@ fn native_image_input_routes_keys_wheel_drag_and_ime() -> Result<()> {
                             .unwrap()
                             .file_surface()
                             .unwrap()
-                            .queued().last().is_some_and(|event|matches!(event,nanobug_plugin_sdk::preview::Event::Wheel(_)))
+                            .queued()
+                            .last()
+                            .is_some_and(|event| matches!(
+                                event,
+                                nanobug_plugin_sdk::preview::Event::Wheel(_)
+                            ))
                     );
 
                     // The split geometry has not been painted in this event turn yet.
-                    ensure!(!workspace.projects.active().editor_by_id(image_pane).unwrap().file_surface().unwrap().matches_painted_bounds(EditorWindow::surface_area(area).pixels(workspace.metrics)));
+                    ensure!(
+                        !workspace
+                            .projects
+                            .active()
+                            .editor_by_id(image_pane)
+                            .unwrap()
+                            .file_surface()
+                            .unwrap()
+                            .matches_painted_bounds(
+                                EditorWindow::surface_area(area).pixels(workspace.metrics)
+                            )
+                    );
                     workspace.plugins.open = false;
                     workspace.plugins.options = None;
                     workspace.plugins.session = None;
@@ -286,29 +340,24 @@ fn native_image_input_routes_keys_wheel_drag_and_ime() -> Result<()> {
                     Ok((image_pane, position))
                 })?
             })?;
-            super::super::native_editing_tests::until(
-                app,
-                handle,
-                "painted image geometry",
-                |workspace| {
-                    let area = workspace
-                        .editor_rects()
-                        .into_iter()
-                        .find(|(pane, _)| *pane == image_pane)
-                        .unwrap()
-                        .1;
-                    Ok(workspace
-                        .projects
-                        .active()
-                        .editor_by_id(image_pane)
-                        .unwrap()
-                        .file_surface()
-                        .unwrap()
-                        .matches_painted_bounds(
-                            EditorWindow::surface_area(area).pixels(workspace.metrics),
-                        ))
-                },
-            )
+            wait_for_preview(app, handle, "painted image geometry", |workspace| {
+                let area = workspace
+                    .editor_rects()
+                    .into_iter()
+                    .find(|(pane, _)| *pane == image_pane)
+                    .unwrap()
+                    .1;
+                Ok(workspace
+                    .projects
+                    .active()
+                    .editor_by_id(image_pane)
+                    .unwrap()
+                    .file_surface()
+                    .unwrap()
+                    .matches_painted_bounds(
+                        EditorWindow::surface_area(area).pixels(workspace.metrics),
+                    ))
+            })
             .await?;
             app.update(|app| {
                 handle.update(app, |workspace, window, cx| -> Result<()> {

@@ -274,6 +274,7 @@ impl Keymaps {
                     .commands
                     .iter()
                     .any(|command| command.id == binding.command
+                        && command.preview.is_none()
                         && manifest.command_access(command)
                             != nanobug_plugin_sdk::commands::Access::Internal),
                 "Keymap references an unknown command: {}",

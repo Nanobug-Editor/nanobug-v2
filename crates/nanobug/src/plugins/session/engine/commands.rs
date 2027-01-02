@@ -114,6 +114,10 @@ impl Engine {
             ..
         } = &*waiting.invocation;
         let key = &command.key;
+        if command.declaration.preview.is_some() {
+            let _ = reply.try_send(Err("preview_target_required".into()));
+            return;
+        }
         if command.authorize(call).is_err() {
             let _ = reply.try_send(Err("permission_denied".into()));
             return;

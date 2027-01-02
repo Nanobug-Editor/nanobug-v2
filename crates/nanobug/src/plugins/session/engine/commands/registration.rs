@@ -19,7 +19,9 @@ impl Engine {
         for record in list.iter().filter(|record| record.enabled) {
             let ns = record.release.manifest.identity().namespace();
             for command in &record.release.manifest.commands {
-                if record.release.command_key(command).is_some() {
+                if record.release.command_key(command).is_some()
+                    || command.preview.as_ref().is_some_and(|p| !p.keys.is_empty())
+                {
                     let order = installed_order(record, &command.id);
                     defaults.push((order, ns.clone(), command.id.clone()));
                 }
@@ -254,6 +256,7 @@ impl Engine {
                     id,
                     title,
                     key: binding,
+                    preview: None,
                     contexts,
                     module: key.instance.module.clone(),
                     api: Some(api),

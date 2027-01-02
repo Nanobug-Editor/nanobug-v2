@@ -299,6 +299,21 @@ impl RegisteredCommand {
     }
 
     pub fn definition(&self) -> Definition {
+        if let Some(preview) = &self.declaration.preview {
+            let mut definition = Definition::new(&self.title, TargetKind::Document)
+                .owner(Owner::Plugin(self.key.namespace.clone()))
+                .visibility(Visibility::Workspace)
+                .sources([OriginKind::User, OriginKind::Composite, OriginKind::Macro])
+                .risk(Risk::Low)
+                .returns(Type::Unit);
+            if preview.repeat {
+                definition = definition.repeat(crate::commands::Repeat::Allowed);
+            }
+            for grant in &self.grants {
+                definition = definition.permission(permission_name(*grant));
+            }
+            return definition;
+        }
         let mut definition = Definition::new(&self.title, TargetKind::Document)
             .owner(Owner::Plugin(self.key.namespace.clone()))
             .history(History::Conditional("document".into()))
@@ -381,7 +396,13 @@ impl RegisteredCommand {
         {
             return Err(Failure::denied("permission_denied"));
         }
-        if self.contract && self.access == Access::User && !matches!(call.origin(), Origin::User(_))
+        if self.declaration.preview.is_some() {
+            if guest || !self.grants.contains(&Permission::ReadDocument) {
+                return Err(Failure::denied("permission_denied"));
+            }
+        } else if self.contract
+            && self.access == Access::User
+            && !matches!(call.origin(), Origin::User(_))
         {
             return Err(Failure::denied("source_denied"));
         }

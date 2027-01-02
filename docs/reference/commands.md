@@ -2,7 +2,7 @@
 
 <!-- 由 command_reference_matches_registry 生成，修改注册表后按文末说明更新。 -->
 
-共 **1349** 条宿主命令，其中 **5** 条仅供内部调用。另有 **90** 个别名。
+共 **1350** 条宿主命令，其中 **5** 条仅供内部调用。另有 **90** 个别名。
 
 在命令面板中按名称或 ID 搜索命令。要换绑按键，请打开 [快捷键设置](../guide/shortcuts.md)。插件运行时注册的命令、个人组合命令和项目覆盖请在当前项目中查看。
 
@@ -13,7 +13,7 @@
 
 ## 按前缀查找
 
-[activity](#activity)（3） · [app](#app)（2） · [arguments](#arguments)（3） · [buffer](#buffer)（17） · [close](#close)（1） · [command_history](#command_history)（14） · [completion](#completion)（7） · [credential](#credential)（6） · [cursor](#cursor)（2） · [diagnostics](#diagnostics)（4） · [edit](#edit)（18） · [editor](#editor)（1） · [execution](#execution)（1） · [explorer](#explorer)（24） · [file](#file)（12） · [files](#files)（15） · [history](#history)（46） · [hover](#hover)（13） · [keymap](#keymap)（7） · [language](#language)（9） · [markdown](#markdown)（5） · [menu](#menu)（7） · [notification](#notification)（2） · [palette](#palette)（7） · [panel](#panel)（13） · [panel.vim](#panelvim)（403） · [picker](#picker)（28） · [plugins](#plugins)（64） · [preview](#preview)（5） · [project](#project)（18） · [prompt](#prompt)（6） · [recovery](#recovery)（3） · [results](#results)（6） · [search](#search)（4） · [sequence](#sequence)（4） · [session](#session)（2） · [settings](#settings)（29） · [shell](#shell)（2） · [shortcuts](#shortcuts)（13） · [start](#start)（2） · [surface](#surface)（7） · [system](#system)（1） · [tabpage](#tabpage)（8） · [terminal](#terminal)（17） · [text](#text)（3） · [trust](#trust)（2） · [ui](#ui)（5） · [update](#update)（3） · [vim](#vim)（448） · [window](#window)（2） · [workspace](#workspace)（25） · [Vim 操作参数](#vim-操作参数)
+[activity](#activity)（3） · [app](#app)（2） · [arguments](#arguments)（3） · [buffer](#buffer)（17） · [close](#close)（1） · [command_history](#command_history)（14） · [completion](#completion)（7） · [credential](#credential)（6） · [cursor](#cursor)（2） · [diagnostics](#diagnostics)（4） · [edit](#edit)（18） · [editor](#editor)（1） · [execution](#execution)（1） · [explorer](#explorer)（24） · [file](#file)（12） · [files](#files)（15） · [history](#history)（46） · [hover](#hover)（13） · [keymap](#keymap)（7） · [language](#language)（9） · [markdown](#markdown)（5） · [menu](#menu)（7） · [notification](#notification)（2） · [palette](#palette)（7） · [panel](#panel)（13） · [panel.vim](#panelvim)（403） · [picker](#picker)（29） · [plugins](#plugins)（64） · [preview](#preview)（5） · [project](#project)（18） · [prompt](#prompt)（6） · [recovery](#recovery)（3） · [results](#results)（6） · [search](#search)（4） · [sequence](#sequence)（4） · [session](#session)（2） · [settings](#settings)（29） · [shell](#shell)（2） · [shortcuts](#shortcuts)（13） · [start](#start)（2） · [surface](#surface)（7） · [system](#system)（1） · [tabpage](#tabpage)（8） · [terminal](#terminal)（17） · [text](#text)（3） · [trust](#trust)（2） · [ui](#ui)（5） · [update](#update)（3） · [vim](#vim)（448） · [window](#window)（2） · [workspace](#workspace)（25） · [Vim 操作参数](#vim-操作参数)
 
 ## activity
 
@@ -887,6 +887,7 @@
 | `picker.open_fold` | 展开文件预览中的折叠 | — | `line` 必填 非负整数 | 文件选择 · 低风险 | 用户 · `edit.navigate` |
 | `picker.parent` | 进入上级目录 | `Left` / `h` | — | 文件选择 · 低风险 | 用户、宏、组合命令 · `picker.parent` |
 | `picker.paste_text` | 粘贴到选择器输入框 | `Ctrl+V` | — | 文件选择 · 低风险 | 用户、宏、组合命令 · `picker.paste_text` · `clipboard.read` |
+| `picker.preview_action` | 执行文件选择器预览操作 | — | `action` 必填 文本 | 文件选择 · 低风险 | 用户、组合命令、宏 · `picker.preview_action` |
 | `picker.repeat_search` | 重复文件名搜索 | — | `to` `next` / `previous` = `"next"` | 文件选择 · 低风险 · 连按 | 用户、宏、组合命令 · `picker.repeat_search` |
 | `picker.next` | 下一个匹配文件 | `n` | → `picker.repeat_search` `{"to":"next"}` | 别名 | 同主命令 |
 | `picker.previous` | 上一个匹配文件 | `N` | → `picker.repeat_search` `{"to":"previous"}` | 别名 | 同主命令 |

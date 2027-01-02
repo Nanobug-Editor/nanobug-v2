@@ -33,6 +33,7 @@ pub(in crate::grid::workspace) fn register_commands(
     registry: &mut HostRegistry,
 ) -> CommandResult<()> {
     super::editing::register(registry)?;
+    super::preview_commands::register(registry)?;
     registry.register_named::<input_fields::FieldArgs, ()>(
         "picker.text",
         input_fields::definition(
