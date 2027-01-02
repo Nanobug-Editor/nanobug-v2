@@ -41,6 +41,12 @@ fn native_activity_remaps_builtin_commands_and_replays_drag_order() -> anyhow::R
                 ws.key_down(&gpui::KeyDownEvent{keystroke:gpui::Keystroke::parse(k)?,is_held:false,prefer_character_input:false},w,cx);Ok(())
             };
             let original=ws.activity.order.clone();
+            for rows in [1,-1] {
+                ws.execute_command("activity.scroll",json!({"rows":rows}),call.clone(),w,cx).into_ready().unwrap()?;
+            }
+            ensure!(ws.activity.order==original);
+            ensure!(ws.execute_command("activity.scroll",json!({"rows":100001}),call.clone(),w,cx)
+                .into_ready().unwrap().is_err());
             ws.verify_activity_drag(w,cx)?;
             let moved=ws.activity.order.clone();
             ensure!(moved[0]=="settings" && moved[2]=="unavailable/open");

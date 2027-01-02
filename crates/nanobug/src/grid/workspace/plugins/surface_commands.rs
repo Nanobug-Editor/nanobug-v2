@@ -22,6 +22,12 @@ const RELEASE: &str = "surface.release_focus";
 const TEXT: &str = "surface.text";
 const PASTE: &str = "surface.paste";
 
+#[derive(serde::Deserialize)]
+struct FieldPosition {
+    cursor: usize,
+    extend: bool,
+}
+
 pub(in crate::grid::workspace) fn default_bindings(keys: &mut Vec<Binding>) {
     keys.extend(
         input_fields::edit_bindings(TEXT)
@@ -47,6 +53,32 @@ pub(in crate::grid::workspace) fn default_bindings(keys: &mut Vec<Binding>) {
 pub(in crate::grid::workspace) fn register_commands(
     registry: &mut HostRegistry,
 ) -> CommandResult<()> {
+    use nanobug::commands::{Parameter, Type};
+    registry.register_named::<FieldPosition, ()>(
+        "surface.place",
+        Definition::new("commands.surface_place", TargetKind::Project)
+            .permission("surface.text")
+            .sources([OriginKind::User])
+            .risk(Risk::Low)
+            .parameter(Parameter::new("cursor", Type::Unsigned))
+            .parameter(Parameter::new("extend", Type::Bool).default_value(false)),
+        |ws, req, pos| {
+            ws.active_legacy_field(req)?;
+            if ws.plugins.protects_input() {
+                return Err(inactive());
+            }
+            if !ws.plugins.surface.draft.is_char_boundary(pos.cursor) {
+                return Err(Failure::failed("invalid_position"));
+            }
+            Ok(())
+        },
+        |ws, ui, _, pos| {
+            let surface = &mut ws.plugins.surface;
+            surface.field.place(&surface.draft, pos.cursor, pos.extend);
+            ws.plugin_refresh(ui.window, ui.cx);
+            Execution::success(())
+        },
+    )?;
     registry.register_named::<input_fields::FieldArgs, ()>(
         TEXT,
         input_fields::definition(TEXT, "panel_command.surface_text", TargetKind::Project),

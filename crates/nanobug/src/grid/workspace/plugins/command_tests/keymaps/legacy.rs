@@ -407,6 +407,30 @@ fn native_legacy_field_rebinds_grapheme_edits_and_keeps_document_history() -> Re
             open_legacy_field(handle, app, &ns, "legacy").await?;
             handle.update(app, |ws, w, cx| -> Result<()> {
                 ws.replace_text_in_range(None, "甲👩‍💻", w, cx);
+                for (cursor, extend) in [(0, false), ("甲".len(), true), ("甲👩‍💻".len(), false)]
+                {
+                    ws.execute_command(
+                        "surface.place",
+                        json!({"cursor":cursor,"extend":extend}),
+                        Call::user(Source::Pointer),
+                        w,
+                        cx,
+                    )
+                    .into_ready()
+                    .unwrap()?;
+                }
+                ensure!(
+                    ws.execute_command(
+                        "surface.place",
+                        json!({"cursor":1}),
+                        Call::user(Source::Pointer),
+                        w,
+                        cx
+                    )
+                    .into_ready()
+                    .unwrap()
+                    .is_err()
+                );
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string("乙\n".into()));
                 ws.replace_keymap(Keymap::new([]), cx);
                 key(ws, "backspace", w, cx)?;

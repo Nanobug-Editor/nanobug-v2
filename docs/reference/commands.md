@@ -2,7 +2,7 @@
 
 <!-- 由 command_reference_matches_registry 生成，修改注册表后按文末说明更新。 -->
 
-共 **1343** 条宿主命令，其中 **5** 条仅供内部调用。另有 **90** 个别名。
+共 **1349** 条宿主命令，其中 **5** 条仅供内部调用。另有 **90** 个别名。
 
 在命令面板中按名称或 ID 搜索命令。要换绑按键，请打开 [快捷键设置](../guide/shortcuts.md)。插件运行时注册的命令、个人组合命令和项目覆盖请在当前项目中查看。
 
@@ -13,7 +13,7 @@
 
 ## 按前缀查找
 
-[activity](#activity)（2） · [app](#app)（2） · [arguments](#arguments)（3） · [buffer](#buffer)（17） · [close](#close)（1） · [command_history](#command_history)（14） · [completion](#completion)（7） · [credential](#credential)（6） · [cursor](#cursor)（2） · [diagnostics](#diagnostics)（4） · [edit](#edit)（18） · [editor](#editor)（1） · [execution](#execution)（1） · [explorer](#explorer)（24） · [file](#file)（12） · [files](#files)（15） · [history](#history)（44） · [hover](#hover)（13） · [keymap](#keymap)（7） · [language](#language)（9） · [markdown](#markdown)（5） · [menu](#menu)（7） · [notification](#notification)（2） · [palette](#palette)（7） · [panel](#panel)（11） · [panel.vim](#panelvim)（403） · [picker](#picker)（28） · [plugins](#plugins)（64） · [preview](#preview)（5） · [project](#project)（18） · [prompt](#prompt)（6） · [recovery](#recovery)（3） · [results](#results)（6） · [search](#search)（4） · [sequence](#sequence)（4） · [session](#session)（2） · [settings](#settings)（29） · [shell](#shell)（2） · [shortcuts](#shortcuts)（13） · [start](#start)（2） · [surface](#surface)（6） · [system](#system)（1） · [tabpage](#tabpage)（8） · [terminal](#terminal)（17） · [text](#text)（3） · [trust](#trust)（2） · [ui](#ui)（5） · [update](#update)（3） · [vim](#vim)（448） · [window](#window)（2） · [workspace](#workspace)（25） · [Vim 操作参数](#vim-操作参数)
+[activity](#activity)（3） · [app](#app)（2） · [arguments](#arguments)（3） · [buffer](#buffer)（17） · [close](#close)（1） · [command_history](#command_history)（14） · [completion](#completion)（7） · [credential](#credential)（6） · [cursor](#cursor)（2） · [diagnostics](#diagnostics)（4） · [edit](#edit)（18） · [editor](#editor)（1） · [execution](#execution)（1） · [explorer](#explorer)（24） · [file](#file)（12） · [files](#files)（15） · [history](#history)（46） · [hover](#hover)（13） · [keymap](#keymap)（7） · [language](#language)（9） · [markdown](#markdown)（5） · [menu](#menu)（7） · [notification](#notification)（2） · [palette](#palette)（7） · [panel](#panel)（13） · [panel.vim](#panelvim)（403） · [picker](#picker)（28） · [plugins](#plugins)（64） · [preview](#preview)（5） · [project](#project)（18） · [prompt](#prompt)（6） · [recovery](#recovery)（3） · [results](#results)（6） · [search](#search)（4） · [sequence](#sequence)（4） · [session](#session)（2） · [settings](#settings)（29） · [shell](#shell)（2） · [shortcuts](#shortcuts)（13） · [start](#start)（2） · [surface](#surface)（7） · [system](#system)（1） · [tabpage](#tabpage)（8） · [terminal](#terminal)（17） · [text](#text)（3） · [trust](#trust)（2） · [ui](#ui)（5） · [update](#update)（3） · [vim](#vim)（448） · [window](#window)（2） · [workspace](#workspace)（25） · [Vim 操作参数](#vim-操作参数)
 
 ## activity
 
@@ -21,6 +21,7 @@
 | --- | --- | --- | --- | --- | --- |
 | `activity.activate` | 打开插件活动 | `Alt+H` `{"id":"file_history"}`，`Alt+E` `{"id":"files"}`，`Alt+P` `{"id":"plugins"}`，`Alt+S` `{"id":"settings"}` | `id` 必填 文本 | 项目 · 低风险 · 条件撤销 `layout` · 返回JSON | 用户 · `activity.activate` |
 | `activity.move` | 移动活动栏按钮 | — | `id` 必填 文本，`before` 文本 | 项目 · 低风险 · 可撤销 `layout` | 用户、宏、组合命令 · `activity.move` |
+| `activity.scroll` | 滚动活动栏 | — | `rows` 必填 整数 | 项目 · 低风险 · 连按 | 用户、宏、组合命令 · `activity.scroll` |
 
 ## app
 
@@ -303,7 +304,9 @@
 | `history.scope_directory` | 显示目录历史 | `D` / `d` | — | 项目 · 低风险 | 用户、宏、组合命令 · `history.read` |
 | `history.scope_file` | 显示文件历史 | `F` / `f` | — | 项目 · 低风险 | 用户、宏、组合命令 · `history.read` |
 | `history.scope_project` | 显示项目历史 | `P` / `p` | — | 项目 · 低风险 | 用户、宏、组合命令 · `history.read` |
+| `history.scroll_panel` | 滚动文件历史面板 | — | `pane` 文本，`rows` 整数 = `0`，`columns` 整数 = `0` | 项目 · 低风险 · 连按 | 用户 · `history.scroll_panel` |
 | `history.select` | 选择版本 | — | `id` 文本 | 项目 · 低风险 | 用户、宏、组合命令 · `history.read` |
+| `history.select_range` | 定位文件历史光标或指定选区 | — | `cursor` 必填 非负整数，`anchor` 非负整数 | 项目 · 低风险 | 用户 · `history.select_range` |
 | `history.skip` | 恢复无冲突文件 | `S` / `s` | — | 项目 · 低风险 | 用户 · `history.read` · `history.restore` |
 | `history.skip_save` | 恢复并保存无冲突文件 | `V` / `v` | — | 项目 · 低风险 | 用户 · `history.read` · `history.restore` |
 | `history.toggle_compare` | 切换本次变更与当前内容 | `T` / `t` | — | 项目 · 低风险 | 用户、宏、组合命令 · `history.read` |
@@ -434,6 +437,7 @@
 | `panel.resize` | 调整面板列宽 | `Ctrl+Left` `{"to":"narrower"}`，`Ctrl+Right` `{"to":"wider"}` | `to` `wider` / `narrower` = `"wider"` | 项目 · 低风险 · 连按 | 用户 · `panel.resize` |
 | `panel.wider` | 加宽面板窗格 | — | → `panel.resize` `{"to":"wider"}` | 别名 | 同主命令 |
 | `panel.narrower` | 缩窄面板窗格 | — | → `panel.resize` `{"to":"narrower"}` | 别名 | 同主命令 |
+| `panel.scroll` | 滚动原生面板 | — | `pane` 文本，`rows` 整数 = `0`，`columns` 整数 = `0` | 项目 · 低风险 · 连按 | 用户 · `panel.scroll` |
 | `panel.select` | 移动面板列表选择 | `Left` / `h` `{"to":"collapse"}`，`Down` / `j` `{"to":"down"}`，`Right` `{"to":"expand"}`，`Home` / `g` `{"to":"first"}`，`End` / `G` `{"to":"last"}`，`Ctrl+D` / `PageDown` `{"to":"page_down"}`，`Ctrl+U` / `PageUp` `{"to":"page_up"}`，`Up` / `k` `{"to":"up"}` | `to` `down` / `up` / `first` / `last` / `page_down` / `page_up` / `collapse` / `expand` = `"down"`，`id` 文本 | 项目 · 低风险 · 连按 | 用户 · `panel.select` |
 | `panel.down` | 面板下一行 | — | → `panel.select` `{"to":"down"}` | 别名 | 同主命令 |
 | `panel.up` | 面板上一行 | — | → `panel.select` `{"to":"up"}` | 别名 | 同主命令 |
@@ -443,6 +447,7 @@
 | `panel.page_up` | 面板上一页 | — | → `panel.select` `{"to":"page_up"}` | 别名 | 同主命令 |
 | `panel.collapse` | 折叠面板树分支 | — | → `panel.select` `{"to":"collapse"}` | 别名 | 同主命令 |
 | `panel.expand` | 展开面板树分支 | — | → `panel.select` `{"to":"expand"}` | 别名 | 同主命令 |
+| `panel.select_range` | 定位原生面板光标或指定选区 | — | `cursor` 必填 非负整数，`anchor` 非负整数 | 项目 · 低风险 | 用户 · `panel.select_range` |
 | `panel.unmark` | 取消面板多选 | `Escape` | — | 项目 · 低风险 | 用户 · `panel.unmark` |
 
 ## panel.vim
@@ -1131,6 +1136,7 @@
 | `surface.activate` | 激活插件画布按钮 | — | — | 项目 · 中风险 | 用户 · `surface.activate` |
 | `surface.close` | 关闭插件视图 | `Escape` | — | 项目 · 低风险 | 用户 · `surface.close` |
 | `surface.paste` | 粘贴到插件输入 | `Ctrl+Shift+V` / `Ctrl+V` / `Meta+Shift+V` / `Meta+V` | — | 项目 · 中风险 | 用户 · `surface.paste` · `clipboard.read` |
+| `surface.place` | 定位插件输入框光标或扩展选区 | — | `cursor` 必填 非负整数，`extend` 布尔 = `false` | 项目 · 低风险 | 用户 · `surface.text` |
 | `surface.release_focus` | 移出画布键盘焦点 | `Escape` | — | 项目 · 低风险 | 用户 · `surface.release_focus` |
 | `surface.submit` | 提交插件输入 | `Enter` | — | 项目 · 中风险 | 用户 · `surface.submit` |
 | `surface.text` | 编辑插件输入 | `Backspace` `{"action":"backspace","extend":false}`，`Shift+Backspace` `{"action":"backspace","extend":true}`，`Delete` `{"action":"delete","extend":false}`，`Shift+Delete` `{"action":"delete","extend":true}`，`End` `{"action":"end","extend":false}`，`Shift+End` `{"action":"end","extend":true}`，`Home` `{"action":"home","extend":false}`，`Shift+Home` `{"action":"home","extend":true}`，`Left` `{"action":"left","extend":false}`，`Shift+Left` `{"action":"left","extend":true}`，`Right` `{"action":"right","extend":false}`，`Shift+Right` `{"action":"right","extend":true}`，`Ctrl+A` / `Meta+A` `{"action":"select_all","extend":false}` | `action` 必填 `left` / `right` / `home` / `end` / `backspace` / `delete` / `select_all`，`extend` 布尔 = `false` | 项目 · 低风险 · 连按 | 用户 · `surface.text` |

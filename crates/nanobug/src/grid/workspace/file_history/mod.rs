@@ -81,6 +81,15 @@ impl Workspace {
         }
     }
 
+    pub(super) fn history_view_available(&self, project: Option<u64>) -> bool {
+        self.file_history.writing.is_none()
+            && self
+                .file_history
+                .window
+                .as_ref()
+                .is_some_and(|history| Some(history.owner()) == project)
+    }
+
     /// Mutably access the active native surface for its own input and rendering operations.
     pub(super) fn native_overlay_mut(&mut self) -> Option<&mut NativePanel> {
         if let Some(conflict) = &mut self.file_changes.conflict {

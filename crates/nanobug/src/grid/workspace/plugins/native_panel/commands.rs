@@ -68,6 +68,7 @@ const CHANGE: &[Direction] = &[
 pub(in crate::grid::workspace) fn register_commands(
     registry: &mut HostRegistry,
 ) -> CommandResult<()> {
+    super::viewport::register(registry)?;
     for (name, choices) in [
         ("menu", MENU),
         ("select", SELECT),
@@ -209,6 +210,15 @@ impl Workspace {
     pub(in crate::grid::workspace) fn panel_variables(&self, variables: &mut Variables) {
         if let Some(context) = self.panel_context() {
             context.variables(variables, self.keymap.vim_enabled);
+        } else if self.history_view_active()
+            && self
+                .native_overlay()
+                .is_some_and(|panel| !panel.menu_open() && panel.unlocked_editor().is_some())
+        {
+            // History-specific actions have higher priority than shared text navigation.
+            variables
+                .set_host("panel_vim", self.keymap.vim_enabled)
+                .unwrap();
         }
     }
 }
@@ -305,8 +315,8 @@ impl Workspace {
         // comparison can still be read while its publisher is absent.
         if matches!(
             req.id.as_str(),
-            "panel.fold" | "panel.resize" | "panel.navigate" | "panel.close"
-        ) || req.id.starts_with("panel.vim.")
+            "panel.fold" | "panel.resize" | "panel.navigate" | "panel.close" | "panel.scroll"
+        ) || (req.id.starts_with("panel.vim.") || req.id == "panel.select_range")
             && self.native_overlay().is_some_and(|p| {
                 p.unlocked_editor()
                     .is_some_and(|ed| ed.vim().is_read_only())

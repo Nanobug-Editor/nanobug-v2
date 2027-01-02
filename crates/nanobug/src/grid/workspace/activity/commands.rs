@@ -20,6 +20,11 @@ struct Activate {
 }
 
 #[derive(Deserialize)]
+struct Scroll {
+    rows: isize,
+}
+
+#[derive(Deserialize)]
 struct Move {
     id: String,
     before: Option<String>,
@@ -113,6 +118,35 @@ pub(in crate::grid::workspace) fn register_commands(
         |ws, ui, r, a| match ws.activity_target(&a.id, r.target.project) {
             Ok(action) => ws.activate_activity(action, r, ui.window, ui.cx),
             Err(e) => Execution::failure(e),
+        },
+    )?;
+    registry.register_named::<Scroll, ()>(
+        "activity.scroll",
+        Definition::new("commands.scroll_activity", TargetKind::Project)
+            .permission("activity.scroll")
+            .risk(Risk::Low)
+            .repeat(nanobug::commands::Repeat::Allowed)
+            .parameter(Parameter::new("rows", Type::Integer)),
+        |ws, r, args| {
+            if args.rows.unsigned_abs() > 100_000 {
+                return Err(Failure::failed("invalid_parameter"));
+            }
+            if !ws.can_switch_activity()
+                || ws.activity_bounds().is_none()
+                || ws
+                    .projects
+                    .active_project()
+                    .is_none_or(|p| Some(p.plugin_scope) != r.target.project)
+            {
+                return Err(unavailable());
+            }
+            Ok(())
+        },
+        |ws, ui, _, args| {
+            ws.activity_layout(super::ScrollInput::Wheel(args.rows));
+            ws.schedule_scroll(ui.window, ui.cx);
+            ui.cx.notify();
+            Execution::success(())
         },
     )?;
     registry.register_named::<Move, ()>(

@@ -343,7 +343,7 @@ impl Workspace {
     pub(super) fn activity_wheel(
         &mut self,
         event: &ScrollEvent,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.can_switch_activity()
@@ -357,9 +357,15 @@ impl Workspace {
             f32::from(event.delta.pixel_delta(px(self.metrics.lh)).y) / self.metrics.lh;
         let rows = self.activity.wheel.trunc() as isize;
         self.activity.wheel -= rows as f32;
-        self.activity_layout(ScrollInput::Wheel(rows));
-        self.schedule_scroll(window, cx);
-        cx.notify();
+        if rows != 0 {
+            self.run_user_command(
+                "activity.scroll",
+                json!({"rows":rows}),
+                Call::user(Source::Pointer),
+                window,
+                cx,
+            );
+        }
         true
     }
 

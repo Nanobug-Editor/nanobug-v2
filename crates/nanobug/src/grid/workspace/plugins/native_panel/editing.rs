@@ -46,7 +46,14 @@ fn available<'a>(ws: &'a Workspace, req: &Invocation) -> CommandResult<&'a Nativ
         .ok_or_else(|| Failure::unavailable("inactive_focus"))?;
     if !ws.keymap.vim_enabled
         || !ws.native_overlay_focused()
-        || !ws.current_panel(req)
+        || if ws.history_view_active() {
+            !req.call.interactive()
+                || ws.modal_open()
+                || !ws.history_view_available(req.target.project)
+        } else {
+            !ws.current_panel(req)
+        }
+        || panel.menu_open()
         || panel.unlocked_editor().is_none()
         || panel.writable_binding().is_some() && ws.native_file_target().is_none()
     {

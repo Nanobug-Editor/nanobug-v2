@@ -1333,6 +1333,10 @@ fn native_history_menu_and_text_commands_follow_the_live_selection_and_context()
                 .wait()
                 .await?;
             handle.update(app,|ws,w,cx|->Result<()>{
+                ws.execute_command("history.scroll_panel",json!({"rows":1,"columns":-2}),call.clone(),w,cx)
+                    .into_ready().unwrap()?;
+                ensure!(ws.execute_command("panel.scroll",json!({"rows":1}),call.clone(),w,cx)
+                    .into_ready().unwrap().is_err());
             press(ws,"m",w,cx)?;
             for _ in 0..3 {press(ws,"down",w,cx)?;}
             ensure!(ws.native_overlay().unwrap().selected_menu_action()==Some("label"));
@@ -1350,6 +1354,11 @@ fn native_history_menu_and_text_commands_follow_the_live_selection_and_context()
             ensure!(ws.native_overlay().unwrap().editor().unwrap().vim().doc.text.is_empty(),"unbound history paste still inserted text");
             press(ws,"f8",w,cx)?;
             ensure!(ws.native_overlay().unwrap().editor().unwrap().vim().doc.text=="校验");
+                ensure!(ws.execute_command("history.select_range",json!({"cursor":1}),call.clone(),w,cx)
+                    .into_ready().unwrap().is_err(),"cursor split a UTF-8 character");
+                ws.execute_command("history.select_range",json!({"cursor":3}),call.clone(),w,cx)
+                    .into_ready().unwrap()?;
+                ensure!(ws.native_overlay().unwrap().editor().unwrap().vim().doc.cursor==3);
             press(ws,"enter",w,cx)?;
             ensure!(store.list_file(&root,&file)?.iter().any(|e|e.label.as_deref()==Some("校验")));
             ensure!(ws.execute_command("history.paste_text",json!({}),call.clone(),w,cx).status()==Status::Unavailable);

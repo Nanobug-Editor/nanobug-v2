@@ -4,6 +4,90 @@ use nanobug::vim::Mode;
 use std::time::{Duration, Instant};
 
 #[test]
+#[ignore = "uses a native offscreen Windows workspace and ConPTY"]
+fn native_hint_border_and_middle_title_cancel_pending_text_and_terminal_once() -> Result<()> {
+    use anyhow::Context as _;
+    use gpui::{AppContext, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    run_key_test(async move |handle, app| {
+        handle.update(app, |ws, w, cx| session_keys(ws, json!([
+            {"keys":"j j", "mode":"insert", "command":"buffer.pin", "timeout_ms":6000},
+            {"keys":"F8","command":"terminal.toggle_panel"},
+            {"keys":"F11","focus":"terminal","command":"terminal.once"},
+            {"keys":"F9 F10","focus":"terminal","command":"terminal.input","timeout_ms":6000}
+        ]), w, cx))??;
+        for (input, middle, expected) in [
+            ("i j", false, "jabcd"),
+            ("j", true, "jjabcd"),
+            ("escape f8 f11 f9", false, ""),
+            ("f11 f9", true, ""),
+        ] {
+            handle.update(app, |ws, w, cx| keys(ws, w, cx, input))??;
+            native_test::wait_for_hint(handle, app).await?;
+            app.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+            let point = handle.update(app, |ws, _, cx| -> Result<_> {
+                let area = ws.sequence_hint_area().unwrap();
+                if middle {
+                    return (0..area.w)
+                        .map(|x| {
+                            ws.metrics
+                                .at((area.x + x) as f32 + 0.5, area.y as f32 + 0.5)
+                        })
+                        .find(|p| ws.popup_panel.read(cx).title_at(area, *p, ws.metrics))
+                        .context("missing painted sequence title");
+                }
+                Ok(ws.metrics.at(area.x as f32 + 0.5, area.y as f32 + 1.5))
+            })??;
+            if middle {
+                app.update_window(handle.into(), |_, w, cx| {
+                    w.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button: MouseButton::Middle,
+                            position: point,
+                            click_count: 1,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    w.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            button: MouseButton::Middle,
+                            position: point,
+                            click_count: 1,
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                })?;
+            } else {
+                native_test::click(handle, app, point)?;
+            }
+            handle.update(app, |ws, _, _| -> Result<()> {
+                ensure!(
+                    ws.sequence_hint_area().is_none() && ws.keymap.resolver.prefix().is_none(),
+                    "{input}"
+                );
+                ensure!(ws.pending_text_opening().is_none());
+                if expected.is_empty() {
+                    ensure!(
+                        ws.terminal_input_editor().is_some(),
+                        "did not return to PTY after {input}"
+                    );
+                } else {
+                    let editor = &ws.projects.active().editor;
+                    ensure!(
+                        !editor.buffer().pinned() && editor.vim().doc.text == expected,
+                        "{input} {:?}",
+                        editor.vim().doc.text
+                    );
+                }
+                Ok(())
+            })??;
+        }
+        Ok(())
+    })
+}
+
+#[test]
 #[ignore = "uses a native offscreen Windows workspace"]
 fn native_pending_toolbar_text_survives_group_navigation_and_returns_to_the_editor() -> Result<()> {
     run_key_test(async move |handle, app| {

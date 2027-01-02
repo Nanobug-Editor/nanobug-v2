@@ -293,6 +293,7 @@ impl NativePanel {
     }
 
     /// Wheel input addresses the hovered component without changing its keyboard focus.
+    #[cfg(test)]
     pub(in crate::grid) fn scroll_at(
         &mut self,
         position: Point<Pixels>,
@@ -302,20 +303,36 @@ impl NativePanel {
         columns: ScrollInput,
         now: f64,
     ) -> Vec<Effect> {
-        self.list_press = None;
-        if self.menu_open() {
-            return Vec::new();
-        }
         let (x, y) = metrics.cell(position);
         let Some(id) = self.pane_at(x, y) else {
             return Vec::new();
         };
-        self.advance_from(Some(&id), spacing, rows, columns, now);
+        self.scroll_pane(&id, spacing, rows, columns, now)
+    }
+
+    pub(in crate::grid) fn scroll_pane(
+        &mut self,
+        id: &str,
+        spacing: &TextSpacing,
+        rows: ScrollInput,
+        columns: ScrollInput,
+        now: f64,
+    ) -> Vec<Effect> {
+        self.list_press = None;
+        if self.menu_open() || !self.can_scroll_pane(id) {
+            return Vec::new();
+        }
+        self.advance_from(Some(id), spacing, rows, columns, now);
         if matches!(rows, ScrollInput::Wheel(delta) if delta > 0) {
-            self.reach_end(&id, now).into_iter().collect()
+            self.reach_end(id, now).into_iter().collect()
         } else {
             Vec::new()
         }
+    }
+
+    pub(in crate::grid) fn can_scroll_pane(&self, id: &str) -> bool {
+        self.body_area(id)
+            .is_some_and(|area| area.w > 0 && area.h > 0)
     }
 
     /// Keep fractional wheel pixels on one stable editor when the pointer crosses the divider.
@@ -346,12 +363,11 @@ impl NativePanel {
             .map_or(0, |editor| editor.wheel_columns(delta / metrics.cw))
     }
 
-    /// Extend the actual native Vim selection during a pointer drag.
-    pub(in crate::grid) fn drag(
+    /// Keep raw pointer motion inside an opaque guest surface.
+    pub(in crate::grid) fn drag_surface(
         &mut self,
         position: Point<Pixels>,
         metrics: Metrics,
-        spacing: &TextSpacing,
     ) -> bool {
         if let Some(area) = self.content_area(&self.focus)
             && let Some(surface) = self
@@ -364,11 +380,18 @@ impl NativePanel {
             surface.drag([local.x.into(), local.y.into()]);
             return true;
         }
-        let Some(area) = self.editor_area(&self.focus) else {
-            return false;
-        };
-        self.editor_mut()
-            .is_some_and(|editor| editor.drag(position, area, metrics, spacing))
+        false
+    }
+
+    pub(in crate::grid) fn selection_offsets(
+        &self,
+        position: Point<Pixels>,
+        metrics: Metrics,
+        spacing: &TextSpacing,
+    ) -> Option<(usize, usize)> {
+        let area = self.editor_area(&self.focus)?;
+        self.unlocked_editor()?
+            .drag_offsets(position, area, metrics, spacing)
     }
     /// End a native text drag before ordinary workspace pointer handling resumes.
     pub(in crate::grid) fn stop_drag(&mut self) -> bool {

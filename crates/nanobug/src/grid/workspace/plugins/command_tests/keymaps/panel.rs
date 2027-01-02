@@ -650,6 +650,26 @@ fn native_panel_vim_motions_and_insertion_share_profile_without_touching_the_edi
                         .cursor
                 };
                 let main = ws.projects.active().editor.vim().doc.cursor;
+                let mut navigate = |id: &str, args| {
+                    ws.execute_command(id, args, Call::user(Source::Pointer), w, cx)
+                        .into_ready()
+                        .unwrap()
+                };
+                navigate("panel.scroll", json!({"rows":2,"columns":1}))?;
+                ensure!(navigate("panel.scroll", json!({"pane":"missing","columns":1})).is_err());
+                ensure!(navigate("history.scroll_panel", json!({"rows":1})).is_err());
+                navigate("panel.select_range", json!({"anchor":0,"cursor":1}))?;
+                ensure!(cursor(ws) == 1);
+                key(ws, "escape", w, cx)?;
+                ws.execute_command(
+                    "panel.select_range",
+                    json!({"cursor":0}),
+                    Call::user(Source::Pointer),
+                    w,
+                    cx,
+                )
+                .into_ready()
+                .unwrap()?;
                 key(ws, "l", w, cx)?;
                 ensure!(cursor(ws) == 0);
                 key(ws, "f8", w, cx)?;

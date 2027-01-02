@@ -770,16 +770,6 @@ impl Workspace {
         if self.plugins.file_busy {
             return false;
         }
-        if let Some(area) = self.sequence_hint_area()
-            && area.pixels(self.metrics).contains(&position)
-        {
-            let hit = popup_title(area);
-            if hit {
-                self.dismiss_sequence_hint(cx);
-                self.sync_text_input(window, cx);
-            }
-            return hit;
-        }
         if let Some(area) = self.plugin_surface_area()
             && area.pixels(self.metrics).contains(&position)
         {

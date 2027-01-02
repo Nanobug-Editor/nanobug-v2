@@ -1604,6 +1604,10 @@ impl Render for Workspace {
         // Selecting a continuation still belongs to the original prefix.
         // Commit before any other child changes its selection, even if it stops bubbling.
         root = root.capture_any_mouse_down(cx.listener(move |workspace, event, window, cx| {
+            if workspace.middle_hint_title(event, window, cx) {
+                cx.stop_propagation();
+                return;
+            }
             if shortcut_rows
                 .as_ref()
                 .is_some_and(|rows| rows.retains_text(workspace, event))

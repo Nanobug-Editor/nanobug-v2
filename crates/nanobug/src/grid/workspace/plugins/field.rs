@@ -21,39 +21,52 @@ impl Workspace {
         input: Option<Rect>,
         point: Point<Pixels>,
         shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        if self.plugins.composition.is_empty() {
-            if let Some(native) = self.current_native_field() {
-                self.plugins.surface.field.place(
-                    &self.plugins.surface.draft,
-                    native.byte_at(point),
-                    shift,
-                );
-            } else if let Some(input) = input {
-                self.position_plugin_field(input, point, shift);
-            }
-            self.plugins.surface.field.dragging = true;
-        }
+        self.plugins.surface.field.dragging =
+            self.position_plugin_field(input, point, shift, window, cx);
     }
 
-    fn position_plugin_field(&mut self, input: Rect, point: Point<Pixels>, extend: bool) {
-        let origin = input.pixels(self.metrics).origin;
-        let x = f32::from(point.x - origin.x) / self.metrics.cw;
-        let byte = self
-            .plugins
-            .surface
-            .field
-            .layout(
-                &self.plugins.surface.draft,
-                &self.plugins.composition,
-                input.w,
-                &self.spacing,
-            )
-            .byte_at(x, &self.spacing);
-        self.plugins
-            .surface
-            .field
-            .place(&self.plugins.surface.draft, byte, extend);
+    fn position_plugin_field(
+        &mut self,
+        input: Option<Rect>,
+        point: Point<Pixels>,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use nanobug::commands::{Call, Source, Status};
+        if !self.plugins.composition.is_empty() || self.plugins.protects_input() {
+            return false;
+        }
+        let cursor = if let Some(native) = self.current_native_field() {
+            native.byte_at(point)
+        } else if let Some(input) = input {
+            let origin = input.pixels(self.metrics).origin;
+            let x = f32::from(point.x - origin.x) / self.metrics.cw;
+            self.plugins
+                .surface
+                .field
+                .layout(
+                    &self.plugins.surface.draft,
+                    &self.plugins.composition,
+                    input.w,
+                    &self.spacing,
+                )
+                .byte_at(x, &self.spacing)
+        } else {
+            return false;
+        };
+        self.execute_command(
+            "surface.place",
+            serde_json::json!({"cursor":cursor,"extend":extend}),
+            Call::user(Source::Pointer),
+            window,
+            cx,
+        )
+        .status()
+            == Status::Success
     }
 
     pub(in crate::grid::workspace) fn end_plugin_field_drag(&mut self) -> bool {
@@ -76,24 +89,13 @@ impl Workspace {
             self.end_plugin_field_drag();
             return false;
         }
-        if let Some(native) = self.current_native_field() {
-            self.plugins.surface.field.place(
-                &self.plugins.surface.draft,
-                native.byte_at(event.position),
-                true,
-            );
-            self.plugin_refresh(window, cx);
-            return true;
-        }
-        let Some(input) = self
+        let input = self
             .plugin_surface_area()
-            .and_then(|area| self.plugin_surface_input_area(area))
-        else {
+            .and_then(|area| self.plugin_surface_input_area(area));
+        if !self.position_plugin_field(input, event.position, true, window, cx) {
             self.end_plugin_field_drag();
             return false;
-        };
-        self.position_plugin_field(input, event.position, true);
-        self.plugin_refresh(window, cx);
+        }
         true
     }
 

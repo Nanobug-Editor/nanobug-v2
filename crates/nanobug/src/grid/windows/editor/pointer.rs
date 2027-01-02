@@ -268,7 +268,8 @@ impl EditorWindow {
     }
     /// Extend selection at `position` inside `area`; return false while movement is still click jitter.
     /// `metrics` and `spacing` match the displayed fractional viewport.
-    pub(in crate::grid) fn drag(
+    #[cfg(test)]
+    fn drag(
         &mut self,
         position: Point<Pixels>,
         area: Rect,

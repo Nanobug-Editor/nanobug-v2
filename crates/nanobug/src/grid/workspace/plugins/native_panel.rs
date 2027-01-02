@@ -12,6 +12,7 @@ pub(in crate::grid::workspace) mod commands;
 pub(super) mod controls;
 mod editing;
 mod selection;
+mod viewport;
 pub(super) use selection::Selection;
 
 #[derive(Clone, Debug)]
@@ -999,23 +1000,11 @@ impl Workspace {
             self.plugin_refresh(window, cx);
             return true;
         }
-        let history = self.file_history.window.is_some() && self.file_changes.conflict.is_none();
-        let grammar = self
+        if self
             .native_overlay()
             .and_then(|panel| panel.unlocked_editor())
-            .is_some_and(|editor| {
-                let vim = editor.vim();
-                editor.wants_language_chord(key)
-                    || vim.is_plain()
-                    || vim.awaits_literal_argument()
-                    || matches!(vim.command_position(), "argument" | "confirmation")
-                    || !key.modifiers.modified()
-                        && matches!(key.key.as_bytes(), [b'1'..=b'9'])
-                        && matches!(vim.command_position(), "command" | "operator")
-                    || crate::ui::keys::stroke(key)
-                        .is_ok_and(|stroke| vim.consumes_count_key(stroke.as_str()))
-            });
-        if history || grammar {
+            .is_some_and(|editor| editor.accepts_grammar(key))
+        {
             let root = self.projects.active().root.clone();
             let effects = self
                 .with_native_overlay(|panel, spacing, _, _, now| {
@@ -1390,28 +1379,27 @@ impl Workspace {
                     panel.wheel_columns_at(event.position, metrics, delta)
                 })
                 .unwrap_or(0);
-            (
-                ScrollInput::Advance,
-                ScrollInput::Wheel(delta.saturating_neg()),
-            )
+            (0, delta.saturating_neg())
         } else {
-            (
-                ScrollInput::Wheel(self.take_wheel_rows(event).saturating_neg()),
-                ScrollInput::Advance,
-            )
+            (self.take_wheel_rows(event).saturating_neg(), 0)
         };
-        let scroll = self.native_cursor_scroll();
-        let effects = self
-            .with_native_navigation(cx, |panel, spacing, metrics, now| {
-                panel.scroll_at(event.position, metrics, spacing, rows, columns, now)
-            })
-            .unwrap_or_default();
-        self.native_plugin_effects(effects);
-        self.follow_history_scroll(window, cx);
-        self.follow_native_cursor_scroll(scroll, cx);
-        self.cursor
-            .update(cx, |cursor, cx| cursor.activity(window, cx));
-        self.plugin_refresh(window, cx);
+        if let Some(pane) = self.native_overlay().and_then(|panel| panel.pane_at(x, y)) {
+            if rows == 0 && columns == 0 {
+                return true;
+            }
+            let id = if self.history_view_active() {
+                "history.scroll_panel"
+            } else {
+                "panel.scroll"
+            };
+            self.run_user_command(
+                id,
+                serde_json::json!({"pane":pane,"rows":rows,"columns":columns}),
+                Call::user(nanobug::commands::Source::Pointer),
+                window,
+                cx,
+            );
+        }
         true
     }
 
@@ -1463,16 +1451,33 @@ impl Workspace {
         if !event.dragging() || self.plugins.open {
             return false;
         }
-        let changed = self
-            .with_native_overlay(|panel, spacing, metrics, _, _| {
-                panel.drag(event.position, metrics, spacing)
-            })
-            .unwrap_or(false);
-        if changed {
-            self.advance_native_plugin(ScrollInput::Reveal, ScrollInput::Reveal, cx);
+        let metrics = self.metrics;
+        if self
+            .native_overlay_mut()
+            .is_some_and(|panel| panel.drag_surface(event.position, metrics))
+        {
             self.plugin_refresh(window, cx);
+            return true;
         }
-        changed
+        let Some((anchor, cursor)) = self
+            .native_overlay()
+            .and_then(|panel| panel.selection_offsets(event.position, metrics, &self.spacing))
+        else {
+            return false;
+        };
+        let id = if self.history_view_active() {
+            "history.select_range"
+        } else {
+            "panel.select_range"
+        };
+        self.run_user_command(
+            id,
+            serde_json::json!({"anchor":anchor,"cursor":cursor}),
+            Call::user(nanobug::commands::Source::Pointer),
+            window,
+            cx,
+        );
+        true
     }
 
     /// Publish all dependent child layers before GPUI can reuse an ancestor's cached scene.

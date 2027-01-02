@@ -349,7 +349,7 @@ impl Workspace {
                 self.clear_canvas_focus();
                 self.plugins.surface.focused = true;
                 let input = self.plugin_surface_input_area(area);
-                self.press_plugin_field(input, event.position, event.modifiers.shift);
+                self.press_plugin_field(input, event.position, event.modifiers.shift, window, cx);
             } else if !self.plugin_canvas_down(event) {
                 self.activate_surface_hit(event, window, cx);
             }

@@ -50,8 +50,16 @@ pub(in crate::grid::workspace) fn register_scroll(
 // Let it release pending input immediately before that change, never on a
 // horizontal wheel, an inactive pane, or a motion clamped to the current edge.
 pub(in crate::grid::workspace) fn pointer_scroll(id: &str, call: &Call) -> bool {
-    matches!(id, EDITOR | PICKER | HISTORY | TABS)
-        && matches!(call.origin(), Origin::User(Source::Pointer))
+    matches!(
+        id,
+        EDITOR
+            | PICKER
+            | HISTORY
+            | TABS
+            | "activity.scroll"
+            | "panel.scroll"
+            | "history.scroll_panel"
+    ) && matches!(call.origin(), Origin::User(Source::Pointer))
         && call.chain().count() == 1
 }
 

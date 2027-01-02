@@ -378,7 +378,7 @@ impl NativePanel {
     }
 
     /// Interior controls receive hits before the enclosing text window's complete border area.
-    pub(super) fn pane_at(&self, x: usize, y: usize) -> Option<String> {
+    pub(in crate::grid) fn pane_at(&self, x: usize, y: usize) -> Option<String> {
         self.footers
             .values()
             .find(|id| self.areas.get(*id).is_some_and(|area| area.contains(x, y)))

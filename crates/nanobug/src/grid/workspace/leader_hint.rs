@@ -173,10 +173,9 @@ struct HintLayout {
     page_size: usize,
 }
 
-/// Continuing a shortcut or returning to its parent keeps the original text owner.
+/// The hint owns its continuations and cancellation, including its empty border.
 pub(super) struct ShortcutRows {
     area: Rect,
-    back: Option<Rect>,
     deadline: std::time::Instant,
     page: usize,
     owner: super::ui_updates::ShellStamp,
@@ -186,7 +185,7 @@ impl ShortcutRows {
     pub(super) fn retains_text(&self, ws: &Workspace, event: &gpui::MouseDownEvent) -> bool {
         let (x, y) = ws.metrics.cell(event.position);
         event.button == MouseButton::Left
-            && (self.area.contains(x, y) || self.back.is_some_and(|back| back.contains(x, y)))
+            && self.area.contains(x, y)
             && self.page == ws.hint_page
             && ws.hint_deadline_is_current(Some(self.deadline))
             && !ws.passive_hint_owner()
@@ -818,9 +817,10 @@ impl Workspace {
         }
         hint = hint.on_mouse_down(
             MouseButton::Left,
-            cx.listener(|workspace, _, window, cx| {
-                workspace.dismiss_sequence_hint(cx);
-                workspace.sync_text_input(window, cx);
+            cx.listener(move |workspace, _, window, cx| {
+                if workspace.keymap.hint_generation == generation {
+                    workspace.cancel_hint_from_pointer(window, cx);
+                }
                 cx.stop_propagation();
             }),
         );
@@ -842,8 +842,7 @@ impl Workspace {
                 && self.pending_text_opening().is_some()
             {
                 shortcut_rows = Some(ShortcutRows {
-                    area: rows,
-                    back: None,
+                    area,
                     deadline,
                     page: self.hint_page,
                     owner: scope,
@@ -897,16 +896,6 @@ impl Workspace {
             if slot.is_empty() {
                 continue;
             }
-            if matches!(control, HintControl::Back)
-                && let Some(rows) = &mut shortcut_rows
-            {
-                rows.back = Some(Rect {
-                    x: area.x + slot.start,
-                    y: area.y + area.h - 2,
-                    w: slot.len(),
-                    h: 1,
-                });
-            }
             hint = hint.child(
                 div()
                     .id(("sequence-hint-control", slot.start))
@@ -932,6 +921,33 @@ impl Workspace {
             );
         }
         (hint, shortcut_rows)
+    }
+
+    pub(super) fn middle_hint_title(
+        &mut self,
+        event: &gpui::MouseDownEvent,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.button == MouseButton::Middle
+            && event.click_count == 1
+            && let Some(area) = self.sequence_hint_area()
+            && self
+                .sequence_hint_panel()
+                .read(cx)
+                .title_at(area, event.position, self.metrics)
+        {
+            self.cancel_hint_from_pointer(window, cx);
+            return true;
+        }
+        false
+    }
+
+    fn cancel_hint_from_pointer(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if !self.passive_hint_owner() {
+            self.apply_hint_control(HintControl::Close, window, cx);
+            self.sync_text_input(window, cx);
+        }
     }
 }
 
