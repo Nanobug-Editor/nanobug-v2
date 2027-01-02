@@ -96,7 +96,7 @@ impl Palette {
         area: Rect,
         spacing: &TextSpacing,
     ) -> bool {
-        let body = self.body(area);
+        let width = self.form_row(self.body(area)).value().len();
         let Some(Center::Transfer(page)) = self.center.as_deref_mut() else {
             return false;
         };
@@ -106,7 +106,6 @@ impl Palette {
         ) {
             return false;
         }
-        let width = body.w.saturating_sub(value_col(body) + 1);
         let layout = &mut page.layout;
         if width < 2 || layout.width == width {
             return false;

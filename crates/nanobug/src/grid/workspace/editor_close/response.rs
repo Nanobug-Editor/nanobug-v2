@@ -44,10 +44,7 @@ fn available(ws: &Workspace, invocation: &Invocation, answer: &Answer) -> Comman
         .editor_close
         .as_ref()
         .ok_or_else(|| Failure::unavailable("no_close_request"))?;
-    if close.picking_path
-        || close.waiting.is_some() && answer.choice != Choice::Cancel
-        || close.pending.len() < 2 && matches!(answer.choice, Choice::SaveAll | Choice::DiscardAll)
-    {
+    if !close.choice_enabled(answer.choice) {
         return Err(Failure::unavailable("close_choice_unavailable"));
     }
     Ok(())

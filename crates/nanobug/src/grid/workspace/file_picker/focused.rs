@@ -222,12 +222,9 @@ fn command_slot(
             ("commands.find_previous", "search.previous"),
         ] {
             let bindings = keys.keys(id, &serde_json::json!({}));
-            let labels = bindings.iter().map(|key| hint_key(key)).collect::<Vec<_>>();
-            if let Some(first) = labels.first()
-                && !hints.push(i18n::text(label), &labels.join("/"), spacing)
-                && labels.len() > 1
-            {
-                hints.push(i18n::text(label), first, spacing);
+            let keys = bindings.iter().map(|key| Some(hint_key(key)));
+            if !hints.push_keys(i18n::text(label), keys, spacing) && bindings.len() > 1 {
+                hints.push(i18n::text(label), hint_key(&bindings[0]), spacing);
             }
         }
     } else {
@@ -240,40 +237,27 @@ fn command_slot(
             }
         }
     }
-    (1..end.saturating_sub(hints.width + 2).max(1), hints)
+    (1..end.saturating_sub(hints.width() + 2).max(1), hints)
 }
 
 fn plain_preview_hints(hints: &mut GridKeyHints, keys: &Hints<'_>, spacing: &TextSpacing) {
-    let motion = |id, directions: &[&str]| {
-        directions
-            .iter()
-            .filter_map(|to| keys.primary_for(id, &serde_json::json!({"to":to})))
-            .collect::<Vec<_>>()
-            .join("/")
-    };
-    let directions = &["left", "down", "up", "right"];
-    for (label, key) in [
-        ("picker.hint_move", motion("edit.move", directions)),
-        (
-            "picker.hint_find",
-            keys.primary("search.open").unwrap_or_default(),
-        ),
-        (
-            "picker.hint_copy_text",
-            keys.primary("edit.copy").unwrap_or_default(),
-        ),
-        ("picker.hint_select", motion("edit.select", directions)),
-        (
-            "commands.select_all",
-            keys.primary("edit.select_all").unwrap_or_default(),
-        ),
-        (
-            "picker.hint_page",
-            motion("edit.move", &["page_down", "page_up"]),
-        ),
+    let directions = ["left", "down", "up", "right"];
+    for (label, id, movements) in [
+        ("picker.hint_move", "edit.move", directions.as_slice()),
+        ("picker.hint_find", "search.open", &[]),
+        ("picker.hint_copy_text", "edit.copy", &[]),
+        ("picker.hint_select", "edit.select", &directions),
+        ("commands.select_all", "edit.select_all", &[]),
+        ("picker.hint_page", "edit.move", &["page_down", "page_up"]),
     ] {
-        if !key.is_empty() {
-            hints.push(i18n::text(label), &key, spacing);
+        let action = i18n::text(label);
+        if movements.is_empty() {
+            hints.push_keys(action, [keys.primary(id)], spacing);
+        } else {
+            let bindings = movements
+                .iter()
+                .map(|to| keys.primary_for(id, &serde_json::json!({"to": to})));
+            hints.push_keys(action, bindings, spacing);
         }
     }
 }
@@ -338,15 +322,10 @@ impl PickerSession {
         frame.set_theme_component(ThemeComponent::Footer);
         let mut hints = GridKeyHints::new(width.saturating_sub(2));
         let mut assigned = |action: &'static str, ids: &[&str]| {
-            let key = ids
+            let bindings = ids
                 .iter()
-                .filter_map(|id| keys.primary(id))
-                .map(|key| hint_key(&key).to_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            if !key.is_empty() {
-                hints.push(i18n::text(action), &key, spacing);
-            }
+                .map(|id| keys.primary(id).map(|key| hint_key(&key).to_owned()));
+            hints.push_keys(i18n::text(action), bindings, spacing);
         };
         if let Some(file) = &self.focused {
             match &file.content {

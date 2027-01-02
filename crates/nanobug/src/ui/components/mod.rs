@@ -6,6 +6,7 @@ pub(crate) mod grid_checkbox;
 pub(crate) mod grid_confirm;
 pub(crate) mod grid_dialog;
 pub(crate) mod grid_file_row;
+pub(crate) mod grid_form_row;
 pub(crate) mod grid_key_hints;
 // Optional interactive keyboard, currently not mounted by any window.
 #[allow(dead_code)]

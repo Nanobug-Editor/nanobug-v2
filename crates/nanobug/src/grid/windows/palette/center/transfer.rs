@@ -1,6 +1,5 @@
 //! The palette keeps the draft across failed writes and cancels it on Back.
-use super::super::Press;
-use super::{Center, Kind, Op, Palette, Row, view::value_col};
+use super::{Center, Kind, Op, Palette, Row};
 use crate::{
     grid::render::{Frame, Rect},
     ui::{
@@ -279,27 +278,6 @@ impl Palette {
         Ok(())
     }
 
-    pub(super) fn press_transfer(
-        &mut self,
-        area: Rect,
-        x: f32,
-        y: f32,
-        spacing: &TextSpacing,
-    ) -> Option<Press<Op>> {
-        let body = self.body(area);
-        let i = self.scroll.rows(self.row_count(), body.h).hit(y - 4.)?;
-        if self.editing_field() && i == self.selected {
-            let col = value_col(body);
-            let byte = self
-                .field
-                .layout(&self.query, &self.composition, body.w - col - 1, spacing)
-                .byte_at((x - (col + 1) as f32).max(0.), spacing);
-            self.field.place(&self.query, byte, false);
-            return None;
-        }
-        Some(Press::Row(i, Some(Op::Edit)))
-    }
-
     pub(super) fn transfer_frames(
         &self,
         area: Rect,
@@ -308,7 +286,7 @@ impl Palette {
         spacing: &TextSpacing,
     ) {
         let body = self.body(area);
-        let col = value_col(body);
+        let form = self.form_row(body);
         let slot = 2..area.w - 2;
         let mut title = slot.clone();
         if self.rows.len() > body.h {
@@ -359,31 +337,20 @@ impl Palette {
         let first = self.scroll.y().first_cell();
         for (n, item) in self.rows.iter().skip(first).take(body.h + 1).enumerate() {
             let active = self.selected == n + first;
-            if active {
-                rows.tint(n, 0, body.w, SELECTION)
-            }
-            rows.label(
+            rows.form_row(
                 n,
-                1..col - 1,
-                &spacing.ellipsize(&item.id, col - 2),
-                if active { GOLD } else { MUTED },
+                &form,
+                active.then_some(SELECTION),
                 spacing,
+                |label| label.text(&item.id, if active { GOLD } else { MUTED }),
+                |value| {
+                    if active && self.editing_field() {
+                        value.field(&self.form_field(&form, spacing));
+                    } else {
+                        value.text(&item.title, TEXT);
+                    }
+                },
             );
-            let range = col..body.w - 1;
-            if active && self.editing_field() {
-                let layout =
-                    self.field
-                        .layout(&self.query, &self.composition, range.len(), spacing);
-                rows.text_field(n, range, &layout, spacing);
-            } else {
-                rows.label(
-                    n,
-                    range.clone(),
-                    &spacing.ellipsize(&item.title, range.len()),
-                    TEXT,
-                    spacing,
-                );
-            }
         }
     }
 }

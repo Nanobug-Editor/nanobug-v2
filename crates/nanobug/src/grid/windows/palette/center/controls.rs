@@ -6,6 +6,7 @@ use crate::{
     ui::{
         components::{
             grid_button_row::{BorrowedButtonRow, BorrowedButtonSlot, ButtonAlign},
+            grid_key_hints::GridKeyHints,
             grid_shortcut::GridShortcut,
         },
         text::TextSpacing,
@@ -177,24 +178,22 @@ impl Palette {
         slots
     }
 
-    pub(super) fn center_hint(&self, b: &Buttons, width: usize, spacing: &TextSpacing) -> String {
+    /// Keep the active page's action priority and hide unassigned keys from `b`.
+    /// Each item is measured against the remaining `width` with the frame's `spacing`.
+    pub(super) fn center_hints(
+        &self,
+        b: &Buttons,
+        width: usize,
+        spacing: &TextSpacing,
+    ) -> GridKeyHints {
         use Op::*;
-        let mut out = String::new();
-        let mut item = |name: &'static str, key: Option<&str>| {
-            let Some(key) = key else {
-                return;
-            };
-            let label = format!("{}: {}", text(name), key.trim());
-            let separator = if out.is_empty() { "" } else { " | " };
-            if spacing.columns(&out) + spacing.columns(separator) + spacing.columns(&label) <= width
-            {
-                out.push_str(separator);
-                out.push_str(&label);
-            }
-        };
+        let mut hints = GridKeyHints::new(width);
         if self.recording() {
-            return String::new();
+            return hints;
         }
+        let mut item = |name: &'static str, key: Option<&str>| {
+            hints.push_keys(text(name), [key], spacing);
+        };
         if self.transfer_page().is_some() {
             if self.enabled(Save) {
                 item("key_center.save", b.center.key(Save));
@@ -237,9 +236,11 @@ impl Palette {
             },
             b.close.as_deref(),
         );
-        if let (Some(prev), Some(next)) = (&b.previous, &b.next) {
-            item("palette.navigate", Some(&format!("{prev}/{next}")));
-        }
-        out
+        hints.push_keys(
+            text("palette.navigate"),
+            [b.previous.as_deref(), b.next.as_deref()],
+            spacing,
+        );
+        hints
     }
 }

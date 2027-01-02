@@ -7,11 +7,7 @@ pub(in crate::grid::workspace) use controls::{prompt_bindings, prompt_controls};
 use super::{super::input_fields, HostRegistry, Workspace};
 use crate::{
     grid::render::{MessageLevel, Rect},
-    ui::{
-        components::{grid_confirm::GridConfirm, grid_dialog::GridDialog},
-        ime::Composition,
-        text::TextSpacing,
-    },
+    ui::{components::grid_dialog::GridDialog, ime::Composition, text::TextSpacing},
 };
 use gpui::{Context, KeyDownEvent, MouseButton, MouseDownEvent, Window};
 use input::Draft;
@@ -282,12 +278,11 @@ impl Workspace {
             return;
         }
         self.keymap.protected.cancel();
-        if y == area.y + area.h.saturating_sub(2)
-            && let Some(choice) = GridConfirm::hit(
-                &prompt.slots(area, &self.spacing, &self.command_hints()),
-                x - area.x,
-            )
-        {
+        if !CommandPrompt::fits(area) {
+            return;
+        }
+        let buttons = prompt.buttons(area, &self.spacing, &self.command_hints());
+        if let Some(choice) = buttons.hit((x, y)) {
             self.protected_response(
                 choice.id(),
                 json!({}),

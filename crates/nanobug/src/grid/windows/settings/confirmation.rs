@@ -3,7 +3,7 @@ use super::{Action, GridShortcut, Intent, Legend, Settings};
 use crate::{
     grid::render::{Frame, GridLayer, Metrics, OutlineStyle, Rect},
     ui::{
-        components::grid_confirm::{ButtonAlign, GridConfirm},
+        components::grid_confirm::{ConfirmLayout, ConfirmRow, GridConfirm},
         text::TextSpacing,
         theme::{ACCENT, TEXT},
     },
@@ -11,7 +11,8 @@ use crate::{
 use gpui::{App, Bounds, Pixels};
 use nanobug::i18n;
 
-fn choices(key: &Legend) -> GridConfirm<Action> {
+/// Place the cleanup responses for the current `key` bindings on the last row of `body`.
+fn choices(body: Rect, key: &Legend, spacing: &TextSpacing) -> ConfirmLayout<Action> {
     GridConfirm::new([
         (
             Action::DismissCleanup,
@@ -30,6 +31,7 @@ fn choices(key: &Legend) -> GridConfirm<Action> {
             .button(),
         ),
     ])
+    .layout(body, ConfirmRow::bottom(0).columns(1..body.w), spacing)
 }
 
 fn geometry(area: Rect) -> Option<(Rect, Rect)> {
@@ -56,6 +58,11 @@ fn geometry(area: Rect) -> Option<(Rect, Rect)> {
 }
 
 impl Settings {
+    /// A pending cleanup decision owns every click, including clicks outside its panel.
+    pub(in crate::grid) fn confirming_cleanup(&self) -> bool {
+        self.cleanup.is_some()
+    }
+
     pub(in crate::grid) fn show_cleanup(&mut self, lines: Option<[String; 2]>) {
         self.clear_editor();
         self.cleanup = lines;
@@ -70,13 +77,7 @@ impl Settings {
         key: &Legend,
     ) -> Option<Action> {
         let (_, body) = geometry(area)?;
-        if !body.contains(col, row) || row != body.y + body.h - 1 {
-            return None;
-        }
-        GridConfirm::hit(
-            &choices(key).slots(1..body.w, ButtonAlign::Start, 2, spacing),
-            col - body.x,
-        )
+        choices(body, key, spacing).hit((col, row))
     }
 
     pub(super) fn refresh_confirmation(
@@ -115,10 +116,10 @@ impl Settings {
         for (n, line) in lines.iter().enumerate() {
             content.label(n + 1, 1..body.w, line, TEXT, spacing);
         }
-        for button in choices(key).slots(1..body.w, ButtonAlign::Start, 2, spacing) {
+        for button in choices(body, key, spacing).buttons() {
             content.button(
-                body.h - 1,
-                &button,
+                button.row,
+                button,
                 if button.action == Action::DismissCleanup {
                     ACCENT
                 } else {

@@ -15,6 +15,50 @@ use nanobug::{
 };
 use std::sync::Arc;
 
+/// A rebound key can force compact mode even in a wide popup.
+#[test]
+fn footer_uses_measured_width_and_the_current_filter_mode() {
+    let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+    let keys = super::HelpKeys {
+        close: Some("Esc".into()),
+        filter: Some("/".into()),
+        clear: Some("Ctrl+L".into()),
+        movement: [Some("j".into()), Some("k".into())],
+        tabs: [
+            Some("Ctrl+Shift+PageUp".into()),
+            Some("Ctrl+Shift+PageDown".into()),
+        ],
+        buttons: [Some("Enter".into()), None],
+        backspace: Some("Backspace".into()),
+    };
+    let wide = keys.footer(false, 200, &spacing);
+    let width = wide.width();
+    assert_eq!(wide.len(), 5);
+    assert!(width > 72);
+    let movement = format!("{}: j/k", i18n::text("help.hint_move"));
+    let close = format!("{}: Esc", i18n::text("help.hint_close"));
+    let exact = keys.footer(false, width, &spacing);
+    assert_eq!(exact.visible(width).next(), Some(movement.as_str()));
+    let compact = keys.footer(false, width - 1, &spacing);
+    assert_eq!(compact.visible(width - 1).next(), Some(close.as_str()));
+    let narrow = spacing.columns(&close);
+    assert!(
+        keys.footer(false, narrow, &spacing)
+            .visible(narrow)
+            .eq([close.as_str()])
+    );
+    let input = keys.footer(true, 200, &spacing);
+    assert!(input.visible(200).eq([
+        format!("{}: Enter", i18n::text("help.hint_apply")),
+        format!(
+            "{}: {}",
+            i18n::text("help.hint_cancel"),
+            i18n::text("palette.unbound")
+        ),
+        format!("{}: Backspace", i18n::text("help.hint_delete")),
+    ]));
+}
+
 /// A search term present in the save/open and refresh descriptions of the current locale.
 fn file_query() -> &'static str {
     match i18n::locale() {

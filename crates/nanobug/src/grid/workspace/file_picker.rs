@@ -1097,16 +1097,17 @@ impl Workspace {
             }
             return;
         }
-        let (x, y) = (x - layout.area.x, y - layout.area.y);
         if session.state.delete.is_some() {
-            if event.click_count == 1
-                && let Some(confirm) =
-                    layout.delete_hit(x, y, &self.spacing, session.state.responses.as_ref())
+            if let Some(choices) = &session.state.responses
+                && let Some(confirm) = layout
+                    .delete_buttons(&self.spacing, choices)
+                    .click((x, y), event.click_count)
             {
                 self.picker_response(confirm, Source::Pointer, window, cx);
             }
             return;
         }
+        let (x, y) = (x - layout.area.x, y - layout.area.y);
         if session.state.prompt.is_some() {
             session.state.press_prompt(
                 layout,

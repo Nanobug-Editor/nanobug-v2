@@ -28,7 +28,8 @@ fn trust_layout_keeps_first_choice_local_and_scope_confirmation_separate() {
         };
         let key = |layout: &Layout, letter: &str| {
             layout
-                .buttons
+                .actions
+                .buttons()
                 .iter()
                 .find(|button| button.caption.matches(letter))
                 .map(|button| button.action)
@@ -55,7 +56,7 @@ fn trust_layout_keeps_first_choice_local_and_scope_confirmation_separate() {
             assert!(area.x.abs_diff(w - area.x - area.w) <= 1);
             assert!(area.y.abs_diff(h - area.y - area.h) <= 1);
             page.draw(&state, std::iter::once(&state), false, "Esc", "Y", &spacing);
-            for button in &page.buttons {
+            for button in page.actions.buttons() {
                 for column in button.columns.clone() {
                     assert_eq!(
                         page.hit(area.x + column, area.y + button.row),
@@ -64,6 +65,53 @@ fn trust_layout_keeps_first_choice_local_and_scope_confirmation_separate() {
                 }
             }
             assert_eq!(page.hit(area.x, area.y), None);
+        }
+    }
+}
+
+/// Shrinking the dialog cannot place a decision over another action or its explanation.
+#[test]
+fn compact_trust_rows_keep_each_visible_action_unambiguous() {
+    let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+    let state = status();
+    for w in [32, 60, 92, 12, 4] {
+        for h in 3..=19 {
+            let viewport = Rect { x: 7, y: 2, w, h };
+            for page in [
+                Page::Manage,
+                Page::First,
+                Page::Confirm(TrustChoice::RemoveTrustedDirectory),
+            ] {
+                let area = page.area(viewport);
+                let layout = Layout::new(area, page, &state, &spacing, |_, _| None);
+                assert_eq!(layout.visible_choice("close"), Some(Choice::Close));
+                for button in layout.actions.buttons() {
+                    for column in button.columns.clone() {
+                        assert_eq!(
+                            layout.hit(area.x + column, area.y + button.row),
+                            Some(button.action),
+                            "{page:?} at {w}x{h}"
+                        );
+                    }
+                    assert!(button.columns.start >= 2 && button.columns.end <= area.w - 2);
+                    match page {
+                        Page::First => assert!(button.row > layout.sections[0].y),
+                        Page::Manage if button.action != Choice::Close => {
+                            let [current, rule] = layout.sections;
+                            let section = match button.action {
+                                Choice::Review(TrustChoice::RemoveTrustedDirectory) => rule,
+                                _ => current,
+                            };
+                            assert!(button.row >= section.y && button.row < section.y + section.h);
+                        }
+                        Page::Confirm(_) => {
+                            let affected = layout.sections[0];
+                            assert!(button.row > affected.y + affected.h);
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 }

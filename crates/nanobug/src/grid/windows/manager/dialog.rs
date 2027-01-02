@@ -1,10 +1,11 @@
 //! Bind the Explorer filter, filename editor and recycle confirmation to their input surfaces.
 
 use crate::{
-    grid::render::{Frame, LabelStyle, Metrics, Rect},
+    grid::render::{Frame, Metrics, Rect},
     ui::{
         components::{
-            grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm},
+            grid_confirm::{ConfirmLayout, ConfirmRow, GridConfirm},
+            grid_key_hints::GridKeyHints,
             grid_text_field::{BorderedField, FieldContent, FieldEdit, GridTextField},
         },
         ime::Composition,
@@ -129,21 +130,29 @@ impl ManagerDialog {
         )
     }
 
-    fn slots(
+    /// The body and confirmation row are hidden together below this frame size.
+    fn fits(area: Rect) -> bool {
+        area.w >= 5 && area.h >= 5
+    }
+
+    /// Measure `buttons` inside `area` with the frame's `spacing`, above any filter hints.
+    pub(in crate::grid) fn actions(
         &self,
         area: Rect,
         spacing: &TextSpacing,
         buttons: &GridConfirm<bool>,
-    ) -> Vec<ConfirmButton<bool>> {
-        buttons.slots(2..area.w.saturating_sub(2), ButtonAlign::Center, 2, spacing)
+    ) -> ConfirmLayout<bool> {
+        let below = if self.filter().is_some() { 2 } else { 1 };
+        buttons.layout(area, ConfirmRow::bottom(below).centered(), spacing)
     }
 
-    fn button_row(&self, area: Rect) -> usize {
-        if self.filter().is_some() {
-            area.h.saturating_sub(3)
-        } else {
-            3
-        }
+    /// Empty results disable acceptance but still allow cancellation until a job starts.
+    fn choice_enabled(&self, accept: bool) -> bool {
+        !self.busy
+            && (!accept
+                || self
+                    .filter()
+                    .is_none_or(|filter| filter.selected().is_some()))
     }
 
     pub(in crate::grid) fn press(
@@ -155,18 +164,14 @@ impl ManagerDialog {
         buttons: &GridConfirm<bool>,
     ) -> Option<bool> {
         let (x, y) = metrics.cell(event.position);
-        if self.busy || !area.contains(x, y) {
+        if self.busy || !Self::fits(area) || !area.contains(x, y) {
             return None;
         }
-        if y == area.y + self.button_row(area) && event.click_count == 1 {
-            return GridConfirm::hit(&self.slots(area, spacing, buttons), x - area.x).filter(
-                |&accept| {
-                    !accept
-                        || self
-                            .filter()
-                            .is_none_or(|filter| filter.selected().is_some())
-                },
-            );
+        if let Some(accept) = self
+            .actions(area, spacing, buttons)
+            .click((x, y), event.click_count)
+        {
+            return self.choice_enabled(accept).then_some(accept);
         }
         let input = self.input(area);
         if self.accepts_text() && y == area.y + input.text_area().y && self.composition.is_empty() {
@@ -183,7 +188,7 @@ impl ManagerDialog {
         area: Rect,
         spacing: &TextSpacing,
         buttons: &GridConfirm<bool>,
-        hint: Option<&str>,
+        navigation: Option<&[Option<String>; 2]>,
     ) -> Frame {
         let title = match self.request {
             FileRequest::Filter(_) => "file_tree.filter",
@@ -206,7 +211,7 @@ impl ManagerDialog {
             title
         };
         let mut frame = Frame::titled(area, title, spacing);
-        if area.w < 5 || area.h < 5 {
+        if !Self::fits(area) {
             return frame;
         }
         let slot = 2..area.w - 2;
@@ -232,23 +237,24 @@ impl ManagerDialog {
                 frame.text_field(1, slot, &layout, spacing);
             }
         }
-        if let Some(hint) = hint {
-            frame.styled_label(
-                area.h - 2,
-                2..area.w - 2,
-                hint,
+        if let Some(keys) = navigation {
+            let mut hints = GridKeyHints::new(area.w.saturating_sub(4))
+                .with_unbound(i18n::text("palette.unbound"));
+            hints.push_keys(
+                i18n::text("palette.navigate"),
+                keys.each_ref().map(Option::as_deref),
+                spacing,
+            );
+            frame.key_hints(area.h - 2, 2, &hints, (TEXT, TEXT), spacing);
+        }
+        for button in self.actions(area, spacing, buttons).buttons() {
+            frame.button_enabled(
+                button.row,
+                button,
                 TEXT,
                 spacing,
-                LabelStyle::Dimmed,
+                self.choice_enabled(button.action),
             );
-        }
-        for button in self.slots(area, spacing, buttons) {
-            let enabled = !self.busy
-                && (!button.action
-                    || self
-                        .filter()
-                        .is_none_or(|filter| filter.selected().is_some()));
-            frame.button_enabled(self.button_row(area), &button, TEXT, spacing, enabled);
         }
         frame
     }

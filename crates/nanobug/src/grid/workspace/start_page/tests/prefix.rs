@@ -153,11 +153,9 @@ fn native_recent_count_stops_at_the_removal_confirmation() -> Result<()> {
             key(ws, "d", w, cx)?;
             let area = ws.remove_recent_project_area().context("removal prompt")?;
             let y = area.y + area.h - 1;
+            let buttons = RemoveProject::actions(area, &ws.spacing, &ws.removal_keys());
             let x = (area.x..area.x + area.w)
-                .find(|&x| {
-                    RemoveProject::click_choice(area, (x, y), &ws.spacing, ws.removal_keys())
-                        == Some(false)
-                })
+                .find(|&x| buttons.hit((x, y)) == Some(false))
                 .context("cancel button")?;
             Ok(ws.metrics.at(x as f32 + 0.5, y as f32 + 0.5))
         })??;

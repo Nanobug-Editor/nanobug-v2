@@ -3,18 +3,27 @@ use super::{Center, Op, Palette};
 use crate::{
     grid::render::{Frame, Rect},
     ui::{
-        components::grid_button_row::BorrowedButtonRow,
-        text::{LabelStyle, TextSpacing},
+        components::{
+            grid_button_row::BorrowedButtonRow, grid_form_row::GridFormRow,
+            grid_text_field::FieldLayout,
+        },
+        text::TextSpacing,
         theme::{GOLD, MUTED, SELECTION, TEXT},
     },
 };
 use nanobug::i18n::text;
 
-pub(super) fn value_col(body: Rect) -> usize {
-    (body.w / 3).clamp(5, 25)
-}
-
 impl Palette {
+    pub(super) fn form_row(&self, body: Rect) -> GridFormRow {
+        // Binding captions leave an extra column before the value.
+        let gap = if self.draft().is_some() { 2 } else { 1 };
+        GridFormRow::new(1..body.w.saturating_sub(1), (body.w / 3).clamp(5, 25), gap)
+    }
+
+    pub(super) fn form_field(&self, row: &GridFormRow, spacing: &TextSpacing) -> FieldLayout<'_> {
+        row.layout(&self.field, &self.query, &self.composition, spacing)
+    }
+
     pub(in crate::grid::windows::palette) fn center_body(&self, area: Rect) -> Rect {
         Rect {
             x: area.x + 1,
@@ -34,19 +43,11 @@ impl Palette {
         }
         if self.editing_field() {
             let body = self.body(area);
-            let col = value_col(body);
-            let x = self
-                .field
-                .layout(
-                    &self.query,
-                    &self.composition,
-                    body.w.saturating_sub(col + 1),
-                    spacing,
-                )
-                .caret_columns();
+            let form = self.form_row(body);
+            let layout = self.form_field(&form, spacing);
             let row = self.selected as f32 - self.scroll.y().position();
             return (
-                (body.x + col) as f32 + x,
+                body.x as f32 + form.caret_column(&layout),
                 body.y as f32 + row,
                 1.,
                 true,
@@ -91,38 +92,26 @@ impl Palette {
         {
             return self.enabled(op).then_some(Press::Button(op));
         }
-        if self.transfer_page().is_some() {
-            return self.press_transfer(area, x, y, spacing);
+        let body = self.body(area);
+        let hit = self
+            .scroll
+            .rows(self.row_count(), body.h)
+            .hit(y - (body.y - area.y) as f32);
+        if self.editing_field() && hit == Some(self.selected) {
+            let form = self.form_row(body);
+            let offset = form.input_offset(x - (body.x - area.x) as f32);
+            let byte = self.form_field(&form, spacing).byte_at(offset, spacing);
+            self.field.place(&self.query, byte, false);
+            return None;
         }
         if self.sequence_page().is_some() {
-            return self.press_sequence(area, x, y, double, spacing);
+            return self.press_sequence(area, (x, y), hit, double, spacing);
         }
-        if self.preference().is_some()
-            && let Some(i) = self
-                .scroll
-                .rows(self.row_count(), self.body(area).h)
-                .hit(y - 4.)
+        if self.transfer_page().is_some()
+            || self.preference().is_some()
+            || (self.draft().is_some() && !self.recording())
         {
-            return Some(Press::Row(i, Some(Op::Edit)));
-        }
-        if self.draft().is_some()
-            && !self.recording()
-            && let Some(index) = self
-                .scroll
-                .rows(self.row_count(), self.body(area).h)
-                .hit(y - 4.)
-        {
-            if self.editing_field() && self.selected == index {
-                let body = self.body(area);
-                let col = value_col(body);
-                let byte = self
-                    .field
-                    .layout(&self.query, &self.composition, body.w - col - 1, spacing)
-                    .byte_at((x - (col + 1) as f32).max(0.), spacing);
-                self.field.place(&self.query, byte, false);
-                return None;
-            }
-            return Some(Press::Row(index, Some(Op::Edit)));
+            return hit.map(|index| Press::Row(index, Some(Op::Edit)));
         }
         if let Some(Center::List { search, .. }) = self.center.as_deref_mut() {
             if y as usize == 2 {
@@ -132,8 +121,7 @@ impl Palette {
                     .layout(&self.query, &self.composition, area.w - 4, spacing)
                     .byte_at((x - 2.).max(0.), spacing);
                 self.field.place(&self.query, byte, false);
-            } else if let Some(index) = self.scroll.rows(self.matches.len(), area.h - 8).hit(y - 4.)
-            {
+            } else if let Some(index) = hit {
                 return Some(Press::Row(index, double.then_some(Op::Edit)));
             }
         }
@@ -221,23 +209,15 @@ impl Palette {
                 .unwrap_or(0)
                 .clamp(5, body.w.max(10) / 2)
                 + 3;
+            let form = GridFormRow::new(1..body.w - 1, col, 1);
             for (n, row) in self.rows.iter().skip(first).take(body.h + 1).enumerate() {
-                if n + first == self.selected {
-                    rows.tint(n, 0, body.w, SELECTION);
-                }
-                rows.label(
+                rows.form_row(
                     n,
-                    1..col - 1,
-                    &spacing.ellipsize(&row.title, col - 2),
-                    GOLD,
+                    &form,
+                    (n + first == self.selected).then_some(SELECTION),
                     spacing,
-                );
-                rows.label(
-                    n,
-                    col..body.w - 1,
-                    &spacing.ellipsize(&row.id, body.w - col - 1),
-                    TEXT,
-                    spacing,
+                    |label| label.text(&row.title, GOLD),
+                    |value| value.text(&row.id, TEXT),
                 );
             }
         } else if let Some(Center::Choose { choices, current }) = self.center.as_deref() {
@@ -294,7 +274,8 @@ impl Palette {
                     spacing,
                 );
             }
-            let col = value_col(body);
+            let form = self.form_row(body);
+            let col = form.value().start;
             if !self.recording() {
                 frame.label(3, 2..col, text("key_center.fields"), MUTED, spacing);
                 frame.label(
@@ -307,39 +288,25 @@ impl Palette {
             }
             for (n, field) in draft.fields.iter().skip(first).take(body.h + 1).enumerate() {
                 let selected = n + first == self.selected;
-                if selected {
-                    rows.tint(n, 0, body.w, SELECTION);
-                }
-                let label = field.label(col < 20);
-                let caption = spacing.ellipsize(&label, col.saturating_sub(3));
-                rows.label(
+                rows.form_row(
                     n,
-                    1..col - 1,
-                    &caption,
-                    if selected { GOLD } else { TEXT },
+                    &form,
+                    selected.then_some(SELECTION),
                     spacing,
+                    |label| label.text(&field.label(col < 20), if selected { GOLD } else { TEXT }),
+                    |slot| {
+                        if selected && draft.editing {
+                            slot.field(&self.form_field(&form, spacing));
+                        } else {
+                            let value = field.display(&draft.entry);
+                            if value.is_empty() {
+                                slot.text(&field.placeholder(), MUTED);
+                            } else {
+                                slot.text(&value, TEXT);
+                            }
+                        }
+                    },
                 );
-                let range = col..body.w - 1;
-                if selected && draft.editing {
-                    let layout =
-                        self.field
-                            .layout(&self.query, &self.composition, range.len(), spacing);
-                    rows.text_field(n, range, &layout, spacing);
-                } else {
-                    let value = field.display(&draft.entry);
-                    let (value, ink) = if value.is_empty() {
-                        (field.placeholder(), MUTED)
-                    } else {
-                        (value, TEXT)
-                    };
-                    rows.label(
-                        n,
-                        range.clone(),
-                        &spacing.ellipsize(&value, range.len()),
-                        ink,
-                        spacing,
-                    );
-                }
             }
         } else {
             if let Some(Center::List { prefs, scope, .. }) = self.center.as_deref() {
@@ -361,8 +328,54 @@ impl Palette {
             }
             self.center_rows(area, &mut frame, &mut rows, spacing);
         }
-        let hint = self.center_hint(buttons, slot.len(), spacing);
-        frame.styled_label(area.h - 2, slot, &hint, TEXT, spacing, LabelStyle::Dimmed);
+        let hints = self.center_hints(buttons, slot.len(), spacing);
+        frame.key_hints(area.h - 2, slot.start, &hints, (TEXT, TEXT), spacing);
         (frame, rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grid::windows::palette::center::{Captions, transfer::Stage};
+    use gpui::{FontId, NoopTextSystem};
+    use std::sync::Arc;
+
+    #[test]
+    fn transfer_form_click_caret_and_preedit_share_the_visible_value() {
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 8.);
+        let buttons = Buttons {
+            center: Captions::from_keys(|_| None),
+            run: None,
+            diagnose: None,
+            details: None,
+            close: None,
+            previous: None,
+            next: None,
+        };
+        let area = Rect {
+            x: 7,
+            y: 3,
+            w: 26,
+            h: 14,
+        };
+        let mut palette = Palette::new(vec![]);
+        palette.show_transfer(1, Stage::Import);
+        palette.insert("ab\u{301}cd");
+        // The value begins at local column 9, or column 16 in the window.
+        assert!(
+            palette
+                .press_center(area, (10.8, 4.25), false, &buttons, &spacing)
+                .is_none()
+        );
+        let (x, y, _, _, visible) = palette.caret(area, &spacing);
+        assert!(visible);
+        assert_eq!((x, y), (18., 7.));
+        palette.composition_mut().mark(None, "中文", Some(1..1));
+        let (_, body) = palette.center_frames(area, &buttons, &spacing);
+        assert_eq!(body.label_ink("ab\u{301}中文cd"), Some((TEXT, false)));
+        palette.insert("中");
+        let (_, body) = palette.center_frames(area, &buttons, &spacing);
+        assert_eq!(body.label_ink("ab\u{301}中cd"), Some((TEXT, false)));
     }
 }

@@ -743,7 +743,6 @@ impl ProjectPicker {
             columns,
             labels
                 .into_iter()
-                .filter(|(_, key)| !key.is_empty())
                 .map(|(action, key)| (i18n::text(action), key.as_str())),
             spacing,
         )
@@ -1159,13 +1158,18 @@ mod tests {
         let open = i18n::text("picker.hint_open");
         let first = format!("{browse}: Esc");
         assert_eq!(
-            picker.key_hints(120, &spacing).labels.join(" | "),
+            picker
+                .key_hints(120, &spacing)
+                .visible(120)
+                .collect::<Vec<_>>()
+                .join(" | "),
             format!("{first} | {movement}: ↑/↓ | {open}: Enter")
         );
         assert_eq!(
             picker
                 .key_hints(spacing.columns(&first) + 3, &spacing)
-                .labels
+                .visible(spacing.columns(&first) + 3)
+                .collect::<Vec<_>>()
                 .join(" | "),
             first
         );
@@ -1176,7 +1180,11 @@ mod tests {
         let back = i18n::text("picker.hint_back");
         let remove = i18n::text("start.hint_remove_entry");
         assert_eq!(
-            picker.key_hints(120, &spacing).labels.join(" | "),
+            picker
+                .key_hints(120, &spacing)
+                .visible(120)
+                .collect::<Vec<_>>()
+                .join(" | "),
             format!("{filter}: / | {back}: Esc | {movement}: j/k | {open}: Enter | {remove}: d")
         );
     }

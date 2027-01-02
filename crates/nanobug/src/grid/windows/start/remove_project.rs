@@ -1,6 +1,6 @@
 //! Layout and input for removing a project from the recent list.
 
-use crate::ui::components::grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm};
+use crate::ui::components::grid_confirm::{ConfirmLayout, ConfirmRow, GridConfirm};
 use crate::{
     grid::render::{Frame, MessageLevel, Rect},
     ui::{
@@ -42,16 +42,20 @@ fn buttons(keys: &[Option<String>; 2]) -> [(bool, GridShortcut<'static>); 2] {
     ]
 }
 
-/// Center the choices in `width` columns using their measured `spacing`.
-fn button_slots(
-    width: usize,
-    spacing: &TextSpacing,
-    keys: &[Option<String>; 2],
-) -> Vec<ConfirmButton<bool>> {
-    GridConfirm::new(buttons(keys)).slots(0..width, ButtonAlign::Center, BUTTON_GAP, spacing)
-}
-
 impl RemoveProject {
+    /// Center the actions for `keys` on the bottom border of `area` using the frame's `spacing`.
+    pub(in crate::grid) fn actions(
+        area: Rect,
+        spacing: &TextSpacing,
+        keys: &[Option<String>; 2],
+    ) -> ConfirmLayout<bool> {
+        let row = ConfirmRow::bottom(0)
+            .columns(0..area.w)
+            .centered()
+            .gap(BUTTON_GAP);
+        GridConfirm::new(buttons(keys)).layout(area, row, spacing)
+    }
+
     /// Center the dialog above the midpoint of the `cols` by `rows` grid, fitting its details.
     pub(in crate::grid) fn area(&self, cols: usize, rows: usize) -> Rect {
         let w = COLUMNS.min(cols.saturating_sub(4));
@@ -97,13 +101,11 @@ impl RemoveProject {
             );
         }
 
-        let row = area.h - 1;
-        for button in button_slots(area.w, spacing, &keys) {
+        let actions = Self::actions(area, spacing, &keys);
+        for button in actions.buttons() {
             let slot = &button.columns;
-            if !slot.is_empty() {
-                frame.outline_footer_gap(slot.start.saturating_sub(1)..slot.end + 1);
-                frame.button(row, &button, button_color, spacing);
-            }
+            frame.outline_footer_gap(slot.start.saturating_sub(1)..(slot.end + 1).min(area.w));
+            frame.button(button.row, button, button_color, spacing);
         }
         frame
     }
@@ -120,19 +122,6 @@ impl RemoveProject {
             return Some(false);
         }
         GridConfirm::new(buttons(&[Some("y".into()), Some("n".into())])).key(&key.key)
-    }
-
-    /// Resolve cell `(x, y)` inside `area` against the drawn choices measured by `spacing`.
-    pub(in crate::grid) fn click_choice(
-        area: Rect,
-        (x, y): (usize, usize),
-        spacing: &TextSpacing,
-        keys: [Option<String>; 2],
-    ) -> Option<bool> {
-        if !area.contains(x, y) || y != area.y + area.h - 1 {
-            return None;
-        }
-        GridConfirm::hit(&button_slots(area.w, spacing, &keys), x - area.x)
     }
 }
 
@@ -179,18 +168,15 @@ mod tests {
         }
         .area(90, 32);
         let row = area.y + area.h - 1;
-        for (
-            ConfirmButton {
-                action: confirm,
-                caption: label,
-                columns: slot,
-                ..
-            },
-            (caption, key),
-        ) in button_slots(area.w, &spacing, &[Some("y".into()), Some("n".into())])
-            .into_iter()
+        let layout = RemoveProject::actions(area, &spacing, &[Some("y".into()), Some("n".into())]);
+        assert_eq!(layout.buttons().len(), 2);
+        for (button, (caption, key)) in layout
+            .buttons()
+            .iter()
             .zip(captions.into_iter().zip(["y", "n"]))
         {
+            let label = &button.caption;
+            assert_eq!(area.y + button.row, row);
             assert_eq!(label.spans().map(|(text, _)| text).concat(), caption);
             let marked: Vec<_> = label
                 .spans()
@@ -198,15 +184,10 @@ mod tests {
                 .filter_map(|(text, style)| (style == expected).then_some(text))
                 .collect();
             assert_eq!(marked, [key.to_ascii_uppercase()]);
-            assert_eq!(press(key, false), Some(confirm));
+            assert_eq!(press(key, false), Some(button.action));
             assert_eq!(
-                RemoveProject::click_choice(
-                    area,
-                    (area.x + slot.start, row),
-                    &spacing,
-                    [Some("y".into()), Some("n".into())]
-                ),
-                Some(confirm)
+                layout.click((area.x + button.columns.start, row), 1),
+                Some(button.action)
             );
         }
         assert_eq!(press("shift-y", false), Some(true));

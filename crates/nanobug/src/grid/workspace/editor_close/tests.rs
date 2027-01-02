@@ -493,7 +493,8 @@ fn native_close_shortcuts_preserve_drafts() -> anyhow::Result<()> {
             })??;
             handle.update(app, |ws, window, cx| -> Result<()> {
                 let area = ws.editor_close_area().context("missing confirmation")?;
-                let slots = button_slots(&ws.spacing, true, area.w, &ws.command_hints());
+                let layout = close_buttons(area, true, &ws.spacing, &ws.command_hints());
+                let slots = layout.buttons();
                 ensure!(slots.len() == 5);
                 let cancel = slots.iter().find(|s| s.action == Choice::Cancel).unwrap();
                 ws.mouse_down(
@@ -501,7 +502,7 @@ fn native_close_shortcuts_preserve_drafts() -> anyhow::Result<()> {
                         button: MouseButton::Left,
                         position: ws.metrics.at(
                             (area.x + cancel.columns.end) as f32 - 1.5,
-                            (area.y + area.h) as f32 - 1.5,
+                            (area.y + cancel.row) as f32 + 0.5,
                         ),
                         click_count: 1,
                         ..Default::default()
@@ -616,6 +617,29 @@ fn localized_captions_supply_both_the_decoration_and_the_key() {
     assert_eq!(press("enter", false, true), None);
 }
 
+/// The path selector blocks every button, and an asynchronous save leaves only Cancel.
+#[test]
+fn close_actions_follow_the_active_save_phase() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut projects = WorkspaceTabs::new(vec![directory.path().to_path_buf()]);
+    edit_active(&mut projects);
+    let mut close = EditorClose::new(&projects, CloseTarget::Editor).unwrap();
+    assert!(close.choice_enabled(Choice::Save));
+    assert!(close.choice_enabled(Choice::Discard));
+    assert!(!close.choice_enabled(Choice::SaveAll));
+    assert!(!close.choice_enabled(Choice::DiscardAll));
+    close.waiting = Some(Cancellation::default());
+    for (choice, _) in BUTTONS {
+        assert_eq!(close.choice_enabled(choice), choice == Choice::Cancel);
+    }
+    close.picking_path = true;
+    assert!(
+        BUTTONS
+            .iter()
+            .all(|&(choice, _)| !close.choice_enabled(choice))
+    );
+}
+
 /// Clicks hit the drawn labels, and a double click cannot resolve the next file.
 #[test]
 fn repeated_mouse_presses_do_not_confirm_a_second_file() {
@@ -631,16 +655,13 @@ fn repeated_mouse_presses_do_not_confirm_a_second_file() {
     };
     let row = area.y + area.h - 2;
     for multiple in [false, true] {
-        let slots = button_slots(&spacing, multiple, area.w, &hints);
-        for ConfirmButton {
-            action: choice,
-            caption: label,
-            columns: slot,
-            ..
-        } in &slots
-        {
-            assert!(slot.end <= COLUMNS - 2);
-            let key = label
+        let layout = close_buttons(area, multiple, &spacing, &hints);
+        assert_eq!(layout.buttons().len(), if multiple { 5 } else { 3 });
+        for button in layout.buttons() {
+            assert_eq!(area.y + button.row, row);
+            assert!(button.columns.end <= COLUMNS - 2);
+            let key = button
+                .caption
                 .spans()
                 .into_iter()
                 .find(|(_, style)| matches!(style, LabelStyle::Key | LabelStyle::Superscript))
@@ -648,31 +669,15 @@ fn repeated_mouse_presses_do_not_confirm_a_second_file() {
                 .0
                 .to_ascii_lowercase();
             let keyed = press(&key, false, multiple);
-            assert_eq!(keyed, Some(*choice));
-            for x in slot.clone() {
-                assert_eq!(click_choice(area, (area.x + x, row), 1, &slots), keyed);
-                assert_eq!(click_choice(area, (area.x + x, row), 2, &slots), None);
+            assert_eq!(keyed, Some(button.action));
+            for x in button.columns.clone() {
+                assert_eq!(layout.click((area.x + x, row), 1), keyed);
+                assert_eq!(layout.click((area.x + x, row), 2), None);
             }
         }
+        assert_eq!(layout.click((area.x + 1, row), 1), None);
+        assert_eq!(layout.click((area.x + 2, row - 1), 1), None);
     }
-    assert_eq!(
-        click_choice(
-            area,
-            (area.x + 1, row),
-            1,
-            &button_slots(&spacing, true, area.w, &hints)
-        ),
-        None
-    );
-    assert_eq!(
-        click_choice(
-            area,
-            (area.x + 2, row - 1),
-            1,
-            &button_slots(&spacing, true, area.w, &hints)
-        ),
-        None
-    );
 }
 
 /// Clean buffers close directly. Cancel preserves staged discards, including in inactive buffers.

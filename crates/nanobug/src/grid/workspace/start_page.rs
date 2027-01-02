@@ -278,14 +278,8 @@ impl Workspace {
         let Some(area) = self.remove_recent_project_area() else {
             return false;
         };
-        if event.click_count == 1
-            && let Some(confirm) = RemoveProject::click_choice(
-                area,
-                self.metrics.cell(event.position),
-                &self.spacing,
-                self.removal_keys(),
-            )
-        {
+        let actions = RemoveProject::actions(area, &self.spacing, &self.removal_keys());
+        if let Some(confirm) = actions.click(self.metrics.cell(event.position), event.click_count) {
             self.finish_remove_recent_project(confirm, window, cx);
         }
         true

@@ -342,9 +342,11 @@ impl ManagerView<'_> {
             for (row, line) in pages[page].iter().enumerate() {
                 frame.label(row + 4, 2..right, line, TEXT, self.spacing);
             }
-            if pages.len() > 1 {
+            if pages.len() > 1
+                && let Some(row) = area.h.checked_sub(3)
+            {
                 frame.label(
-                    area.h - 3,
+                    row,
                     2..right,
                     &i18n::format(
                         "plugin_manager.review_pages",
@@ -365,11 +367,14 @@ impl ManagerView<'_> {
                     self.spacing,
                 );
             }
-            self.prompt_buttons(&mut frame, area.h - 2, right);
-            if page + 1 < pages.len() {
+            let actions = self.response_buttons(area);
+            frame.confirm_buttons(&actions, TEXT, self.spacing);
+            if page + 1 < pages.len()
+                && let Some(first) = actions.buttons().first()
+            {
                 frame.label(
-                    area.h - 2,
-                    2..self.response_start(right),
+                    first.row,
+                    2..first.columns.start,
                     &i18n::format(
                         "plugin_manager.review_continue",
                         &[(
@@ -404,7 +409,7 @@ impl ManagerView<'_> {
                 }
             };
             frame.label(2, 2..right, &message, TEXT, self.spacing);
-            self.prompt_buttons(&mut frame, area.h - 2, right);
+            frame.confirm_buttons(&self.response_buttons(area), TEXT, self.spacing);
             return (frame, None);
         }
         if self.presentation.rows.is_none()
@@ -414,10 +419,8 @@ impl ManagerView<'_> {
             return (frame, Some(layer));
         }
         if manager.prompt.is_some() {
-            let (label, text) = self.plugin_prompt_text(
-                self.response_start(area.w.saturating_sub(2))
-                    .saturating_sub(3),
-            );
+            let input_end = self.response_start(right);
+            let (label, text) = self.plugin_prompt_text(input_end.saturating_sub(3));
             let preedit = if manager
                 .prompt
                 .as_ref()
@@ -428,14 +431,8 @@ impl ManagerView<'_> {
                 self.composition.text.clone()
             };
             let displayed = label + &text + &preedit;
-            frame.label(
-                1,
-                2..self.response_start(right),
-                &displayed,
-                TEXT,
-                self.spacing,
-            );
-            self.prompt_buttons(&mut frame, 1, right);
+            frame.label(1, 2..input_end, &displayed, TEXT, self.spacing);
+            frame.confirm_buttons(&self.response_buttons(area), TEXT, self.spacing);
         } else if !document_list
             && matches!(
                 manager.detail_page,
@@ -575,13 +572,6 @@ impl ManagerView<'_> {
     /// Resolve visible row indices for drawing, caret placement and hit testing after list changes.
     pub(in crate::grid) fn plugin_list(&self, capacity: usize, count: usize) -> GridList {
         GridList::scrolled(count, capacity, self.manager.list_scroll.y().position())
-    }
-
-    /// Draw the prompt actions on `row` using the same boundary as mouse input.
-    fn prompt_buttons(&self, frame: &mut Frame, row: usize, right: usize) {
-        for button in self.response_buttons(right) {
-            frame.button(row, &button, TEXT, self.spacing);
-        }
     }
 
     /// Keep every displayed permission and external path visible before granting access.

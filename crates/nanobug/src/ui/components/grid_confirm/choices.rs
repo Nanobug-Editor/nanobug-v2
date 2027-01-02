@@ -1,36 +1,40 @@
-use super::{ButtonAlign, ConfirmButton};
+use super::{ConfirmLayout, ConfirmRow};
 use crate::ui::{
     components::{grid_button_row::GridButtonRow, grid_shortcut::GridShortcut},
+    grid_geometry::Rect,
     text::TextSpacing,
 };
-use std::ops::Range;
 
-/// Presents the available answers to a confirmation through one shared button row.
-pub(crate) struct GridConfirm<A>(GridButtonRow<A>);
+/// Ordered answers with their active captions. The window owns the decision.
+pub(crate) struct GridConfirm<A>(pub(super) GridButtonRow<A>);
 
 impl<A: Copy> GridConfirm<A> {
+    /// Pair each action in `choices` with its current binding in display order.
     pub(crate) fn new(choices: impl IntoIterator<Item = (A, GridShortcut<'static>)>) -> Self {
         Self(GridButtonRow::new(choices))
     }
+
+    /// Fit the choices into `row` of `area` using the same `spacing` as the frame.
+    pub(crate) fn layout(
+        &self,
+        area: Rect,
+        row: ConfirmRow,
+        spacing: &TextSpacing,
+    ) -> ConfirmLayout<A> {
+        let mut layout = ConfirmLayout::new(area);
+        layout.add(self, row, spacing);
+        layout
+    }
+
+    /// Match a caption in tests. The running application resolves keys through its command map.
     #[cfg(test)]
     pub(crate) fn key(&self, key: &str) -> Option<A> {
         self.0.key(key)
     }
-    pub(crate) fn slots(
-        &self,
-        columns: Range<usize>,
-        align: ButtonAlign,
-        gap: usize,
-        spacing: &TextSpacing,
-    ) -> Vec<ConfirmButton<A>> {
-        self.0.slots(columns, align, gap, spacing)
-    }
-    pub(crate) fn hit(slots: &[ConfirmButton<A>], column: usize) -> Option<A> {
-        GridButtonRow::hit(slots, column)
-    }
 }
 
 impl GridConfirm<bool> {
+    /// Use the default Enter and Escape captions for acceptance and cancellation.
     pub(crate) fn enter_escape() -> Self {
         Self(GridButtonRow::enter_escape())
     }

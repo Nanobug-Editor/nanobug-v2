@@ -65,9 +65,10 @@ fn native_protected_credential_hint_is_passive_and_follows_the_review() -> Resul
             ]), w, cx)?;
             ws.replace_text_in_range(None, "甲", w, cx);
             let area = ws.plugin_manager_area();
+            let layout = ws.plugin_manager_view().response_buttons(area);
             let button = (0..area.w)
-                .find(|x| ws.plugin_manager_view().prompt_button_at(area, *x) == Some(true))
-                .context("missing credential confirmation button")?;
+                .find(|x| layout.hit((area.x + x, area.y + 1)) == Some(false))
+                .context("missing credential cancellation button")?;
             key(ws, "f8", w, cx)?;
             ensure!(ws.sequence_hint_area().is_none());
             Ok(ws.metrics.at((area.x + button) as f32 + 0.5, area.y as f32 + 1.5))
@@ -492,8 +493,9 @@ fn native_protected_credential_answers_require_real_input_and_keep_the_review() 
         reject_delegates(ws, w, cx)?;
         ensure!(ws.accepts_native_text() && ws.plugins.credential_draft.is_none());
         let area = ws.plugin_manager_area();
+        let layout = ws.plugin_manager_view().response_buttons(area);
         let button = (0..area.w)
-            .find(|x| ws.plugin_manager_view().prompt_button_at(area, *x) == Some(true))
+            .find(|x| layout.hit((area.x + x, area.y + 1)) == Some(false))
             .context("missing pointer recovery")?;
         ws.mouse_down(
             &gpui::MouseDownEvent {

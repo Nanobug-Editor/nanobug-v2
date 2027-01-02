@@ -1,10 +1,11 @@
 //! Shortcut layout and the visible help frame.
 
 use super::{
-    HelpWindow,
+    HelpKeys, HelpWindow,
     list::{HelpList, Scope},
 };
 use crate::ui::components::grid_dialog::GridDialog;
+use crate::ui::components::grid_key_hints::GridKeyHints;
 use crate::ui::components::grid_tab_bar::TitleTabs;
 use crate::{
     grid::{
@@ -117,6 +118,50 @@ impl HelpList {
     }
 }
 
+impl HelpKeys {
+    /// Prioritize closing the popup if any browsing hint would be cut off.
+    pub(super) fn footer(
+        &self,
+        filtering: bool,
+        columns: usize,
+        spacing: &TextSpacing,
+    ) -> GridKeyHints {
+        use std::slice::from_ref;
+
+        let build = |items: &[(&'static str, &[Option<String>])]| {
+            let mut row = GridKeyHints::new(columns).with_unbound(i18n::text("palette.unbound"));
+            for &(action, keys) in items {
+                row.push_keys(
+                    i18n::text(action),
+                    keys.iter().map(Option::as_deref),
+                    spacing,
+                );
+            }
+            row
+        };
+        if filtering {
+            let [apply, cancel] = &self.buttons;
+            return build(&[
+                ("help.hint_apply", from_ref(apply)),
+                ("help.hint_cancel", from_ref(cancel)),
+                ("help.hint_delete", from_ref(&self.backspace)),
+            ]);
+        }
+        let movement = ("help.hint_move", self.movement.as_slice());
+        let filter = ("help.hint_filter", from_ref(&self.filter));
+        let clear = ("help.hint_clear", from_ref(&self.clear));
+        let tabs = ("help.hint_tabs", self.tabs.as_slice());
+        let close = ("help.hint_close", from_ref(&self.close));
+        let all = [movement, filter, clear, tabs, close];
+        let full = build(&all);
+        if full.len() == all.len() {
+            full
+        } else {
+            build(&[close, filter, clear, movement])
+        }
+    }
+}
+
 impl HelpWindow {
     /// Center the popup in `cols` by `rows` at the same size in browsing and search.
     pub(in crate::grid) fn layout(&self, cols: usize, rows: usize) -> Rect {
@@ -220,7 +265,7 @@ impl HelpWindow {
 
     fn prompt_row(&self, width: usize, spacing: &TextSpacing) -> PromptRow {
         use crate::ui::components::{grid_button_row::GridButtonRow, grid_shortcut::GridShortcut};
-        let [apply, cancel] = self.buttons.clone();
+        let [apply, cancel] = self.keys.buttons.clone();
         PromptRow::with_buttons(
             SEARCH_TEXT_COLUMN,
             width,
@@ -271,19 +316,10 @@ impl HelpWindow {
             },
         );
         if area.h >= 4 {
-            let hint = if list.is_filtering() {
-                2
-            } else {
-                usize::from(area.w < 72)
-            };
-            footer.styled_label(
-                0,
-                2..area.w.saturating_sub(2),
-                &self.hints[hint],
-                TEXT,
-                spacing,
-                LabelStyle::Dimmed,
-            );
+            let hints = self
+                .keys
+                .footer(list.is_filtering(), area.w.saturating_sub(4), spacing);
+            footer.key_hints(0, 2, &hints, (TEXT, TEXT), spacing);
         }
         Some(HelpFrames {
             chrome,

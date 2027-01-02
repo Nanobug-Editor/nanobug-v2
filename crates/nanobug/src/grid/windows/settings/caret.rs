@@ -4,7 +4,7 @@ use super::{Editor, Pane, Settings, code, view};
 use crate::ui::components::grid_view::GridView;
 use crate::{
     grid::render::{Metrics, Panel, Rect},
-    ui::text::{TextSpacing, UNITS_PER_COLUMN},
+    ui::text::TextSpacing,
 };
 use gpui::{Bounds, Entity, Pixels, px};
 
@@ -102,14 +102,9 @@ impl Settings {
             }
             CursorRegion::Form => {
                 if let Some(Editor::Input { text, field }) = &self.editor {
-                    let layout = field.layout(
-                        text,
-                        &self.composition,
-                        view::input_width(bounds.w),
-                        spacing,
-                    );
-                    x += (view::value_column(bounds.w) + 1) as f32
-                        + layout.caret as f32 / UNITS_PER_COLUMN as f32;
+                    let form = view::form_row(bounds.w);
+                    let layout = form.layout(field, text, &self.composition, spacing);
+                    x += form.caret_column(&layout);
                 }
                 self.body_rows().iter().position(|row| {
                     matches!(row, view::BodyRow::Field(i) | view::BodyRow::Notice(i, 0) if *i == self.row)

@@ -1,9 +1,9 @@
 use super::super::super::Press;
-use super::super::view::value_col;
 use super::*;
 use crate::{
     grid::render::{Frame, Rect},
     ui::{
+        components::grid_form_row::GridFormRow,
         text::TextSpacing,
         theme::{ACCENT, GOLD, MUTED, SELECTION, TEXT},
     },
@@ -100,21 +100,16 @@ impl Palette {
     pub(in crate::grid::windows::palette::center) fn press_sequence(
         &mut self,
         area: Rect,
-        x: f32,
-        y: f32,
+        (x, y): (f32, f32),
+        hit: Option<usize>,
         double: bool,
         spacing: &TextSpacing,
     ) -> Option<Press<Op>> {
-        let body = self.body(area);
         if matches!(
             self.sequence_page().map(|p| &p.screen),
             Some(Screen::Review(_))
         ) {
-            return self
-                .scroll
-                .rows(self.row_count(), body.h)
-                .hit(y - 4.)
-                .map(|i| Press::Row(i, None));
+            return hit.map(|i| Press::Row(i, None));
         }
         if y as usize == 2 && self.sequence_draft().is_none() {
             if let Some(Center::Sequences(page)) = self.center.as_deref_mut() {
@@ -127,16 +122,7 @@ impl Palette {
             self.field.place(&self.query, offset, false);
             return None;
         }
-        let i = self.scroll.rows(self.row_count(), body.h).hit(y - 4.)?;
-        if self.editing_field() && i == self.selected {
-            let col = value_col(body);
-            let byte = self
-                .field
-                .layout(&self.query, &self.composition, body.w - col - 1, spacing)
-                .byte_at((x - (col + 1) as f32).max(0.), spacing);
-            self.field.place(&self.query, byte, false);
-            return None;
-        }
+        let i = hit?;
         let list = matches!(
             self.sequence_page().map(|p| &p.screen),
             Some(Screen::List { .. })
@@ -231,44 +217,33 @@ impl Palette {
                 spacing,
             );
         }
-        let col = if form {
-            value_col(body)
+        let columns = if form {
+            self.form_row(body)
         } else {
-            (body.w * 2 / 5).max(5)
+            GridFormRow::new(1..body.w - 1, (body.w * 2 / 5).max(5), 1)
         };
         for (n, &index) in self.matches.iter().skip(first).take(body.h + 1).enumerate() {
             let selected = n + first == self.selected;
             let row = &self.rows[index];
-            if selected {
-                rows.tint(n, 0, body.w, SELECTION);
-            }
             let (left, right) = if form {
                 (&row.id, &row.title)
             } else {
                 (&row.title, &row.id)
             };
-            rows.label(
+            rows.form_row(
                 n,
-                1..col - 1,
-                &spacing.ellipsize(left, col - 2),
-                if selected { GOLD } else { TEXT },
+                &columns,
+                selected.then_some(SELECTION),
                 spacing,
+                |label| label.text(left, if selected { GOLD } else { TEXT }),
+                |value| {
+                    if selected && page.editing() {
+                        value.field(&self.form_field(&columns, spacing));
+                    } else {
+                        value.suffix(right, if selected { ACCENT } else { MUTED });
+                    }
+                },
             );
-            let range = col..body.w - 1;
-            if selected && page.editing() {
-                let field = self
-                    .field
-                    .layout(&self.query, &self.composition, range.len(), spacing);
-                rows.text_field(n, range, &field, spacing);
-            } else {
-                rows.label(
-                    n,
-                    range.clone(),
-                    &spacing.ellipsize_start(right, range.len()),
-                    if selected { ACCENT } else { MUTED },
-                    spacing,
-                );
-            }
         }
         if let Some(row) = self.selected() {
             let detail = if let Some(reason) = &row.disabled {
@@ -276,12 +251,12 @@ impl Palette {
             } else if review {
                 format!("{}  ·  {}", row.title, row.id)
             } else if form {
-                if spacing.columns(&row.title) <= body.w.saturating_sub(col + 1) {
+                if spacing.columns(&row.title) <= columns.value().len() {
                     String::new()
                 } else {
                     row.title.clone()
                 }
-            } else if row.keys.is_empty() && spacing.columns(&row.id) < body.w - col {
+            } else if row.keys.is_empty() && spacing.columns(&row.id) <= columns.value().len() {
                 String::new()
             } else {
                 format!("{}  {}", row.id, row.keys.join(" · "))

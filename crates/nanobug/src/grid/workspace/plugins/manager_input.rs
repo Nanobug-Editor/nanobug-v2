@@ -424,14 +424,15 @@ impl Workspace {
                 self.manager_command("plugins.review_document", json!({}), window, cx);
                 return;
             }
-            if row == area.h.saturating_sub(2)
-                && let Some(cancel) = view.prompt_button_at(area, x)
+            if let Some(accept) = view
+                .response_buttons(area)
+                .click(self.metrics.cell(event.position), event.click_count)
             {
                 self.manager_command(
-                    if cancel {
-                        "plugins.cancel_review"
-                    } else {
+                    if accept {
                         "plugins.accept_review"
+                    } else {
+                        "plugins.cancel_review"
                     },
                     json!({}),
                     window,
@@ -442,10 +443,11 @@ impl Workspace {
         }
 
         if self.plugins.manager.prompt.is_some() {
-            if row == 1
-                && let Some(cancel) = view.prompt_button_at(area, x)
+            if let Some(accept) = view
+                .response_buttons(area)
+                .click(self.metrics.cell(event.position), event.click_count)
             {
-                self.manager_prompt_click(cancel, window, cx);
+                self.manager_prompt_click(!accept, window, cx);
             }
             return;
         }

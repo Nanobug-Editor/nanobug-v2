@@ -5,7 +5,7 @@ use crate::ui::components::grid_dialog::GridDialog;
 use crate::ui::components::grid_tab_bar::TitleTabs;
 use crate::ui::components::{
     grid_button_row::GridButtonRow,
-    grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm},
+    grid_confirm::{ConfirmLayout, ConfirmRow, GridConfirm},
     grid_shortcut::GridShortcut,
 };
 use crate::ui::components::{
@@ -360,7 +360,7 @@ impl ManagerView<'_> {
         };
         let hints = (!keys.expanded_footer.is_empty())
             .then(|| fit(&keys.expanded_footer))
-            .filter(|hints| hints.labels.len() == keys.expanded_footer.len())
+            .filter(|hints| hints.len() == keys.expanded_footer.len())
             .unwrap_or_else(|| fit(&keys.footer));
         frame.key_hints(y, 1, &hints, (TEXT, TEXT), self.spacing);
     }
@@ -424,7 +424,17 @@ impl ManagerView<'_> {
         right.saturating_sub(width.max(23)).max(2).min(right)
     }
 
-    pub(super) fn response_buttons(&self, right: usize) -> Vec<ConfirmButton<bool>> {
+    /// Fit responses beside the inline field or above the review border of `area`.
+    /// A true action accepts the prompt, a false one cancels it.
+    pub(in crate::grid) fn response_buttons(&self, area: Rect) -> ConfirmLayout<bool> {
+        let row = if self.data.view.review.is_some() || self.manager.confirm_remove.is_some() {
+            ConfirmRow::bottom(1)
+        } else if self.manager.prompt.is_some() {
+            ConfirmRow::at(1)
+        } else {
+            return ConfirmLayout::new(area);
+        };
+        let right = area.w.saturating_sub(2);
         let keys = &self.presentation.keys.prompt;
         let left = self.response_start(right);
         let buttons = if right - left >= 23
@@ -434,12 +444,7 @@ impl ManagerView<'_> {
         } else {
             GridConfirm::new(fitting_choices(keys, right - left, self.spacing))
         };
-        buttons.slots(left..right, ButtonAlign::Start, 2, self.spacing)
-    }
-
-    pub(in crate::grid) fn prompt_button_at(&self, area: Rect, column: usize) -> Option<bool> {
-        GridConfirm::hit(&self.response_buttons(area.w.saturating_sub(2)), column)
-            .map(|accept| !accept)
+        buttons.layout(area, row.columns(left..right), self.spacing)
     }
 }
 

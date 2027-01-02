@@ -15,6 +15,18 @@ use crate::{
 use gpui::{App, AppContext, Entity};
 use list::HelpList;
 
+/// Active bindings shared by the shortcut footer and filter buttons.
+#[derive(Default)]
+pub(in crate::grid) struct HelpKeys {
+    pub(in crate::grid) close: Option<String>,
+    pub(in crate::grid) filter: Option<String>,
+    pub(in crate::grid) clear: Option<String>,
+    pub(in crate::grid) movement: [Option<String>; 2],
+    pub(in crate::grid) tabs: [Option<String>; 2],
+    pub(in crate::grid) buttons: [Option<String>; 2],
+    pub(in crate::grid) backspace: Option<String>,
+}
+
 /// Help owns its modal list and retained panels.
 pub(in crate::grid) struct HelpWindow {
     /// One browsing session; absent while the popup is closed.
@@ -29,8 +41,7 @@ pub(in crate::grid) struct HelpWindow {
     pub(in crate::grid) search: Entity<Panel>,
     /// Native preedit for the filter prompt.
     pub(in crate::grid) composition: Composition,
-    pub(in crate::grid) hints: [String; 3],
-    pub(in crate::grid) buttons: [Option<String>; 2],
+    pub(in crate::grid) keys: HelpKeys,
     owner: Option<nanobug::shortcuts::bindings::Context>,
 }
 
@@ -44,8 +55,7 @@ impl HelpWindow {
             footer: cx.new(|_| Panel::new(metrics)),
             search: cx.new(|_| Panel::new(metrics)),
             composition: Composition::default(),
-            hints: Default::default(),
-            buttons: Default::default(),
+            keys: HelpKeys::default(),
             owner: None,
         }
     }

@@ -78,19 +78,20 @@ fn native_explorer_filter_narrow_window_keeps_search_and_selected_input_above_re
 }
 
 fn filter_button(ws: &Workspace, locate: bool) -> Result<gpui::Point<gpui::Pixels>> {
-    use crate::ui::components::grid_confirm::ButtonAlign;
     let area = ws.manager_dialog_area().context("filter was dismissed")?;
     let buttons = ws
-        .filter_controls()
-        .0
-        .slots(2..area.w - 2, ButtonAlign::Center, 2, &ws.spacing);
+        .manager_dialog
+        .as_ref()
+        .context("filter dialog")?
+        .actions(area, &ws.spacing, &ws.filter_controls().0);
     let button = buttons
+        .buttons()
         .iter()
         .find(|slot| slot.action == locate)
         .context("missing filter button")?;
     Ok(ws.metrics.at(
         (area.x + button.columns.start) as f32 + 1.5,
-        (area.y + area.h - 3) as f32 + 0.5,
+        (area.y + button.row) as f32 + 0.5,
     ))
 }
 

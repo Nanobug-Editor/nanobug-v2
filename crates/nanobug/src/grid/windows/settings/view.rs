@@ -1,13 +1,10 @@
 //! Fit and draw the settings frame, independent smooth viewports, and value editors.
 
-use crate::ui::components::grid_view::GridView;
-
 use super::*;
-use crate::grid::render::PANE_COLUMN_GAP;
-use crate::ui::components::grid_window::GridWindow;
 use crate::{
-    grid::render::{Frame, GridLayer, LabelStyle, Metrics, OutlineStyle, Rect},
+    grid::render::{Frame, GridLayer, LabelStyle, Metrics, OutlineStyle, PANE_COLUMN_GAP, Rect},
     ui::{
+        components::{grid_form_row::GridFormRow, grid_view::GridView, grid_window::GridWindow},
         text::TextSpacing,
         theme::{
             self, ACCENT, ACTIVE_FILE, CURRENT, ERROR_TEXT, GOLD, MUTED, SELECTION, TEXT,
@@ -148,11 +145,9 @@ pub(super) fn hit_row(
     (offset + scroll.y().position()).floor().max(0.) as usize
 }
 
-pub(super) fn value_column(width: usize) -> usize {
-    width.saturating_mul(56) / 100
-}
-pub(super) fn input_width(width: usize) -> usize {
-    width.saturating_sub(value_column(width) + 3).max(1)
+pub(super) fn form_row(width: usize) -> GridFormRow {
+    // Leave the dirty marker at the left, and keep the input between '[' and ' ]'.
+    GridFormRow::new(2..width, width.saturating_mul(56) / 100, 1).with_input_insets(1, 2)
 }
 
 /// 路径操作放在字段下一行，窄窗口也保留完整路径输入宽度。
@@ -551,7 +546,7 @@ impl Settings {
         let mut frame = Frame::new(bounds.w, height);
         frame.hide_theme_background();
         let form = &self.forms[self.page];
-        let col = value_column(bounds.w);
+        let columns = form_row(bounds.w);
         let id_col = form
             .page
             .fields
@@ -597,73 +592,62 @@ impl Settings {
                         continue;
                     }
                     let active = i == self.row && self.pane == Pane::Form;
-                    if active {
-                        frame.tint(
-                            y,
-                            0,
-                            bounds.w,
-                            if self.editor.is_none() {
-                                SELECTION
-                            } else {
-                                CURRENT
-                            },
-                        );
-                    }
                     if dirty[i] {
                         frame.text(0, y, "*", GOLD, 1);
                     }
-                    frame.label(y, 2..col.saturating_sub(1), &f.label, TEXT, spacing);
-                    // Stable technical option names fit beside their translated caption on wide windows.
-                    if f.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        && id_col + spacing.columns(&f.id) < col
-                    {
-                        frame.styled_label(
-                            y,
-                            id_col..col,
-                            &f.id,
-                            MUTED,
-                            spacing,
-                            LabelStyle::Dimmed,
-                        );
-                    }
-                    if active && let Some(Editor::Input { text, field }) = &self.editor {
-                        let text_layout =
-                            field.layout(text, &self.composition, input_width(bounds.w), spacing);
-                        frame.text(col, y, "[", ACCENT, 1);
-                        frame.text_field(
-                            y,
-                            col + 1..bounds.w.saturating_sub(1),
-                            &text_layout,
-                            spacing,
-                        );
-                        frame.text(bounds.w.saturating_sub(1), y, "]", ACCENT, 1);
-                    } else {
-                        let list = active
-                            .then_some(&self.editor)
-                            .and_then(|e| e.as_ref())
-                            .and_then(|e| {
-                                if let Editor::List { value, .. } = e {
-                                    Some(value)
-                                } else {
-                                    None
-                                }
-                            });
-                        let value = list.unwrap_or(&form.draft[i]);
-                        let caption = control_caption(
-                            f,
-                            value,
-                            list.is_some(),
-                            bounds.w.saturating_sub(col),
-                            spacing,
-                        );
-                        frame.label(
-                            y,
-                            col..bounds.w,
-                            &caption,
-                            if active { ACCENT } else { TEXT },
-                            spacing,
-                        );
-                    }
+                    let editor = self.editor.as_ref().filter(|_| active);
+                    let tint = active.then_some(if editor.is_some() { CURRENT } else { SELECTION });
+                    frame.form_row(
+                        y,
+                        &columns,
+                        tint,
+                        spacing,
+                        |slot| {
+                            let (frame, label) = slot.into_parts();
+                            frame.label(y, label.clone(), &f.label, TEXT, spacing);
+                            // Show the technical name beside its translation only when both fit.
+                            if f.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                                && id_col + spacing.columns(&f.id) <= label.end
+                            {
+                                frame.styled_label(
+                                    y,
+                                    id_col..label.end,
+                                    &f.id,
+                                    MUTED,
+                                    spacing,
+                                    LabelStyle::Dimmed,
+                                );
+                            }
+                        },
+                        |slot| {
+                            let (frame, value) = slot.into_parts();
+                            if let Some(Editor::Input { text, field }) = editor {
+                                let input = columns.layout(field, text, &self.composition, spacing);
+                                frame.text(value.start, y, "[", ACCENT, 1);
+                                frame.text_field(y, columns.input(), &input, spacing);
+                                frame.text(value.end - 1, y, "]", ACCENT, 1);
+                            } else {
+                                let list = match editor {
+                                    Some(Editor::List { value, .. }) => Some(value),
+                                    _ => None,
+                                };
+                                let caption = control_caption(
+                                    f,
+                                    list.unwrap_or(&form.draft[i]),
+                                    list.is_some(),
+                                    value.len(),
+                                    spacing,
+                                );
+                                frame.label(
+                                    y,
+                                    value,
+                                    &caption,
+                                    if active { ACCENT } else { TEXT },
+                                    spacing,
+                                );
+                            }
+                        },
+                    );
                 }
                 BodyRow::Invalid => {
                     frame.label(y, 2..bounds.w, &self.error, ERROR_TEXT, spacing);

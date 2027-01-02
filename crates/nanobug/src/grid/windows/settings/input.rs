@@ -309,9 +309,9 @@ impl Settings {
                 } else if self.composition.is_empty()
                     && let Some(Editor::Input { text, field }) = &mut self.editor
                 {
-                    let width = view::input_width(self.split.pane_bounds(area).1.w);
-                    let byte = field
-                        .layout(text, &self.composition, width, spacing)
+                    let form = view::form_row(self.split.pane_bounds(area).1.w);
+                    let byte = form
+                        .layout(field, text, &self.composition, spacing)
                         .byte_at(x, spacing);
                     field.place(text, byte, false);
                 }
@@ -563,7 +563,7 @@ impl Settings {
         key: &Legend,
     ) -> Option<Intent> {
         let (col, row) = metrics.cell(point);
-        if self.cleanup.is_some() {
+        if self.confirming_cleanup() {
             return self
                 .confirmation_click(area, col, row, spacing, key)
                 .map(Intent::Host);
@@ -617,7 +617,6 @@ impl Settings {
             return Some(Intent::Caret(index, Some(line), x));
         }
         let index = view::hit_row(point, layout.body, metrics, &self.form_scroll);
-        let value_start = layout.body.x + view::value_column(layout.body.w);
         match self.body_rows().get(index) {
             Some(view::BodyRow::ExecutableActions(field)) => {
                 let slots = view::executable_slots(layout.body.w, spacing, key);
@@ -628,17 +627,18 @@ impl Settings {
                 )
             }
             Some(view::BodyRow::Field(field)) => {
+                let form = view::form_row(layout.body.w);
+                let column = col - layout.body.x;
                 if *field == self.row && self.accepts_text() {
-                    if col <= value_start {
+                    if column < form.input().start {
                         return None;
                     }
-                    let x = f32::from(point.x - metrics.at((value_start + 1) as f32, 0.).x)
-                        / metrics.cw;
-                    Some(Intent::Caret(*field, None, x))
+                    let x = f32::from(point.x - layout.body.pixels(metrics).origin.x) / metrics.cw;
+                    Some(Intent::Caret(*field, None, form.input_offset(x)))
                 } else {
                     Some(Intent::Field(
                         *field,
-                        col >= value_start && self.editable(*field),
+                        form.value().contains(&column) && self.editable(*field),
                     ))
                 }
             }

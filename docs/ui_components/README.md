@@ -17,11 +17,12 @@
 
 | 用法 | 源码 | 接入示例 | 交互与调用方职责 |
 | --- | --- | --- | --- |
+| [表单字段行](grid_form_row.md) | [grid_form_row](../../crates/nanobug/src/ui/components/grid_form_row/mod.rs) | 分配标签和值两个插槽，按需预留输入装饰。 | 绘制、点击与光标共用列范围，窗口维护选中行、草稿和提交规则。 |
 | [单行输入](grid_text_field.md) | [grid_text_field](../../crates/nanobug/src/ui/components/grid_text_field/mod.rs) | 用 `apply` 执行字段命令，按字素维护光标、选区和横向偏移。 | 窗口按焦点切换输入法，校验粘贴权限，按需用 `insert_filtered` 过滤控制字符。 |
 | [按钮组](grid_button_row.md) | [grid_button_row](../../crates/nanobug/src/ui/components/grid_button_row/mod.rs) | 将本地化标签和动作配对，保留禁用状态。 | 显示有效主键，由工作区把按键与点击路由到同一动作。 |
 | [三态选择框](grid_checkbox.md) | [grid_checkbox](../../crates/nanobug/src/ui/components/grid_checkbox/mod.rs) | 把子项聚合为选中、未选或部分选中。 | 由调用方更新子项，再提交新状态。 |
 | [助记键](grid_shortcut.md) | [grid_shortcut](../../crates/nanobug/src/ui/components/grid_shortcut/mod.rs) | 从译文提取助记键或保留临时查询的命令主键，按文字和样式逐段测量与绘制。 | 校验同一作用域的键位冲突，解绑后同步更新测量和点击位置。 |
-| [底部按键提示](grid_key_hints.md) | [grid_key_hints](../../crates/nanobug/src/ui/components/grid_key_hints/mod.rs) | 提供当前模式的操作名和按键。 | 仅用于展示，切换模式同步重建提示。 |
+| [底部按键提示](grid_key_hints.md) | [grid_key_hints](../../crates/nanobug/src/ui/components/grid_key_hints/mod.rs) | 按实际字宽排列完整提示，支持多键和未绑定占位。 | 提供当前绑定和优先顺序，选择窄窗口下的取舍，负责键鼠处理。 |
 | [键盘示意](grid_keyboard.md) | [grid_keyboard](../../crates/nanobug/src/ui/components/grid_keyboard/mod.rs) | 演示修饰键组合或检查键帽显示。 | 键帽示例不负责实际按键分派。 |
 
 ## 浮层与反馈
@@ -32,7 +33,7 @@
 | [临时弹窗](grid_popup.md) | [grid_popup](../../crates/nanobug/src/ui/components/grid_popup/mod.rs) | 在所属窗口内展示临时内容。 | 打开与关闭由业务状态控制。 |
 | [锚定浮层](grid_popover.md) | [grid_popover](../../crates/nanobug/src/ui/components/grid_popover/mod.rs) | 以光标或控件为锚点，限制在可用区域。 | 移动锚点时更新命中区。 |
 | [模态对话框](grid_dialog.md) | [grid_dialog](../../crates/nanobug/src/ui/components/grid_dialog/mod.rs) | 保存原焦点，使用布局结果绘制内容。 | 关闭时立即恢复输入归属，与警告同时淡出时只保留可见片段。 |
-| [操作确认](grid_confirm.md) | [grid_confirm](../../crates/nanobug/src/ui/components/grid_confirm/mod.rs) | 绑定保存、放弃和取消等显式动作。 | 键鼠均检查当前动作是否可用。解绑后保留可点击的选项。 |
+| [操作确认](grid_confirm.md) | [grid_confirm](../../crates/nanobug/src/ui/components/grid_confirm/mod.rs) | 将确认按钮放在指定行或底部，绘制和点击共用布局。 | 传入工作区网格坐标和点击次数。窗口统一校验键鼠动作，解绑后保留可点击的选项。 |
 | [短时通知](grid_toast.md) | [grid_toast](../../crates/nanobug/src/ui/components/grid_toast/mod.rs) | 通过工作区将消息发到目标窗口或当前弹窗。 | 按所属消息轮廓裁剪下层内容，保持布局和焦点，超时或关闭所属弹窗时消失。 |
 
 ## 复合视图与发布

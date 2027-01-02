@@ -7,7 +7,7 @@ use crate::{
     grid::render::Rect,
     ui::{
         components::{
-            grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm},
+            grid_confirm::{ConfirmLayout, ConfirmRow, GridConfirm},
             grid_dialog::GridDialog,
             grid_shortcut::GridShortcut,
         },
@@ -55,7 +55,8 @@ pub(in crate::grid) struct Layout {
     area: Rect,
     page: Page,
     sections: [Rect; 2],
-    buttons: Vec<ConfirmButton<Choice>>,
+    /// All visible actions, including the independently positioned section rows.
+    actions: ConfirmLayout<Choice>,
 }
 
 fn inner(rect: Rect) -> Range<usize> {
@@ -88,7 +89,7 @@ impl Layout {
             area,
             page,
             sections: [Rect::default(); 2],
-            buttons: Vec::new(),
+            actions: ConfirmLayout::new(area),
         };
         let width = area.w.saturating_sub(4);
         let footer = area.h.saturating_sub(2);
@@ -97,15 +98,18 @@ impl Layout {
             GridShortcut::assigned(label, key(choice, label)).button()
         };
         let mut row = |y: usize, columns: Range<usize>, choices: &[(Choice, &'static str)]| {
+            // Borders cannot offer approval after the window shrinks.
+            if y == 0 || y >= area.h.saturating_sub(1) {
+                return;
+            }
             let captions = choices
                 .iter()
                 .map(|&(choice, key)| (choice, caption(choice, key)));
-            let mut slots =
-                GridConfirm::new(captions).slots(columns, ButtonAlign::Start, 2, spacing);
-            for button in &mut slots {
-                button.row = y;
-            }
-            layout.buttons.extend(slots);
+            layout.actions.add(
+                &GridConfirm::new(captions),
+                ConfirmRow::at(y).columns(columns),
+                spacing,
+            );
         };
         match page {
             Page::First => {
@@ -128,12 +132,12 @@ impl Layout {
                 };
                 layout.sections = [left, right];
                 row(
-                    (left.y + h - 2).min(footer),
+                    left.y + h - 2,
                     inner(left),
                     &[(Save(Restricted), "project_trust.open_restricted")],
                 );
                 row(
-                    (right.y + h - 2).min(footer),
+                    right.y + h - 2,
                     inner(right),
                     &[(Save(Project), "project_trust.project")],
                 );
@@ -163,7 +167,14 @@ impl Layout {
                 if status.explicit && status.trusted_directory.is_some() {
                     actions.push((Review(InheritDirectory), "project_trust.inherit"));
                 }
-                row(rule.y.saturating_sub(2).max(4), inner(current), &actions);
+                // A collapsed section must not move its actions onto the next section.
+                if current.h > 0 {
+                    row(
+                        rule.y.saturating_sub(2).max(current.y),
+                        inner(current),
+                        &actions,
+                    );
+                }
                 let rule_action = if status.trusted_directory.is_some() {
                     Some((
                         Review(RemoveTrustedDirectory),
@@ -175,7 +186,9 @@ impl Layout {
                         .as_ref()
                         .map(|_| (Review(ParentDirectory), "project_trust.directory"))
                 };
-                if let Some(action) = rule_action {
+                if rule.y >= current.y
+                    && let Some(action) = rule_action
+                {
                     let columns = inner(rule);
                     let button = caption(action.0, action.1);
                     row(
@@ -191,7 +204,7 @@ impl Layout {
                 let close = caption(Close, "project_trust.close");
                 row(
                     footer,
-                    end.saturating_sub(close.columns(spacing))..end,
+                    end.saturating_sub(close.columns(spacing)).max(2)..end,
                     &[(Close, "project_trust.close")],
                 );
             }
@@ -209,17 +222,17 @@ impl Layout {
                     InheritDirectory => "project_trust.yes_inherit",
                     _ => unreachable!(),
                 };
-                row(
-                    y,
-                    2..2 + width,
-                    &[(Close, "project_trust.cancel"), (Save(choice), key)],
-                );
+                let affected = layout.sections[0];
+                // The row below the affected projects explains the scope of the change.
+                if y > affected.y + affected.h {
+                    row(
+                        y,
+                        2..2 + width,
+                        &[(Close, "project_trust.cancel"), (Save(choice), key)],
+                    );
+                }
             }
         }
-        // Never bind an invisible approval action after resizing the window.
-        layout.buttons.retain(|button| {
-            button.row > 0 && button.row < area.h.saturating_sub(1) && !button.columns.is_empty()
-        });
         layout
     }
 
@@ -227,19 +240,14 @@ impl Layout {
         if id == "close" {
             return Some(Choice::Close);
         }
-        self.buttons
+        self.actions
+            .buttons()
             .iter()
             .find(|button| button.action.id() == id)
             .map(|button| button.action)
     }
 
     pub(in crate::grid) fn hit(&self, x: usize, y: usize) -> Option<Choice> {
-        if !self.area.contains(x, y) {
-            return None;
-        }
-        self.buttons
-            .iter()
-            .find(|b| b.row == y - self.area.y && b.columns.contains(&(x - self.area.x)))
-            .map(|b| b.action)
+        self.actions.hit((x, y))
     }
 }

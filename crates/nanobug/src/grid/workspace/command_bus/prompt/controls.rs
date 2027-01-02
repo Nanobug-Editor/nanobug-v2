@@ -3,7 +3,7 @@ use super::{Choice, CommandPrompt, HostRegistry, Rect, TextSpacing, Workspace, i
 use crate::{
     grid::workspace::keymap::Hints,
     ui::components::{
-        grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm},
+        grid_confirm::{ConfirmLayout, ConfirmRow, GridConfirm},
         grid_shortcut::GridShortcut,
     },
 };
@@ -90,8 +90,13 @@ impl Workspace {
 }
 
 impl CommandPrompt {
+    /// The review text, input and actions must fit together inside `area`.
+    pub(super) fn fits(area: Rect) -> bool {
+        area.w >= 28 && area.h >= 8
+    }
+
     fn choices(&self, area: Rect, spacing: &TextSpacing) -> Vec<Choice> {
-        if area.w < 28 || area.h < 8 {
+        if !Self::fits(area) {
             return vec![Choice::Cancel];
         }
         if self.input.is_some() {
@@ -110,12 +115,13 @@ impl CommandPrompt {
         choices
     }
 
-    pub(super) fn slots(
+    /// Center this page's active `hints` above the border of `area` using grid `spacing`.
+    pub(super) fn buttons(
         &self,
         area: Rect,
         spacing: &TextSpacing,
         hints: &Hints<'_>,
-    ) -> Vec<ConfirmButton<Choice>> {
+    ) -> ConfirmLayout<Choice> {
         let choices = self.choices(area, spacing).into_iter().map(|choice| {
             let key = hints.primary(choice.id()).map(|key| match key.as_str() {
                 "Escape" => "Esc".into(),
@@ -137,11 +143,6 @@ impl CommandPrompt {
             };
             (choice, button)
         });
-        GridConfirm::new(choices).slots(
-            2..area.w.saturating_sub(2),
-            ButtonAlign::Center,
-            2,
-            spacing,
-        )
+        GridConfirm::new(choices).layout(area, ConfirmRow::bottom(1).centered(), spacing)
     }
 }

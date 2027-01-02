@@ -9,7 +9,7 @@ use super::{
     Workspace, buffer_management::BufferRange, editor_splits::PaneId, layout::Focus,
     projects::WorkspaceTabs,
 };
-use crate::ui::components::grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm};
+use crate::ui::components::grid_confirm::{ConfirmLayout, ConfirmRow, GridConfirm};
 use crate::{
     grid::{
         render::{Frame, MessageLevel, Rect},
@@ -99,33 +99,15 @@ fn buttons(multiple: bool, hints: &Hints) -> impl Iterator<Item = (Choice, GridS
         })
 }
 
-/// Measure localized choices within `width` using `spacing`, including bulk actions for `multiple`.
-fn button_slots(
-    spacing: &TextSpacing,
-    multiple: bool,
-    width: usize,
-    hints: &Hints,
-) -> Vec<ConfirmButton<Choice>> {
-    GridConfirm::new(buttons(multiple, hints)).slots(
-        2..width.saturating_sub(2),
-        ButtonAlign::Start,
-        2,
-        spacing,
-    )
-}
-
-/// Find the button at grid `(x, y)` in `area`, using the drawn `spacing` and `multiple` choices.
-/// Ignore `click_count` above one so a double click cannot answer two files.
-fn click_choice(
+/// Fit the active `hints` above the bottom border of `area`, including bulk actions for
+/// `multiple` files. Use the same grid `spacing` for drawing and pointer input.
+fn close_buttons(
     area: Rect,
-    (x, y): (usize, usize),
-    click_count: usize,
-    slots: &[ConfirmButton<Choice>],
-) -> Option<Choice> {
-    if click_count > 1 || area.h < 2 || !area.contains(x, y) || y != area.y + area.h - 2 {
-        return None;
-    }
-    GridConfirm::hit(slots, x - area.x)
+    multiple: bool,
+    spacing: &TextSpacing,
+    hints: &Hints,
+) -> ConfirmLayout<Choice> {
+    GridConfirm::new(buttons(multiple, hints)).layout(area, ConfirmRow::bottom(1), spacing)
 }
 
 /// The scope of the user's close request.
@@ -283,6 +265,13 @@ pub(super) struct EditorClose {
 }
 
 impl EditorClose {
+    /// A path picker owns all input. During a pending save only cancellation is available.
+    fn choice_enabled(&self, choice: Choice) -> bool {
+        !self.picking_path
+            && (self.waiting.is_none() || choice == Choice::Cancel)
+            && (self.pending.len() > 1 || !matches!(choice, Choice::SaveAll | Choice::DiscardAll))
+    }
+
     /// Collect the dirty buffers in `projects` covered by `target`, or let a clean request proceed.
     fn new(projects: &WorkspaceTabs, target: CloseTarget) -> Option<Self> {
         let active = projects
@@ -700,19 +689,20 @@ impl Workspace {
             TEXT,
             spacing,
         );
-        for button in button_slots(
-            spacing,
+        let layout = close_buttons(
+            area,
             close.pending.len() > 1,
-            area.w,
+            spacing,
             &self.command_hints(),
-        ) {
-            let enabled =
-                !close.picking_path && (close.waiting.is_none() || button.action == Choice::Cancel);
-            frame.button(
-                area.h.saturating_sub(2),
-                &button,
+        );
+        for button in layout.buttons() {
+            let enabled = close.choice_enabled(button.action);
+            frame.button_enabled(
+                button.row,
+                button,
                 if enabled { ACCENT } else { MUTED },
                 spacing,
+                enabled,
             );
         }
         self.popup_panel
@@ -729,18 +719,15 @@ impl Workspace {
         let (Some(close), Some(area)) = (&self.editor_close, self.editor_close_area()) else {
             return false;
         };
-        let cell = self.metrics.cell(event.position);
-        if let Some(choice) = click_choice(
+        let layout = close_buttons(
             area,
-            cell,
-            event.click_count,
-            &button_slots(
-                &self.spacing,
-                close.pending.len() > 1,
-                area.w,
-                &self.command_hints(),
-            ),
-        ) {
+            close.pending.len() > 1,
+            &self.spacing,
+            &self.command_hints(),
+        );
+        if let Some(choice) = layout.click(self.metrics.cell(event.position), event.click_count)
+            && close.choice_enabled(choice)
+        {
             self.choose_editor_close(choice, Source::Pointer, window, cx);
         }
         true

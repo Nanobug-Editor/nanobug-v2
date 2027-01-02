@@ -165,7 +165,7 @@ impl Workspace {
             "command_prompt.risk"
         };
         let mut frame = Frame::titled(area, i18n::text(title), spacing);
-        if area.w >= 28 && area.h >= 8 {
+        if CommandPrompt::fits(area) {
             let review = prompt.request.review();
             let slot = 2..area.w - 2;
             if let Some(input) = &prompt.input {
@@ -203,9 +203,11 @@ impl Workspace {
                     frame.label(row + 1, slot.clone(), line, TEXT, spacing);
                 }
             }
-            for button in prompt.slots(area, spacing, &self.command_hints()) {
-                frame.button(area.h - 2, &button, TEXT, spacing);
-            }
+            frame.confirm_buttons(
+                &prompt.buttons(area, spacing, &self.command_hints()),
+                TEXT,
+                spacing,
+            );
         }
         self.popup_panel
             .update(cx, |panel, cx| panel.set(frame, cx));

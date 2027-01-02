@@ -29,7 +29,7 @@ impl SelectorLayout {
         let popover = GridPopover::new(0.0..body.h as f32, anchor..anchor + 1.)?;
         let list = popover.rows(count, body.w >= 4);
         let (top, height, border) = (list.top, list.height, list.inset);
-        let width = (body.w - view::value_column(body.w)).max(12.min(body.w));
+        let width = view::form_row(body.w).value().len().max(12.min(body.w));
         let frame = Rect {
             x: body.x + body.w - width,
             y: body.y + top.floor() as usize,

@@ -1,5 +1,7 @@
 //! Adapt the shared UI components to character-cell frames.
 
+mod form_row;
+
 use super::{Frame, LabelStyle, OutlineStyle};
 use crate::ui::components::grid_key_hints::GridKeyHints;
 use crate::ui::{
@@ -9,6 +11,7 @@ use crate::ui::{
 };
 use crate::ui::{
     components::{
+        grid_confirm::ConfirmLayout,
         grid_file_row::{FileRowLabel, GridFileRow},
         grid_toast::GridToast,
         grid_tree::TreeRow,
@@ -79,20 +82,29 @@ impl Frame {
         inks: (u32, u32),
         spacing: &TextSpacing,
     ) {
-        let end = left + hints.width;
-        let mut x = left;
-        for (i, label) in hints.labels.iter().enumerate() {
+        let Some(row) = self.rows.get(y) else { return };
+        let available = row.cells.len().saturating_sub(left);
+        let mut x = left.saturating_mul(UNITS_PER_COLUMN);
+        let end = row.cells.len() * UNITS_PER_COLUMN;
+        for (i, label) in hints.visible(available).enumerate() {
             if i > 0 {
-                x = self.styled_label(
+                x = self.styled_label_units(
                     y,
                     x..end,
-                    GridKeyHints::SEPARATOR,
+                    (GridKeyHints::SEPARATOR, LabelStyle::Dimmed),
                     inks.1,
                     spacing,
-                    LabelStyle::Dimmed,
+                    false,
                 );
             }
-            x = self.styled_label(y, x..end, label, inks.0, spacing, LabelStyle::Dimmed);
+            x = self.styled_label_units(
+                y,
+                x..end,
+                (label, LabelStyle::Dimmed),
+                inks.0,
+                spacing,
+                false,
+            );
         }
     }
 
@@ -222,6 +234,19 @@ impl Frame {
         (area, frame)
     }
 
+    /// Draw enabled actions with a common `ink`, using the rows and columns measured in
+    /// `layout` with this frame's `spacing`.
+    pub(in crate::grid) fn confirm_buttons<A: Copy>(
+        &mut self,
+        layout: &ConfirmLayout<A>,
+        ink: u32,
+        spacing: &TextSpacing,
+    ) {
+        for button in layout.buttons() {
+            self.button(button.row, button, ink, spacing);
+        }
+    }
+
     /// Draw the visible part of a measured `button` at `row` using `ink` and `spacing`.
     pub(in crate::grid) fn button<A>(
         &mut self,
@@ -279,6 +304,37 @@ mod tests {
     use gpui::{FontId, NoopTextSystem};
     use std::{path::Path, sync::Arc};
 
+    /// A previously measured footer can outlive a resize. Never draw a dangling separator.
+    #[test]
+    fn key_hints_keep_only_whole_dimmed_items_when_the_frame_shrinks() {
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        let hints = GridKeyHints::fit(80, [("移动", "j/k"), ("Run", "F8 F9")], &spacing);
+        let first = spacing.columns("移动: j/k");
+        let both = spacing.columns("移动: j/k | Run: F8 F9");
+        for width in 0..=both {
+            let mut frame = Frame::new(2 + width, 1);
+            frame.key_hints(0, 2, &hints, (TEXT, MUTED), &spacing);
+            assert_eq!(
+                frame.labels[0].len(),
+                if width < first {
+                    0
+                } else if width < both {
+                    1
+                } else {
+                    3
+                },
+                "width {width}"
+            );
+            if width >= first {
+                assert_eq!(frame.label_ink("移动: j/k"), Some((TEXT, true)));
+            }
+            if width == both {
+                assert_eq!(frame.label_ink(" | "), Some((MUTED, true)));
+                assert_eq!(frame.label_ink("Run: F8 F9"), Some((TEXT, true)));
+            }
+        }
+    }
+
     #[test]
     fn bordered_text_field_uses_the_same_text_slot_and_highlights_only_when_editing() {
         use crate::ui::{components::grid_text_field::GridTextField, ime::Composition};
@@ -311,6 +367,43 @@ mod tests {
         }
     }
 
+    /// A rebound answer and an unbound answer share their painted, hover and click ranges.
+    #[test]
+    fn confirmation_rows_preserve_unbound_pointer_targets_and_gaps() {
+        use crate::ui::components::{
+            grid_confirm::{ConfirmRow, GridConfirm},
+            grid_shortcut::GridShortcut,
+        };
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        let area = Rect {
+            x: 9,
+            y: 3,
+            w: 56,
+            h: 6,
+        };
+        let choices = GridConfirm::new([
+            (true, GridShortcut::assigned_label("&Yes", Some("F8 F9"))),
+            (false, GridShortcut::assigned_label("&No", None)),
+        ]);
+        let layout = choices.layout(area, ConfirmRow::bottom(2).centered(), &spacing);
+        let mut frame = Frame::new(area.w, area.h);
+        frame.confirm_buttons(&layout, TEXT, &spacing);
+        assert_eq!(frame.buttons.len(), 2);
+        assert!(frame.label_ink("F8 F9").is_some());
+        for y in 0..area.h {
+            for x in 0..area.w {
+                let action = frame
+                    .buttons
+                    .iter()
+                    .position(|(row, columns, _)| *row == y && columns.contains(&x))
+                    .map(|index| index == 0);
+                assert_eq!(layout.hit((area.x + x, area.y + y)), action);
+            }
+        }
+        assert_eq!(frame.buttons[0].0, 3);
+        assert_eq!(frame.buttons[1].0, 3);
+    }
+
     /// Dimming preserves the locale's decoration, ink and precise span placement.
     #[test]
     fn disabled_buttons_dim_all_spans_without_losing_mnemonics() {
@@ -328,6 +421,7 @@ mod tests {
             for enabled in [false, true] {
                 let mut frame = Frame::new(40, 1);
                 frame.button_enabled(0, slot, TEXT, &spacing, enabled);
+                assert_eq!(frame.buttons.len(), usize::from(enabled));
                 let labels = &frame.labels[0];
                 let key = labels.iter().find(|label| label.style == expected).unwrap();
                 assert_eq!(key.text.cells[0].paint.foreground, GOLD);

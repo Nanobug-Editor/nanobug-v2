@@ -1,6 +1,6 @@
 //! Bindings and command routing for shortcut help. The popup owns selection and filtering.
 use super::{Workspace, command_bus::HostRegistry, input_fields, layout::ShellWindow};
-use crate::grid::windows::help::{HELP_KEYS, HelpAction, HelpCommand, Move, Scope};
+use crate::grid::windows::help::{HELP_KEYS, HelpAction, HelpCommand, HelpKeys, Move, Scope};
 use gpui::{Context, Window};
 use nanobug::{
     animation::scroll::ScrollInput,
@@ -8,7 +8,6 @@ use nanobug::{
         Call, CommandResult, Definition, Execution, Failure, NoArgs, Origin, OriginKind, Parameter,
         Repeat, Risk, Source, TargetKind, Type, Ui,
     },
-    i18n,
     shortcuts::bindings::{Binding, Layer},
 };
 use serde::Deserialize;
@@ -292,7 +291,7 @@ impl Workspace {
         self.help_click(id, args, window, cx);
     }
 
-    /// Precompute captions on open and when the bindings change, not on scroll frames.
+    /// Resolve bindings at open and on keymap changes. The window measures them at its current width.
     pub(super) fn help_labels(&mut self) {
         let mut context = self.shortcut_context();
         context.focus = "help";
@@ -310,47 +309,25 @@ impl Workspace {
             } else {
                 &browse
             };
-            hints
-                .primary_for(id, &args)
-                .unwrap_or_else(|| i18n::text("palette.unbound").into())
+            hints.primary_for(id, &args)
         };
-        let close = key(HelpAction::Close);
-        let filter = key(HelpAction::Filter);
-        let clear = key(HelpAction::Cancel);
-        let movement = format!(
-            "{}/{}",
-            key(HelpAction::Move(Move::Next)),
-            key(HelpAction::Move(Move::Previous))
-        );
-        let tabs = format!(
-            "{}/{}",
-            key(HelpAction::Adjacent(false)),
-            key(HelpAction::Adjacent(true))
-        );
-        let captions: &[(&str, &dyn std::fmt::Display)] = &[
-            ("close", &close),
-            ("filter", &filter),
-            ("clear", &clear),
-            ("move", &movement),
-            ("tabs", &tabs),
-        ];
-        let apply = edit.primary("shortcuts.apply_filter");
-        let cancel = edit.primary("shortcuts.cancel_filter");
-        let backspace = key(HelpAction::Backspace);
-        let unbound = i18n::text("palette.unbound");
-        let input = i18n::format(
-            "help.filter_hint",
-            &[
-                ("apply", &apply.as_deref().unwrap_or(unbound)),
-                ("cancel", &cancel.as_deref().unwrap_or(unbound)),
-                ("delete", &backspace),
+        self.help.keys = HelpKeys {
+            close: key(HelpAction::Close),
+            filter: key(HelpAction::Filter),
+            clear: key(HelpAction::Cancel),
+            movement: [
+                key(HelpAction::Move(Move::Next)),
+                key(HelpAction::Move(Move::Previous)),
             ],
-        );
-        self.help.hints = [
-            i18n::format("help.hint", captions),
-            i18n::format("help.short_hint", captions),
-            input,
-        ];
-        self.help.buttons = [apply, cancel];
+            tabs: [
+                key(HelpAction::Adjacent(false)),
+                key(HelpAction::Adjacent(true)),
+            ],
+            buttons: [
+                edit.primary("shortcuts.apply_filter"),
+                edit.primary("shortcuts.cancel_filter"),
+            ],
+            backspace: key(HelpAction::Backspace),
+        };
     }
 }

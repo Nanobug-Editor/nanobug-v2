@@ -1,7 +1,7 @@
 //! Render the three browser columns, prompt, and selection in the shared character grid.
 
 use super::{FilePicker, PickerEntry, Preview, PromptKind, display_path, same_row};
-use crate::ui::components::grid_confirm::{ButtonAlign, ConfirmButton, GridConfirm};
+use crate::ui::components::grid_confirm::{ConfirmLayout, ConfirmRow, GridConfirm};
 use crate::ui::components::grid_file_row::{FileRowState, GridFileRow};
 use crate::ui::components::grid_popup::GridPopup;
 use crate::ui::components::grid_text_field::FieldLayout;
@@ -127,35 +127,18 @@ impl PickerLayout {
         })
     }
 
-    /// Relative row of the deletion confirmation buttons.
-    fn delete_buttons_row(self) -> usize {
-        self.area.h.saturating_sub(2)
-    }
-
-    /// Positions of the localized delete buttons and their actions.
-    fn buttons(
+    /// Fit `choices` above the picker border using `spacing`. Never put a destructive
+    /// action over the question when the window loses its reserved footer rows.
+    pub(in crate::grid) fn delete_buttons(
         self,
         spacing: &TextSpacing,
         choices: &GridConfirm<bool>,
-    ) -> Vec<ConfirmButton<bool>> {
-        choices.slots(
-            2..self.area.w.saturating_sub(1),
-            ButtonAlign::Start,
-            2,
-            spacing,
-        )
-    }
-
-    /// Resolve a click in area-relative `x`, `y` to the displayed confirmation button.
-    pub fn delete_hit(
-        self,
-        x: usize,
-        y: usize,
-        spacing: &TextSpacing,
-        choices: Option<&GridConfirm<bool>>,
-    ) -> Option<bool> {
-        (y == self.delete_buttons_row()).then_some(())?;
-        GridConfirm::hit(&self.buttons(spacing, choices?), x)
+    ) -> ConfirmLayout<bool> {
+        if self.input_row() >= self.area.h.saturating_sub(2) || self.area.w < 5 {
+            return ConfirmLayout::new(self.area);
+        }
+        let row = ConfirmRow::bottom(1).columns(2..self.area.w - 1);
+        choices.layout(self.area, row, spacing)
     }
 }
 
@@ -516,7 +499,7 @@ impl FilePicker {
 
     /// Draw inline input and confirmations into `frame` using `layout` and text `spacing`.
     fn draw_footer(&self, frame: &mut Frame, layout: PickerLayout, spacing: &TextSpacing) {
-        let end = layout.area.w - 2;
+        let end = layout.area.w.saturating_sub(2);
         let input = layout.input_row();
         if let Some(delete) = &self.delete {
             let key = if delete.permanent {
@@ -533,16 +516,12 @@ impl FilePicker {
             frame.label(
                 input,
                 2..end,
-                &spacing.ellipsize(&question, end - 2),
+                &spacing.ellipsize(&question, end.saturating_sub(2)),
                 GOLD,
                 spacing,
             );
-            for button in self
-                .responses
-                .iter()
-                .flat_map(|choices| layout.buttons(spacing, choices))
-            {
-                frame.button(layout.delete_buttons_row(), &button, TEXT, spacing);
+            if let Some(choices) = &self.responses {
+                frame.confirm_buttons(&layout.delete_buttons(spacing, choices), TEXT, spacing);
             }
             return;
         }
@@ -816,6 +795,51 @@ mod tests {
         });
         let confirmation = PickerLayout::new(area, Some(&picker));
         assert_eq!(confirmation.input_row(), area.h - 3);
-        assert_eq!(confirmation.delete_buttons_row(), area.h - 2);
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        let choices = GridConfirm::enter_escape();
+        let layout = confirmation.delete_buttons(&spacing, &choices);
+        assert_eq!(layout.buttons().len(), 2);
+        assert!(
+            layout
+                .buttons()
+                .iter()
+                .all(|button| button.row == area.h - 2)
+        );
+    }
+
+    /// The prompt's question and the border must never become a deletion target.
+    #[test]
+    fn delete_buttons_require_a_visible_row_below_the_question() {
+        let spacing = TextSpacing::new(Arc::new(NoopTextSystem::new()), FontId(0), 16., 9.);
+        let picker = FilePicker {
+            delete: Some(Delete {
+                paths: Vec::new(),
+                permanent: true,
+            }),
+            responses: Some(GridConfirm::enter_escape()),
+            ..FilePicker::default()
+        };
+        for h in 0..=7 {
+            let area = Rect {
+                x: 8,
+                y: 6,
+                w: 42,
+                h,
+            };
+            let picker_layout = PickerLayout::new(area, Some(&picker));
+            let actions =
+                picker_layout.delete_buttons(&spacing, picker.responses.as_ref().unwrap());
+            assert_eq!(actions.buttons().is_empty(), h < 5);
+            assert_eq!(
+                actions.hit((area.x + 2, area.y + picker_layout.input_row())),
+                None
+            );
+            if h >= 5 {
+                let cell = (area.x + 2, area.y + h - 2);
+                assert_eq!(actions.click(cell, 1), Some(true));
+                assert_eq!(actions.click(cell, 2), None);
+                assert_eq!(actions.hit((cell.0, cell.1 + 1)), None);
+            }
+        }
     }
 }

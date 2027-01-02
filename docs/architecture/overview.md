@@ -15,6 +15,9 @@
 | 文件与会话 | [文件命令](../../crates/nanobug/src/grid/workspace/file_commands/) · [磁盘变更](../../crates/nanobug/src/grid/workspace/file_changes/) · [关闭确认](../../crates/nanobug/src/grid/workspace/editor_close/) | 捕获文档身份，协调导航、保存、格式化和关闭。重载复查观察版本与授权，详见[文档保存与关闭](workspace.md#文档保存与关闭) |
 | 命令面板与快捷键提示 | [面板窗口](../../crates/nanobug/src/grid/windows/palette/) · [工作区调用与诊断](../../crates/nanobug/src/grid/workspace/palette/) · [有效键查询](../../crates/nanobug/src/grid/workspace/keymap/hints.rs) | 窗口持有筛选与滚动，宿主按原始焦点检查命令，诊断只查键表 |
 | 多窗格协调 | [workspace](../../crates/nanobug/src/grid/workspace/) | 路由输入、焦点、布局和跨窗口事务 |
+| 表单字段行 | [GridFormRow](../ui_components/grid_form_row.md) · [字符帧绘制](../../crates/nanobug/src/grid/render/components/form_row.rs) | 设置和快捷键相关页面共用标签、值与输入区的列范围。窗口提供插槽内容，持有选中行、草稿和校验规则。 |
+| 确认按钮 | [GridConfirm](../ui_components/grid_confirm.md) · [布局与命中](../../crates/nanobug/src/ui/components/grid_confirm/layout.rs) · [字符帧绘制](../../crates/nanobug/src/grid/render/components.rs) | 组件按帧内行列放置按钮，用同一布局判断工作区坐标命中了哪个动作。窗口提供当前选项并校验可用性，工作区负责键鼠路由。 |
+| 底部按键提示 | [GridKeyHints](../ui_components/grid_key_hints.md) · [布局](../../crates/nanobug/src/ui/components/grid_key_hints/layout.rs) · [字符帧绘制](../../crates/nanobug/src/grid/render/components.rs) | 工作区查询有效绑定，窗口提供操作优先顺序和解绑显示方式。组件累计实际字宽，绘制时按剩余列数保留完整提示。 |
 | 网格文本框 | [字段命令](../../crates/nanobug/src/grid/workspace/input_fields.rs) · [GridTextField](../ui_components/grid_text_field.md) | 工作区声明按键、参数和来源限制，窗口持有草稿，组件执行按字素移动、选择与删除 |
 | 受保护的弹窗答复 | [本地键鼠输入](../../crates/nanobug/src/grid/workspace/input_fields/protected.rs) · [只读候选](../../crates/nanobug/src/grid/workspace/input_fields/protected/hints.rs) · [命令补参与风险确认](../../crates/nanobug/src/grid/workspace/command_bus/prompt/controls.rs) · [凭据输入与审阅](../../crates/nanobug/src/grid/workspace/plugins/manager_commands/credentials.rs) | 独立保管按键前缀、计时器和本地请求标识。弹窗核对当前可选操作，只向提示层提供按键、操作名和等待时间。原请求负责校验目标、权限及敏感值 |
 | 单窗口行为 | [windows](../../crates/nanobug/src/grid/windows/) | 保存局部状态，处理输入、布局和绘制 |

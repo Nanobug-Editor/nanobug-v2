@@ -4,9 +4,10 @@ use crate::{
     ui::{
         components::{
             grid_button_row::{BorrowedButtonRow, BorrowedButtonSlot, ButtonAlign},
+            grid_key_hints::GridKeyHints,
             grid_shortcut::GridShortcut,
         },
-        text::{LabelStyle, TextSpacing},
+        text::TextSpacing,
         theme::{GOLD, MUTED, SELECTION, TEXT},
     },
 };
@@ -108,31 +109,26 @@ impl Buttons {
         }
     }
 
-    fn hint(&self, kind: Kind) -> String {
-        let unbound = i18n::text("palette.unbound");
-        let move_keys = match (self.previous.as_deref(), self.next.as_deref()) {
-            (None, None) => unbound.to_string(),
-            (previous, next) => format!(
-                "{}/{}",
-                previous.unwrap_or(unbound),
-                next.unwrap_or(unbound)
-            ),
-        };
-        format!(
-            "{}: {} | {}: {} | {}: {}",
+    /// Show effective keys for `kind`, including unbound actions. Fit each whole
+    /// item in `columns` using `spacing` so shorter actions can still fit later.
+    fn hints(&self, kind: Kind, columns: usize, spacing: &TextSpacing) -> GridKeyHints {
+        let mut hints = GridKeyHints::new(columns).with_unbound(i18n::text("palette.unbound"));
+        hints.push_keys(
             i18n::text("palette.navigate"),
-            move_keys,
+            [self.previous.as_deref(), self.next.as_deref()],
+            spacing,
+        );
+        hints.push_keys(
             i18n::text(Self::action_label(kind)),
-            self.run
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or_else(|| i18n::text("palette.unbound")),
+            [self.run.as_deref()],
+            spacing,
+        );
+        hints.push_keys(
             i18n::text("palette.close"),
-            self.close
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or_else(|| i18n::text("palette.unbound"))
-        )
+            [self.close.as_deref()],
+            spacing,
+        );
+        hints
     }
 }
 
@@ -355,14 +351,8 @@ impl Palette {
             );
         }
         if self.kind != Kind::Capture {
-            frame.styled_label(
-                area.h - 2,
-                slot.clone(),
-                &buttons.hint(self.kind),
-                TEXT,
-                spacing,
-                LabelStyle::Dimmed,
-            );
+            let hints = buttons.hints(self.kind, slot.len(), spacing);
+            frame.key_hints(area.h - 2, slot.start, &hints, (TEXT, TEXT), spacing);
         }
         if let Some(selected) = self.selected() {
             let detail = if let Some(reason) = &selected.disabled {

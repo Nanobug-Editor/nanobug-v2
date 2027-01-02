@@ -1807,16 +1807,22 @@ fn native_file_history_settings_require_a_fresh_capacity_decision() -> Result<()
                             bounds.left() + px(ws.metrics.cw * (cancel as f32 + 3.5)),
                             bounds.bottom() - px(ws.metrics.lh * 0.5),
                         );
-                        ws.mouse_down(
-                            &MouseDownEvent {
-                                position,
-                                button: MouseButton::Left,
-                                click_count: 1,
-                                ..Default::default()
-                            },
-                            w,
-                            cx,
+                        let press = |position, click_count| MouseDownEvent {
+                            position,
+                            button: MouseButton::Left,
+                            click_count,
+                            ..Default::default()
+                        };
+                        // A confirmation owns even the cells above the divider behind it.
+                        let (_, divider) = ws.settings_divider().context("settings divider")?;
+                        ws.mouse_down(&press(divider.center(), 1), w, cx);
+                        ensure!(ws.pane_resize.is_none(), "cleanup started a pane resize");
+                        ws.mouse_down(&press(position, 2), w, cx);
+                        ensure!(
+                            ws.history_settings.pending.is_some() && !ws.settings_writing,
+                            "a repeated click accepted a new cleanup estimate"
                         );
+                        ws.mouse_down(&press(position, 1), w, cx);
                         Ok(())
                     })??;
                     wait_for_write(handle, app).await?;

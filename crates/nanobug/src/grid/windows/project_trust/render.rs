@@ -126,7 +126,8 @@ impl Layout {
         }
         let y = self.area.h.saturating_sub(2);
         let end = self
-            .buttons
+            .actions
+            .buttons()
             .iter()
             .filter(|b| b.row == y)
             .map(|b| b.columns.start.saturating_sub(1))
@@ -140,7 +141,7 @@ impl Layout {
             spacing,
             LabelStyle::Dimmed,
         );
-        for (index, button) in self.buttons.iter().enumerate() {
+        for (index, button) in self.actions.buttons().iter().enumerate() {
             let ink = if waiting {
                 MUTED
             } else if index == 0 {
@@ -158,7 +159,7 @@ impl Layout {
             } else {
                 TEXT
             };
-            frame.button(button.row, button, ink, spacing);
+            frame.button_enabled(button.row, button, ink, spacing, !waiting);
         }
         frame
     }
@@ -256,7 +257,8 @@ impl Layout {
             );
         }
         let end = self
-            .buttons
+            .actions
+            .buttons()
             .iter()
             .find(|b| b.row == rule.y + 2)
             .map_or(inner(rule).end, |b| b.columns.start.saturating_sub(1));

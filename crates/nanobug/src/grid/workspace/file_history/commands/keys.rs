@@ -218,15 +218,11 @@ impl Workspace {
         let keys = self.command_hints();
         let mut hints = crate::ui::components::grid_key_hints::GridKeyHints::new(columns);
         let mut add = |action: &'static str, ids: &[&str]| {
-            let key = ids
-                .iter()
-                .filter_map(|id| keys.primary(id))
-                .map(|key| if key == "Escape" { "Esc".into() } else { key })
-                .collect::<Vec<_>>()
-                .join("/");
-            if !key.is_empty() {
-                hints.push(i18n::text(action), &key, &self.spacing);
-            }
+            let bindings = ids.iter().map(|id| {
+                keys.primary(id)
+                    .map(|key| if key == "Escape" { "Esc".into() } else { key })
+            });
+            hints.push_keys(i18n::text(action), bindings, &self.spacing);
         };
         if history.confirming() || history.panel.menu_open() {
             add("history_hint.move", &["history.down", "history.up"]);

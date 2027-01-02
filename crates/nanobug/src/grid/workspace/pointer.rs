@@ -252,8 +252,13 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        if self.settings.is_some() {
-            if event.button == MouseButton::Left
+        if let Some(settings) = &self.settings {
+            // Give a new confirmation the first press only, before testing the divider or rail.
+            if settings.confirming_cleanup() {
+                if event.click_count == 1 {
+                    self.click_settings(event.position, window, cx);
+                }
+            } else if event.button == MouseButton::Left
                 && let Some((column, bounds)) = self.settings_divider()
                 && bounds.contains(&event.position)
             {

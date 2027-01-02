@@ -145,7 +145,9 @@ impl Workspace {
         self.run_user_command(id, args, Call::user(Source::Pointer), window, cx);
     }
 
-    pub(in crate::grid::workspace) fn filter_controls(&self) -> (GridConfirm<bool>, String) {
+    pub(in crate::grid::workspace) fn filter_controls(
+        &self,
+    ) -> (GridConfirm<bool>, [Option<String>; 2]) {
         let hints = self.command_hints();
         let action = |id| hints.primary(id);
         let buttons = GridConfirm::new([
@@ -164,14 +166,8 @@ impl Workspace {
                 ),
             ),
         ]);
-        let key = |id| action(id).unwrap_or_else(|| i18n::text("palette.unbound").to_string());
-        let hint = format!(
-            "{}: {}/{}",
-            i18n::text("palette.navigate"),
-            key("explorer.filter_up"),
-            key("explorer.filter_down")
-        );
-        (buttons, hint)
+        let navigation = [action("explorer.filter_up"), action("explorer.filter_down")];
+        (buttons, navigation)
     }
 
     pub(in crate::grid::workspace) fn explorer_filter_key(&self) -> Option<String> {

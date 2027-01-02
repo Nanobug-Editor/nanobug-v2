@@ -1,8 +1,9 @@
-//! Measure confirmation choices once for drawing, pointer hits and keyboard actions.
+//! Position confirmation actions in a frame and resolve clicks in workspace cells.
 
 mod choices;
-pub(crate) use crate::ui::components::grid_button_row::{ButtonAlign, ButtonSlot as ConfirmButton};
+mod layout;
 pub(crate) use choices::GridConfirm;
+pub(crate) use layout::{ConfirmLayout, ConfirmRow};
 
 #[cfg(test)]
 mod tests;

@@ -172,12 +172,12 @@ impl Workspace {
         else {
             return;
         };
-        let (buttons, hint) = if let Some(filter) = dialog.filter() {
+        let (buttons, navigation) = if let Some(filter) = dialog.filter() {
             let rows = filter.rows(area, &self.spacing);
             self.palette_body
                 .update(cx, |panel, cx| panel.set(rows, cx));
-            let (buttons, hint) = self.filter_controls();
-            (buttons, Some(hint))
+            let (buttons, navigation) = self.filter_controls();
+            (buttons, Some(navigation))
         } else {
             (
                 self.command_hints()
@@ -185,7 +185,7 @@ impl Workspace {
                 None,
             )
         };
-        let frame = dialog.frame(area, &self.spacing, &buttons, hint.as_deref());
+        let frame = dialog.frame(area, &self.spacing, &buttons, navigation.as_ref());
         self.popup_panel
             .update(cx, |panel, cx| panel.set(frame, cx));
     }
